@@ -13,7 +13,7 @@ Anything source-specific (downloading, converting, generating) is **developer-si
 | Source | Use it for | Tooling |
 |---|---|---|
 | **Developer-made or self-obtained**: Blender, Substance, scans, marketplace purchases (Fab/Quixel, TurboSquid, CGTrader, Sketchfab) | Anything; hero assets especially | Export glTF (or convert, see below), then `engine import`. License terms are the developer's responsibility. |
-| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | Planned: a `tools/` fetch script using their public APIs, so an agent can search and pull assets with no GUI |
+| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | `tools/asset-fetch/polyhaven.py`: manifest-driven Poly Haven fetch + `engine import` (used by `games/campsite`). Planned: search, ambientCG. |
 | **Procedural**: headless Blender (`tools/asset-gen`) | Modular structure, prop variants, tiling materials, later terrain | Exists: `generate_crate.py`, `generate_humanoid.py` |
 | **AI-generated** (text/image-to-3D tools) | Background clutter, quick placeholders | Developer-side only. Quality isn't photoreal yet: expect messy topology and baked-in lighting. |
 
@@ -34,7 +34,7 @@ What exists, and what realistic content will need:
 
 1. ~~HDR image import → unblocks skies and IBL.~~ Done ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)).
 2. ~~Mipmaps~~ (done, [ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)) → unblocks detailed textures that don't shimmer.
-3. CC0 fetch tool → unblocks the vertical slice's content.
+3. ~~CC0 fetch tool → unblocks the vertical slice's content.~~ Poly Haven done (`tools/asset-fetch/polyhaven.py`); search and ambientCG later.
 4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences.
 5. Texture compression → memory once scenes grow.
 6. Mesh LODs (generated at import, or authored) → dense scanned meshes at a distance. See [large worlds](large-worlds.md).
@@ -42,4 +42,4 @@ What exists, and what realistic content will need:
 
 ## Licensing hygiene
 
-Assets checked into this repo (fixtures, `games/*/assets`) must be redistributable. CC0 is preferred, and any other license is noted next to the source file. Developers' own games can of course use whatever they've licensed.
+Assets checked into this repo (fixtures, `games/*/assets`) must be redistributable. A game whose store is too large to commit can gitignore it and rebuild it from a fetch manifest instead, as `games/campsite` does ([ADR-0027](../decisions/0027-vertical-slice-and-pain-point-loop.md)). CC0 is preferred, and any other license is noted next to the source file. Developers' own games can of course use whatever they've licensed.

@@ -1,0 +1,55 @@
+# Campsite — vertical slice roadmap
+
+A small sunlit clearing with a stone fire pit, a bench, a crate and a barrel, and a few boulders, built from CC0 Poly Haven scans and walked in first person. It exists to steer the engine. The game is only as big as it needs to be to show what Weft is missing.
+
+```
+cargo build -p engine-cli --bin engine
+python3 tools/asset-fetch/polyhaven.py games/campsite/assets-src/polyhaven.toml --assets-dir games/campsite/assets
+cargo run -p campsite                                  # play: mouse looks, WASD walks, Space jumps, Esc quits
+cargo run -p campsite -- render --to shot.png          # one headless frame, 1280x720
+```
+
+## How this roadmap relates to the engine's
+
+There are two lists, and each one has its own job:
+
+- **This file** holds the game's milestones and a **pain-point log**. That's anything that was hard, impossible, ugly, or slow while building the game.
+- **[`/ROADMAP.md`](../../ROADMAP.md)** stays the single plan for engine work. Engine work is never tracked here.
+
+The loop:
+
+1. Work the next game milestone until something hurts.
+2. Log it below with an ID (`P<n>`), what happened, and how bad it was.
+3. Triage it: **engine** (add or reorder an item in `/ROADMAP.md`, tagged with the pain-point ID, and link it back here), **game** (fix it in this crate), or **accepted** (live with it, and say why).
+4. When the engine item lands, re-run the game, take a new screenshot, and close the pain point.
+
+A milestone is done when its screenshot or behavior is reviewed, not when its code compiles. That's the same bar as the engine's ground rule 5.
+
+## Milestones
+
+- [x] **M0 — Scaffold.** Crate, first-person controller, manifest-driven CC0 assets, headless render, baseline screenshot ([`screenshots/2026-12-01-baseline.jpg`](screenshots/2026-12-01-baseline.jpg)), first pain-point pass.
+- [ ] **M1 — Looks right in daylight.** Lit by the sky (IBL), a tiled ground, no jaggies, soft shadows, and a ground that doesn't end in a visible edge. Judge side by side with the baseline. Blocked on P1, P2, P3, P11.
+- [ ] **M2 — Feels right to walk.** Colliders that match the meshes, no floating or sinking props, controller tuning that's comfortable at real scale, and ambient audio (wind, birds).
+- [ ] **M3 — A tiny bit of game.** Gather a few pieces of firewood, then light the fire as the sun sets. The fire is a flickering point light plus particles plus emissive embers, and the scene moves from day to dusk. This deliberately pulls in particles, emissive, bloom, many lights, and time-of-day lighting.
+- [ ] **M4 — Ship it.** A standalone build someone else can run.
+
+## Pain-point log
+
+Severity: **high** blocks a milestone or badly hurts the look; **med** is real friction with a workaround; **low** is a papercut.
+
+| ID | Found | Pain point | Sev | Triage |
+|---|---|---|---|---|
+| P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | engine → IBL item (moved to the top of Now) |
+| P2 | M0 | No UV tiling. `Material` has no UV scale, and the built-in plane has one 0..1 tile, so a 1K ground texture is stretched over 40 m and looks blurry. | high | engine → new "Material UV transform" item |
+| P3 | M0 | No anti-aliasing. Prop edges are visibly jagged at 1280×720. | med | engine → existing MSAA item |
+| P4 | M0 | `engine render` / `inspect` / `test` / `run` and the MCP tools only know the engine's built-in components, so they can't load a game's own scene. The game has to hand-roll its own `render` path and argument parsing, and an agent can't drive the game through the documented CLI/MCP surface at all. | high | engine → new "game-registry-aware CLI/MCP" item |
+| P5 | M0 | The imported store is about 2.5× the size of its sources (47 MB from 19 MB of JPEG/HDR), because import re-encodes JPEG as PNG. Too big to commit, so the store is gitignored and rebuilt from the manifest. | med | engine → assets backlog (texture compression item; also keep JPEG as-is). Game: gitignored store + manifest ([ADR-0027](../../docs/decisions/0027-vertical-slice-and-pain-point-loop.md)) |
+| P6 | M0 | The scene format has no prefabs. Every placement repeats the mesh, tangent, and five texture hashes, and a multi-part asset (the crate is 3 meshes) needs one entity per part, each with a duplicated `Transform`. | med | engine → new scene-format backlog item (prefabs), plus the existing hierarchy item |
+| P7 | M0 | Colliders have no offset from the entity origin, and there's no cylinder shape. Scanned props have their origin at the base, so a box collider sits half underground. The barrel and fire pit use approximating boxes. | med | engine → physics backlog |
+| P8 | M0 | Scene entity names (`SceneName`) are private to engine-scene, so Rust code and tests can't look an entity up by the name the scene gave it. Tests find entities by marker component instead. | low | engine → gameplay backlog |
+| P9 | M0 | `engine import --format json` returns only the TOML `fragment`. The hashes (`mesh_hashes`, `texture_hash`, ...) that `weft_import` returns aren't there, so a script has to regex them out of TOML. | low | engine → assets backlog |
+| P10 | M0 | Poly Haven "texture" downloads ship as a glTF preview sphere, so importing one gives a useless mesh. The fetch tool imports the three maps as separate images instead, and the scene wires them into a `Material` by hand. | low | game/tooling: handled in `tools/asset-fetch` |
+| P11 | M0 | The ground is a finite 40 m plane, and its edge is visible against the sky. | med | engine → existing heightmap terrain item (large-worlds backlog); a bigger plane is fine meanwhile |
+| P12 | M0 | The sun light and the HDRI's sun are authored separately, so nothing keeps their directions or colors consistent. | low | accepted for now. Revisit with IBL (the engine could derive the light from the map) |
+| P13 | M0 | The "Mouse input" item on the engine roadmap was stale: cursor delta and cursor grab already exist (`MouseDelta`, used by the sandbox). Only buttons and scroll are missing, and nothing needs them yet. | low | engine → item rewritten and moved to the gameplay backlog |
+| P14 | M0 | Every game re-writes a character controller and camera rig (the sandbox has third-person, this game has first-person; same `move_character` + gravity + jump code). | low | accepted for now. Revisit when a third game wants one |

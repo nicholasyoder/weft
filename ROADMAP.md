@@ -8,7 +8,7 @@ The plan for Weft, as a checklist. Each item is one line plus a link to wherever
 
 **Goal: realistic, high-fidelity 3D games, built and operated by AI agents.** Phases 0–19 built the foundations: a deterministic ECS core, a text scene format, a headless-first `wgpu` renderer with basic PBR and shadows, asset import, Lua scripting, physics, animation, audio, and a CLI/MCP surface over all of it. The next stretch is driven by two things:
 
-1. **A realistic vertical slice.** This is a small, playable, photoreal-looking environment built from real scanned assets, living in `games/`. It's the concrete consumer that decides what the engine needs next. Pain points found while building it become checklist items here.
+1. **A realistic vertical slice.** This is a small, playable, photoreal-looking environment built from real scanned assets, living in `games/`. It's the concrete consumer that decides what the engine needs next. It's [`games/campsite`](games/campsite/ROADMAP.md). It keeps its own milestones and a pain-point log there, and pain points that need engine work become checklist items here, tagged with their ID (e.g. *campsite P2*).
 2. **A renderer able to reach that bar.** This means HDR, image-based lighting, many lights, soft shadows, and anti-aliasing. The architecture is clustered forward ([ADR-0022](docs/decisions/0022-clustered-forward-rendering.md), [design](docs/design/rendering.md)). Large-world scalability is a separate track ([design](docs/design/large-worlds.md)).
 
 Assets can come from anywhere a developer likes: their own work, free CC0 libraries, marketplaces, procedural generation. The engine only cares that the files are in standard formats ([ADR-0023](docs/decisions/0023-asset-sourcing.md), [design](docs/design/assets.md)).
@@ -25,6 +25,7 @@ Assets can come from anywhere a developer likes: their own work, free CC0 librar
 
 - Take the top unchecked item in **Now**, unless something more urgent has come up. Pull from the backlog sections when the vertical slice (or anything else concrete) needs it.
 - Before starting, ask whether the item still makes sense, given what's been learned since it was written.
+- Vertical-slice pain points go into the game's own log first ([`games/campsite/ROADMAP.md`](games/campsite/ROADMAP.md)), then get triaged. If one needs engine work, add or reorder an item here, tagged with its ID. A game milestone that's blocked on engine items says so in the game roadmap.
 - When it's done: check it off here, add a numbered phase entry to [`docs/history.md`](docs/history.md), and write an ADR for any decision worth remembering *why*. When a section's items are all done, trim them to a one-line summary so this file stays short.
 - A design doc in `docs/design/` describes the *current* plan for an area and gets edited freely. ADRs and `history.md` are records and don't get rewritten in hindsight.
 
@@ -37,12 +38,12 @@ In order. Mostly rendering fundamentals that any realistic content needs, plus s
 - [x] **HDR render target + tone mapping.** The main pass renders into `Rgba16Float`, then a tone-map pass (AgX by default) writes the output format. Exposure and curve are set per `Camera`. → [ADR-0024](docs/decisions/0024-hdr-target-and-tone-mapping.md), [history](docs/history.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01)
 - [x] **HDR environment maps + skybox.** `.hdr`/`.exr` import as `RGB9E5`, and `[environment] map` draws an equirect sky. → [ADR-0025](docs/decisions/0025-hdr-environment-maps-and-skybox.md), [history](docs/history.md#phase-21--hdr-environment-maps--skybox--done-2026-12-01)
 - [x] **Mipmaps.** Full mip chains are built on the CPU at upload (sRGB-correct, normals renormalized, HDR maps included), sampled trilinear + 16× anisotropic. → [ADR-0026](docs/decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md), [history](docs/history.md#phase-22--mipmaps--done-2026-12-01)
-- [ ] **Vertical slice scaffold.** A new `games/<slice>` crate. Start with a small outdoor or interior space, built from CC0 scanned assets, plus mouse-look first-person movement. Its first job is to produce a screenshot to judge against, and a list of pain points. → [assets](docs/design/assets.md)
-- [ ] **Mouse input.** Cursor delta, buttons, and scroll, for first-person look. Needed by the vertical slice.
-- [ ] **CC0 asset-fetch tooling.** A dev-side script under `tools/` (not an engine feature, per [ADR-0009](docs/decisions/0009-asset-generation-workflow.md)) that downloads Poly Haven / ambientCG assets and converts them for `engine import`. → [assets](docs/design/assets.md#sources)
-- [ ] **Anti-aliasing: MSAA.** `sample_count: 1` is hardcoded today. → [rendering](docs/design/rendering.md#2-texture-quality)
+- [x] **Vertical slice scaffold.** `games/campsite`: a CC0 campsite clearing in first person, with its own roadmap and pain-point log, a manifest-driven Poly Haven fetch (`tools/asset-fetch/polyhaven.py`), and a baseline screenshot. → [ADR-0027](docs/decisions/0027-vertical-slice-and-pain-point-loop.md), [game roadmap](games/campsite/ROADMAP.md), [history](docs/history.md#phase-23--vertical-slice-scaffold--done-2026-12-01)
+- [ ] **Material UV transform.** A `uv_scale` (and offset) on `Material`, so ground and wall materials can tile instead of stretching. *campsite P2.*
 - [ ] **Storage-buffer light list.** Replace the fixed 4-light uniform array, which removes the cap and frees room in the full lighting bind group. → [rendering](docs/design/rendering.md#4-clustered-lighting)
-- [ ] **Image-based lighting.** Prefiltered specular + irradiance from the environment map, plus a BRDF lookup table. Replaces [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s hemisphere ambient. → [rendering](docs/design/rendering.md#3-image-based-lighting)
+- [ ] **Image-based lighting.** Prefiltered specular + irradiance from the environment map, plus a BRDF lookup table. Replaces [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s hemisphere ambient, whose roughness-blind specular puts a white sheen on every normal-mapped surface (*campsite P1*, the slice's worst visual problem). → [rendering](docs/design/rendering.md#3-image-based-lighting)
+- [ ] **Anti-aliasing: MSAA.** `sample_count: 1` is hardcoded today. *campsite P3.* → [rendering](docs/design/rendering.md#2-texture-quality)
+- [ ] **Game-registry-aware CLI/MCP.** A game binary built on `engine_cli` should get `run`/`test`/`inspect`/`render`/`mix` (and an MCP server) over its *own* component/system registry, so an agent can drive a real game through the documented surface. Today `engine` and `engine-mcp` can't load any game scene, and each game hand-rolls its own render path and argument parsing. *campsite P4.*
 - [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
 - [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today. → [large worlds](docs/design/large-worlds.md)
 
@@ -74,7 +75,7 @@ In order. Mostly rendering fundamentals that any realistic content needs, plus s
 - [ ] Occlusion culling.
 - [ ] Cascaded shadows (shared with the rendering backlog above).
 - [ ] Camera-relative rendering / origin rebasing. `Transform.position` is `f32`, which jitters at kilometer scale.
-- [ ] Heightmap terrain.
+- [ ] Heightmap terrain. *campsite P11* (the ground is a finite plane with a visible edge).
 - [ ] World streaming (chunked load/unload of entities and assets).
 - [ ] GPU-driven culling and draw submission.
 
@@ -88,15 +89,24 @@ In order. Mostly rendering fundamentals that any realistic content needs, plus s
 - [ ] Parent/child transform hierarchy. Multi-part assets import as flat siblings today.
 - [ ] Multi-part skinned characters: more than one skinned mesh per file, kept in animation lockstep.
 - [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
+- [ ] Store JPEG sources as JPEG rather than re-encoding to PNG. The store is ~2.5× its sources today (*campsite P5*). Texture compression above is the fuller fix.
+- [ ] `engine import --format json` should return the structured hashes `weft_import` already returns (`mesh_hashes`, `texture_hash`, ...), not just the TOML fragment. *campsite P9.*
+- [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import. → [sources](docs/design/assets.md#sources)
+
+## Scene format backlog
+
+- [ ] Prefabs / templates: define an asset's `MeshRef` + `Material` (+ collider) once and place it many times. Today every placement repeats seven hashes, and multi-part assets repeat a `Transform` per part. *campsite P6.*
+- [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.*
 
 ## Gameplay & engine backlog
 
 - [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
-- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull colliders; joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull colliders; collider offsets and a cylinder shape (*campsite P7*: scanned props have their origin at the base); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
 - [ ] Audio: spatial/3D audio, pause/resume, real-time fades, music layering, streaming large files ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
 - [ ] UI beyond screen-space text: panels, buttons, world-space text ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md)).
+- [ ] Mouse buttons and scroll. Cursor delta and grab already exist (`MouseDelta`); nothing needs clicks yet (*campsite P13*).
 - [ ] Gamepad input.
 
 ## Ship readiness backlog

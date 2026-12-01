@@ -13,6 +13,7 @@ members = [
     "crates/engine-cli",
     "crates/engine-mcp",
     "games/sandbox",
+    "games/campsite",
 ]
 
 [workspace.package]

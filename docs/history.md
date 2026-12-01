@@ -413,3 +413,24 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 **Implementation notes**:
 - Even with anisotropy off, radv and lavapipe disagree by up to 11 on minified texels, because trilinear LOD selection differs between them. That's why the golden tolerance changed, not just the anisotropy setting.
 - The text golden broke only on lavapipe once the glyph atlas shared the anisotropic sampler (glyphs shifted ~1 px). A sampler built for 3D materials doesn't belong on screen-space UI.
+
+## Phase 23 — Vertical slice scaffold — **done** (2026-12-01)
+
+**Goal**: stand up the vertical slice the roadmap's direction calls for, so a real game decides what the engine needs next. Its first deliverables are a screenshot to judge against and a list of pain points.
+
+- New `games/campsite` crate: a small sunlit clearing (stone fire pit, bench, crate, barrel, boulders) from eight CC0 Poly Haven assets, under the `autumn_field_puresky` HDRI. — **done**
+- First-person controller: `FirstPerson` (yaw/pitch from `MouseDelta`, WASD and jump through `PhysicsState::move_character`) and `FirstPersonCamera` (puts the `Camera` at eye height and aims it along the view direction). — **done**
+- `campsite render --to <png>` renders one frame headless with the game's own registry. `engine render` can't load the scene (pain point P4). — **done**
+- New `tools/asset-fetch/polyhaven.py`: fetches the assets in a TOML manifest from Poly Haven's API (models as glTF, textures as their three maps, HDRIs as `.hdr`), caches them, and runs `engine import`. The store is gitignored and rebuilt from the manifest ([ADR-0027](decisions/0027-vertical-slice-and-pain-point-loop.md)). — **done**
+- `games/campsite/ROADMAP.md`: milestones M0–M4 and a pain-point log of 14 items from this phase, each triaged into `/ROADMAP.md` (new items: Material UV transform, game-registry-aware CLI/MCP, a scene-format backlog with prefabs, and several assets/physics backlog entries), fixed in the game, or accepted. — **done**
+
+**Definition of done**:
+- Baseline screenshot `games/campsite/screenshots/2026-12-01-baseline.jpg` (1280×720), reviewed. The scans import and render with their PBR maps, the sky shows, and the sun casts shadows. The most visible problems are a white sheen on normal-mapped surfaces (P1), a stretched ground texture (P2), jagged edges (P3), and the ground plane's edge (P11).
+- P1 was diagnosed by rendering with the normal map removed and then with ambient intensity 0. The sheen is the hemisphere ambient's `fresnel × sky` specular, which ignores roughness. It goes away with the ambient off, so the IBL item now cites it.
+- New `games/campsite/tests/first_person.rs` loads the real scene with the game's registry, with no GPU or asset store needed: the player settles on the ground with the camera at eye height, W walks toward −Z, mouse motion turns the view, and the fire pit's collider blocks the player. `tests/play.rs` (ignored, needs a windowing backend) passes under `xvfb-run`.
+- Gate: `cargo nextest run --workspace` passes, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The roadmap's "Mouse input" item was stale: cursor delta and grab already existed from the sandbox's mouse-look. Only buttons and scroll remain, and they moved to the gameplay backlog (P13).
+- Poly Haven "texture" assets download as a glTF preview sphere. Importing the maps as separate images gives the same hashes the glTF import does, without the useless mesh (P10).
+- Scanned props have their origin at the base, and colliders can't be offset, so the props' box colliders sit half underground (P7). That's harmless for blocking the player at this scale.

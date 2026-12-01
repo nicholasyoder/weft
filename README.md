@@ -55,6 +55,11 @@ cargo fmt --all -- --check
 # Play the sandbox game (WASD to move, Space to jump, hold E near pickups/the lever; Esc quits)
 cargo run -p sandbox
 
+# Walk the vertical slice (fetch its CC0 assets once first; mouse looks, WASD walks, Space jumps)
+cargo build -p engine-cli --bin engine
+python3 tools/asset-fetch/polyhaven.py games/campsite/assets-src/polyhaven.toml --assets-dir games/campsite/assets
+cargo run -p campsite
+
 # Drive the engine from the CLI (add --format json for structured output).
 # The generic `engine` binary only knows the engine's built-in components, so it can't
 # load games/sandbox's scene (that needs the game's own registry) — use a fixture scene:

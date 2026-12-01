@@ -390,6 +390,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "campsite"
+version = "0.1.0"
+dependencies = [
+ "assert_cmd",
+ "engine-cli",
+ "engine-core",
+ "engine-physics",
+ "engine-render",
+ "engine-scene",
+ "glam 0.33.6",
+ "hecs",
+ "serde",
+ "wgpu",
+]
+
+[[package]]
 name = "cc"
 version = "1.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
