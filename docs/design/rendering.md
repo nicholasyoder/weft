@@ -6,9 +6,9 @@ The current plan for `engine-render`: where it is, where it's going, and the ord
 
 A single-pass **forward renderer** on `wgpu`, restricted to `Backends::VULKAN` ([ADR-0004](../decisions/0004-headless-rendering-backend.md)):
 
-- **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then one main pass that draws static meshes, skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)), and alpha-blended screen-space text/UI ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)) on top.
+- **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then a main pass that draws static meshes and skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)), then the tone-map pass, then an alpha-blended screen-space text/UI pass ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)).
 - **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)). Up to 4 directional/point lights in a uniform array, plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
-- **Output:** lit radiance is written straight into `Rgba8UnormSrgb`, with no HDR, tone mapping, MSAA (`sample_count: 1`), or mipmaps (`mip_level_count: 1`).
+- **Output:** the 3D passes render into an `Rgba16Float` HDR target. A fullscreen tone-map pass (AgX by default, ACES or none selectable) applies the camera's exposure and writes the output format (`Rgba8UnormSrgb` offscreen, the surface format in a window). UI draws after that, untone-mapped ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). No MSAA (`sample_count: 1`) or mipmaps (`mip_level_count: 1`) yet.
 - **Draw submission:** one draw call per drawable, with no culling or instancing. Per-frame uniform buffers and bind groups are pooled per entity.
 - **Bind groups (at wgpu's default limit of 4):**
   - Static pipeline: `0` per-object uniforms (view-proj, model, material factors, camera), `1` material textures + sampler, `2` lights uniform + shadow map + comparison sampler.
@@ -40,12 +40,9 @@ The target frame, in order:
 
 The step numbers match the anchors [`ROADMAP.md`](../../ROADMAP.md) links to.
 
-### 1. HDR pipeline
+### 1. HDR pipeline — done
 
-- Render the main pass into an `Rgba16Float` target, and add a fullscreen tone-map pass (start with ACES-fitted or AgX) that writes to the output format. Add an exposure control, scene-authorable alongside `[environment]`.
-- Keep UI drawing after tone mapping.
-- Every lit golden image will change. Regenerate them, and review each one visually, as Phase 19 did.
-- Check that `Rgba16Float` render targets and blending work on lavapipe, so headless CI still renders.
+Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01) ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). Exposure ended up on `Camera` rather than `[environment]`, since it belongs to the view, not the lighting. Later passes (MSAA resolve, bloom, color grading) go between the main pass and the tone-map pass.
 
 ### 2. Texture quality
 

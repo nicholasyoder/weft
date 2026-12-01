@@ -16,6 +16,8 @@ pub enum RenderError {
         "the scene's shadow-casting Light must be a directional light — point-light shadows aren't supported"
     )]
     UnsupportedShadowCaster,
+    #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
+    InvalidExposure(f32),
     #[error("failed to find a compatible GPU adapter: {0}")]
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
@@ -54,6 +56,7 @@ impl RenderError {
             Self::TooManyLights(_) => "RENDER_TOO_MANY_LIGHTS",
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
             Self::UnsupportedShadowCaster => "RENDER_UNSUPPORTED_SHADOW_CASTER",
+            Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
             Self::ReadbackFailed(_) => "RENDER_READBACK_ERROR",

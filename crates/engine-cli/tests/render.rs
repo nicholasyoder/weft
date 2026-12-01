@@ -28,6 +28,8 @@ const SHADOW_GOLDEN: &str = "tests/fixtures/scenes/render_shadow.golden.png";
 const AMBIENT_ENVIRONMENT_SCENE: &str = "tests/fixtures/scenes/render_ambient_environment.toml";
 const AMBIENT_ENVIRONMENT_GOLDEN: &str =
     "tests/fixtures/scenes/render_ambient_environment.golden.png";
+const HDR_SCENE: &str = "tests/fixtures/scenes/render_hdr.toml";
+const HDR_GOLDEN: &str = "tests/fixtures/scenes/render_hdr.golden.png";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -389,6 +391,71 @@ fn render_of_an_environment_lit_scene_matches_golden_image_within_tolerance() {
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
     );
+}
+
+/// HDR target + tone mapping, through the real CLI: a sun bright enough
+/// that the lit faces would clip to flat white without the tone-map pass,
+/// authored with a non-default `exposure` and an explicit `tonemap`.
+#[test]
+fn render_of_an_overexposed_hdr_scene_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            HDR_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "64",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(HDR_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+    );
+}
+
+#[test]
+fn rendering_a_scene_with_a_non_finite_exposure_is_a_structured_error() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            "tests/fixtures/scenes/render_invalid_exposure.toml",
+            "--to",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("SCENE_COMPONENT_ERROR"));
+}
+
+#[test]
+fn rendering_a_scene_with_an_unknown_tonemap_is_a_structured_error() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            "tests/fixtures/scenes/render_unknown_tonemap.toml",
+            "--to",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("SCENE_COMPONENT_ERROR"))
+        .stderr(predicates::str::contains("filmic"));
 }
 
 #[test]

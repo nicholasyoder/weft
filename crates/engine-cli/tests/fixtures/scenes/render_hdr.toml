@@ -1,0 +1,66 @@
+# HDR + tone mapping: a sun bright enough to push lit radiance well above
+# 1.0. Without the HDR target and tone-map pass the lit faces would clip to
+# flat white; under AgX they roll off and keep their shading.
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [2.5, 2.0, 4.0]
+
+[entity.components.Camera]
+target = [0.0, 0.3, 0.0]
+fov_y_degrees = 45.0
+exposure = -0.5
+tonemap = "agx"
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [0.6, 0.5, -0.4]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.9, 0.9, 0.9]
+
+[[entity]]
+name = "gold_sphere"
+
+[entity.components.Transform]
+position = [-0.9, 0.5, 0.6]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [1.0, 0.78, 0.34]
+roughness = 0.25
+metallic = 1.0
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.5, 0.5, 0.55]
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.5, -1.0, -0.4]
+color = [1.0, 0.95, 0.85]
+intensity = 6.0
+casts_shadow = true

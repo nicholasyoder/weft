@@ -343,3 +343,32 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 
 **Implementation notes**: see [ADR-0021](decisions/0021-hemisphere-ambient-lighting.md) for the full design record, including the cubemap-IBL alternative rejected and why "reproduce the old golden exactly" was an unreachable bar rather than a bug to fix around. Scenarios (hardcoded, never going through `engine_scene::load`) needed the same `EnvironmentSettings::default()` fallback `SimSource::build` already gives `AudioSettings`, caught by tracing the existing `AudioSettings` precedent before assuming scene-file wiring alone was sufficient.
 
+
+---
+
+## Phase 20 — HDR render target + tone mapping — **done** (2026-12-01)
+
+**Goal**: the first step of the clustered-forward plan ([ADR-0022](decisions/0022-clustered-forward-rendering.md)). Lit radiance was written straight into `Rgba8UnormSrgb`, so anything above 1.0 (a bright sun on a light surface, a specular highlight, a point light close to a wall) clipped to flat white.
+
+- The static and skinned pipelines render into an `Rgba16Float` HDR target. They're now built once in `from_core` for that one format, instead of cached per output format. — **done**
+- New `tonemap_shader.wgsl`: a fullscreen-triangle pass that reads the HDR target with `textureLoad`, multiplies by `2^exposure`, and applies AgX (Wrensch's minimal fit), ACES (Hill's fit), or a plain clamp. It applies the sRGB transfer function itself when the output format isn't `*Srgb`. — **done**
+- The UI/text pass now runs after the tone-map pass, in its own render pass with no depth attachment, so text colors land exactly as authored. — **done**
+- `Camera` gained `exposure` (stops, default `0.0`) and `tonemap` (`"agx"` default, `"aces"`, `"none"`). Both are `#[serde(default)]`, so no existing scene needs editing. A non-finite exposure is the new structured `RENDER_INVALID_EXPOSURE`. — **done**
+- The depth target, HDR target, and tone-map bind group are cached by output size (`FrameTargets`), instead of allocating a fresh depth texture every frame as before. — **done**
+- MSAA, bloom, color grading, auto-exposure, and physically based light units — **not done, out of scope on purpose**. See [ADR-0024](decisions/0024-hdr-target-and-tone-mapping.md)'s "Revisit when" and the roadmap's later items.
+
+**Definition of done**: proven through the real CLI/scene surface.
+- New `render_hdr.toml`/`.golden.png`: a sun at intensity 6 with `exposure = -0.5`. Reviewed at 256² side by side under all three curves first: `"none"` clips the cube's lit top face to flat white, while AgX and ACES both keep its shading.
+- All 10 existing goldens were regenerated and reviewed old-vs-new. Mid-tones barely moved, the overexposed regions (`render_ambient_environment`'s ground, `render_multi_light`'s point-light hotspots) now roll off, and `render_text`'s text stays exactly white.
+- New `engine-render` tests check behavior, not just pixels:
+  - Highlights clip with `Tonemap::None` (the control) but produce zero pure-white pixels under AgX or ACES.
+  - Brightness rises with exposure from −2 to 0 to +2.
+  - White text renders at exactly `(255,255,255)` even at exposure −20.
+  - NaN/∞ exposure fails with `RENDER_INVALID_EXPOSURE`.
+- CLI tests cover an unknown `tonemap` name and a TOML `nan` exposure, both `SCENE_COMPONENT_ERROR`.
+- Gate: `cargo nextest run --workspace` passes 244 tests, and clippy `-D warnings` and fmt are clean. `xvfb-run` passes the ignored windowed `sandbox` play test, and `engine play` on the HDR fixture exits cleanly, which covers the surface-format path. A throwaway offscreen render of `playground.toml` looked right, HUD color included.
+
+**Implementation notes**:
+- `operator` is a reserved word in WGSL (naga rejects it as a struct field name), so the uniform field is `curve`.
+- A TOML `nan`/`inf` never reaches the renderer's finiteness check. The scene loader goes TOML → `serde_json::Value` → component, and serde_json serializes non-finite floats as `null`, so the scene fails earlier as `SCENE_COMPONENT_ERROR`. That's still a loud, structured failure, so it was left alone. `RENDER_INVALID_EXPOSURE` guards worlds built in code.
+- AgX's output curve is display-encoded (a 2.2 power), so the shader linearizes it before the `*Srgb` target re-encodes it.

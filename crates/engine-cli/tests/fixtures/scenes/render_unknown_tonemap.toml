@@ -1,0 +1,11 @@
+# Error fixture: an unknown tone-map curve must fail to load (SCENE_COMPONENT_ERROR).
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [2.5, 2.0, 4.0]
+
+[entity.components.Camera]
+target = [0.0, 0.0, 0.0]
+tonemap = "filmic"

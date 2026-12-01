@@ -1,0 +1,13 @@
+# Error fixture: a non-finite exposure must fail loudly. TOML `nan` reaches
+# serde as JSON null, so this is a SCENE_COMPONENT_ERROR at load time;
+# RENDER_INVALID_EXPOSURE guards programmatically built worlds.
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [2.5, 2.0, 4.0]
+
+[entity.components.Camera]
+target = [0.0, 0.0, 0.0]
+exposure = nan

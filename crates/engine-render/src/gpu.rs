@@ -6,13 +6,21 @@ use glam::{Mat4, Vec3};
 use lru::LruCache;
 use wgpu::util::DeviceExt;
 
-use crate::components::{Camera, Light, LightKind, Material, MeshKind, MeshRef, Text};
+use crate::components::{Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap};
 use crate::error::RenderError;
 use crate::mesh::{self, SkinnedVertex, Vertex};
 use crate::text::{self, GlyphAtlas};
 use engine_core::{EnvironmentSettings, JointPalette, Transform};
 
+/// The offscreen output format `render_scene` reads back. The 3D passes
+/// never write it directly — see `HDR_FORMAT`.
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The main pass's color target: linear scene radiance, unclamped, so
+/// values above 1.0 survive until the tone-map pass maps them into the
+/// output format (rendering design doc, step 1). `Rgba16Float` is
+/// renderable, blendable, and sampleable in WebGPU core, so it needs no
+/// optional feature — lavapipe included.
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Fixed capacity for the mesh/texture/skin/font caches below — bounds
@@ -152,6 +160,37 @@ struct ScreenUniform {
     _pad: [f32; 2],
 }
 
+/// `tonemap_shader.wgsl`'s uniform — see that file for each field.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct TonemapParams {
+    exposure_scale: f32,
+    curve: u32,
+    encode_srgb: u32,
+    _pad: u32,
+}
+
+/// The scene camera's tone-mapping inputs, extracted from `Camera`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TonemapSettings {
+    /// Stops (EV); the shader multiplies radiance by `2^exposure`.
+    exposure: f32,
+    operator: Tonemap,
+}
+
+/// The per-size render targets one frame needs: a depth buffer and the HDR
+/// color target, plus the tone-map bind group that samples the latter.
+/// Cached in `RenderContext::targets` and rebuilt only when the output size
+/// changes, so a live window doesn't allocate two full-size textures every
+/// frame.
+struct FrameTargets {
+    width: u32,
+    height: u32,
+    depth_view: wgpu::TextureView,
+    hdr_view: wgpu::TextureView,
+    tonemap_bind_group: wgpu::BindGroup,
+}
+
 type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32);
 
 /// Instance/adapter/device/queue — the part of the GPU setup that a live
@@ -246,10 +285,11 @@ impl GraphicsCore {
     }
 }
 
-/// Everything device-dependent but target-independent: shader, bind group
-/// layouts, a render-pipeline cache (keyed by color target format, since an
-/// offscreen render and a windowed surface may use different formats), and
-/// every mesh/texture/sampler resource — built once and reused across
+/// Everything device-dependent: shaders, bind group layouts, the 3D
+/// pipelines (which always target `HDR_FORMAT`), UI/tone-map pipeline
+/// caches (keyed by output format, since an offscreen render and a
+/// windowed surface may use different formats), size-keyed frame targets,
+/// and every mesh/texture/sampler resource — built once and reused across
 /// frames. Persisting this (instead of rebuilding it on every call, as the
 /// pre-Phase-8 code did) is what makes a real-time loop viable: mesh and
 /// texture uploads stop happening every single frame.
@@ -264,11 +304,12 @@ pub struct RenderContext {
     // any specific bug (the actual SIGSEGV root-caused during this phase
     // was the `set_object_name`/debug-labels issue fixed in
     // `make_instance`; see ADR-0010), just no reason to risk the opposite.
-    shader: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    // The 3D pipelines always target `HDR_FORMAT`, whatever the output
+    // format, so (unlike the UI/tone-map pipelines below) one of each is
+    // built up front rather than cached per output format.
+    pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     // Shared 1x1 white view — the "no texture here" default for *any* of
     // the texture bind group's slots (base color, and since Phase 2,
@@ -297,10 +338,8 @@ pub struct RenderContext {
     // settings as the 3D pipeline; not alpha-blended like the UI pass
     // below) with a third bind group carrying a per-draw joint-matrix
     // storage buffer. See ADR-0015.
-    skinned_shader: wgpu::ShaderModule,
     joint_bind_group_layout: wgpu::BindGroupLayout,
-    skinned_pipeline_layout: wgpu::PipelineLayout,
-    skinned_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    skinned_pipeline: wgpu::RenderPipeline,
     // Keyed by (mesh_hash, skin_hash) — a mesh could in principle be
     // referenced with different skins, though `engine import` never
     // produces that today.
@@ -343,13 +382,11 @@ pub struct RenderContext {
     lights_buffer: wgpu::Buffer,
     lights_bind_group: wgpu::BindGroup,
     // Shadow map render pass (Phase 5) — depth-only, fixed resolution
-    // (`SHADOW_MAP_SIZE`), so unlike `pipelines`/`skinned_pipelines` above
-    // this doesn't need a per-color-format `HashMap`: built once here, not
-    // per `draw()` call (the shadow map's size never depends on the output
-    // surface's width/height the way the main depth buffer does). The
-    // shader/pipeline-layouts that build these pipelines aren't kept —
-    // unlike `pipeline_layout`, nothing rebuilds a shadow pipeline lazily
-    // per format, so once built there's no further use for them.
+    // (`SHADOW_MAP_SIZE`): built once here, not per `draw()` call (the
+    // shadow map's size never depends on the output surface's width/height
+    // the way the main depth buffer does). The shader/pipeline-layouts that
+    // build these pipelines aren't kept — nothing rebuilds a shadow
+    // pipeline lazily, so once built there's no further use for them.
     shadow_pipeline: wgpu::RenderPipeline,
     skinned_shadow_pipeline: wgpu::RenderPipeline,
     // Not a struct field: unlike `shadow_map_view` (read every frame in
@@ -358,6 +395,15 @@ pub struct RenderContext {
     // refcount on the sampler resource, so nothing here needs to keep a
     // Rust-level handle to it alive afterward.
     shadow_map_view: wgpu::TextureView,
+    // Tone-map pass (rendering design doc, step 1) — a fullscreen triangle
+    // reading `FrameTargets::hdr_view` and writing the output format, so
+    // its pipeline is cached per output format like the UI pipeline's.
+    tonemap_shader: wgpu::ShaderModule,
+    tonemap_bind_group_layout: wgpu::BindGroupLayout,
+    tonemap_pipeline_layout: wgpu::PipelineLayout,
+    tonemap_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    tonemap_params_buffer: wgpu::Buffer,
+    targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
 
@@ -436,12 +482,15 @@ fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// Shared by `pipeline_for`/`skinned_pipeline_for`/`ui_pipeline_for` — those
-/// three `RenderPipelineDescriptor`s are ~95% identical, differing only in
-/// the params below. Everything else (entry points, `compilation_options`,
-/// `write_mask`, `topology`/`front_face`, `depth_stencil.format`,
-/// `stencil`/`bias` defaults, `multisample`/`multiview_mask`/`cache`) is the
-/// same across all three call sites.
+/// Shared by the static, skinned, and UI pipelines — those three
+/// `RenderPipelineDescriptor`s are ~95% identical, differing only in the
+/// params below. `depth` is `Some((write_enabled, compare))` for a pass with
+/// a depth attachment, `None` for one without (the UI pass, which runs
+/// after tone mapping against the output target alone). Everything else
+/// (entry points, `compilation_options`, `write_mask`,
+/// `topology`/`front_face`, `depth_stencil.format`, `stencil`/`bias`
+/// defaults, `multisample`/`multiview_mask`/`cache`) is the same across all
+/// three call sites.
 #[allow(clippy::too_many_arguments)]
 fn build_pipeline(
     device: &wgpu::Device,
@@ -452,8 +501,7 @@ fn build_pipeline(
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
     cull_mode: Option<wgpu::Face>,
-    depth_write_enabled: bool,
-    depth_compare: wgpu::CompareFunction,
+    depth: Option<(bool, wgpu::CompareFunction)>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -480,10 +528,10 @@ fn build_pipeline(
             cull_mode,
             ..Default::default()
         },
-        depth_stencil: Some(wgpu::DepthStencilState {
+        depth_stencil: depth.map(|(write_enabled, compare)| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(depth_write_enabled),
-            depth_compare: Some(depth_compare),
+            depth_write_enabled: Some(write_enabled),
+            depth_compare: Some(compare),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -709,6 +757,17 @@ impl RenderContext {
             ],
             immediate_size: 0,
         });
+        let pipeline = build_pipeline(
+            device,
+            "weft-pipeline",
+            &pipeline_layout,
+            &shader,
+            vertex_layout(),
+            HDR_FORMAT,
+            None,
+            Some(wgpu::Face::Back),
+            Some((true, wgpu::CompareFunction::Less)),
+        );
 
         let skinned_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-skinned-shader"),
@@ -741,6 +800,20 @@ impl RenderContext {
                 ],
                 immediate_size: 0,
             });
+        // Same opaque/depth-tested shape as `pipeline`, just a different
+        // shader, vertex layout, and a third (joint-matrix storage buffer)
+        // bind group — see `skinned_shader.wgsl`.
+        let skinned_pipeline = build_pipeline(
+            device,
+            "weft-skinned-pipeline",
+            &skinned_pipeline_layout,
+            &skinned_shader,
+            skinned_vertex_layout(),
+            HDR_FORMAT,
+            None,
+            Some(wgpu::Face::Back),
+            Some((true, wgpu::CompareFunction::Less)),
+        );
 
         // Shadow map render pass (Phase 5). `shadow_pipeline_layout` reuses
         // `bind_group_layout` as-is (group 0) — the shadow pass fills the
@@ -912,13 +985,56 @@ impl RenderContext {
             ],
         });
 
+        let tonemap_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-tonemap-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("tonemap_shader.wgsl").into()),
+        });
+        let tonemap_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("weft-tonemap-layout"),
+                entries: &[
+                    // Read with `textureLoad` (one HDR texel per output
+                    // pixel, same size), so no sampler and no filtering.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let tonemap_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-tonemap-pipeline-layout"),
+                bind_group_layouts: &[Some(&tonemap_bind_group_layout)],
+                immediate_size: 0,
+            });
+        let tonemap_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-tonemap-params"),
+            size: std::mem::size_of::<TonemapParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Ok(Self {
             core,
-            shader,
             bind_group_layout,
             texture_bind_group_layout,
-            pipeline_layout,
-            pipelines: HashMap::new(),
+            pipeline,
             sampler,
             white_view,
             flat_normal_view,
@@ -928,10 +1044,8 @@ impl RenderContext {
             sphere_buffers,
             mesh_cache: LruCache::new(CACHE_CAPACITY),
             texture_cache: LruCache::new(CACHE_CAPACITY),
-            skinned_shader,
             joint_bind_group_layout,
-            skinned_pipeline_layout,
-            skinned_pipelines: HashMap::new(),
+            skinned_pipeline,
             skin_cache: LruCache::new(CACHE_CAPACITY),
             uniform_pool: HashMap::new(),
             shadow_uniform_pool: HashMap::new(),
@@ -947,6 +1061,12 @@ impl RenderContext {
             shadow_pipeline,
             skinned_shadow_pipeline,
             shadow_map_view,
+            tonemap_shader,
+            tonemap_bind_group_layout,
+            tonemap_pipeline_layout,
+            tonemap_pipelines: HashMap::new(),
+            tonemap_params_buffer,
+            targets: None,
         })
     }
 
@@ -958,60 +1078,11 @@ impl RenderContext {
         &self.core.queue
     }
 
-    fn pipeline_for(&mut self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        let device = &self.core.device;
-        let shader = &self.shader;
-        let pipeline_layout = &self.pipeline_layout;
-        self.pipelines
-            .entry(format)
-            .or_insert_with(|| {
-                build_pipeline(
-                    device,
-                    "weft-pipeline",
-                    pipeline_layout,
-                    shader,
-                    vertex_layout(),
-                    format,
-                    None,
-                    Some(wgpu::Face::Back),
-                    true,
-                    wgpu::CompareFunction::Less,
-                )
-            })
-            .clone()
-    }
-
-    /// The skinned-mesh pipeline variant: same opaque/depth-tested shape as
-    /// `pipeline_for`, just a different shader, vertex layout, and a third
-    /// (joint-matrix storage buffer) bind group — see `skinned_shader.wgsl`.
-    fn skinned_pipeline_for(&mut self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        let device = &self.core.device;
-        let shader = &self.skinned_shader;
-        let pipeline_layout = &self.skinned_pipeline_layout;
-        self.skinned_pipelines
-            .entry(format)
-            .or_insert_with(|| {
-                build_pipeline(
-                    device,
-                    "weft-skinned-pipeline",
-                    pipeline_layout,
-                    shader,
-                    skinned_vertex_layout(),
-                    format,
-                    None,
-                    Some(wgpu::Face::Back),
-                    true,
-                    wgpu::CompareFunction::Less,
-                )
-            })
-            .clone()
-    }
-
     /// The UI/text pipeline variant: alpha-blended (the 3D pipeline never
-    /// blends — `blend: None` there), and `depth_compare: Always` with
-    /// writes disabled so HUD text always draws on top of the 3D scene
-    /// regardless of what's in the shared depth buffer, without needing a
-    /// second render pass.
+    /// blends — `blend: None` there), with no depth attachment at all. It
+    /// draws in its own pass after tone mapping, straight onto the output
+    /// target, so HUD text always lands on top of the 3D scene and its
+    /// colors are never run through the tone-map curve.
     fn ui_pipeline_for(&mut self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
         let device = &self.core.device;
         let shader = &self.ui_shader;
@@ -1028,18 +1099,116 @@ impl RenderContext {
                     format,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
                     None,
-                    false,
-                    wgpu::CompareFunction::Always,
+                    None,
                 )
             })
             .clone()
     }
 
-    /// Records one frame's render pass into `encoder` against `color_view`
-    /// (of `color_format`) and `depth_view`. Doesn't submit or present —
-    /// that's the caller's job, since the offscreen path needs to append a
-    /// copy-to-buffer step to the same encoder before submitting, while the
-    /// windowed path just submits and presents.
+    /// The fullscreen tone-map pipeline for an output `format`: no vertex
+    /// buffer (the triangle comes from `vertex_index`), no depth, no blend.
+    fn tonemap_pipeline_for(&mut self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let device = &self.core.device;
+        let shader = &self.tonemap_shader;
+        let layout = &self.tonemap_pipeline_layout;
+        self.tonemap_pipelines
+            .entry(format)
+            .or_insert_with(|| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("weft-tonemap-pipeline"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &[],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some("fs_main"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            })
+            .clone()
+    }
+
+    /// Returns this frame's depth/HDR targets at `width`x`height`, reusing
+    /// the cached set when the size hasn't changed.
+    fn targets_for(&mut self, width: u32, height: u32) -> &FrameTargets {
+        let stale = !matches!(&self.targets, Some(t) if t.width == width && t.height == height);
+        if stale {
+            let device = &self.core.device;
+            let make = |label, format, usage| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            };
+            let depth_view = make(
+                "weft-depth-target",
+                DEPTH_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            let hdr_view = make(
+                "weft-hdr-target",
+                HDR_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let tonemap_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("weft-tonemap-bind-group"),
+                layout: &self.tonemap_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&hdr_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.tonemap_params_buffer.as_entire_binding(),
+                    },
+                ],
+            });
+            self.targets = Some(FrameTargets {
+                width,
+                height,
+                depth_view,
+                hdr_view,
+                tonemap_bind_group,
+            });
+        }
+        self.targets.as_ref().unwrap()
+    }
+
+    /// Records one frame into `encoder`: the shadow pass, the main 3D pass
+    /// into the cached HDR target, the tone-map pass from there into
+    /// `color_view` (of `color_format`), then the UI pass on top. Doesn't
+    /// submit or present — that's the caller's job, since the offscreen
+    /// path needs to append a copy-to-buffer step to the same encoder
+    /// before submitting, while the windowed path just submits and
+    /// presents.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
@@ -1049,16 +1218,23 @@ impl RenderContext {
         view_proj: Mat4,
         camera_pos: Vec3,
         lights: &Lights,
+        tonemap: TonemapSettings,
         color_view: &wgpu::TextureView,
         color_format: wgpu::TextureFormat,
-        depth_view: &wgpu::TextureView,
         width: u32,
         height: u32,
         assets_dir: &Path,
     ) -> Result<(), RenderError> {
-        let pipeline = self.pipeline_for(color_format);
-        let skinned_pipeline = self.skinned_pipeline_for(color_format);
         let ui_pipeline = self.ui_pipeline_for(color_format);
+        let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
+        let (depth_view, hdr_view, tonemap_bind_group) = {
+            let targets = self.targets_for(width, height);
+            (
+                targets.depth_view.clone(),
+                targets.hdr_view.clone(),
+                targets.tonemap_bind_group.clone(),
+            )
+        };
         let asset_store = engine_assets::AssetStore::new(assets_dir);
 
         // Shadow map pass (Phase 5) — recorded first, into `self.shadow_map_view`,
@@ -1208,7 +1384,7 @@ impl RenderContext {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weft-render-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
+                    view: &hdr_view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -1222,7 +1398,7 @@ impl RenderContext {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
+                    view: &depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -1331,7 +1507,7 @@ impl RenderContext {
                         wgpu::BufferUsages::STORAGE,
                     );
 
-                    pass.set_pipeline(&skinned_pipeline);
+                    pass.set_pipeline(&self.skinned_pipeline);
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_bind_group(1, texture_bind_group, &[]);
                     pass.set_bind_group(2, joint_bind_group, &[]);
@@ -1374,7 +1550,7 @@ impl RenderContext {
                     }
                 };
 
-                pass.set_pipeline(&pipeline);
+                pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_bind_group(1, texture_bind_group, &[]);
                 pass.set_bind_group(2, &self.lights_bind_group, &[]);
@@ -1382,8 +1558,62 @@ impl RenderContext {
                 pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
+        }
 
-            if !texts.is_empty() {
+        // Tone-map pass: HDR radiance → `color_view`'s format. Every output
+        // pixel is overwritten, so the clear value never shows.
+        let params = TonemapParams {
+            exposure_scale: tonemap.exposure.exp2(),
+            curve: tonemap.operator.shader_index(),
+            encode_srgb: u32::from(!color_format.is_srgb()),
+            _pad: 0,
+        };
+        self.core
+            .queue
+            .write_buffer(&self.tonemap_params_buffer, 0, bytemuck::bytes_of(&params));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("weft-tonemap-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&tonemap_pipeline);
+            pass.set_bind_group(0, &tonemap_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // UI pass: drawn onto the tone-mapped output, so text colors land
+        // exactly as authored (rendering design doc, step 7).
+        if !texts.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("weft-ui-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            {
                 let screen_uniform = ScreenUniform {
                     size: [width as f32, height as f32],
                     _pad: [0.0, 0.0],
@@ -1517,28 +1747,15 @@ impl RenderContext {
     }
 }
 
-fn make_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("weft-depth-target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    depth_texture.create_view(&wgpu::TextureViewDescriptor::default())
+/// Everything `draw()` needs from the ECS world for one frame.
+struct ExtractedScene {
+    view_proj: Mat4,
+    camera_pos: Vec3,
+    drawables: Vec<Drawable>,
+    texts: Vec<TextDrawable>,
+    lights: Lights,
+    tonemap: TonemapSettings,
 }
-
-/// `(view_proj, camera_pos, drawables, texts, lights)` — factored into a
-/// named alias purely to keep clippy's `type_complexity` lint quiet; see
-/// `extract_scene`'s own callers for how each element is used.
-type ExtractedScene = (Mat4, Vec3, Vec<Drawable>, Vec<TextDrawable>, Lights);
 
 /// The shadow-casting directional light's light-space view-projection
 /// matrix: an orthographic frustum of fixed half-extent, centered on the
@@ -1583,6 +1800,9 @@ fn extract_scene(
         1 => cameras[0],
         n => return Err(RenderError::MultipleCameras(n)),
     };
+    if !camera.exposure.is_finite() {
+        return Err(RenderError::InvalidExposure(camera.exposure));
+    }
 
     let mut drawables: Vec<_> = world
         .query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>()
@@ -1745,13 +1965,17 @@ fn extract_scene(
         glam::camera::rh::view::look_at_mat4(camera_transform.position, camera.target, Vec3::Y);
     let view_proj = projection * view;
 
-    Ok((
+    Ok(ExtractedScene {
         view_proj,
-        camera_transform.position,
-        drawables.into_iter().map(|(_, d)| d).collect(),
-        texts.into_iter().map(|(_, t)| t).collect(),
+        camera_pos: camera_transform.position,
+        drawables: drawables.into_iter().map(|(_, d)| d).collect(),
+        texts: texts.into_iter().map(|(_, t)| t).collect(),
         lights,
-    ))
+        tonemap: TonemapSettings {
+            exposure: camera.exposure,
+            operator: camera.tonemap,
+        },
+    })
 }
 
 /// Renders `world` at `width`x`height` and returns the pixels. Builds a
@@ -1785,8 +2009,7 @@ pub fn render_scene_with_context(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<image::RgbaImage, RenderError> {
-    let (view_proj, camera_pos, drawables, texts, lights) =
-        extract_scene(world, width, height, environment)?;
+    let scene = extract_scene(world, width, height, environment)?;
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("weft-color-target"),
@@ -1803,7 +2026,6 @@ pub fn render_scene_with_context(
         view_formats: &[],
     });
     let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let depth_view = make_depth_view(&ctx.core.device, width, height);
 
     let mut encoder = ctx
         .core
@@ -1813,14 +2035,14 @@ pub fn render_scene_with_context(
         });
     ctx.draw(
         &mut encoder,
-        &drawables,
-        &texts,
-        view_proj,
-        camera_pos,
-        &lights,
+        &scene.drawables,
+        &scene.texts,
+        scene.view_proj,
+        scene.camera_pos,
+        &scene.lights,
+        scene.tonemap,
         &color_view,
         COLOR_FORMAT,
-        &depth_view,
         width,
         height,
         assets_dir,
@@ -1847,9 +2069,7 @@ pub(crate) fn draw_to_surface(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<wgpu::CommandBuffer, RenderError> {
-    let (view_proj, camera_pos, drawables, texts, lights) =
-        extract_scene(world, width, height, environment)?;
-    let depth_view = make_depth_view(&ctx.core.device, width, height);
+    let scene = extract_scene(world, width, height, environment)?;
     let mut encoder = ctx
         .core
         .device
@@ -1858,14 +2078,14 @@ pub(crate) fn draw_to_surface(
         });
     ctx.draw(
         &mut encoder,
-        &drawables,
-        &texts,
-        view_proj,
-        camera_pos,
-        &lights,
+        &scene.drawables,
+        &scene.texts,
+        scene.view_proj,
+        scene.camera_pos,
+        &scene.lights,
+        scene.tonemap,
         color_view,
         color_format,
-        &depth_view,
         width,
         height,
         assets_dir,
@@ -2251,6 +2471,8 @@ mod tests {
                 fov_y_degrees: 45.0,
                 near: 0.1,
                 far: 100.0,
+                exposure: 0.0,
+                tonemap: Tonemap::default(),
             },
         )
     }
@@ -2263,8 +2485,9 @@ mod tests {
         let mut world = hecs::World::new();
         world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
 
-        let (_, _, _, _, lights) =
-            extract_scene(&world, 16, 16, EnvironmentSettings::default()).unwrap();
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
         assert_eq!(lights.count, 1);
         let light = lights.lights[0];
         assert_eq!(
@@ -2325,8 +2548,9 @@ mod tests {
             },
         ));
 
-        let (_, _, _, _, lights) =
-            extract_scene(&world, 16, 16, EnvironmentSettings::default()).unwrap();
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
         assert_eq!(lights.count, 2);
         assert_eq!(lights.lights[0].color_intensity, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(lights.lights[1].color_intensity, [0.0, 1.0, 0.0, 2.0]);
@@ -2391,8 +2615,9 @@ mod tests {
         world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
         world.spawn((Transform::default(), directional_light(false)));
 
-        let (_, _, _, _, lights) =
-            extract_scene(&world, 16, 16, EnvironmentSettings::default()).unwrap();
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
         assert_eq!(lights.shadow_caster_index, -1);
     }
 }

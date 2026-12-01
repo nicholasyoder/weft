@@ -44,6 +44,8 @@ fn camera_orbits_the_player_reproducing_the_original_fixed_offset() {
             fov_y_degrees: 45.0,
             near: 0.1,
             far: 100.0,
+            exposure: 0.0,
+            tonemap: Default::default(),
         },
         default_follow(),
     ));
@@ -81,6 +83,8 @@ fn camera_moves_when_the_player_moves() {
             fov_y_degrees: 45.0,
             near: 0.1,
             far: 100.0,
+            exposure: 0.0,
+            tonemap: Default::default(),
         },
         default_follow(),
     ));
@@ -120,6 +124,8 @@ fn yaw_orbits_the_camera_around_the_player() {
             fov_y_degrees: 45.0,
             near: 0.1,
             far: 100.0,
+            exposure: 0.0,
+            tonemap: Default::default(),
         },
         CameraFollow {
             yaw: std::f32::consts::FRAC_PI_2,
@@ -153,6 +159,8 @@ fn no_player_control_entity_leaves_the_camera_untouched() {
             fov_y_degrees: 45.0,
             near: 0.1,
             far: 100.0,
+            exposure: 0.0,
+            tonemap: Default::default(),
         },
         default_follow(),
     ));

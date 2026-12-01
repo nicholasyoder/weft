@@ -2,7 +2,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::Transform;
-use engine_render::{render_scene, Camera, EnvironmentSettings, Material, MeshKind, MeshRef, Text};
+use engine_render::{
+    render_scene, Camera, EnvironmentSettings, Light, LightKind, Material, MeshKind, MeshRef, Text,
+    Tonemap,
+};
 use glam::Vec3;
 
 fn scratch_assets_dir() -> PathBuf {
@@ -22,6 +25,8 @@ fn camera_at(position: Vec3) -> (Transform, Camera) {
             fov_y_degrees: 45.0,
             near: 0.1,
             far: 100.0,
+            exposure: 0.0,
+            tonemap: Default::default(),
         },
     )
 }
@@ -240,4 +245,108 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
     let err =
         render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
     assert_eq!(err.code(), "RENDER_ASSET_ERROR");
+}
+
+/// A white cube under a sun bright enough to push lit radiance well past
+/// 1.0, seen through a camera with the given exposure and tone-map curve.
+fn overexposed_cube_world(exposure: f32, tonemap: Tonemap) -> hecs::World {
+    let mut world = hecs::World::new();
+    let (transform, mut camera) = camera_at(Vec3::new(2.0, 2.0, 4.0));
+    camera.exposure = exposure;
+    camera.tonemap = tonemap;
+    world.spawn((transform, camera));
+    let (t, m, mut material) = cube_at(Vec3::ZERO);
+    material.color = [0.9, 0.9, 0.9];
+    world.spawn((t, m, material));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.4, -1.0, -0.3),
+            },
+            color: [1.0, 1.0, 1.0],
+            intensity: 6.0,
+            casts_shadow: false,
+        },
+    ));
+    world
+}
+
+fn render_rgba(world: &hecs::World) -> image::RgbaImage {
+    let assets_dir = scratch_assets_dir();
+    render_scene(world, 48, 48, &assets_dir, EnvironmentSettings::default()).unwrap()
+}
+
+fn mean_rgb(image: &image::RgbaImage) -> f64 {
+    let sum: u64 = image
+        .pixels()
+        .map(|p| p.0[0] as u64 + p.0[1] as u64 + p.0[2] as u64)
+        .sum();
+    sum as f64 / (image.pixels().len() as f64 * 3.0)
+}
+
+/// The point of the HDR target: radiance above 1.0 must survive the main
+/// pass and be compressed by the tone-map curve, not clip to flat white.
+/// `Tonemap::None` is the pre-HDR clamp, so it's the control: the same
+/// scene clips there, which proves the radiance really is above 1.0.
+#[test]
+fn highlights_above_one_roll_off_under_agx_and_aces_but_clip_with_no_curve() {
+    let is_white = |p: &image::Rgba<u8>| p.0[..3].iter().all(|&c| c == 255);
+
+    let clipped = render_rgba(&overexposed_cube_world(0.0, Tonemap::None));
+    assert!(
+        clipped.pixels().filter(|p| is_white(p)).count() > 20,
+        "control: with no curve, the overexposed cube should clip to flat white"
+    );
+
+    for tonemap in [Tonemap::Agx, Tonemap::Aces] {
+        let mapped = render_rgba(&overexposed_cube_world(0.0, tonemap));
+        assert_eq!(
+            mapped.pixels().filter(|p| is_white(p)).count(),
+            0,
+            "{tonemap:?} should compress overexposed radiance below pure white"
+        );
+    }
+}
+
+#[test]
+fn exposure_scales_brightness_by_stops() {
+    let dark = mean_rgb(&render_rgba(&overexposed_cube_world(-2.0, Tonemap::Agx)));
+    let neutral = mean_rgb(&render_rgba(&overexposed_cube_world(0.0, Tonemap::Agx)));
+    let bright = mean_rgb(&render_rgba(&overexposed_cube_world(2.0, Tonemap::Agx)));
+    assert!(
+        dark < neutral && neutral < bright,
+        "expected brightness to increase with exposure: {dark} < {neutral} < {bright}"
+    );
+}
+
+/// UI draws after tone mapping, so text colors land exactly as authored
+/// whatever the camera's exposure — even one that blacks out the scene.
+#[test]
+fn text_color_is_unaffected_by_exposure_and_tone_mapping() {
+    let mut world = overexposed_cube_world(-20.0, Tonemap::Agx);
+    world.spawn((Text {
+        content: "W".to_string(),
+        x: 2.0,
+        y: 2.0,
+        size: 32.0,
+        color: [1.0, 1.0, 1.0],
+        font: None,
+    },));
+    let image = render_rgba(&world);
+    assert!(
+        image.pixels().any(|p| p.0[..3] == [255, 255, 255]),
+        "expected the white text to land at exactly (255, 255, 255)"
+    );
+}
+
+#[test]
+fn a_non_finite_exposure_is_a_structured_error() {
+    for exposure in [f32::NAN, f32::INFINITY] {
+        let world = overexposed_cube_world(exposure, Tonemap::Agx);
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_EXPOSURE");
+    }
 }

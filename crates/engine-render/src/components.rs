@@ -14,6 +14,47 @@ pub struct Camera {
     pub near: f32,
     #[serde(default = "default_far")]
     pub far: f32,
+    /// Exposure compensation in photographic stops (EV): scene radiance is
+    /// multiplied by `2^exposure` before tone mapping. `0.0` (the default)
+    /// leaves radiance unscaled; `+1.0` doubles brightness, `-1.0` halves
+    /// it. Must be finite — see `RenderError::InvalidExposure`.
+    #[serde(default)]
+    pub exposure: f32,
+    /// The operator that maps HDR radiance into the output's displayable
+    /// range — see `Tonemap`.
+    #[serde(default)]
+    pub tonemap: Tonemap,
+}
+
+/// Tone-mapping operator applied after the HDR main pass (see the
+/// rendering design doc, step 1). Lowercase in scene files
+/// (`tonemap = "aces"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tonemap {
+    /// Troy Sobotka's AgX (Benjamin Wrensch's polynomial fit): desaturates
+    /// very bright highlights toward white instead of skewing their hue,
+    /// which reads more naturally for photoreal content.
+    #[default]
+    Agx,
+    /// Stephen Hill's fitted ACES RRT+ODT: punchier contrast and
+    /// saturation, but bright saturated colors shift hue.
+    Aces,
+    /// No curve — exposure-scaled radiance is clamped to `[0, 1]`. Values
+    /// above 1.0 clip to flat white, the pre-HDR look. For debugging and
+    /// comparison, not content.
+    None,
+}
+
+impl Tonemap {
+    /// The operator's index as `tonemap_shader.wgsl` switches on it.
+    pub(crate) fn shader_index(self) -> u32 {
+        match self {
+            Self::Agx => 0,
+            Self::Aces => 1,
+            Self::None => 2,
+        }
+    }
 }
 
 fn default_fov_y_degrees() -> f32 {
