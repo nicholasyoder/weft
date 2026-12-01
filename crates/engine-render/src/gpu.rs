@@ -36,14 +36,18 @@ const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 /// `extract_scene`), so no existing scene file needs updating.
 const LIGHT_DIR: Vec3 = Vec3::new(-0.4, -1.0, -0.3);
 
-/// Up to this many `Light` entities may exist in one scene — a small fixed
-/// cap comfortably inside the guaranteed 64 KiB uniform binding size, and
-/// no concrete scene needs more (see `visual-realism-plan.md` Phase 4).
-pub(crate) const MAX_LIGHTS: usize = 4;
+/// Up to this many `Light` entities may exist in one scene (ADR-0030). The
+/// light list is a storage buffer allocated once at this capacity: 1024 ×
+/// 48 bytes = 48 KiB, far inside even downlevel adapters' 128 MiB
+/// `max_storage_buffer_binding_size`. The cap is about shading cost, not
+/// GPU limits: until clustered culling lands, every fragment loops over
+/// every light, so a scene anywhere near this many is already unusably
+/// slow. Exceeding it is `RenderError::TooManyLights`, never truncation.
+pub(crate) const MAX_LIGHTS: usize = 1024;
 
-/// One light's GPU-side representation, laid out as three `vec4<f32>`s so
-/// `array<GpuLight, N>` in a WGSL uniform buffer satisfies naga's
-/// 16-byte-stride alignment rule automatically, with no manual padding.
+/// One light's GPU-side representation, laid out as three `vec4<f32>`s —
+/// a 48-byte stride that matches WGSL's `array<GpuLight>` layout with no
+/// manual padding.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuLight {
@@ -59,15 +63,26 @@ struct GpuLight {
     range: [f32; 4],
 }
 
+/// One frame's lights: the fixed-size uniform plus the variable-length
+/// list that goes in the storage buffer (ADR-0030).
+#[derive(Debug, Clone)]
+struct Lights {
+    uniforms: LightingUniforms,
+    /// Every light, in entity-id order. Never longer than `MAX_LIGHTS`.
+    list: Vec<GpuLight>,
+}
+
+/// The lighting bind group's uniform (binding 0): per-frame lighting state
+/// other than the light list itself.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Lights {
-    lights: [GpuLight; MAX_LIGHTS],
+struct LightingUniforms {
     /// The shadow caster's light-space view-projection matrix (Phase 5) —
     /// meaningless when `shadow_caster_index < 0`.
     shadow_view_proj: [[f32; 4]; 4],
+    /// Number of entries in `Lights::list` (the storage buffer is larger).
     count: u32,
-    /// Index into `lights` of the scene's shadow-casting light, or `-1` if
+    /// Index into `Lights::list` of the scene's shadow-casting light, or `-1` if
     /// none. `extract_scene` guarantees at most one.
     shadow_caster_index: i32,
     _pad: [u32; 2],
@@ -406,7 +421,12 @@ pub struct RenderContext {
     // `lights_buffer` now is too (updated via `queue.write_buffer` each
     // frame instead of recreated), so the bind group itself never needs to
     // change shape frame to frame.
+    //
+    // Since ADR-0030 the light list itself is a separate storage buffer
+    // (binding 3), allocated once at `MAX_LIGHTS` capacity so the bind
+    // group still never changes shape; `lights_buffer` holds the rest.
     lights_buffer: wgpu::Buffer,
+    light_list_buffer: wgpu::Buffer,
     lights_bind_group: wgpu::BindGroup,
     // Shadow map render pass (Phase 5) — depth-only, fixed resolution
     // (`SHADOW_MAP_SIZE`): built once here, not per `draw()` call (the
@@ -744,13 +764,15 @@ impl RenderContext {
                 ],
             });
 
-        // Lights (Phase 4) — one uniform buffer entry, fragment-only (no
-        // vertex-stage light math). Shared by the plain and skinned
-        // pipelines; the skinned pipeline lands at exactly 4 bind groups
-        // with this added, wgpu's confirmed default `max_bind_groups`. Since
-        // Phase 5 this same group also carries the shadow map texture
-        // (binding 1) and its comparison sampler (binding 2) — a 5th bind
-        // group would exceed that same limit.
+        // The lighting group, fragment-only (no vertex-stage light math).
+        // Shared by the plain and skinned pipelines; the skinned pipeline
+        // lands at exactly 4 bind groups with this added, wgpu's default
+        // `max_bind_groups`, so new per-frame lighting resources go in here
+        // as more bindings rather than as a 5th group (ADR-0030):
+        //   0  `LightingUniforms` (shadow matrix, light count, ambient)
+        //   1  shadow map            2  shadow comparison sampler
+        //   3  light list (read-only storage, `array<GpuLight>`)
+        //   4+ free — reserved for image-based lighting's maps + sampler.
         let lights_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("weft-lights-layout"),
@@ -779,6 +801,18 @@ impl RenderContext {
                         binding: 2,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                std::mem::size_of::<GpuLight>() as u64,
+                            ),
+                        },
                         count: None,
                     },
                 ],
@@ -1003,13 +1037,21 @@ impl RenderContext {
         )?;
 
         // Built once, not per `draw()` call (Phase 6) — sized for the
-        // `Lights` struct up front and filled via `queue.write_buffer` every
-        // frame from here on, same as every other per-frame GPU resource
-        // this phase pools.
+        // `LightingUniforms` struct up front and filled via
+        // `queue.write_buffer` every frame from here on, same as every other
+        // per-frame GPU resource this phase pools. The light list is sized
+        // for `MAX_LIGHTS` (48 KiB) so it never has to grow and force a
+        // bind-group rebuild (ADR-0030).
         let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("weft-lights-uniforms"),
-            size: std::mem::size_of::<Lights>() as u64,
+            size: std::mem::size_of::<LightingUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_list_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-light-list"),
+            size: (MAX_LIGHTS * std::mem::size_of::<GpuLight>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let lights_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1027,6 +1069,10 @@ impl RenderContext {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: light_list_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -1197,6 +1243,7 @@ impl RenderContext {
             default_atlas,
             font_cache: LruCache::new(CACHE_CAPACITY),
             lights_buffer,
+            light_list_buffer,
             lights_bind_group,
             shadow_pipeline,
             skinned_shadow_pipeline,
@@ -1456,10 +1503,10 @@ impl RenderContext {
                 multiview_mask: None,
             });
 
-            if lights.shadow_caster_index >= 0 {
+            if lights.uniforms.shadow_caster_index >= 0 {
                 for drawable in drawables {
                     let uniforms = Uniforms {
-                        view_proj: lights.shadow_view_proj,
+                        view_proj: lights.uniforms.shadow_view_proj,
                         model: drawable.transform.to_matrix().to_cols_array_2d(),
                         color: [0.0; 4],
                         material: [0.0; 4],
@@ -1573,7 +1620,13 @@ impl RenderContext {
         // contents change frame to frame.
         self.core
             .queue
-            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(lights));
+            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(&lights.uniforms));
+        // Only the live prefix; entries past `count` are never read.
+        self.core.queue.write_buffer(
+            &self.light_list_buffer,
+            0,
+            bytemuck::cast_slice(&lights.list),
+        );
 
         let mut ui_buffers: Vec<(wgpu::Buffer, wgpu::Buffer, u32)> = Vec::new();
         let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
@@ -1934,7 +1987,7 @@ impl RenderContext {
         let live_entities: std::collections::HashSet<hecs::Entity> =
             drawables.iter().map(|d| d.entity).collect();
         self.uniform_pool.retain(|e, _| live_entities.contains(e));
-        if lights.shadow_caster_index >= 0 {
+        if lights.uniforms.shadow_caster_index >= 0 {
             self.shadow_uniform_pool
                 .retain(|e, _| live_entities.contains(e));
         }
@@ -2117,11 +2170,7 @@ fn extract_scene(
         }
     }
 
-    let mut gpu_lights = [GpuLight {
-        pos_or_dir: [0.0; 4],
-        color_intensity: [0.0; 4],
-        range: [0.0; 4],
-    }; MAX_LIGHTS];
+    let mut gpu_lights = Vec::with_capacity(scene_lights.len().max(1));
     // Index into `gpu_lights` of the shadow caster, or `-1` if none — the
     // synthesized zero-light fallback below never casts a shadow.
     let mut shadow_caster_index: i32 = -1;
@@ -2130,16 +2179,16 @@ fn extract_scene(
         // No `Light` entity anywhere in the scene — synthesize one fallback
         // directional light matching the pre-Phase-4 hardcoded look exactly,
         // so no existing scene file needs a `Light` added to keep rendering.
-        gpu_lights[0] = GpuLight {
+        gpu_lights.push(GpuLight {
             pos_or_dir: [LIGHT_DIR.x, LIGHT_DIR.y, LIGHT_DIR.z, 0.0],
             color_intensity: [1.0, 1.0, 1.0, 0.85],
             range: [0.0; 4],
-        };
+        });
         1
     } else {
         let count = scene_lights.len();
         for (i, (_, transform, light)) in scene_lights.into_iter().enumerate() {
-            gpu_lights[i] = match light.kind {
+            gpu_lights.push(match light.kind {
                 LightKind::Directional { direction } => GpuLight {
                     pos_or_dir: [direction.x, direction.y, direction.z, 0.0],
                     color_intensity: [
@@ -2165,7 +2214,7 @@ fn extract_scene(
                     ],
                     range: [range, 0.0, 0.0, 0.0],
                 },
-            };
+            });
             if light.casts_shadow {
                 shadow_caster_index = i as i32;
                 if let LightKind::Directional { direction } = light.kind {
@@ -2176,8 +2225,7 @@ fn extract_scene(
         }
         count
     };
-    let lights = Lights {
-        lights: gpu_lights,
+    let uniforms = LightingUniforms {
         shadow_view_proj,
         count: light_count as u32,
         shadow_caster_index,
@@ -2194,6 +2242,10 @@ fn extract_scene(
             environment.ground_color[2],
             0.0,
         ],
+    };
+    let lights = Lights {
+        uniforms,
+        list: gpu_lights,
     };
 
     let aspect = width as f32 / height as f32;
@@ -2859,8 +2911,9 @@ mod tests {
         let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
             .unwrap()
             .lights;
-        assert_eq!(lights.count, 1);
-        let light = lights.lights[0];
+        assert_eq!(lights.uniforms.count, 1);
+        assert_eq!(lights.list.len(), 1);
+        let light = lights.list[0];
         assert_eq!(
             light.pos_or_dir,
             [LIGHT_DIR.x, LIGHT_DIR.y, LIGHT_DIR.z, 0.0]
@@ -2893,6 +2946,64 @@ mod tests {
         assert_eq!(err.code(), "RENDER_TOO_MANY_LIGHTS");
     }
 
+    fn point_light(intensity: f32, casts_shadow: bool) -> Light {
+        Light {
+            kind: LightKind::Point { range: 5.0 },
+            color: [1.0, 1.0, 1.0],
+            intensity,
+            casts_shadow,
+        }
+    }
+
+    /// Exactly `MAX_LIGHTS` lights is allowed — the cap is the last valid
+    /// count, not one past it — and every one reaches the GPU list.
+    #[test]
+    fn exactly_max_lights_is_accepted() {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+        for i in 0..MAX_LIGHTS {
+            world.spawn((Transform::default(), point_light(i as f32, false)));
+        }
+
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
+        assert_eq!(lights.uniforms.count as usize, MAX_LIGHTS);
+        assert_eq!(lights.list.len(), MAX_LIGHTS);
+        assert_eq!(
+            lights.list[MAX_LIGHTS - 1].color_intensity[3],
+            (MAX_LIGHTS - 1) as f32
+        );
+    }
+
+    /// The light list's fixed allocation must fit the storage-binding limit
+    /// of the weakest adapters wgpu supports, not just the default limits.
+    #[test]
+    fn light_list_capacity_fits_downlevel_storage_binding_limit() {
+        let bytes = (MAX_LIGHTS * std::mem::size_of::<GpuLight>()) as u64;
+        assert_eq!(std::mem::size_of::<GpuLight>(), 48);
+        assert!(bytes <= wgpu::Limits::downlevel_defaults().max_storage_buffer_binding_size);
+    }
+
+    /// The shadow caster is still found by its position in the list when
+    /// it sits past the old 4-light cap.
+    #[test]
+    fn a_shadow_caster_past_the_old_four_light_cap_keeps_its_index() {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+        for _ in 0..6 {
+            world.spawn((Transform::default(), point_light(1.0, false)));
+        }
+        world.spawn((Transform::default(), directional_light(true)));
+
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
+        assert_eq!(lights.list.len(), 7);
+        assert_eq!(lights.uniforms.shadow_caster_index, 6);
+        assert_eq!(lights.list[6].pos_or_dir[3], 0.0);
+    }
+
     /// Lights must be collected in deterministic entity-id order (per
     /// ADR-0002), matching cameras/drawables/texts' existing convention —
     /// not hecs' unspecified query iteration order.
@@ -2922,9 +3033,9 @@ mod tests {
         let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
             .unwrap()
             .lights;
-        assert_eq!(lights.count, 2);
-        assert_eq!(lights.lights[0].color_intensity, [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(lights.lights[1].color_intensity, [0.0, 1.0, 0.0, 2.0]);
+        assert_eq!(lights.uniforms.count, 2);
+        assert_eq!(lights.list[0].color_intensity, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(lights.list[1].color_intensity, [0.0, 1.0, 0.0, 2.0]);
     }
 
     fn directional_light(casts_shadow: bool) -> Light {
@@ -2989,6 +3100,6 @@ mod tests {
         let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
             .unwrap()
             .lights;
-        assert_eq!(lights.shadow_caster_index, -1);
+        assert_eq!(lights.uniforms.shadow_caster_index, -1);
     }
 }

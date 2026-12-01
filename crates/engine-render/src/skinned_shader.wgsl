@@ -26,8 +26,6 @@ var t_normal: texture_2d<f32>;
 @group(2) @binding(0)
 var<storage, read> joint_matrices: array<mat4x4<f32>>;
 
-const MAX_LIGHTS: u32 = 4u;
-
 // One light, GPU-side (Phase 4). `pos_or_dir.w`: 0.0 = directional (xyz is
 // the direction the light travels), 1.0 = point (xyz is world position).
 // `color_intensity.w` is an intensity multiplier. `range.x` is a point
@@ -38,11 +36,13 @@ struct GpuLight {
     range: vec4<f32>,
 };
 
-struct Lights {
-    lights: array<GpuLight, MAX_LIGHTS>,
+// The lighting group's fixed-size uniform (ADR-0030): everything per frame
+// except the light list itself, which is the storage buffer at binding 3.
+struct Lighting {
     // Light-space view-projection matrix for the scene's shadow-casting
     // light (Phase 5) — meaningless when `shadow_caster_index < 0`.
     shadow_view_proj: mat4x4<f32>,
+    // Number of valid entries in `lights` (the buffer may be larger).
     count: u32,
     // Index into `lights` of the shadow caster, or -1 if the scene has none.
     shadow_caster_index: i32,
@@ -54,7 +54,7 @@ struct Lights {
 };
 
 @group(3) @binding(0)
-var<uniform> lights: Lights;
+var<uniform> lighting: Lighting;
 // Shadow map (Phase 5) — shares this bind group rather than adding a 5th,
 // which would exceed wgpu's confirmed default `max_bind_groups` limit
 // (already at 4 for this pipeline).
@@ -62,6 +62,11 @@ var<uniform> lights: Lights;
 var shadow_map: texture_depth_2d;
 @group(3) @binding(2)
 var shadow_sampler: sampler_comparison;
+// The scene's lights (ADR-0030): a storage buffer, so there's no 4-light
+// uniform-array cap. Only the first `lighting.count` entries are valid.
+// Bindings 4+ of this group are where image-based lighting's textures go.
+@group(3) @binding(3)
+var<storage, read> lights: array<GpuLight>;
 
 // Depth bias subtracted from the comparison reference depth, to avoid
 // self-shadowing ("shadow acne") at the shadow map's finite resolution.
@@ -206,8 +211,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let v = normalize(u.camera_pos.xyz - in.world_position);
 
     var direct = vec3<f32>(0.0);
-    for (var i = 0u; i < lights.count; i++) {
-        let light = lights.lights[i];
+    for (var i = 0u; i < lighting.count; i++) {
+        let light = lights[i];
         var l: vec3<f32>;
         var attenuation = 1.0;
         if light.pos_or_dir.w < 0.5 {
@@ -223,8 +228,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             attenuation = (falloff * falloff) / (dist * dist);
         }
         var visibility = 1.0;
-        if i32(i) == lights.shadow_caster_index {
-            let shadow_clip = lights.shadow_view_proj * vec4<f32>(in.world_position, 1.0);
+        if i32(i) == lighting.shadow_caster_index {
+            let shadow_clip = lighting.shadow_view_proj * vec4<f32>(in.world_position, 1.0);
             let shadow_uv = shadow_clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
             visibility = textureSampleCompare(
                 shadow_map, shadow_sampler, shadow_uv, shadow_clip.z - SHADOW_BIAS
@@ -249,7 +254,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ambient_fresnel = fresnel_schlick(n_dot_v_ambient, ambient_f0);
     let hemi_weight = clamp(dot(n, vec3<f32>(0.0, 1.0, 0.0)) * 0.5 + 0.5, 0.0, 1.0);
     let hemi_color =
-        mix(lights.ambient_ground.rgb, lights.ambient_sky.rgb, hemi_weight) * lights.ambient_sky.w;
+        mix(lighting.ambient_ground.rgb, lighting.ambient_sky.rgb, hemi_weight) * lighting.ambient_sky.w;
     let ambient_diffuse =
         (vec3<f32>(1.0) - ambient_fresnel) * (1.0 - metallic) * base_color.rgb * hemi_color;
     let ambient_specular = ambient_fresnel * hemi_color;

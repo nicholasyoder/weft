@@ -7,12 +7,13 @@ The current plan for `engine-render`: where it is, where it's going, and the ord
 A single-pass **forward renderer** on `wgpu`, restricted to `Backends::VULKAN` ([ADR-0004](../decisions/0004-headless-rendering-backend.md)):
 
 - **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then a main pass that draws static meshes and skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)) and finally the sky, if the scene sets an environment map ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)), then the tone-map pass, then an alpha-blended screen-space text/UI pass ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)).
-- **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)), all sampled through one per-material UV scale + offset so they can tile ([ADR-0028](../decisions/0028-material-uv-transform.md)). Up to 4 directional/point lights in a uniform array, plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
+- **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)), all sampled through one per-material UV scale + offset so they can tile ([ADR-0028](../decisions/0028-material-uv-transform.md)). Up to 1024 directional/point lights in a storage buffer, every one shaded per fragment ([ADR-0030](../decisions/0030-storage-buffer-light-list.md)), plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
 - **Output:** the 3D passes render into an `Rgba16Float` HDR target. A fullscreen tone-map pass (AgX by default, ACES or none selectable) applies the camera's exposure and writes the output format (`Rgba8UnormSrgb` offscreen, the surface format in a window). UI draws after that, untone-mapped ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). Textures carry full mip chains, sampled trilinear + 16× anisotropic ([ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)). No MSAA (`sample_count: 1`) yet.
 - **Draw submission:** one draw call per drawable, with no culling or instancing. Per-frame uniform buffers and bind groups are pooled per entity.
 - **Bind groups (at wgpu's default limit of 4):**
-  - Static pipeline: `0` per-object uniforms (view-proj, model, material factors, camera, UV transform), `1` material textures + sampler, `2` lights uniform + shadow map + comparison sampler.
-  - Skinned pipeline: the same groups, plus `2` joint palette, with lights moved to `3`. The skinned path has no free group left, so new per-frame resources have to go *inside* an existing group.
+  - Static pipeline: `0` per-object uniforms (view-proj, model, material factors, camera, UV transform), `1` material textures + sampler, `2` lighting.
+  - Skinned pipeline: the same groups, plus `2` joint palette, with lighting moved to `3`. The skinned path has no free group left, so new per-frame resources have to go *inside* an existing group.
+  - The lighting group: `0` lighting uniforms (shadow matrix, light count, shadow-caster index, ambient), `1` shadow map, `2` comparison sampler, `3` light list (read-only storage). Bindings `4+` are free, and IBL's maps and sampler go there ([ADR-0030](../decisions/0030-storage-buffer-light-list.md)).
 
 The same `RenderContext::draw()` path serves offscreen PNG export (`engine render`) and the live window (`engine play`). Golden-image tests compare within a tolerance. Bit-identical pixels are a same-machine, same-driver property only.
 
@@ -30,7 +31,7 @@ The target frame, in order:
 6. **Resolve + post-processing.** MSAA resolve, then bloom, tone mapping (with exposure), and color grading, into the output format.
 7. **UI/text overlay** in the output's color space, after tone mapping, so UI colors stay exact.
 
-**Bind-group restructuring.** This comes with the light-list step and frees room for everything above:
+**Bind-group restructuring.** Deferred from the light-list step to instancing, since IBL fits in the lighting group's free bindings ([ADR-0030](../decisions/0030-storage-buffer-light-list.md)). The target layout:
 - **Group 0, per frame:** camera, light storage buffer, cluster data, shadow maps, environment maps, BRDF LUT, samplers.
 - **Group 1, per material:** textures + factors.
 - **Group 2, per draw:** object/instance data, eventually a storage buffer indexed by instance ID, which is also what instancing needs.
@@ -60,7 +61,7 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 
 ### 4. Clustered lighting
 
-- **First, the storage-buffer light list:** move `GpuLight` from a fixed `array<GpuLight, 4>` uniform into a storage buffer, as part of the per-frame bind-group restructuring above. This removes `MAX_LIGHTS` and `RenderError::TooManyLights` (or raises it to a large, documented limit).
+- **Done first:** the storage-buffer light list ([ADR-0030](../decisions/0030-storage-buffer-light-list.md)). `GpuLight` moved from a fixed `array<GpuLight, 4>` uniform into a read-only storage buffer at binding 3 of the lighting group, allocated once at `MAX_LIGHTS` = 1024 (48 KiB). Past that, `RENDER_TOO_MANY_LIGHTS` still fails loudly; revisit the cap when clustering changes the cost model.
 - **Then clustering:** a compute pass builds a froxel grid (for example 16×9×24, with exponential depth slices), plus a per-cluster light-index list. The fragment shader finds its cluster from screen position and view depth. Spot lights become cheap to add at this point.
 - Lavapipe supports compute, so this stays headless-testable. Add a CLI-visible debug view (a light-count heatmap via `engine render`) so the binning can be checked without eyeballing lighting.
 

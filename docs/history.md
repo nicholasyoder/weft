@@ -479,3 +479,23 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 **Implementation notes**:
 - clap's derive API fixes defaults at compile time. `cli::command_for` rewrites them on the built `clap::Command` with `mut_subcommand`/`mut_arg`, then `Cli::from_arg_matches` reads the result as usual. The default strings are leaked once per process, because clap wants `'static`.
 - `engine-cli` can't depend on `engine-mcp`, since the dependency runs the other way. So the `mcp` subcommand calls a `fn(&Game) -> ExitCode` hook, and it's hidden when the hook is unset.
+
+## Phase 26 — Storage-buffer light list — **done** (2026-12-01)
+
+**Goal**: remove the 4-light cap and leave room for image-based lighting's textures. Every light lived in a fixed `array<GpuLight, 4>` uniform, and the skinned pipeline already used all 4 of wgpu's default bind groups. This is the second item in the campsite M1 group and a prerequisite of IBL.
+
+- The light list is a read-only storage buffer (`array<GpuLight>`) at binding 3 of the lighting group, in both the static and skinned pipelines. Binding 0 shrinks to `LightingUniforms` (shadow matrix, count, shadow-caster index, ambient). `GpuLight`'s layout, the shading math, and light order are unchanged. — **done**
+- The buffer is allocated once at `MAX_LIGHTS` capacity, now 1024 (48 KiB), so the bind group is still built once. Past the cap is still `RENDER_TOO_MANY_LIGHTS`. — **done**
+- Bindings 4+ of the lighting group are left free for IBL. At wgpu's default and downlevel limits, IBL's three maps and a sampler bring the fragment stage to 7 of 16 sampled textures and 3 of 16 samplers, with no new bind group. — **done**
+- Shadows unchanged: one directional caster, matched by its list index, which may now be past the old cap. A scene with no `Light` still gets the fallback sun. — **done**
+- The full per-frame/per-material/per-draw bind-group restructure from the rendering plan — **not done, on purpose**. It moves every binding for no capability IBL needs, so it waits for instancing. Growing the list on demand and lifting the cap wait for clustered culling. See [ADR-0030](decisions/0030-storage-buffer-light-list.md).
+
+**Definition of done**: proven through the real render path and CLI.
+- `engine-render` render tests: a cube lit by 8 point lights with ambient off gets darker when any single light is switched off, the 5th through 8th included (the old code rejected the scene). A scene with no `Light` entities renders byte-identically to the same scene with the fallback sun spelled out as a `Light`.
+- Unit tests: exactly 1024 lights is accepted and all reach the list; 1025 is `RENDER_TOO_MANY_LIGHTS`; a shadow caster at index 6 keeps that index; the list's capacity fits `Limits::downlevel_defaults().max_storage_buffer_binding_size`.
+- `engine-cli/tests/render.rs`: a generated 5-light scene renders through `engine render`, and a generated 1025-light scene fails with `{"code":"RENDER_TOO_MANY_LIGHTS"}` under `--format json`. The checked-in 5-light `render_too_many_lights.toml` fixture is deleted.
+- Every existing golden passes. The `render_basic`, `render_multi_light`, `render_shadow`, `render_ambient_environment`, `render_hdr`, and `render_text` fixtures and the campsite's `render` frame are byte-identical to the pre-change build on the same driver (radv).
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean. The `engine-render` and `engine-cli` render suites also pass on lavapipe.
+
+**Implementation notes**:
+- Downlevel adapters guarantee only a 16 KiB uniform binding, so a bigger uniform array would have topped out around 300 lights. Storage buffers are guaranteed 128 MiB.

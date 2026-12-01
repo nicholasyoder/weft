@@ -583,21 +583,66 @@ fn rendering_a_scene_with_a_point_light_shadow_caster_is_a_structured_error() {
         ));
 }
 
+/// Writes a scene with a camera, a cube, and `n` point lights to a scratch
+/// file. Generated rather than checked in: the cap is 1024 lights now
+/// (ADR-0030), too many for a hand-written fixture.
+fn n_light_scene(n: usize) -> PathBuf {
+    let mut scene = String::from(
+        "[[entity]]\nname = \"camera\"\n[entity.components.Transform]\nposition = [2.5, 2.0, 4.0]\n\
+         [entity.components.Camera]\ntarget = [0.0, 0.0, 0.0]\nfov_y_degrees = 45.0\n\n\
+         [[entity]]\nname = \"cube\"\n[entity.components.Transform]\nposition = [0.0, 0.0, 0.0]\n\
+         [entity.components.MeshRef]\nmesh = \"cube\"\n\n",
+    );
+    for i in 0..n {
+        scene.push_str(&format!(
+            "[[entity]]\nname = \"light_{i}\"\n[entity.components.Transform]\nposition = [{x}, 1.5, 0.0]\n\
+             [entity.components.Light]\ntype = \"point\"\nrange = 5.0\ncolor = [1.0, 1.0, 1.0]\nintensity = 0.2\n\n",
+            x = i as f32 * 0.01 - 1.0,
+        ));
+    }
+    let path = scratch_png().with_extension("toml");
+    std::fs::write(&path, scene).unwrap();
+    path
+}
+
 #[test]
-fn rendering_a_scene_with_more_than_max_lights_is_a_structured_error() {
+fn rendering_a_scene_with_more_than_four_lights_succeeds() {
+    let scene = n_light_scene(5);
     let out = scratch_png();
     Command::cargo_bin("engine")
         .unwrap()
         .env_remove("DISPLAY")
         .args([
             "render",
-            "tests/fixtures/scenes/render_too_many_lights.toml",
+            scene.to_str().unwrap(),
             "--to",
             out.to_str().unwrap(),
         ])
         .assert()
+        .success();
+    assert!(out.exists());
+}
+
+#[test]
+fn rendering_a_scene_with_more_than_max_lights_is_a_structured_error() {
+    let scene = n_light_scene(1025);
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            scene.to_str().unwrap(),
+            "--to",
+            out.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
         .failure()
-        .stderr(predicates::str::contains("RENDER_TOO_MANY_LIGHTS"));
+        .stderr(predicates::str::contains(
+            "\"code\":\"RENDER_TOO_MANY_LIGHTS\"",
+        ));
 }
 
 #[test]

@@ -29,7 +29,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M1, waiting on 5 engine items (1 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M1, waiting on 5 engine items (2 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -41,7 +41,7 @@ Lit by the sky, a tiled ground, no jaggies, soft shadows. Judge a new screenshot
 
 Unblocked when (engine, in `/ROADMAP.md` Now order):
 - [x] **Material UV transform** (P2)
-- [ ] **Storage-buffer light list** (a prerequisite of IBL)
+- [x] **Storage-buffer light list** (a prerequisite of IBL)
 - [ ] **Image-based lighting** (P1)
 - [ ] **Anti-aliasing: MSAA** (P3)
 - [ ] **Soft shadows (PCF)**

@@ -394,3 +394,79 @@ fn a_non_finite_exposure_is_a_structured_error() {
         assert_eq!(err.code(), "RENDER_INVALID_EXPOSURE");
     }
 }
+
+/// A cube lit only by `intensities.len()` point lights on a ring above it,
+/// with ambient light switched off so every lit pixel comes from a light.
+fn ring_lit_cube_world(intensities: &[f32]) -> hecs::World {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(1.5, 4.0, 2.5)));
+    world.spawn(cube_at(Vec3::ZERO));
+    let n = intensities.len() as f32;
+    for (i, &intensity) in intensities.iter().enumerate() {
+        let angle = i as f32 / n * std::f32::consts::TAU;
+        world.spawn((
+            Transform::from_position(Vec3::new(1.2 * angle.cos(), 1.5, 1.2 * angle.sin())),
+            Light {
+                kind: LightKind::Point { range: 10.0 },
+                color: [1.0, 1.0, 1.0],
+                intensity,
+                casts_shadow: false,
+            },
+        ));
+    }
+    world
+}
+
+fn render_unlit_ambient(world: &hecs::World) -> image::RgbaImage {
+    let environment = EnvironmentSettings {
+        intensity: 0.0,
+        ..EnvironmentSettings::default()
+    };
+    render_scene(world, 48, 48, &scratch_assets_dir(), environment).unwrap()
+}
+
+/// The light list is a storage buffer, not a 4-entry uniform array
+/// (ADR-0030): with 8 lights, switching off any one of them — including
+/// the 5th through 8th, which the old cap rejected — darkens the frame.
+#[test]
+fn every_light_past_the_old_four_light_cap_contributes() {
+    const N: usize = 8;
+    let all = mean_rgb(&render_unlit_ambient(&ring_lit_cube_world(&[1.5; N])));
+    for off in 0..N {
+        let mut intensities = [1.5; N];
+        intensities[off] = 0.0;
+        let without = mean_rgb(&render_unlit_ambient(&ring_lit_cube_world(&intensities)));
+        assert!(
+            without < all,
+            "switching off light {off} of {N} should darken the frame: {without} vs {all}"
+        );
+    }
+}
+
+/// A scene with no `Light` entities still renders, lit by the built-in
+/// fallback sun — exactly as if that sun were authored as a `Light`.
+#[test]
+fn zero_lights_renders_like_the_explicit_fallback_sun() {
+    let mut implicit = hecs::World::new();
+    implicit.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+    implicit.spawn(cube_at(Vec3::ZERO));
+
+    let mut explicit = hecs::World::new();
+    explicit.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+    explicit.spawn(cube_at(Vec3::ZERO));
+    explicit.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.4, -1.0, -0.3),
+            },
+            color: [1.0, 1.0, 1.0],
+            intensity: 0.85,
+            casts_shadow: false,
+        },
+    ));
+
+    let implicit = render_rgba(&implicit);
+    assert!(mean_rgb(&implicit) > 0.0);
+    assert_eq!(implicit, render_rgba(&explicit));
+}
