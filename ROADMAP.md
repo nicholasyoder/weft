@@ -1,70 +1,122 @@
-# Development Roadmap
+# Roadmap
 
-**This is a living document, and everything in it — including tier order — is a suggestion, not a spec.** Every phase and tier boundary below is an explicit checkpoint to ask "does this still make sense given what we now know?", not a commitment to build things in the order written. If real implementation reveals a better approach than what's written here, build the better approach and update this doc to match — don't do the written thing out of obligation to the document. See [Practice: keep re-evaluating](#practice-keep-re-evaluating) below for how that's meant to work day to day.
+The plan for Weft, as a checklist. Each item is one line plus a link to wherever its details live: a design doc in [`docs/design/`](docs/design/), an ADR in [`docs/decisions/`](docs/decisions/), or the code itself. What's already been built is in [`docs/history.md`](docs/history.md).
 
-Locked decisions so far: Rust, 3D from day one, building from scratch on top of focused libraries (not wrapping an existing engine). See [ADR-0001](docs/decisions/0001-rust-3d-from-scratch.md). Full original architecture reasoning: [research/00-synthesis-and-recommendations.md](research/00-synthesis-and-recommendations.md).
+**This is a living document.** Reorder, add, cut, or rewrite items whenever real implementation shows a better path. Don't build something just because it's written here.
 
----
+## Direction
 
-## Ground rules that apply to every phase
+**Goal: realistic, high-fidelity 3D games, built and operated by AI agents.** Phases 0–19 built the foundations: a deterministic ECS core, a text scene format, a headless-first `wgpu` renderer with basic PBR and shadows, asset import, Lua scripting, physics, animation, audio, and a CLI/MCP surface over all of it. The next stretch is driven by two things:
 
-1. **Every new capability gets a CLI command (with a `--format json` mode) before or alongside anything else.** If a feature can only be exercised through ad hoc test code or a debugger, it isn't done yet.
+1. **A realistic vertical slice.** This is a small, playable, photoreal-looking environment built from real scanned assets, living in `games/`. It's the concrete consumer that decides what the engine needs next. Pain points found while building it become checklist items here.
+2. **A renderer able to reach that bar.** This means HDR, image-based lighting, many lights, soft shadows, and anti-aliasing. The architecture is clustered forward ([ADR-0022](docs/decisions/0022-clustered-forward-rendering.md), [design](docs/design/rendering.md)). Large-world scalability is a separate track ([design](docs/design/large-worlds.md)).
+
+Assets can come from anywhere a developer likes: their own work, free CC0 libraries, marketplaces, procedural generation. The engine only cares that the files are in standard formats ([ADR-0023](docs/decisions/0023-asset-sourcing.md), [design](docs/design/assets.md)).
+
+## Ground rules
+
+1. **Every capability gets a CLI command (with `--format json`) before or alongside anything else.** If a feature can only be exercised through ad hoc test code, it isn't done.
 2. **Headless is the default, not a flag.** A window is a consumer of the headless path, never a separate code path.
-3. **Determinism is enforced from Phase 0**, not bolted on later: fixed timestep, one explicitly-threaded seeded RNG, stable iteration order. Retrofitting determinism into a codebase that grew up without it is much more expensive than building it in from the first tick.
-4. **Every bug found becomes a permanent regression test** (recorded input/seed + expected snapshot), per the testing discipline in [research/03, §5](research/03-design-principles-for-agent-native-engines.md#5-testing-and-determinism).
-5. **A phase isn't done until its "definition of done" CLI commands work end-to-end**, not until the underlying code merely compiles.
+3. **Determinism is enforced everywhere**: fixed timestep, one explicitly-threaded seeded RNG, stable iteration order.
+4. **Every bug found becomes a permanent regression test.**
+5. **An item isn't done until it works end-to-end through the real CLI/scene surface** (and, for visual work, a reviewed golden image), not when the code merely compiles.
+
+## How to work this list
+
+- Take the top unchecked item in **Now**, unless something more urgent has come up. Pull from the backlog sections when the vertical slice (or anything else concrete) needs it.
+- Before starting, ask whether the item still makes sense, given what's been learned since it was written.
+- When it's done: check it off here, add a numbered phase entry to [`docs/history.md`](docs/history.md), and write an ADR for any decision worth remembering *why*. When a section's items are all done, trim them to a one-line summary so this file stays short.
+- A design doc in `docs/design/` describes the *current* plan for an area and gets edited freely. ADRs and `history.md` are records and don't get rewritten in hindsight.
 
 ---
 
-## Workspace layout (as built)
+## Now
 
-Crate boundaries have held for 14 phases without needing rework — no longer the tentative sketch the original draft of this section was, but still not frozen: change the shape the moment a real need contradicts it.
+In order. Mostly rendering fundamentals that any realistic content needs, plus standing up the vertical slice so it can start steering.
 
-```
-weft/
-  Cargo.toml                 # workspace root
-  crates/
-    engine-core/              # ECS integration (hecs), fixed-timestep scheduler, seeded RNG, the Resources extension bag; re-exports engine-types
-    engine-types/              # leaf crate: Transform/JointPalette/AudioSettings/SoundEvent/Input/KeyCode/AssetsDir — shared vocabulary a producer/consumer crate pair needs with no engine-core dependency edge
-    engine-scene/              # TOML scene format; ComponentRegistry/SystemRegistry-driven loader with no compile-time knowledge of game types
-    engine-assets/             # content-addressed binary asset store; glTF + image import, plus texture/font/audio import
-    engine-render/             # wgpu renderer — offscreen PNG export and live windowed presentation, mesh/text/skinned-mesh passes over one shared pipeline
-    engine-physics/            # rapier3d integration behind engine-native component/system types
-    engine-anim/                # deterministic skeletal animation sampling (Animator, clip playback) feeding engine-render's GPU skinning
-    engine-audio/               # kira-backed live audio device output plus a hand-rolled deterministic offline mixdown
-    engine-script/             # mlua-backed Lua scripting for content-level logic, plus scene/script hot-reload
-    engine-cli/                # the `engine` binary: run/test/inspect/replay/render/mix/import/play, --watch
-    engine-mcp/                 # thin MCP server (rmcp) wrapping engine-cli's operations as typed tools
-  games/
-    sandbox/                  # first real test game — physics playground, WASD, camera-follow, pickups, HUD text, imported assets
-  tools/
-    asset-gen/                 # standalone headless-Blender scripts (ADR-0009) — outside the Cargo workspace on purpose
-  docs/
-    decisions/                 # ADRs — why a decision was made and what would change it
-    roadmap/                   # completed-phase history, the forward-looking capability tiers, and known-issues.md (engineering debt)
-  research/                   # the original research/synthesis docs the early architecture was built on
-```
+- [ ] **HDR render target + tone mapping.** Render lighting into a float target and tone-map to the output format, instead of writing lit radiance straight into `Rgba8UnormSrgb` (values above 1.0 clip to flat white today). Add exposure control. → [rendering](docs/design/rendering.md#1-hdr-pipeline)
+- [ ] **HDR environment maps + skybox.** Import `.hdr`/`.exr` equirectangular images (today every texture is round-tripped through 8-bit PNG), and draw a sky from them. → [assets](docs/design/assets.md#formats-to-support), [rendering](docs/design/rendering.md#3-image-based-lighting)
+- [ ] **Mipmaps.** Generate mip chains for all textures (`mip_level_count: 1` everywhere today), with trilinear/anisotropic sampling. → [rendering](docs/design/rendering.md#2-texture-quality)
+- [ ] **Vertical slice scaffold.** A new `games/<slice>` crate. Start with a small outdoor or interior space, built from CC0 scanned assets, plus mouse-look first-person movement. Its first job is to produce a screenshot to judge against, and a list of pain points. → [assets](docs/design/assets.md)
+- [ ] **Mouse input.** Cursor delta, buttons, and scroll, for first-person look. Needed by the vertical slice.
+- [ ] **CC0 asset-fetch tooling.** A dev-side script under `tools/` (not an engine feature, per [ADR-0009](docs/decisions/0009-asset-generation-workflow.md)) that downloads Poly Haven / ambientCG assets and converts them for `engine import`. → [assets](docs/design/assets.md#sources)
+- [ ] **Anti-aliasing: MSAA.** `sample_count: 1` is hardcoded today. → [rendering](docs/design/rendering.md#2-texture-quality)
+- [ ] **Storage-buffer light list.** Replace the fixed 4-light uniform array, which removes the cap and frees room in the full lighting bind group. → [rendering](docs/design/rendering.md#4-clustered-lighting)
+- [ ] **Image-based lighting.** Prefiltered specular + irradiance from the environment map, plus a BRDF lookup table. Replaces [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s hemisphere ambient. → [rendering](docs/design/rendering.md#3-image-based-lighting)
+- [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
+- [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today. → [large worlds](docs/design/large-worlds.md)
 
----
+## Rendering backlog
 
-## How this roadmap is organized
+→ [docs/design/rendering.md](docs/design/rendering.md)
 
-- [`docs/roadmap/completed-phases.md`](docs/roadmap/completed-phases.md) — Phases 0–17, done. A historical build log, like `docs/decisions/` — not a place to plan new work.
-- Forward-looking *capability* work (things the engine doesn't do yet) is organized into four priority tiers, seeded by a full capability audit of the engine (2026-09-01) against what a fully realized game — realistic graphics, audio, animation, UI, everything a shipped game needs — actually requires. **Tier 1 is fully closed as of Phase 14 (2026-09-01)**:
-  - [Tier 1 — Foundational](docs/roadmap/tier-1-foundational.md) — done
-  - [Tier 2 — Visual & gameplay realism](docs/roadmap/tier-2-visual-and-gameplay-realism.md)
-  - [Tier 3 — Polish & feel](docs/roadmap/tier-3-polish-and-feel.md)
-  - [Tier 4 — Ship readiness](docs/roadmap/tier-4-ship-readiness.md)
-- [`docs/roadmap/known-issues.md`](docs/roadmap/known-issues.md) — a *different* kind of list: not missing capabilities, but places the code doesn't do what its own docs/tests/design already claim (architectural debt, process/testing gaps). Kept trimmed to currently-open items only — fixed items are removed on the spot, `git log` is the record of what was fixed and why. Check this before starting new tier work — some items there will shape how new capability work should be built, not just get fixed independently later.
-- **The tiers are a suggested order, not a queue.** Tier 1 is "foundational" in a literal sense — later tiers build on it, or retrofitting it after the fact is expensive — not because everything in it must happen strictly before anything in Tier 2. Pull whichever item, from whichever tier, a concrete need (usually `games/sandbox`) actually points to next. That's the same "let real usage demand the shape" discipline every phase in the completed history already followed.
-- As tier items actually get built, record what happened in `docs/roadmap/completed-phases.md` as a new numbered phase (Phase 9 onward), the same way Phases 0–8 were recorded — and write an ADR in `docs/decisions/` for any decision worth remembering *why* it was made.
+- [ ] Soft shadows (PCF filtering; single-tap comparison sampling today).
+- [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target).
+- [ ] Spot lights.
+- [ ] Shadows from more than one light; point-light (cubemap) shadows.
+- [ ] Per-object shadow-casting opt-out.
+- [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.
+- [ ] Ambient occlusion (SSAO or GTAO).
+- [ ] Bloom and color grading.
+- [ ] Temporal anti-aliasing (TAA), later upscaling.
+- [ ] Screen-space reflections, or reflection probes.
+- [ ] Particle systems.
+- [ ] Decals.
+- [ ] Volumetric fog / light shafts.
+- [ ] Global illumination beyond IBL (baked lightmaps/probes, then possibly real-time).
+- [ ] Exploit per-frame buffer pooling in the one-shot render paths (`render_scene`/`render_scene_with_context`).
 
----
+## Large worlds backlog
 
-## Practice: keep re-evaluating
+→ [docs/design/large-worlds.md](docs/design/large-worlds.md)
 
-The user's explicit instruction for this project is to *not* treat any of this as fixed — constraints that only become visible during real implementation should actively change the plan.
+- [ ] Mesh LOD (distance-based swap), then impostors for very distant objects.
+- [ ] Occlusion culling.
+- [ ] Cascaded shadows (shared with the rendering backlog above).
+- [ ] Camera-relative rendering / origin rebasing. `Transform.position` is `f32`, which jitters at kilometer scale.
+- [ ] Heightmap terrain.
+- [ ] World streaming (chunked load/unload of entities and assets).
+- [ ] GPU-driven culling and draw submission.
 
-- **Before starting any new item**, explicitly revisit: does the ECS choice still feel right? Is the scene text format's schema holding up, or has it needed awkward workarounds? Is `wgpu` giving the right level of control? Has anything in `research/` or in the tier files turned out to be wrong once tested against real code?
-- **When a decision changes**, write a new ADR (or mark an existing one "superseded by") in `docs/decisions/` rather than silently drifting — the point isn't ceremony, it's leaving a trail so a future session (agent or human) understands *why* the architecture looks the way it does, not just what it currently looks like.
-- **This file and the tier files under `docs/roadmap/` should be edited directly** as work completes, scope shifts, or priorities change — they are not a historical record; `docs/roadmap/completed-phases.md` and `docs/decisions/` are. Keep these describing the current plan, and let the history files carry how it got there.
+## Assets backlog
+
+→ [docs/design/assets.md](docs/design/assets.md)
+
+- [ ] GPU-compressed textures (KTX2 / BC7). Needed once scenes carry many high-resolution texture sets.
+- [ ] FBX/OBJ → glTF conversion helper (headless Blender, dev-side).
+- [ ] glTF instancing: a mesh referenced by several nodes. This is a structured error today.
+- [ ] Parent/child transform hierarchy. Multi-part assets import as flat siblings today.
+- [ ] Multi-part skinned characters: more than one skinned mesh per file, kept in animation lockstep.
+- [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
+
+## Gameplay & engine backlog
+
+- [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull colliders; joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
+- [ ] Audio: spatial/3D audio, pause/resume, real-time fades, music layering, streaming large files ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
+- [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
+- [ ] UI beyond screen-space text: panels, buttons, world-space text ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md)).
+- [ ] Gamepad input.
+
+## Ship readiness backlog
+
+- [ ] Packaging: standalone executable plus asset bundling. Today a game runs via `cargo run -p <game>`.
+- [ ] Windows and macOS verification. Only Linux has been run (Xvfb, and native Wayland on Fedora).
+- [ ] CI cross-platform build matrix.
+- [ ] WASM / console / mobile targets; touch input alongside mobile.
+- [ ] Networking/multiplayer. Note: `rapier3d` isn't bit-identical across hardware, which matters for lockstep.
+
+## Deferred on purpose
+
+Not scheduled. Revisit only when the stated trigger happens.
+
+- **LLM-driven NPC dialogue/behavior layer**: an opt-in gameplay layer, not a core dependency. Trigger: a game that wants it ([research/02](research/02-world-models-and-generative-tooling.md)).
+- **Neural world-model rendering**: Trigger: a public, stable, controllable API exists ([research/00](research/00-synthesis-and-recommendations.md)).
+- **Engine-integrated generative-asset APIs**: rejected, not just deferred. Asset generation stays a developer-side workflow ([ADR-0009](docs/decisions/0009-asset-generation-workflow.md)).
+
+## Known issues
+
+Places where the code doesn't do what its own docs, tests or design claim, or debt that's cheap now and expensive later. Fix these before building new things on top of them, and remove each item once it's fixed (`git log` is the record).
+
+- None currently open.

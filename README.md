@@ -10,11 +10,17 @@ This project starts from the opposite assumption: every operation should be doab
 
 ## Status
 
-Phases 0–19 are done: a deterministic ECS core (`engine-core`), a text scene format (`engine-scene`), headless-first `wgpu` rendering with live windowed play, text/UI rendering, GPU skeletal animation, PBR materials, multi-light shading, shadow mapping, and hemisphere ambient lighting (`engine-render`), a content-addressed glTF/image/font/audio asset pipeline with multi-mesh/multi-primitive import (`engine-assets`), Lua scripting with hot-reload and a live/scripted-input API (`engine-script`), a `rapier3d` physics substrate with raycasts, sensor triggers, and a kinematic character controller (`engine-physics`), a deterministic skeletal-animation sampler (`engine-anim`), an audio playback + deterministic offline-mixdown layer (`engine-audio`), a CLI and MCP server exposing all of it (`engine-cli`, `engine-mcp`), and a first real test game (`games/sandbox` — a capsule character controller (WASD, jump, wall-sliding) collects sensor-trigger pickups with sound effects around a shadow-casting, point-lit, multi-material physics playground with a raycast-gated lever and scene-authored ambient lighting, in a custom imported font's HUD). The full build log is [`docs/roadmap/completed-phases.md`](docs/roadmap/completed-phases.md). **Tier 1 and all of Tier 2 are now closed**, as of Phase 19 (2026-09-10).
+Phases 0–19 are done:
+- **Core:** a deterministic ECS (`engine-core`) and a text scene format (`engine-scene`).
+- **Rendering:** headless-first `wgpu` rendering with live windowed play. It has basic PBR, up to 4 lights, one shadow-casting sun, hemisphere ambient light, GPU skinning, and screen-space text (`engine-render`).
+- **Assets:** content-addressed glTF/image/font/audio import (`engine-assets`).
+- **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), and audio with deterministic offline mixdown (`engine-audio`).
+- **Interfaces:** all of it is exposed through a CLI and an MCP server (`engine-cli`, `engine-mcp`).
+- **Test game:** `games/sandbox` is a small physics playground built on all of the above.
 
-A 2026-09-01 capability audit weighed the engine against what a fully realized game — realistic graphics, audio, animation, UI, everything a shipped game needs — actually requires, closing Tier 1 and driving Tier 2's physics substrate (Phase 15) and PBR/multi-light/shadows (Phase 16) work. A follow-up 2026-09-04 audit then asked a narrower question — is that visual-realism work itself shaped so a genuinely full, high-quality-graphics game can be built on it, not just a proof that the pipeline works — and reprioritized what's still ahead accordingly, ranking multi-mesh/multi-part asset import and environment/IBL lighting above the remaining light-count/spot-light items. Phase 17 then gave `games/sandbox` its first real use of point lights, PBR roughness/metallic variation, normal mapping, and `engine.raycast`; Phase 18 closed the multi-mesh/multi-part import gap ([ADR-0020](docs/decisions/0020-multi-mesh-gltf-import.md)) — `engine import` now accepts any number of meshes/primitives per glTF file instead of just one. Phase 19 then closed the ambient-lighting gap ([ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)) with a Fresnel/metallic-weighted hemisphere ambient term, deliberately scoped to fit inside the existing lights uniform buffer rather than building a full cubemap/IBL pipeline — real reflective IBL stays a future item. [Tier 2](docs/roadmap/tier-2-visual-and-gameplay-realism.md)'s remaining open items are the light-count/spot-light/shadow-quality list and multi-part-asset follow-ons (a parent/child transform component, multi-part skinned animation) that no concrete consumer needs yet. [Tier 3](docs/roadmap/tier-3-polish-and-feel.md) gained a mipmapping item and a rendering-scalability section (frustum culling, `f32` world-position precision) alongside promoting the tone-mapping/HDR half of "post-processing" above the rest of that list. Ship-readiness concerns (packaging, additional input devices, CI, networking) remain the lowest-priority tier — see [ROADMAP.md](ROADMAP.md). Separately, [`docs/roadmap/known-issues.md`](docs/roadmap/known-issues.md) tracks places the code doesn't (yet) do what its own docs/tests/design already claim — architectural debt and process/testing gaps, kept trimmed to what's currently open. **The roadmap — phases, tiers, and known issues alike — is explicitly a living document**, and the tiers are a suggested order, not a queue: every boundary is a checkpoint to reconsider the plan as real constraints show up, never a fixed spec to build against on faith.
+**What's next:** a renderer able to reach realistic, high-fidelity graphics (HDR, image-based lighting, clustered lighting for many lights, soft and cascaded shadows, anti-aliasing), driven by a realistic vertical-slice game built from real scanned assets. See [ROADMAP.md](ROADMAP.md).
 
-Language, scope, and build-vs-wrap decisions are locked (Rust, 3D from day one, built from scratch on focused libraries — see [ADR-0001](docs/decisions/0001-rust-3d-from-scratch.md)); RNG-algorithm and ECS-iteration-order determinism policy are in [ADR-0002](docs/decisions/0002-deterministic-rng-and-hecs-iteration-order.md).
+Language, scope, and build-vs-wrap decisions are locked: Rust, 3D from day one, built from scratch on focused libraries ([ADR-0001](docs/decisions/0001-rust-3d-from-scratch.md)).
 
 ## Getting started
 
@@ -66,9 +72,38 @@ See [AGENTS.md](AGENTS.md) for the full CLI/MCP contract.
 
 ## Where to start
 
-- [ROADMAP.md](ROADMAP.md) — ground rules, workspace layout, and how the roadmap is organized: completed-phase history plus the four forward-looking capability tiers, all under [`docs/roadmap/`](docs/roadmap/).
-- [`docs/decisions/`](docs/decisions/) — ADRs recording why a decision was made and what would change it.
-- [`research/`](research/) — the original research and architecture proposal the early roadmap was built on.
+- [ROADMAP.md](ROADMAP.md): the plan, as a checklist of what to build next.
+- [`docs/design/`](docs/design/): the current approach for specific areas ([rendering](docs/design/rendering.md), [assets](docs/design/assets.md), [large worlds](docs/design/large-worlds.md)).
+- [`docs/decisions/`](docs/decisions/): ADRs recording why each decision was made and what would change it.
+- [`docs/history.md`](docs/history.md): the build log of every completed phase.
+- [AGENTS.md](AGENTS.md): the CLI/MCP contract for driving the engine.
+- [`research/`](research/): the original research the architecture was built on.
+
+## Repository layout
+
+```
+crates/
+  engine-core/     ECS (hecs), fixed-timestep scheduler, seeded RNG, Resources; re-exports engine-types
+  engine-types/    leaf crate of shared vocabulary (Transform, Input/KeyCode, AudioSettings, ...)
+  engine-scene/    TOML scene format; registry-driven loader with no compile-time knowledge of game types
+  engine-assets/   content-addressed asset store; glTF, image, font, audio import
+  engine-render/   wgpu renderer: offscreen PNG export and live windowed presentation
+  engine-physics/  rapier3d integration behind engine-native types
+  engine-anim/     deterministic skeletal animation sampling
+  engine-audio/    kira-backed live output plus deterministic offline mixdown
+  engine-script/   mlua-backed Lua scripting and hot-reload
+  engine-cli/      the `engine` binary: run/test/inspect/replay/render/mix/import/play
+  engine-mcp/      MCP server wrapping engine-cli's operations as typed tools
+games/
+  sandbox/         first test game: physics playground, character controller, pickups, HUD
+tools/
+  asset-gen/       headless-Blender asset generation scripts (outside the Cargo workspace)
+docs/
+  design/          living approach docs per area
+  decisions/       ADRs
+  history.md       completed-phase build log
+research/          original research and synthesis docs
+```
 
 ## Research index
 

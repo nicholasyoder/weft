@@ -1,0 +1,45 @@
+# Assets
+
+The current plan for getting realistic content into Weft: where assets come from, what formats the engine accepts, and what the pipeline still needs. This is a living doc. The *why* behind the sourcing policy is [ADR-0023](../decisions/0023-asset-sourcing.md). The storage model is [ADR-0005](../decisions/0005-asset-pipeline.md) and [ADR-0020](../decisions/0020-multi-mesh-gltf-import.md).
+
+## Principle: the engine accepts files, not sources
+
+`engine import` takes standard files (glTF/GLB, PNG/JPEG, TTF/OTF, WAV/OGG) and stores them content-addressed under `assets/`. It doesn't know or care where a file came from. A developer's own Blender model, a marketplace purchase, a CC0 download, and a procedurally generated prop all go through the same command and are equally first-class.
+
+Anything source-specific (downloading, converting, generating) is **developer-side tooling** under `tools/`, never engine code ([ADR-0009](../decisions/0009-asset-generation-workflow.md)).
+
+## Sources
+
+| Source | Use it for | Tooling |
+|---|---|---|
+| **Developer-made or self-obtained**: Blender, Substance, scans, marketplace purchases (Fab/Quixel, TurboSquid, CGTrader, Sketchfab) | Anything; hero assets especially | Export glTF (or convert, see below), then `engine import`. License terms are the developer's responsibility. |
+| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | Planned: a `tools/` fetch script using their public APIs, so an agent can search and pull assets with no GUI |
+| **Procedural**: headless Blender (`tools/asset-gen`) | Modular structure, prop variants, tiling materials, later terrain | Exists: `generate_crate.py`, `generate_humanoid.py` |
+| **AI-generated** (text/image-to-3D tools) | Background clutter, quick placeholders | Developer-side only. Quality isn't photoreal yet: expect messy topology and baked-in lighting. |
+
+The vertical slice should prove the CC0 path end to end first, since it needs no money, accounts, or license tracking.
+
+## Formats to support
+
+What exists, and what realistic content will need:
+
+- **glTF 2.0 / GLB**: exists. Multi-mesh, PBR metallic-roughness, normal maps, one skin + clips per file.
+  - Gaps: instancing (one mesh referenced by several nodes, a structured error today), a node hierarchy (flattened today), and several skinned meshes per file.
+- **HDR images (`.hdr`, `.exr`)**: **needed first.** Every texture is currently decoded and re-encoded as 8-bit PNG (ADR-0005 decision 3), which can't hold an environment map. Store HDR as a separate float format (for example RGBA16F or RGB9E5 raw, or KTX2), not through PNG.
+- **GPU-compressed textures (KTX2 with BC7/BC5/BC6H)**: needed once scenes carry many 2K–4K texture sets. Uncompressed RGBA8 4K textures are ~64 MB each with mips. Encode at import time (deterministic), store the encoded result, and upload directly.
+- **Mip chains**: generate at upload first (simplest), and move to import time alongside compression.
+- **FBX / OBJ**: no native importer is planned. Convert to glTF with a headless-Blender helper script in `tools/`, which reuses the existing Blender workflow.
+
+## Pipeline needs, roughly in order
+
+1. HDR image import → unblocks skies and IBL.
+2. Mipmaps → unblocks detailed textures that don't shimmer.
+3. CC0 fetch tool → unblocks the vertical slice's content.
+4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences.
+5. Texture compression → memory once scenes grow.
+6. Mesh LODs (generated at import, or authored) → dense scanned meshes at a distance. See [large worlds](large-worlds.md).
+7. glTF instancing + hierarchy → composite props, vegetation scatter.
+
+## Licensing hygiene
+
+Assets checked into this repo (fixtures, `games/*/assets`) must be redistributable. CC0 is preferred, and any other license is noted next to the source file. Developers' own games can of course use whatever they've licensed.

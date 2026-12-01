@@ -5,7 +5,7 @@
 
 ## Context
 
-ADR-0019 shipped PBR/multi-light/shadows with a deliberate placeholder: `ambient = 0.15 * base_color.rgb`, flat and direction-independent, explicitly flagged as "revisit when environment reflections or ambient occlusion become a concrete need." A later audit of [Tier 2](../roadmap/tier-2-visual-and-gameplay-realism.md) reprioritized this above spot lights/more-lights: with zero ambient response outside direct light, metallic surfaces sitting in shadow read as near-black, which undercuts the "realistic" goal sooner than light count does.
+ADR-0019 shipped PBR/multi-light/shadows with a deliberate placeholder: `ambient = 0.15 * base_color.rgb`, flat and direction-independent, explicitly flagged as "revisit when environment reflections or ambient occlusion become a concrete need." A later audit of [Tier 2](https://github.com/nicholasyoder/weft/blob/80481bc/docs/roadmap/tier-2-visual-and-gameplay-realism.md) reprioritized this above spot lights/more-lights: with zero ambient response outside direct light, metallic surfaces sitting in shadow read as near-black, which undercuts the "realistic" goal sooner than light count does.
 
 A full cubemap/prefiltered-IBL system was considered and ruled out for this pass. The skinned pipeline is already at wgpu's confirmed `max_bind_groups` limit of 4 (uniforms / textures / lights+shadow / joint palette) — a new environment texture has no bind group to occupy without restructuring the pipeline layout. `engine-assets` also has no HDR/equirect import path at all: `import_texture` round-trips every input through 8-bit PNG, which would clip the dynamic range a real environment map needs.
 

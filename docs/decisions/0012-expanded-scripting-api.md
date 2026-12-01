@@ -5,7 +5,7 @@
 
 ## Context
 
-Phase 9 ([ADR-0011](0011-entity-despawn-eviction.md)) closed the "no entity is ever despawned" gap and explicitly deferred its scripting angle. The Tier 1 roadmap's "Expanded scripting API" item ([docs/roadmap/tier-1-foundational.md](../roadmap/tier-1-foundational.md)) named four concrete gaps in `engine-script`'s Lua bridge: a script can only read/write its own entity's components, with no RNG access, no despawn access, no way to see any other entity, and no input access. `games/sandbox` used zero scripts as a result — every actual gameplay system was native Rust, which undercuts Weft's own "agent-authorable via text/scripts" thesis more directly than any other unbuilt Tier 1 item.
+Phase 9 ([ADR-0011](0011-entity-despawn-eviction.md)) closed the "no entity is ever despawned" gap and explicitly deferred its scripting angle. The Tier 1 roadmap's "Expanded scripting API" item ([docs/roadmap/tier-1-foundational.md](https://github.com/nicholasyoder/weft/blob/80481bc/docs/roadmap/tier-1-foundational.md)) named four concrete gaps in `engine-script`'s Lua bridge: a script can only read/write its own entity's components, with no RNG access, no despawn access, no way to see any other entity, and no input access. `games/sandbox` used zero scripts as a result — every actual gameplay system was native Rust, which undercuts Weft's own "agent-authorable via text/scripts" thesis more directly than any other unbuilt Tier 1 item.
 
 ## Decision
 

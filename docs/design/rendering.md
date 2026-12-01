@@ -1,0 +1,83 @@
+# Rendering
+
+The current plan for `engine-render`: where it is, where it's going, and the order of the steps in between. This is a living doc, so edit it as the plan changes. The *why* behind the architecture choice is [ADR-0022](../decisions/0022-clustered-forward-rendering.md).
+
+## Where it is today
+
+A single-pass **forward renderer** on `wgpu`, restricted to `Backends::VULKAN` ([ADR-0004](../decisions/0004-headless-rendering-backend.md)):
+
+- **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then one main pass that draws static meshes, skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)), and alpha-blended screen-space text/UI ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)) on top.
+- **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)). Up to 4 directional/point lights in a uniform array, plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
+- **Output:** lit radiance is written straight into `Rgba8UnormSrgb`, with no HDR, tone mapping, MSAA (`sample_count: 1`), or mipmaps (`mip_level_count: 1`).
+- **Draw submission:** one draw call per drawable, with no culling or instancing. Per-frame uniform buffers and bind groups are pooled per entity.
+- **Bind groups (at wgpu's default limit of 4):**
+  - Static pipeline: `0` per-object uniforms (view-proj, model, material factors, camera), `1` material textures + sampler, `2` lights uniform + shadow map + comparison sampler.
+  - Skinned pipeline: the same groups, plus `2` joint palette, with lights moved to `3`. The skinned path has no free group left, so new per-frame resources have to go *inside* an existing group.
+
+The same `RenderContext::draw()` path serves offscreen PNG export (`engine render`) and the live window (`engine play`). Golden-image tests compare within a tolerance. Bit-identical pixels are a same-machine, same-driver property only.
+
+## Where it's going
+
+**Clustered forward + HDR + image-based lighting.** This is roughly the feature level of a modern high-quality forward renderer. It's still forward shading, so MSAA, transparency, and arbitrary materials keep working through the same path. Clustering is what lets it scale to hundreds of lights.
+
+The target frame, in order:
+
+1. **Compute: cluster light culling.** Bin the frame's lights into a view-space froxel grid.
+2. **Shadow passes.** Cascaded shadow maps for the sun, plus atlas/cubemap shadows for selected local lights.
+3. **Depth pre-pass** (optional, once overdraw shows up). Also feeds SSAO later.
+4. **Main forward pass** into an **HDR, multisampled** target (`Rgba16Float`). Each pixel loops over its cluster's lights, then adds IBL (irradiance + prefiltered specular + BRDF LUT). The sky is drawn from the environment map.
+5. **Transparent pass.** Back-to-front alpha blending, same lighting path.
+6. **Resolve + post-processing.** MSAA resolve, then bloom, tone mapping (with exposure), and color grading, into the output format.
+7. **UI/text overlay** in the output's color space, after tone mapping, so UI colors stay exact.
+
+**Bind-group restructuring.** This comes with the light-list step and frees room for everything above:
+- **Group 0, per frame:** camera, light storage buffer, cluster data, shadow maps, environment maps, BRDF LUT, samplers.
+- **Group 1, per material:** textures + factors.
+- **Group 2, per draw:** object/instance data, eventually a storage buffer indexed by instance ID, which is also what instancing needs.
+- **Group 3, skinned only:** joint palette.
+
+## Steps, in order
+
+The step numbers match the anchors [`ROADMAP.md`](../../ROADMAP.md) links to.
+
+### 1. HDR pipeline
+
+- Render the main pass into an `Rgba16Float` target, and add a fullscreen tone-map pass (start with ACES-fitted or AgX) that writes to the output format. Add an exposure control, scene-authorable alongside `[environment]`.
+- Keep UI drawing after tone mapping.
+- Every lit golden image will change. Regenerate them, and review each one visually, as Phase 19 did.
+- Check that `Rgba16Float` render targets and blending work on lavapipe, so headless CI still renders.
+
+### 2. Texture quality
+
+- **Mipmaps:** generate mip chains on upload (a small blit/compute downsample pass), or at import time once compressed formats arrive. Use trilinear filtering plus anisotropic filtering where the adapter supports it.
+- **MSAA:** 4× on the HDR target, resolved before post-processing. Fix the three hardcoded `sample_count: 1` sites in `gpu.rs`, plus the one in `text.rs`.
+
+### 3. Image-based lighting
+
+- Depends on HDR environment import (see [assets](assets.md#formats-to-support)).
+- At load time, on the GPU: convert equirect → cubemap, then generate a diffuse irradiance map, a roughness-mip prefiltered specular map, and a BRDF integration LUT (this one is scene-independent, so it can be generated once or embedded).
+- The scene's `[environment]` table gains an optional environment-map hash. The hemisphere sky/ground colors stay as the fallback when no map is given.
+- Draw a skybox from the same cubemap.
+- Later: local reflection probes, and screen-space reflections for content the environment map can't capture.
+
+### 4. Clustered lighting
+
+- **First, the storage-buffer light list:** move `GpuLight` from a fixed `array<GpuLight, 4>` uniform into a storage buffer, as part of the per-frame bind-group restructuring above. This removes `MAX_LIGHTS` and `RenderError::TooManyLights` (or raises it to a large, documented limit).
+- **Then clustering:** a compute pass builds a froxel grid (for example 16×9×24, with exponential depth slices), plus a per-cluster light-index list. The fragment shader finds its cluster from screen position and view depth. Spot lights become cheap to add at this point.
+- Lavapipe supports compute, so this stays headless-testable. Add a CLI-visible debug view (a light-count heatmap via `engine render`) so the binning can be checked without eyeballing lighting.
+
+### 5. Shadows
+
+- PCF filtering first, since it's cheap and fixes the aliased edges.
+- Then cascaded shadow maps for the directional light, fitted to the view frustum. This replaces the fixed `SHADOW_ORTHO_HALF_EXTENT` volume.
+- Then shadows for selected local lights (a spot-light atlas; point-light cubemaps), plus a per-object `casts_shadow` opt-out.
+
+### 6. Post-processing and the rest
+
+Bloom, color grading, SSAO/GTAO (wants the depth pre-pass), TAA (wants motion vectors), particles, decals, volumetric fog, and GI beyond IBL. Order these by what the vertical slice exposes first. The [roadmap's rendering backlog](../../ROADMAP.md#rendering-backlog) has the list.
+
+## Constraints to keep in mind
+
+- **Headless first.** Every feature must render through `engine render` on lavapipe, with a golden image. A feature that only works in a window isn't done.
+- **Determinism.** The simulation stays deterministic. Rendering is pure output, but anything that feeds back into the simulation (none planned) would need care. Temporal effects (TAA) must still produce stable output for a fixed seed and tick count in `engine render`.
+- **The scene format stays text.** New rendering settings are scene-authorable TOML tables or components, like `[environment]` and `Light` today.
