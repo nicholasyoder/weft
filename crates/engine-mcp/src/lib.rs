@@ -29,7 +29,7 @@
 
 use engine_cli::diagnostics::CliError;
 use engine_cli::recording::Recording;
-use engine_cli::SimSource;
+use engine_cli::{Game, SimSource};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -37,9 +37,11 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ServerCapabilities, ServerInfo,
 };
 use rmcp::service::RequestContext;
+use rmcp::ServiceExt;
 use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler};
 use serde::Deserialize;
 use serde_json::json;
+use std::process::ExitCode;
 
 fn ok(value: serde_json::Value) -> CallToolResult {
     CallToolResult::structured(value)
@@ -72,16 +74,19 @@ fn rewrap_schema_rejection(result: CallToolResult) -> CallToolResult {
 /// default scenario — mirrors `main.rs`'s inline handling for those two
 /// commands (there's no clap here to enforce it structurally, so the check
 /// is explicit).
-fn sim_source(scenario: Option<String>, scene: Option<String>) -> Result<SimSource, CliError> {
+fn sim_source(
+    game: &Game,
+    scenario: Option<String>,
+    scene: Option<String>,
+) -> Result<SimSource, CliError> {
     match (scenario, scene) {
         (Some(_), Some(_)) => Err(CliError::new(
             "SIM_SOURCE_CONFLICT",
             "specify at most one of `scenario` or `scene`",
         )),
         (_, Some(scene)) => Ok(SimSource::Scene(scene.into())),
-        (scenario, None) => Ok(SimSource::Scenario(
-            scenario.unwrap_or_else(|| "basic".to_string()),
-        )),
+        (Some(scenario), None) => Ok(SimSource::Scenario(scenario)),
+        (None, None) => Ok(game.default_source()),
     }
 }
 
@@ -174,8 +179,14 @@ pub struct ImportParams {
     pub assets_dir: Option<String>,
 }
 
+/// The MCP server for one [`Game`]: every tool runs against that game's
+/// component/system registry and defaults (see ADR-0029). The stock
+/// `engine-mcp` binary is `WeftServer::new()` (the engine-only registry); a
+/// game binary serves `WeftServer::for_game(its_game)` — most simply via
+/// [`serve_stdio`] as its `Game::with_mcp` hook.
 #[derive(Debug, Clone)]
 pub struct WeftServer {
+    game: Game,
     tool_router: ToolRouter<Self>,
 }
 
@@ -186,9 +197,53 @@ impl Default for WeftServer {
 }
 
 impl WeftServer {
+    /// A server over the engine's built-in registry only.
     pub fn new() -> Self {
+        Self::for_game(Game::engine())
+    }
+
+    /// A server over `game`'s registries and defaults.
+    pub fn for_game(game: Game) -> Self {
         Self {
+            game,
             tool_router: Self::tool_router(),
+        }
+    }
+
+    /// A tool call's `assets_dir`, or the game's default when omitted.
+    fn assets_dir(&self, given: Option<String>) -> std::path::PathBuf {
+        given
+            .map(Into::into)
+            .unwrap_or_else(|| self.game.assets_dir.clone())
+    }
+}
+
+/// Serves `game`'s MCP tools over stdio until the client disconnects —
+/// both the stock `engine-mcp` binary's whole `main` and the shape
+/// `Game::with_mcp` wants, so a game binary gets a `<game> mcp` subcommand
+/// with `Game::new(...).with_mcp(engine_mcp::serve_stdio)`.
+pub fn serve_stdio(game: &Game) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            CliError::new("MCP_SERVER_ERROR", format!("failed to start runtime: {e}")).print(false);
+            return ExitCode::FAILURE;
+        }
+    };
+    let server = WeftServer::for_game(game.clone());
+    let result: Result<(), Box<dyn std::error::Error>> = runtime.block_on(async move {
+        let service = server.serve(rmcp::transport::stdio()).await?;
+        service.waiting().await?;
+        Ok(())
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            CliError::new("MCP_SERVER_ERROR", e.to_string()).print(false);
+            ExitCode::FAILURE
         }
     }
 }
@@ -207,12 +262,12 @@ impl WeftServer {
         if ticks == 0 {
             return err(CliError::invalid_ticks(ticks));
         }
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
-        match engine_cli::run_and_dump_with_assets_dir(
+        let assets_dir = self.assets_dir(p.assets_dir);
+        match self.game.run_and_dump(
             SimSource::Scene(p.scene.clone().into()),
             seed,
             ticks,
-            assets_dir.as_ref(),
+            &assets_dir,
         ) {
             Ok(world) => ok(json!({
                 "status": "ok",
@@ -237,18 +292,16 @@ impl WeftServer {
         if ticks == 0 {
             return err(CliError::invalid_ticks(ticks));
         }
-        let source = match sim_source(p.scenario, p.scene) {
+        let source = match sim_source(&self.game, p.scenario, p.scene) {
             Ok(source) => source,
             Err(e) => return err(e),
         };
         let label = source.label();
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
-        match engine_cli::verify_scenario_determinism_with_assets_dir(
-            source,
-            seed,
-            ticks,
-            assets_dir.as_ref(),
-        ) {
+        let assets_dir = self.assets_dir(p.assets_dir);
+        match self
+            .game
+            .verify_determinism(source, seed, ticks, &assets_dir)
+        {
             Ok(json) => ok(json!({
                 "status": "pass",
                 "source": label,
@@ -286,7 +339,7 @@ impl WeftServer {
         } else {
             let seed = p.seed.unwrap_or(1);
             let ticks = p.ticks.unwrap_or(60);
-            let source = match sim_source(p.scenario, p.scene) {
+            let source = match sim_source(&self.game, p.scenario, p.scene) {
                 Ok(source) => source,
                 Err(e) => return err(e),
             };
@@ -297,8 +350,8 @@ impl WeftServer {
             return err(CliError::invalid_ticks(ticks));
         }
 
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
-        match engine_cli::run_and_dump_with_assets_dir(source, seed, ticks, assets_dir.as_ref()) {
+        let assets_dir = self.assets_dir(p.assets_dir);
+        match self.game.run_and_dump(source, seed, ticks, &assets_dir) {
             Ok(world) => ok(world),
             Err(e) => err(e),
         }
@@ -319,24 +372,17 @@ impl WeftServer {
             return err(CliError::invalid_ticks(recording.ticks));
         }
 
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
+        let assets_dir = self.assets_dir(p.assets_dir);
         let source = recording.source();
         let result = match recording.dump_every {
-            Some(every) if every > 0 => engine_cli::run_and_dump_snapshots_with_assets_dir(
-                source,
-                recording.seed,
-                recording.ticks,
-                every,
-                assets_dir.as_ref(),
-            )
-            .map(|snapshots| json!({ "snapshots": snapshots })),
-            _ => engine_cli::run_and_dump_with_assets_dir(
-                source,
-                recording.seed,
-                recording.ticks,
-                assets_dir.as_ref(),
-            )
-            .map(|world| json!({ "world": world })),
+            Some(every) if every > 0 => self
+                .game
+                .run_and_dump_snapshots(source, recording.seed, recording.ticks, every, &assets_dir)
+                .map(|snapshots| json!({ "snapshots": snapshots })),
+            _ => self
+                .game
+                .run_and_dump(source, recording.seed, recording.ticks, &assets_dir)
+                .map(|world| json!({ "world": world })),
         };
 
         match result {
@@ -357,17 +403,18 @@ impl WeftServer {
         if ticks == 0 {
             return err(CliError::invalid_ticks(ticks));
         }
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
-        let width = p.width.unwrap_or(256);
-        let height = p.height.unwrap_or(256);
+        let assets_dir = self.assets_dir(p.assets_dir);
+        let (default_width, default_height) = self.game.render_size();
+        let width = p.width.unwrap_or(default_width);
+        let height = p.height.unwrap_or(default_height);
 
-        match engine_cli::render_scene(
+        match self.game.render_scene(
             p.scene.as_ref(),
             seed,
             ticks,
             width,
             height,
-            assets_dir.as_ref(),
+            &assets_dir,
             p.to.as_ref(),
         ) {
             Ok(()) => ok(json!({
@@ -394,15 +441,15 @@ impl WeftServer {
         if ticks == 0 {
             return err(CliError::invalid_ticks(ticks));
         }
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
+        let assets_dir = self.assets_dir(p.assets_dir);
         let sample_rate = p.sample_rate.unwrap_or(44100);
 
-        match engine_cli::mix_scene(
+        match self.game.mix_scene(
             p.scene.as_ref(),
             seed,
             ticks,
             sample_rate,
-            assets_dir.as_ref(),
+            &assets_dir,
             p.to.as_ref(),
         ) {
             Ok(()) => ok(json!({
@@ -429,8 +476,8 @@ impl WeftServer {
         description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
-        let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
-        match engine_cli::import_asset(p.input.as_ref(), assets_dir.as_ref()) {
+        let assets_dir = self.assets_dir(p.assets_dir);
+        match engine_cli::import_asset(p.input.as_ref(), &assets_dir) {
             Ok(result) => ok(json!({
                 "status": "ok",
                 "input": p.input,
@@ -470,13 +517,25 @@ impl ServerHandler for WeftServer {
     }
 
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Weft engine MCP server. Seven tools (weft_run, weft_test, weft_inspect, \
+        let name = self.game.name;
+        let mut instructions = format!(
+            "Weft MCP server for '{name}'. Seven tools (weft_run, weft_test, weft_inspect, \
              weft_replay, weft_render, weft_mix, weft_import) are 1:1 wrappers over the \
-             `engine` CLI's run/test/inspect/replay/render/mix/import subcommands, with \
-             identical semantics and error shape. Every failure returns a structured \
-             {\"error\": {\"code\", \"message\", \"context\"}} payload — see AGENTS.md \
-             at the repo root for the full contract.",
-        )
+             `{name}` CLI's run/test/inspect/replay/render/mix/import subcommands, with \
+             identical semantics and error shape, loading scenes against '{name}''s own \
+             component/system registry. Every failure returns a structured \
+             {{\"error\": {{\"code\", \"message\", \"context\"}}}} payload — see AGENTS.md \
+             at the repo root for the full contract. Default assets_dir: '{}'.",
+            self.game.assets_dir.display()
+        );
+        if let Some(scene) = &self.game.default_scene {
+            instructions.push_str(&format!(
+                " Default scene (used by weft_test/weft_inspect when no scenario or scene \
+                 is given): '{}'.",
+                scene.display()
+            ));
+        }
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(instructions)
     }
 }

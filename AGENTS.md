@@ -7,6 +7,8 @@ Two equivalent surfaces exist, both thin wrappers over the same `engine_cli` lib
 - **`engine`**, a CLI binary (`cargo run -p engine-cli --bin engine --`).
 - **`engine-mcp`**, an MCP server over stdio (`cargo run -p engine-mcp --bin engine-mcp`), exposing the same seven operations as typed tools for an MCP-aware agent runtime.
 
+A game binary built on `engine_cli` (e.g. `campsite`) is the same CLI and, via its `mcp` subcommand, the same MCP server, over the game's own component/system registry. See [Driving a game](#driving-a-game-not-just-the-engine).
+
 ## Building
 
 ```
@@ -38,9 +40,36 @@ Two deliberate differences, not omissions:
 - **No `--watch`, no `--format` on the MCP side.** `--watch` is a long-running human/dev-loop feature; MCP tool calls are one-shot request/response. Every MCP tool always returns structured JSON — there's no human-text mode to select.
 - **`weft_import` never writes a file.** The CLI's `--out` is optional convenience for humans; an agent driving `weft_import` already has filesystem tools of its own if it wants the fragment saved. The tool always returns `fragment` (the pasteable scene-text-file snippet) plus `mesh_hashes`/`texture_hash`/`font_hash`/`audio_hash`/`environment_map_hash` directly in its response. `.hdr`/`.exr` files import as environment maps, whose fragment is a `map = "<hash>"` line for the scene's `[environment]` table.
 
-`run`/`render`/`mix` only ever take a scene file (no `--scenario`); `test`/`inspect` accept either a built-in scenario name or a scene file, defaulting to the `basic` scenario if neither is given.
+`run`/`render`/`mix` only ever take a scene file (no `--scenario`); `test`/`inspect` accept either a built-in scenario name or a scene file, defaulting to the `basic` scenario if neither is given (a game binary with a default scene uses that scene instead — see below).
 
 `engine mix`/`weft_mix` never open a real audio device — the same offline/deterministic posture `render`/`weft_render` already has for graphics (see ADR-0016). Only `engine play` (CLI-only, no MCP tool — see below) touches a live device, and does so gracefully: no device available just means no sound, not a crash.
+
+## Driving a game, not just the engine
+
+`engine` and `engine-mcp` know only the engine's built-in components. A scene that uses a game's own components (the campsite's `FirstPerson`, say) fails on them with `SCENE_UNKNOWN_COMPONENT`, and `context.component` names the missing one. Drive that scene through **the game's own binary** instead. It has the same subcommands, flags, output shapes, and error contract, plus an `mcp` subcommand that serves the same seven tools over stdio:
+
+```
+cargo run -p campsite -- inspect --format json          # the game's default scene
+cargo run -p campsite -- render --to shot.png           # 1280x720, the game's asset store
+cargo run -p campsite -- mcp                            # MCP server over the game's registry
+cargo run -p campsite                                   # no subcommand: play
+```
+
+A game binary's defaults can differ from `engine`'s. With a default scene, the positional `scene` is optional, `test`/`inspect` fall back to that scene instead of the `basic` scenario, and a bare invocation means `play`. `--assets-dir` and the `render`/`play` size can also have their own defaults. `<game> --help` shows them, and the MCP server's instructions name the default scene and assets dir.
+
+To give a new game this surface ([ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md)), build an `engine_cli::Game` from `engine_cli::registry::components()`/`systems()` plus the game's own registrations, and make `main` one line:
+
+```rust
+pub fn game() -> engine_cli::Game {
+    engine_cli::Game::new("mygame", components, systems)        // fn() -> ComponentRegistry / SystemRegistry
+        .with_default_scene(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/main.toml"))
+        .with_assets_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets"))
+        .with_mcp(engine_mcp::serve_stdio)                      // optional: `mygame mcp`
+}
+fn main() -> std::process::ExitCode { engine_cli::cli::main(&mygame::game()) }
+```
+
+In Rust (tests, tools), the same operations are methods on the `Game`: `game.run_and_dump(..)`, `verify_determinism`, `render_scene`, `mix_scene`, `build_sim`, `play`. `engine_mcp::WeftServer::for_game(game)` is the MCP server. The engine-only free functions (`engine_cli::run_and_dump`, ...) are just `Game::engine()` versions of these. The stock `engine` binary has no MCP server built in, so `engine mcp` fails with `MCP_UNAVAILABLE`. Use `engine-mcp` there.
 
 ## Output shape
 

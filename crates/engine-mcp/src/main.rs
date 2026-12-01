@@ -1,9 +1,8 @@
-use rmcp::transport::stdio;
-use rmcp::ServiceExt;
+use std::process::ExitCode;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let service = engine_mcp::WeftServer::new().serve(stdio()).await?;
-    service.waiting().await?;
-    Ok(())
+/// The stock `engine-mcp` binary: the shared MCP server over the engine's
+/// built-in registry only. A game binary serves its own registry with
+/// `Game::with_mcp(engine_mcp::serve_stdio)` (see ADR-0029).
+fn main() -> ExitCode {
+    engine_mcp::serve_stdio(&engine_cli::Game::engine())
 }

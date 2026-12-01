@@ -6,6 +6,7 @@ use crate::SimSource;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
+    game: &crate::Game,
     scene: &Path,
     seed: u64,
     ticks: u64,
@@ -19,10 +20,10 @@ pub fn run(
     }
 
     if watch {
-        return crate::watch::run(scene, seed, ticks, assets_dir, format);
+        return crate::watch::run(game, scene, seed, ticks, assets_dir, format);
     }
 
-    match crate::run_and_dump_with_assets_dir(
+    match game.run_and_dump(
         SimSource::Scene(scene.to_path_buf()),
         seed,
         ticks,

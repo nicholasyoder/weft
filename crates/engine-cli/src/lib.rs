@@ -1,5 +1,7 @@
+pub mod cli;
 pub mod commands;
 pub mod diagnostics;
+pub mod game;
 pub mod live;
 pub mod recording;
 pub mod registry;
@@ -14,6 +16,7 @@ use engine_core::sim::Sim;
 use engine_core::Input;
 use engine_scene::ComponentRegistry;
 use engine_script::{DispatchCtx, Script, ScriptHost};
+pub use game::Game;
 
 /// Where a `Sim` comes from: a hardcoded Rust scenario (Phase 0) or a
 /// text scene file (Phase 1). Every CLI command that runs a simulation
@@ -52,7 +55,15 @@ impl SimSource {
     /// simulation system needing read access to the content store, so
     /// every `Sim`, not just rendering commands, now carries this (see
     /// ADR-0015).
-    fn build(&self, seed: u64, assets_dir: &Path) -> Result<(Sim, Vec<ComponentDumper>), CliError> {
+    ///
+    /// A `Scene` loads against `game`'s registries; a `Scenario` is one of
+    /// the engine's hardcoded Rust scenarios and ignores them.
+    fn build(
+        &self,
+        game: &Game,
+        seed: u64,
+        assets_dir: &Path,
+    ) -> Result<(Sim, Vec<ComponentDumper>), CliError> {
         let (mut sim, dumpers) = match self {
             SimSource::Scenario(name) => {
                 let s = scenarios::find(name).ok_or_else(|| CliError::unknown_scenario(name))?;
@@ -64,7 +75,7 @@ impl SimSource {
                 (sim, s.dumpers.to_vec())
             }
             SimSource::Scene(path) => {
-                engine_scene::load(path, seed, &registry::components(), &registry::systems())
+                engine_scene::load(path, seed, &(game.components)(), &(game.systems)())
                     .map_err(|e| CliError::from_scene_error(path, &e))?
             }
         };
@@ -79,10 +90,11 @@ impl SimSource {
     /// `Script` components pay nothing extra: `host` comes back `None`.
     fn build_with_scripts(
         &self,
+        game: &Game,
         seed: u64,
         assets_dir: &Path,
     ) -> Result<(Sim, Vec<ComponentDumper>, Option<ScriptHost>), CliError> {
-        let (sim, dumpers) = self.build(seed, assets_dir)?;
+        let (sim, dumpers) = self.build(game, seed, assets_dir)?;
         let host = build_script_host(&sim)?;
         Ok((sim, dumpers, host))
     }
@@ -169,31 +181,235 @@ pub(crate) fn step_and_dispatch_with_input(
 
 /// The default asset store directory every batch command used before any
 /// of it needed one — kept as one named constant so the many `_with_
-/// assets_dir`-less wrappers below stay in sync.
-const DEFAULT_ASSETS_DIR: &str = "assets";
+/// assets_dir`-less wrappers below (and `Game::new`) stay in sync.
+pub(crate) const DEFAULT_ASSETS_DIR: &str = "assets";
 
-/// Builds `source` into a live `Sim` without dumping it to JSON — what
-/// `render` needs (direct `World` access), unlike every other command,
-/// which only ever wants the JSON dump `run_and_dump` produces.
+/// Every simulation-running operation, parameterized by the `Game` whose
+/// registries scene files load against (see ADR-0029). These are the one
+/// implementation of each operation (ADR-0007): the CLI's `commands::*`,
+/// `engine-mcp`'s tools, and the engine-registry free functions below all
+/// call through here.
+impl Game {
+    /// Builds `source` into a live `Sim` without dumping it to JSON — what
+    /// `render` needs (direct `World` access).
+    pub fn build_sim(
+        &self,
+        source: impl Into<SimSource>,
+        seed: u64,
+        assets_dir: &Path,
+    ) -> Result<Sim, CliError> {
+        source
+            .into()
+            .build(self, seed, assets_dir)
+            .map(|(sim, _)| sim)
+    }
+
+    /// Builds `source`, runs it for `ticks` ticks, and returns the final
+    /// world-state JSON dump. The one place build + run + inspect are
+    /// joined.
+    pub fn run_and_dump(
+        &self,
+        source: impl Into<SimSource>,
+        seed: u64,
+        ticks: u64,
+        assets_dir: &Path,
+    ) -> Result<serde_json::Value, CliError> {
+        self.run_and_dump_with_script_paths(source, seed, ticks, assets_dir)
+            .map(|(json, _)| json)
+    }
+
+    /// Like `run_and_dump`, but also returns every distinct `.lua` script
+    /// path loaded along the way (not the scene path itself — callers
+    /// already have that). Lets `watch` build its file-watch set without
+    /// building the `Sim` a second time just to ask what scripts it used.
+    pub(crate) fn run_and_dump_with_script_paths(
+        &self,
+        source: impl Into<SimSource>,
+        seed: u64,
+        ticks: u64,
+        assets_dir: &Path,
+    ) -> Result<(serde_json::Value, Vec<PathBuf>), CliError> {
+        let (mut sim, dumpers, mut host) =
+            source.into().build_with_scripts(self, seed, assets_dir)?;
+        let components = (self.components)();
+        for _ in 0..ticks {
+            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+        }
+        let script_paths = host
+            .as_ref()
+            .map(|h| h.loaded_paths().map(PathBuf::from).collect())
+            .unwrap_or_default();
+        let json = engine_core::inspect::world_to_json(&sim.world, sim.tick, seed, &dumpers);
+        Ok((json, script_paths))
+    }
+
+    /// Runs `source` for `ticks` ticks, dumping a snapshot every
+    /// `dump_every` ticks (plus a final snapshot at the end if it doesn't
+    /// already land on a boundary). Returns one JSON value per snapshot, in
+    /// tick order.
+    pub fn run_and_dump_snapshots(
+        &self,
+        source: impl Into<SimSource>,
+        seed: u64,
+        ticks: u64,
+        dump_every: u64,
+        assets_dir: &Path,
+    ) -> Result<Vec<serde_json::Value>, CliError> {
+        let (mut sim, dumpers, mut host) =
+            source.into().build_with_scripts(self, seed, assets_dir)?;
+        let components = (self.components)();
+        let mut snapshots = Vec::new();
+        for t in 1..=ticks {
+            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+            if t % dump_every == 0 || t == ticks {
+                snapshots.push(engine_core::inspect::world_to_json(
+                    &sim.world, sim.tick, seed, &dumpers,
+                ));
+            }
+        }
+        Ok(snapshots)
+    }
+
+    /// Builds `scene`, runs it for `ticks` ticks, and renders the final
+    /// world state to a `width`x`height` PNG at `to`. The one place scene
+    /// build, run, and render are joined, so every `render` CLI command and
+    /// `weft_render` share this path (see ADR-0007).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene(
+        &self,
+        scene: &Path,
+        seed: u64,
+        ticks: u64,
+        width: u32,
+        height: u32,
+        assets_dir: &Path,
+        to: &Path,
+    ) -> Result<(), CliError> {
+        let mut sim = self.build_sim(SimSource::Scene(scene.to_path_buf()), seed, assets_dir)?;
+        sim.run(ticks)
+            .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))?;
+        let environment = sim
+            .resources
+            .required::<engine_core::EnvironmentSettings>()
+            .clone();
+        engine_render::render_scene_to_png(&sim.world, width, height, assets_dir, to, environment)
+            .map_err(|e| CliError::from_render_error(&e))
+    }
+
+    /// Builds `scene`, runs it for `ticks` ticks, and writes the resulting
+    /// audio mixdown to a WAV file at `to` — audio's equivalent of
+    /// `render_scene`, but structurally different in one load-bearing way:
+    /// audio unfolds *across* the whole run (looping music from tick 0, a
+    /// one-shot at an arbitrary tick), so the `Mixdown` renders `dt`
+    /// seconds of samples every tick, interleaved with `step_and_dispatch`,
+    /// rather than deferring to a single snapshot at the end the way
+    /// `render_scene` does (see ADR-0016). Shared by every `mix` CLI
+    /// command and `weft_mix` (see ADR-0007).
+    pub fn mix_scene(
+        &self,
+        scene: &Path,
+        seed: u64,
+        ticks: u64,
+        sample_rate: u32,
+        assets_dir: &Path,
+        to: &Path,
+    ) -> Result<(), CliError> {
+        let (mut sim, dumpers, mut host) =
+            SimSource::Scene(scene.to_path_buf()).build_with_scripts(self, seed, assets_dir)?;
+        sim.resources.insert(engine_audio::AudioState::with_backend(
+            engine_audio::AudioBackend::Mix(engine_audio::Mixdown::new(sample_rate)),
+        ));
+        let components = (self.components)();
+        for _ in 0..ticks {
+            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+        }
+        let state = sim
+            .resources
+            .get::<engine_audio::AudioState>()
+            .expect("inserted immediately above, before any tick could remove it");
+        match &state.backend {
+            Some(engine_audio::AudioBackend::Mix(mixdown)) => mixdown
+                .write_wav(to)
+                .map_err(|e| CliError::from_audio_error(&e)),
+            _ => unreachable!("mix_scene always inserts a Mix backend before ticking"),
+        }
+    }
+
+    /// Runs `source` twice with the same seed and asserts the resulting
+    /// world-state JSON is byte-identical. This single function backs every
+    /// `test` command, `weft_test`, and the `cargo test` regression suite —
+    /// there is exactly one implementation of "is this deterministic."
+    pub fn verify_determinism(
+        &self,
+        source: impl Into<SimSource>,
+        seed: u64,
+        ticks: u64,
+        assets_dir: &Path,
+    ) -> Result<serde_json::Value, DeterminismResult> {
+        let source = source.into();
+        let json_a = self
+            .run_and_dump(source.clone(), seed, ticks, assets_dir)
+            .map_err(DeterminismResult::Error)?;
+        let json_b = self
+            .run_and_dump(source.clone(), seed, ticks, assets_dir)
+            .map_err(DeterminismResult::Error)?;
+        if json_a == json_b {
+            Ok(json_a)
+        } else {
+            Err(DeterminismResult::Mismatch(DeterminismFailure {
+                source: source.label(),
+                json_a,
+                json_b,
+            }))
+        }
+    }
+
+    /// Opens a window and plays `scene` live with this game's registries —
+    /// see `live::play`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play(
+        &self,
+        scene: &Path,
+        seed: u64,
+        assets_dir: &Path,
+        width: u32,
+        height: u32,
+        backends: wgpu::Backends,
+        max_ticks: Option<u64>,
+    ) -> Result<(), CliError> {
+        live::play(
+            scene,
+            seed,
+            assets_dir,
+            &(self.components)(),
+            &(self.systems)(),
+            width,
+            height,
+            backends,
+            max_ticks,
+        )
+    }
+}
+
+// The engine-registry-only entry points the codebase grew up with. Each is
+// a one-line delegation to the `Game` method above with `Game::engine()`,
+// kept so existing callers (tests, `games/sandbox`) don't churn.
+
+/// `Game::engine().build_sim(...)` with the `"assets"` store.
 pub fn build_sim(source: impl Into<SimSource>, seed: u64) -> Result<Sim, CliError> {
     build_sim_with_assets_dir(source, seed, Path::new(DEFAULT_ASSETS_DIR))
 }
 
-/// Like `build_sim`, but with an explicit asset store directory instead of
-/// the `"assets"` default — what commands with their own `--assets-dir`
-/// flag pass through.
+/// `Game::engine().build_sim(...)`.
 pub fn build_sim_with_assets_dir(
     source: impl Into<SimSource>,
     seed: u64,
     assets_dir: &Path,
 ) -> Result<Sim, CliError> {
-    source.into().build(seed, assets_dir).map(|(sim, _)| sim)
+    Game::engine().build_sim(source, seed, assets_dir)
 }
 
-/// Builds `source`, runs it for `ticks` ticks, and returns the final
-/// world-state JSON dump. The one place scenario/scene build + run + inspect
-/// are joined, so every caller (CLI commands and tests alike) shares this
-/// path.
+/// `Game::engine().run_and_dump(...)` with the `"assets"` store.
 pub fn run_and_dump(
     source: impl Into<SimSource>,
     seed: u64,
@@ -202,43 +418,17 @@ pub fn run_and_dump(
     run_and_dump_with_assets_dir(source, seed, ticks, Path::new(DEFAULT_ASSETS_DIR))
 }
 
-/// Like `run_and_dump`, but with an explicit asset store directory instead
-/// of the `"assets"` default.
+/// `Game::engine().run_and_dump(...)`.
 pub fn run_and_dump_with_assets_dir(
     source: impl Into<SimSource>,
     seed: u64,
     ticks: u64,
     assets_dir: &Path,
 ) -> Result<serde_json::Value, CliError> {
-    run_and_dump_with_script_paths(source, seed, ticks, assets_dir).map(|(json, _)| json)
+    Game::engine().run_and_dump(source, seed, ticks, assets_dir)
 }
 
-/// Like `run_and_dump`, but also returns every distinct `.lua` script path
-/// loaded along the way (not the scene path itself — callers already have
-/// that). Lets `watch` build its file-watch set without building the `Sim`
-/// a second time just to ask what scripts it used.
-pub(crate) fn run_and_dump_with_script_paths(
-    source: impl Into<SimSource>,
-    seed: u64,
-    ticks: u64,
-    assets_dir: &Path,
-) -> Result<(serde_json::Value, Vec<PathBuf>), CliError> {
-    let (mut sim, dumpers, mut host) = source.into().build_with_scripts(seed, assets_dir)?;
-    let components = registry::components();
-    for _ in 0..ticks {
-        step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
-    }
-    let script_paths = host
-        .as_ref()
-        .map(|h| h.loaded_paths().map(PathBuf::from).collect())
-        .unwrap_or_default();
-    let json = engine_core::inspect::world_to_json(&sim.world, sim.tick, seed, &dumpers);
-    Ok((json, script_paths))
-}
-
-/// Runs `source` for `ticks` ticks, dumping a snapshot every `dump_every`
-/// ticks (plus a final snapshot at the end if it doesn't already land on a
-/// boundary). Returns one JSON value per snapshot, in tick order.
+/// `Game::engine().run_and_dump_snapshots(...)` with the `"assets"` store.
 pub fn run_and_dump_snapshots(
     source: impl Into<SimSource>,
     seed: u64,
@@ -254,8 +444,7 @@ pub fn run_and_dump_snapshots(
     )
 }
 
-/// Like `run_and_dump_snapshots`, but with an explicit asset store
-/// directory instead of the `"assets"` default.
+/// `Game::engine().run_and_dump_snapshots(...)`.
 pub fn run_and_dump_snapshots_with_assets_dir(
     source: impl Into<SimSource>,
     seed: u64,
@@ -263,25 +452,10 @@ pub fn run_and_dump_snapshots_with_assets_dir(
     dump_every: u64,
     assets_dir: &Path,
 ) -> Result<Vec<serde_json::Value>, CliError> {
-    let (mut sim, dumpers, mut host) = source.into().build_with_scripts(seed, assets_dir)?;
-    let components = registry::components();
-    let mut snapshots = Vec::new();
-    for t in 1..=ticks {
-        step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
-        if t % dump_every == 0 || t == ticks {
-            snapshots.push(engine_core::inspect::world_to_json(
-                &sim.world, sim.tick, seed, &dumpers,
-            ));
-        }
-    }
-    Ok(snapshots)
+    Game::engine().run_and_dump_snapshots(source, seed, ticks, dump_every, assets_dir)
 }
 
-/// Builds `scene`, runs it for `ticks` ticks, and renders the final world
-/// state to a `width`x`height` PNG at `to`. The one place scene build, run,
-/// and render are joined, so both the `engine render` CLI command and
-/// `engine-mcp`'s `render` tool share this path (see ADR-0007) rather than
-/// each re-implementing it.
+/// `Game::engine().render_scene(...)`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_scene(
     scene: &Path,
@@ -292,29 +466,10 @@ pub fn render_scene(
     assets_dir: &Path,
     to: &Path,
 ) -> Result<(), CliError> {
-    let mut sim =
-        build_sim_with_assets_dir(SimSource::Scene(scene.to_path_buf()), seed, assets_dir)?;
-    sim.run(ticks)
-        .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))?;
-    let environment = sim
-        .resources
-        .required::<engine_core::EnvironmentSettings>()
-        .clone();
-    engine_render::render_scene_to_png(&sim.world, width, height, assets_dir, to, environment)
-        .map_err(|e| CliError::from_render_error(&e))
+    Game::engine().render_scene(scene, seed, ticks, width, height, assets_dir, to)
 }
 
-/// Builds `scene`, runs it for `ticks` ticks, and writes the resulting
-/// audio mixdown to a WAV file at `to` — audio's equivalent of
-/// `render_scene`, but structurally different in one load-bearing way:
-/// audio unfolds *across* the whole run (looping music from tick 0, a
-/// one-shot at an arbitrary tick), so the `Mixdown` renders `dt` seconds
-/// of samples every tick, interleaved with `step_and_dispatch`, rather
-/// than deferring to a single snapshot at the end the way `render_scene`
-/// does (see ADR-0016). The one place scene build + run + mixdown-write
-/// are joined, so both the `engine mix` CLI command and `engine-mcp`'s
-/// `weft_mix` tool share this path (see ADR-0007).
-#[allow(clippy::too_many_arguments)]
+/// `Game::engine().mix_scene(...)`.
 pub fn mix_scene(
     scene: &Path,
     seed: u64,
@@ -323,25 +478,7 @@ pub fn mix_scene(
     assets_dir: &Path,
     to: &Path,
 ) -> Result<(), CliError> {
-    let (mut sim, dumpers, mut host) =
-        SimSource::Scene(scene.to_path_buf()).build_with_scripts(seed, assets_dir)?;
-    sim.resources.insert(engine_audio::AudioState::with_backend(
-        engine_audio::AudioBackend::Mix(engine_audio::Mixdown::new(sample_rate)),
-    ));
-    let components = registry::components();
-    for _ in 0..ticks {
-        step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
-    }
-    let state = sim
-        .resources
-        .get::<engine_audio::AudioState>()
-        .expect("inserted immediately above, before any tick could remove it");
-    match &state.backend {
-        Some(engine_audio::AudioBackend::Mix(mixdown)) => mixdown
-            .write_wav(to)
-            .map_err(|e| CliError::from_audio_error(&e)),
-        _ => unreachable!("mix_scene always inserts a Mix backend before ticking"),
-    }
+    Game::engine().mix_scene(scene, seed, ticks, sample_rate, assets_dir, to)
 }
 
 /// The result of importing one file into the content-addressed asset
@@ -446,10 +583,7 @@ pub struct DeterminismFailure {
     pub json_b: serde_json::Value,
 }
 
-/// Runs `source` twice with the same seed and asserts the resulting
-/// world-state JSON is byte-identical. This single function backs both the
-/// `engine test` CLI subcommand and the `cargo test` regression suite —
-/// there is exactly one implementation of "is this deterministic."
+/// `Game::engine().verify_determinism(...)` with the `"assets"` store.
 pub fn verify_scenario_determinism(
     source: impl Into<SimSource>,
     seed: u64,
@@ -458,28 +592,14 @@ pub fn verify_scenario_determinism(
     verify_scenario_determinism_with_assets_dir(source, seed, ticks, Path::new(DEFAULT_ASSETS_DIR))
 }
 
-/// Like `verify_scenario_determinism`, but with an explicit asset store
-/// directory instead of the `"assets"` default.
+/// `Game::engine().verify_determinism(...)`.
 pub fn verify_scenario_determinism_with_assets_dir(
     source: impl Into<SimSource>,
     seed: u64,
     ticks: u64,
     assets_dir: &Path,
 ) -> Result<serde_json::Value, DeterminismResult> {
-    let source = source.into();
-    let json_a = run_and_dump_with_assets_dir(source.clone(), seed, ticks, assets_dir)
-        .map_err(DeterminismResult::Error)?;
-    let json_b = run_and_dump_with_assets_dir(source.clone(), seed, ticks, assets_dir)
-        .map_err(DeterminismResult::Error)?;
-    if json_a == json_b {
-        Ok(json_a)
-    } else {
-        Err(DeterminismResult::Mismatch(DeterminismFailure {
-            source: source.label(),
-            json_a,
-            json_b,
-        }))
-    }
+    Game::engine().verify_determinism(source, seed, ticks, assets_dir)
 }
 
 pub enum DeterminismResult {

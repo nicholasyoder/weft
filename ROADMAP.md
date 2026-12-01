@@ -50,7 +50,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 ### Not blocking a campsite milestone
 
-- [ ] **Game-registry-aware CLI/MCP.** A game binary built on `engine_cli` should get `run`/`test`/`inspect`/`render`/`mix` (and an MCP server) over its *own* component/system registry, so an agent can drive a real game through the documented surface. Today `engine` and `engine-mcp` can't load any game scene, and each game hand-rolls its own render path and argument parsing. *campsite P4.*
+- [x] **Game-registry-aware CLI/MCP.** `engine_cli::Game` parameterizes every operation, the clap CLI (`cli::main`), and the MCP server (`WeftServer::for_game`) by a game's own registry and defaults. `campsite` is now the full CLI plus `campsite mcp`. *campsite P4.* → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md), [AGENTS.md](AGENTS.md#driving-a-game-not-just-the-engine), [history](docs/history.md#phase-25--game-registry-aware-climcp--done-2026-12-01)
 - [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
 - [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today. → [large worlds](docs/design/large-worlds.md)
 

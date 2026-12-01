@@ -51,6 +51,19 @@ impl CliError {
         Self::new("INVALID_PARAMS", message)
     }
 
+    /// `<binary> mcp` on a binary whose `Game` has no MCP server wired in
+    /// (`Game::mcp` is `None`) — the stock `engine` binary, say, whose MCP
+    /// server is the separate `engine-mcp` binary.
+    pub fn mcp_unavailable(binary: &str) -> Self {
+        Self::new(
+            "MCP_UNAVAILABLE",
+            format!(
+                "'{binary}' has no MCP server built in (use `engine-mcp`, or wire one in with `Game::with_mcp`)"
+            ),
+        )
+        .with_context(serde_json::json!({ "binary": binary }))
+    }
+
     pub fn recording_read_failed(path: &str, source: &std::io::Error) -> Self {
         Self::new(
             "RECORDING_READ_ERROR",
@@ -75,9 +88,28 @@ impl CliError {
         .with_context(serde_json::json!({ "path": path }))
     }
 
+    /// `context` always has `path`; an unknown component or system also
+    /// names it (and its entity), so an agent can tell "this scene needs a
+    /// game's own binary" (ADR-0029) from a typo without parsing `message`.
     pub fn from_scene_error(path: &std::path::Path, source: &engine_scene::SceneError) -> Self {
-        Self::new(source.code(), source.to_string())
-            .with_context(serde_json::json!({ "path": path.display().to_string() }))
+        use engine_scene::SceneError;
+        let mut context = serde_json::json!({ "path": path.display().to_string() });
+        match source {
+            SceneError::UnknownComponent {
+                entity, component, ..
+            }
+            | SceneError::ComponentDeserializeFailed {
+                entity, component, ..
+            } => {
+                context["entity"] = entity.as_str().into();
+                context["component"] = component.as_str().into();
+            }
+            SceneError::UnknownSystem { system, .. } => {
+                context["system"] = system.as_str().into();
+            }
+            SceneError::ReadFailed { .. } | SceneError::ParseFailed { .. } => {}
+        }
+        Self::new(source.code(), source.to_string()).with_context(context)
     }
 
     pub fn from_render_error(source: &engine_render::RenderError) -> Self {

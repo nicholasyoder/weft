@@ -1,0 +1,20 @@
+# A scene using a component (`Health`) and a system (`regen`) that only a
+# game registers — see tests/game_registry.rs. The stock `engine` binary
+# must reject it with SCENE_UNKNOWN_COMPONENT; a `Game` that registers both
+# loads, runs, and dumps it through the same operations.
+[meta]
+dt = 0.016666667
+
+[[entity]]
+name = "hero"
+
+[entity.components.Position]
+x = 0.0
+y = 0.0
+z = 0.0
+
+[entity.components.Health]
+hp = 10
+
+[[system]]
+name = "regen"

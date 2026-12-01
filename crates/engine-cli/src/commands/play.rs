@@ -5,6 +5,7 @@ use crate::commands::OutputFormat;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
+    game: &crate::Game,
     scene: &Path,
     seed: u64,
     assets_dir: &Path,
@@ -13,12 +14,10 @@ pub fn run(
     max_ticks: Option<u64>,
     format: OutputFormat,
 ) -> ExitCode {
-    let result = crate::live::play(
+    let result = game.play(
         scene,
         seed,
         assets_dir,
-        &crate::registry::components(),
-        &crate::registry::systems(),
         width,
         height,
         wgpu::Backends::PRIMARY,

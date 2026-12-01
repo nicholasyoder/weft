@@ -396,13 +396,16 @@ dependencies = [
  "assert_cmd",
  "engine-cli",
  "engine-core",
+ "engine-mcp",
  "engine-physics",
  "engine-render",
  "engine-scene",
  "glam 0.33.6",
  "hecs",
+ "rmcp",
  "serde",
- "wgpu",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

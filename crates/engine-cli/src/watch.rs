@@ -19,6 +19,7 @@ use crate::SimSource;
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
 pub fn run(
+    game: &crate::Game,
     scene: &Path,
     seed: u64,
     ticks: u64,
@@ -30,10 +31,11 @@ pub fn run(
         return ExitCode::FAILURE;
     }
 
-    let mut watch_paths = match build_run_and_print(scene, seed, ticks, assets_dir, format, "run") {
-        Ok(paths) => paths,
-        Err(()) => return ExitCode::FAILURE,
-    };
+    let mut watch_paths =
+        match build_run_and_print(game, scene, seed, ticks, assets_dir, format, "run") {
+            Ok(paths) => paths,
+            Err(()) => return ExitCode::FAILURE,
+        };
 
     // Created once and kept alive for the whole `watch` session — never
     // dropped/recreated per iteration. Dropping it around each rerun (the
@@ -102,7 +104,7 @@ pub fn run(
             return ExitCode::SUCCESS;
         }
 
-        match build_run_and_print(scene, seed, ticks, assets_dir, format, "reload") {
+        match build_run_and_print(game, scene, seed, ticks, assets_dir, format, "reload") {
             Ok(paths) => watch_paths = paths,
             Err(()) => {
                 // A reload error is reported (see build_run_and_print) but
@@ -117,6 +119,7 @@ pub fn run(
 /// (success or structured error), and on success returns the full set of
 /// paths to watch (the scene file plus every distinct script it loaded).
 fn build_run_and_print(
+    game: &crate::Game,
     scene: &Path,
     seed: u64,
     ticks: u64,
@@ -124,7 +127,7 @@ fn build_run_and_print(
     format: OutputFormat,
     event_name: &str,
 ) -> Result<Vec<PathBuf>, ()> {
-    match crate::run_and_dump_with_script_paths(
+    match game.run_and_dump_with_script_paths(
         SimSource::Scene(scene.to_path_buf()),
         seed,
         ticks,

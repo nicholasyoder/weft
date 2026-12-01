@@ -1,0 +1,481 @@
+//! The clap CLI every Weft binary shares: the stock `engine` binary is
+//! `cli::main(&Game::engine())`, and a game binary is `cli::main(&its_game)`
+//! — same subcommands, same flags, same output and error shapes, over that
+//! game's registries (see ADR-0029). Each subcommand only parses args and
+//! hands them to the matching `commands::*::run`, which in turn calls one
+//! `Game` method (ADR-0007), so nothing here is a second implementation of
+//! any operation.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+
+use crate::commands::{self, OutputFormat};
+use crate::diagnostics::CliError;
+use crate::{Game, SimSource};
+
+#[derive(Parser)]
+#[command(name = "engine", about = "Weft engine CLI")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run a scenario or scene twice and verify it produces byte-identical world state.
+    Test {
+        #[arg(long, conflicts_with = "scene")]
+        scenario: Option<String>,
+        #[arg(long, conflicts_with = "scenario")]
+        scene: Option<PathBuf>,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long, default_value_t = 60)]
+        ticks: u64,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Load a scene file, run it for N ticks, and exit. With --watch,
+    /// instead reruns the same budget from scratch whenever the scene file
+    /// or a referenced Lua script changes, until the process is killed.
+    Run {
+        scene: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long, default_value_t = 60)]
+        ticks: u64,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Load a scene file, run it for N ticks, and render the final world
+    /// state to a PNG. No window or display server required.
+    Render {
+        scene: PathBuf,
+        #[arg(long)]
+        to: PathBuf,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long, default_value_t = 60)]
+        ticks: u64,
+        #[arg(long, default_value_t = 256)]
+        width: u32,
+        #[arg(long, default_value_t = 256)]
+        height: u32,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Open a window and run a scene live: a real-time, keyboard-driven
+    /// loop rather than a fixed batch of ticks. CLI-only — no MCP tool,
+    /// same posture as `--watch` (see AGENTS.md).
+    Play {
+        scene: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, default_value_t = 1024)]
+        width: u32,
+        #[arg(long, default_value_t = 768)]
+        height: u32,
+        /// Auto-exit after this many sim ticks — the non-interactive
+        /// escape hatch that makes `play` testable without a human at the
+        /// keyboard.
+        #[arg(long)]
+        max_ticks: Option<u64>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Load a scene file, run it for N ticks, and write the resulting audio
+    /// mixdown to a WAV file. No real audio device required — audio's
+    /// equivalent of `render` (see ADR-0016).
+    Mix {
+        scene: PathBuf,
+        #[arg(long)]
+        to: PathBuf,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long, default_value_t = 60)]
+        ticks: u64,
+        #[arg(long, default_value_t = 44100)]
+        sample_rate: u32,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Convert a glTF file, a loose image file, an HDR environment map
+    /// (.hdr/.exr), a font, or an audio file into the content-addressed
+    /// asset store, emitting a scene-text-file
+    /// fragment ready to paste in.
+    Import {
+        input: PathBuf,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Dump a scenario's or scene's final world state as JSON.
+    Inspect {
+        #[command(flatten)]
+        source: InspectSource,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Replay a recording file deterministically.
+    Replay {
+        recording: PathBuf,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Serve this game's MCP tools (weft_run, weft_test, ...) over stdio,
+    /// with the same registry as every other subcommand.
+    Mcp,
+}
+
+#[derive(Args)]
+#[group(required = false, multiple = true)]
+struct InspectSource {
+    #[arg(long, conflicts_with_all = ["recording", "scene"])]
+    scenario: Option<String>,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    #[arg(long, default_value_t = 60)]
+    ticks: u64,
+    #[arg(long, conflicts_with_all = ["scenario", "scene"])]
+    recording: Option<PathBuf>,
+    #[arg(long, conflicts_with_all = ["scenario", "recording"])]
+    scene: Option<PathBuf>,
+}
+
+/// Parses the process's own arguments and runs the chosen subcommand for
+/// `game`. A game binary's whole `main` can be `engine_cli::cli::main(&game)`.
+pub fn main(game: &Game) -> ExitCode {
+    run_from(game, std::env::args_os())
+}
+
+/// Like [`main`], but with explicit arguments (the first is the binary
+/// name, as with `std::env::args_os`). Malformed arguments are reported by
+/// clap and exit the process with status 2, as they always have for
+/// `engine`.
+pub fn run_from<I, T>(game: &Game, args: I) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let command = command_for(game);
+    let mut args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    if game.default_scene.is_some() {
+        default_to_play(&command, &mut args);
+    }
+    let matches = command.get_matches_from(args);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    dispatch(game, cli.command)
+}
+
+/// Inserts `play` when a game with a default scene is invoked without a
+/// subcommand (`campsite`, `campsite --max-ticks 30`, `campsite my.toml`),
+/// so a game binary's bare invocation keeps meaning "play the game".
+fn default_to_play(command: &clap::Command, args: &mut Vec<OsString>) {
+    let first = args.get(1).and_then(|a| a.to_str());
+    let is_subcommand_or_meta = first.is_some_and(|a| {
+        matches!(a, "help" | "-h" | "--help" | "-V" | "--version")
+            || command.get_subcommands().any(|s| s.get_name() == a)
+    });
+    if !is_subcommand_or_meta {
+        args.insert(1.min(args.len()), OsString::from("play"));
+    }
+}
+
+/// `Cli`'s clap command with `game`'s name and defaults applied: its
+/// assets dir, its default scene (which makes the positional `scene`
+/// optional), its resolution, and `mcp` hidden when the game has no MCP
+/// server wired in.
+fn command_for(game: &Game) -> clap::Command {
+    let mut command = Cli::command().name(game.name).bin_name(game.name);
+    if !game.about.is_empty() {
+        command = command.about(game.about);
+    }
+
+    let assets_dir = leak(game.assets_dir.display().to_string());
+    let scene = game
+        .default_scene
+        .as_ref()
+        .map(|s| leak(s.display().to_string()));
+    let (render_w, render_h) = game.render_size();
+    let (play_w, play_h) = game.play_size();
+
+    for name in [
+        "test", "run", "render", "play", "mix", "import", "inspect", "replay",
+    ] {
+        command = command.mut_subcommand(name, |mut sub| {
+            sub = sub.mut_arg("assets_dir", |a| a.default_value(assets_dir));
+            if let Some(scene) = scene {
+                if matches!(name, "run" | "render" | "play" | "mix") {
+                    sub = sub.mut_arg("scene", |a| a.required(false).default_value(scene));
+                }
+            }
+            let size = match name {
+                "render" => Some((render_w, render_h)),
+                "play" => Some((play_w, play_h)),
+                _ => None,
+            };
+            if let Some((w, h)) = size {
+                sub = sub
+                    .mut_arg("width", |a| a.default_value(leak(w.to_string())))
+                    .mut_arg("height", |a| a.default_value(leak(h.to_string())));
+            }
+            sub
+        });
+    }
+    if game.mcp.is_none() {
+        command = command.mut_subcommand("mcp", |s| s.hide(true));
+    }
+    command
+}
+
+/// clap's builder wants `'static` strings for defaults; these are built
+/// once per process from the `Game`, so leaking them is the simple, bounded
+/// answer.
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn dispatch(game: &Game, command: Command) -> ExitCode {
+    match command {
+        Command::Test {
+            scenario,
+            scene,
+            seed,
+            ticks,
+            assets_dir,
+            format,
+        } => {
+            let source = match (scene, scenario) {
+                (Some(path), _) => SimSource::Scene(path),
+                (None, Some(name)) => SimSource::Scenario(name),
+                (None, None) => game.default_source(),
+            };
+            commands::test::run(game, source, seed, ticks, &assets_dir, format)
+        }
+        Command::Run {
+            scene,
+            seed,
+            ticks,
+            watch,
+            assets_dir,
+            format,
+        } => commands::run::run(game, &scene, seed, ticks, watch, &assets_dir, format),
+        Command::Render {
+            scene,
+            to,
+            assets_dir,
+            seed,
+            ticks,
+            width,
+            height,
+            format,
+        } => commands::render::run(
+            game,
+            &scene,
+            &to,
+            &assets_dir,
+            seed,
+            ticks,
+            width,
+            height,
+            format,
+        ),
+        Command::Mix {
+            scene,
+            to,
+            assets_dir,
+            seed,
+            ticks,
+            sample_rate,
+            format,
+        } => commands::mix::run(
+            game,
+            &scene,
+            &to,
+            &assets_dir,
+            seed,
+            ticks,
+            sample_rate,
+            format,
+        ),
+        Command::Play {
+            scene,
+            seed,
+            assets_dir,
+            width,
+            height,
+            max_ticks,
+            format,
+        } => commands::play::run(
+            game,
+            &scene,
+            seed,
+            &assets_dir,
+            width,
+            height,
+            max_ticks,
+            format,
+        ),
+        Command::Import {
+            input,
+            assets_dir,
+            out,
+            format,
+        } => commands::import::run(&input, &assets_dir, out.as_deref(), format),
+        Command::Inspect {
+            source,
+            assets_dir,
+            format,
+        } => {
+            let inline = |sim_source| commands::inspect::Source::Inline {
+                source: sim_source,
+                seed: source.seed,
+                ticks: source.ticks,
+            };
+            let src = if let Some(path) = source.recording {
+                commands::inspect::Source::Recording { path }
+            } else if let Some(path) = source.scene {
+                inline(SimSource::Scene(path))
+            } else if let Some(name) = source.scenario {
+                inline(SimSource::Scenario(name))
+            } else {
+                inline(game.default_source())
+            };
+            commands::inspect::run(game, src, &assets_dir, format)
+        }
+        Command::Replay {
+            recording,
+            assets_dir,
+            format,
+        } => commands::replay::run(game, &recording, &assets_dir, format),
+        Command::Mcp => match game.mcp {
+            Some(serve) => serve(game),
+            None => {
+                CliError::mcp_unavailable(game.name).print(false);
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(game: &Game, args: &[&str]) -> Command {
+        let command = command_for(game);
+        let mut args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        if game.default_scene.is_some() {
+            default_to_play(&command, &mut args);
+        }
+        let matches = command.try_get_matches_from(args).unwrap();
+        Cli::from_arg_matches(&matches).unwrap().command
+    }
+
+    fn game_with_defaults() -> Game {
+        Game::engine()
+            .with_default_scene("/game/scenes/main.toml")
+            .with_assets_dir("/game/assets")
+            .with_resolution(1280, 720)
+    }
+
+    #[test]
+    fn engine_keeps_its_stock_defaults_and_requires_a_scene() {
+        let game = Game::engine();
+        match parse(&game, &["engine", "render", "s.toml", "--to", "o.png"]) {
+            Command::Render {
+                assets_dir,
+                width,
+                height,
+                ..
+            } => {
+                assert_eq!(assets_dir, PathBuf::from("assets"));
+                assert_eq!((width, height), (256, 256));
+            }
+            _ => panic!("expected render"),
+        }
+        assert!(command_for(&game)
+            .try_get_matches_from(["engine", "run"])
+            .is_err());
+        assert!(command_for(&game).try_get_matches_from(["engine"]).is_err());
+    }
+
+    #[test]
+    fn game_defaults_apply_to_scene_assets_and_resolution() {
+        let game = game_with_defaults();
+        match parse(&game, &["g", "render", "--to", "o.png"]) {
+            Command::Render {
+                scene,
+                assets_dir,
+                width,
+                height,
+                ..
+            } => {
+                assert_eq!(scene, PathBuf::from("/game/scenes/main.toml"));
+                assert_eq!(assets_dir, PathBuf::from("/game/assets"));
+                assert_eq!((width, height), (1280, 720));
+            }
+            _ => panic!("expected render"),
+        }
+        match parse(&game, &["g", "run", "other.toml", "--assets-dir", "a"]) {
+            Command::Run {
+                scene, assets_dir, ..
+            } => {
+                assert_eq!(scene, PathBuf::from("other.toml"));
+                assert_eq!(assets_dir, PathBuf::from("a"));
+            }
+            _ => panic!("expected run"),
+        }
+    }
+
+    #[test]
+    fn a_bare_game_invocation_means_play() {
+        let game = game_with_defaults();
+        for args in [
+            &["g"][..],
+            &["g", "--max-ticks", "30"][..],
+            &["g", "other.toml"][..],
+        ] {
+            match parse(&game, args) {
+                Command::Play {
+                    scene, max_ticks, ..
+                } => {
+                    assert_eq!(max_ticks.is_some(), args.get(1) == Some(&"--max-ticks"));
+                    let expected = if args.get(1) == Some(&"other.toml") {
+                        "other.toml"
+                    } else {
+                        "/game/scenes/main.toml"
+                    };
+                    assert_eq!(scene, PathBuf::from(expected));
+                }
+                _ => panic!("{args:?} should mean play"),
+            }
+        }
+        assert!(matches!(
+            parse(&game, &["g", "inspect"]),
+            Command::Inspect { .. }
+        ));
+    }
+}

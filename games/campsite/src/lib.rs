@@ -1,20 +1,22 @@
 //! The vertical slice: a small sunlit campsite built from CC0 scanned
 //! assets, walked in first person. See `ROADMAP.md` next to this crate.
+//!
+//! The binary is the engine's shared CLI over [`game`] (ADR-0029): `campsite`
+//! plays, and `campsite run|test|inspect|replay|render|mix|import|mcp` are
+//! the documented `engine` subcommands and MCP tools, over this game's own
+//! registry.
 
 pub mod first_person;
 
 use std::path::Path;
 
-use engine_cli::diagnostics::CliError;
+use engine_cli::registry::{dump, load};
+use engine_cli::Game;
+use engine_scene::{ComponentRegistry, SystemRegistry};
 use first_person::{FirstPerson, FirstPersonCamera};
 
-/// Engine-cli's base registry plus this game's components and systems.
-pub fn registry() -> (
-    engine_scene::ComponentRegistry,
-    engine_scene::SystemRegistry,
-) {
-    use engine_cli::registry::{dump, load};
-
+/// Engine-cli's base components plus this game's.
+pub fn components() -> ComponentRegistry {
     let mut components = engine_cli::registry::components();
     components.register("FirstPerson", load::<FirstPerson>, dump::<FirstPerson>);
     components.register(
@@ -22,54 +24,35 @@ pub fn registry() -> (
         load::<FirstPersonCamera>,
         dump::<FirstPersonCamera>,
     );
+    components
+}
 
+/// Engine-cli's base systems plus this game's.
+pub fn systems() -> SystemRegistry {
     let mut systems = engine_cli::registry::systems();
     systems.register("first_person", first_person::first_person_system);
     systems.register(
         "first_person_camera",
         first_person::first_person_camera_system,
     );
-    (components, systems)
+    systems
 }
 
-/// Opens a window and plays `scene` live.
-pub fn play(scene: &Path, assets_dir: &Path, max_ticks: Option<u64>) -> Result<(), CliError> {
-    let (components, systems) = registry();
-    engine_cli::live::play(
-        scene,
-        1,
-        assets_dir,
-        &components,
-        &systems,
-        1280,
-        720,
-        wgpu::Backends::PRIMARY,
-        max_ticks,
-    )
+/// Both registries, for code that loads a scene directly.
+pub fn registry() -> (ComponentRegistry, SystemRegistry) {
+    (components(), systems())
 }
 
-/// Runs `scene` headless for `ticks` and writes a PNG. This duplicates
-/// `engine_cli::render_scene` only because that function can't take a
-/// game's own registry (logged in this crate's ROADMAP.md pain points).
-pub fn render(
-    scene: &Path,
-    assets_dir: &Path,
-    ticks: u64,
-    width: u32,
-    height: u32,
-    to: &Path,
-) -> Result<(), CliError> {
-    let (components, systems) = registry();
-    let (mut sim, _) = engine_scene::load(scene, 1, &components, &systems)
-        .map_err(|e| CliError::from_scene_error(scene, &e))?;
-    sim.resources
-        .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
-    sim.run(ticks)
-        .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))?;
-    let environment = sim
-        .resources
-        .required::<engine_core::EnvironmentSettings>()
-        .clone();
-    engine_render::render_scene_to_png(&sim.world, width, height, assets_dir, to, environment)
-        .map_err(|e| CliError::from_render_error(&e))
+/// The campsite as an `engine_cli::Game`: its registries, the default scene
+/// and asset store (absolute, so the binary works from any directory), a
+/// 1280×720 default for `render` and `play`, and an MCP server over stdio
+/// as `campsite mcp`.
+pub fn game() -> Game {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    Game::new("campsite", components, systems)
+        .with_about("Campsite vertical slice: plays by default; also the engine CLI over the game's registry")
+        .with_default_scene(root.join("scenes/campsite.toml"))
+        .with_assets_dir(root.join("assets"))
+        .with_resolution(1280, 720)
+        .with_mcp(engine_mcp::serve_stdio)
 }

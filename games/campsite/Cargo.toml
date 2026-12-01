@@ -17,10 +17,13 @@ engine-scene = { path = "../../crates/engine-scene" }
 engine-physics = { path = "../../crates/engine-physics" }
 engine-render = { path = "../../crates/engine-render" }
 engine-cli = { path = "../../crates/engine-cli" }
+engine-mcp = { path = "../../crates/engine-mcp" }
 glam.workspace = true
 serde.workspace = true
 hecs.workspace = true
-wgpu.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+serde_json.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process"] }

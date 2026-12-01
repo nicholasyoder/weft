@@ -1,0 +1,132 @@
+//! The campsite binary is the engine's shared CLI and MCP server over the
+//! game's own registry (ADR-0029): the documented subcommands and tools load
+//! the real campsite scene, game components included, and fail with the same
+//! structured `{code, message, context}` errors as `engine`. No window, GPU,
+//! or asset store needed — nothing here renders.
+
+use assert_cmd::Command;
+use rmcp::model::CallToolRequestParams;
+use rmcp::transport::TokioChildProcess;
+use rmcp::ServiceExt;
+use serde_json::{json, Map, Value};
+
+fn campsite(args: &[&str]) -> std::process::Output {
+    Command::cargo_bin("campsite")
+        .unwrap()
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn stdout_json(args: &[&str]) -> Value {
+    let output = campsite(args);
+    assert!(
+        output.status.success(),
+        "`campsite {}` failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// The single entity whose dump carries `component`.
+fn with_component<'a>(world: &'a Value, component: &str) -> &'a Value {
+    let matches: Vec<&Value> = world["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["components"].get(component).is_some())
+        .collect();
+    assert_eq!(matches.len(), 1, "entities with {component}: {matches:?}");
+    matches[0]
+}
+
+#[test]
+fn inspect_defaults_to_the_campsite_scene_and_dumps_game_components() {
+    let world = stdout_json(&["inspect", "--ticks", "5", "--format", "json"]);
+    assert_eq!(world["tick"], 5);
+    let player = with_component(&world, "FirstPerson");
+    assert_eq!(player["components"]["SceneName"], "player");
+    with_component(&world, "FirstPersonCamera");
+}
+
+#[test]
+fn run_and_test_use_the_game_registry() {
+    let scene = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/campsite.toml");
+    let run = stdout_json(&["run", scene, "--ticks", "5", "--format", "json"]);
+    assert_eq!(run["status"], "ok");
+    with_component(&run["world"], "FirstPerson");
+
+    let test = stdout_json(&["test", "--ticks", "5", "--format", "json"]);
+    assert_eq!(test["status"], "pass");
+    assert_eq!(test["source"], scene);
+}
+
+#[test]
+fn errors_keep_the_structured_envelope() {
+    let output = campsite(&["run", "does-not-exist.toml", "--format", "json"]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "SCENE_READ_ERROR");
+
+    let output = campsite(&["inspect", "--ticks", "0", "--format", "json"]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "INVALID_TICKS");
+}
+
+fn args(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        other => panic!("expected a JSON object, got {other}"),
+    }
+}
+
+#[tokio::test]
+async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_campsite"));
+    command.arg("mcp");
+    let transport = TokioChildProcess::new(command).expect("failed to spawn campsite mcp");
+    let client = ().serve(transport).await.expect("MCP handshake failed");
+
+    let info = client.peer_info().expect("no server info");
+    let instructions = info.instructions.as_deref().unwrap_or_default();
+    assert!(instructions.contains("campsite"), "{instructions}");
+
+    // No scenario/scene: defaults to the game's scene, not `basic`.
+    let inspect = client
+        .call_tool(
+            CallToolRequestParams::new("weft_inspect").with_arguments(args(json!({ "ticks": 5 }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(inspect.is_error, Some(true), "{inspect:?}");
+    let world = inspect.structured_content.unwrap();
+    with_component(&world, "FirstPerson");
+
+    let scene = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/campsite.toml");
+    let run = client
+        .call_tool(
+            CallToolRequestParams::new("weft_run")
+                .with_arguments(args(json!({ "scene": scene, "ticks": 5 }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(run.is_error, Some(true), "{run:?}");
+    assert_eq!(run.structured_content.unwrap()["status"], "ok");
+
+    let bad = client
+        .call_tool(
+            CallToolRequestParams::new("weft_run")
+                .with_arguments(args(json!({ "scene": "does-not-exist.toml" }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.is_error, Some(true));
+    assert_eq!(
+        bad.structured_content.unwrap()["error"]["code"],
+        "SCENE_READ_ERROR"
+    );
+
+    client.cancel().await.ok();
+}

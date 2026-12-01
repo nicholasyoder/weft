@@ -5,6 +5,7 @@ use crate::commands::OutputFormat;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
+    game: &crate::Game,
     scene: &Path,
     to: &Path,
     assets_dir: &Path,
@@ -18,7 +19,7 @@ pub fn run(
         return ExitCode::FAILURE;
     }
 
-    match crate::mix_scene(scene, seed, ticks, sample_rate, assets_dir, to) {
+    match game.mix_scene(scene, seed, ticks, sample_rate, assets_dir, to) {
         Ok(()) => {
             if format.is_json() {
                 println!(

@@ -1,8 +1,8 @@
-//! The one `ComponentRegistry`/`SystemRegistry` engine-cli knows about,
-//! wiring scene-file component/system names to the same Rust types the
-//! hardcoded `basic` scenario and the renderer already use. There is no
-//! separate game crate yet, so this is the single place scene files,
-//! hardcoded scenarios, and rendering share component definitions.
+//! The engine's built-in `ComponentRegistry`/`SystemRegistry`, wiring
+//! scene-file component/system names to the same Rust types the hardcoded
+//! `basic` scenario and the renderer already use. `Game::engine()` uses
+//! exactly these; a game's `Game` starts from them and adds its own
+//! registrations (see `crate::game` and ADR-0029).
 
 use engine_anim::{animation_step, Animator, JointPalette};
 use engine_audio::{audio_step, AudioSource, SoundsPlayed};

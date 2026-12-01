@@ -2,9 +2,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::commands::OutputFormat;
-use crate::{verify_scenario_determinism_with_assets_dir, DeterminismResult, SimSource};
+use crate::{DeterminismResult, SimSource};
 
 pub fn run(
+    game: &crate::Game,
     source: SimSource,
     seed: u64,
     ticks: u64,
@@ -17,7 +18,7 @@ pub fn run(
     }
 
     let label = source.label();
-    match verify_scenario_determinism_with_assets_dir(source, seed, ticks, assets_dir) {
+    match game.verify_determinism(source, seed, ticks, assets_dir) {
         Ok(json) => {
             if format.is_json() {
                 println!(

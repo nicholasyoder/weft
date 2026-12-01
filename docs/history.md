@@ -456,3 +456,26 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The first golden tiled the CesiumLogo texture. radv and lavapipe disagreed by up to 48 on 1.5% of its pixels, all on the logo's hard edges, which put it over ADR-0026's outlier budget at every size and camera tried. Tiling multiplies the hard texel edges on screen. The golden now uses a smooth texture, and the exact tiling math is pinned by the sample-point test instead, which doesn't depend on filtering.
 - Tiling the ground also shrinks P1's sheen. The normal map's bumps are now centimeters across instead of decimeters, so the white blotches become a fine sparkle. P1 is still open; IBL is the fix.
 - Built-in meshes put UV `(0, 0)` at a face's bottom-left, while texture row 0 is the image's top, so textures on the built-in cube and plane appear vertically flipped compared with glTF assets. It predates this phase and is noted here, not changed (it would move every built-in-mesh golden).
+
+## Phase 25 — Game-registry-aware CLI/MCP — **done** (2026-12-01)
+
+**Goal**: let an agent drive a real game through the documented CLI/MCP surface. `engine` and `engine-mcp` only knew the engine's built-in components, so they couldn't load the campsite's scene at all, and the campsite hand-rolled its own argument parser and a copy of `render_scene` (campsite pain point P4).
+
+- New `engine_cli::Game`: a name, `fn` pointers that build the component and system registries, and CLI defaults (default scene, assets dir, resolution, an optional MCP hook). `Game::engine()` is the built-in registry. — **done**
+- Every operation is a `Game` method: `build_sim`, `run_and_dump`, `run_and_dump_snapshots`, `verify_determinism`, `render_scene`, `mix_scene`, `play`. Scenes load against the game's registries, and script dispatch uses the same component registry. The old free functions are one-line `Game::engine()` delegations, so there's still one implementation of each ([ADR-0007](decisions/0007-cli-mcp-code-sharing.md)). — **done**
+- The clap CLI moved from `main.rs` into `engine_cli::cli`. `engine` is `cli::main(&Game::engine())`. A game's defaults are applied to the clap command at runtime. A default scene makes the positional `scene` optional, becomes `test`/`inspect`'s fallback, and turns a bare invocation into `play`. — **done**
+- `engine_mcp::WeftServer::for_game(game)` and `engine_mcp::serve_stdio(&Game)`. The latter is both `engine-mcp`'s whole `main` and the `Game::with_mcp` hook behind a game's `mcp` subcommand. `engine mcp` fails with the new `MCP_UNAVAILABLE`. — **done**
+- Scene errors' `context` now names the unknown `component` (and its `entity`) or `system`. — **done**
+- `campsite` is `cli::main(&campsite::game())`: plays by default, and has every subcommand plus `mcp`, with its scene and asset store as absolute defaults and 1280×720 for `render`/`play`. Its hand-rolled `render` and parser are deleted, and it no longer changes its working directory. — **done**
+- `games/sandbox` — **not ported, on purpose**. Its scenes' `Script.path`s are CWD-relative, and its `main` pins the CWD. See [ADR-0029](decisions/0029-game-registry-aware-cli-mcp.md)'s "Revisit when".
+
+**Definition of done**: proven through the real CLI/MCP surface.
+- New `engine-cli/tests/game_registry.rs`, with a test `Game` that registers a `Health` component and a `regen` system, and the fixture `game_component.toml`. `run_and_dump`, `verify_determinism`, and `run_and_dump_snapshots` load and tick both, so `hp` goes up once per tick. The stock `engine` binary's `run`, `inspect --scene`, and `test --scene` all fail on the same scene with `SCENE_UNKNOWN_COMPONENT` and `context.component = "Health"`. `engine mcp` fails with `MCP_UNAVAILABLE`.
+- New `games/campsite/tests/cli.rs` (no GPU or asset store needed). `campsite inspect` with no scene dumps the real campsite scene, `FirstPerson` included. `run` and `test` pass. A missing scene and zero ticks give the JSON error envelope. `campsite mcp`, driven over stdio by an `rmcp` client, defaults `weft_inspect` to the game's scene, runs `weft_run`, and returns a structured `SCENE_READ_ERROR` for a bad path.
+- Unit tests in `cli.rs`: `engine` keeps its stock defaults and still requires a scene, a game's defaults reach `render`/`run`, and a bare game invocation (with no args, flags only, or a scene path) means `play`.
+- `campsite render --to shot.png` against the fetched asset store renders the clearing through the shared `render_scene`, the same image the hand-rolled path produced.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- clap's derive API fixes defaults at compile time. `cli::command_for` rewrites them on the built `clap::Command` with `mut_subcommand`/`mut_arg`, then `Cli::from_arg_matches` reads the result as usual. The default strings are leaked once per process, because clap wants `'static`.
+- `engine-cli` can't depend on `engine-mcp`, since the dependency runs the other way. So the `mcp` subcommand calls a `fn(&Game) -> ExitCode` hook, and it's hidden when the hook is unset.
