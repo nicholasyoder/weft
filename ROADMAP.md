@@ -33,16 +33,23 @@ Assets can come from anywhere a developer likes: their own work, free CC0 librar
 
 ## Now
 
-In order. Mostly rendering fundamentals that any realistic content needs, plus standing up the vertical slice so it can start steering.
+In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milestone they unblock, so it's always clear which engine work the game is waiting on. When a group is done, that milestone is unblocked. Pull the next milestone's blockers into Now at that point.
 
 - [x] **HDR render target + tone mapping.** The main pass renders into `Rgba16Float`, then a tone-map pass (AgX by default) writes the output format. Exposure and curve are set per `Camera`. → [ADR-0024](docs/decisions/0024-hdr-target-and-tone-mapping.md), [history](docs/history.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01)
 - [x] **HDR environment maps + skybox.** `.hdr`/`.exr` import as `RGB9E5`, and `[environment] map` draws an equirect sky. → [ADR-0025](docs/decisions/0025-hdr-environment-maps-and-skybox.md), [history](docs/history.md#phase-21--hdr-environment-maps--skybox--done-2026-12-01)
 - [x] **Mipmaps.** Full mip chains are built on the CPU at upload (sRGB-correct, normals renormalized, HDR maps included), sampled trilinear + 16× anisotropic. → [ADR-0026](docs/decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md), [history](docs/history.md#phase-22--mipmaps--done-2026-12-01)
 - [x] **Vertical slice scaffold.** `games/campsite`: a CC0 campsite clearing in first person, with its own roadmap and pain-point log, a manifest-driven Poly Haven fetch (`tools/asset-fetch/polyhaven.py`), and a baseline screenshot. → [ADR-0027](docs/decisions/0027-vertical-slice-and-pain-point-loop.md), [game roadmap](games/campsite/ROADMAP.md), [history](docs/history.md#phase-23--vertical-slice-scaffold--done-2026-12-01)
+
+### Unblocks campsite M1 (looks right in daylight)
+
 - [ ] **Material UV transform.** A `uv_scale` (and offset) on `Material`, so ground and wall materials can tile instead of stretching. *campsite P2.*
-- [ ] **Storage-buffer light list.** Replace the fixed 4-light uniform array, which removes the cap and frees room in the full lighting bind group. → [rendering](docs/design/rendering.md#4-clustered-lighting)
+- [ ] **Storage-buffer light list.** A prerequisite of IBL below. Replace the fixed 4-light uniform array, which removes the cap and frees room in the full lighting bind group. → [rendering](docs/design/rendering.md#4-clustered-lighting)
 - [ ] **Image-based lighting.** Prefiltered specular + irradiance from the environment map, plus a BRDF lookup table. Replaces [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s hemisphere ambient, whose roughness-blind specular puts a white sheen on every normal-mapped surface (*campsite P1*, the slice's worst visual problem). → [rendering](docs/design/rendering.md#3-image-based-lighting)
 - [ ] **Anti-aliasing: MSAA.** `sample_count: 1` is hardcoded today. *campsite P3.* → [rendering](docs/design/rendering.md#2-texture-quality)
+- [ ] **Soft shadows (PCF).** Filtered shadow-map sampling instead of a single comparison tap, so shadow edges aren't hard and aliased. Pulled from the rendering backlog for M1.
+
+### Not blocking a campsite milestone
+
 - [ ] **Game-registry-aware CLI/MCP.** A game binary built on `engine_cli` should get `run`/`test`/`inspect`/`render`/`mix` (and an MCP server) over its *own* component/system registry, so an agent can drive a real game through the documented surface. Today `engine` and `engine-mcp` can't load any game scene, and each game hand-rolls its own render path and argument parsing. *campsite P4.*
 - [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
 - [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today. → [large worlds](docs/design/large-worlds.md)
@@ -51,7 +58,6 @@ In order. Mostly rendering fundamentals that any realistic content needs, plus s
 
 → [docs/design/rendering.md](docs/design/rendering.md)
 
-- [ ] Soft shadows (PCF filtering; single-tap comparison sampling today).
 - [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target).
 - [ ] Spot lights.
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.

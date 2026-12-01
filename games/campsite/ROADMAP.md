@@ -20,18 +20,56 @@ The loop:
 
 1. Work the next game milestone until something hurts.
 2. Log it below with an ID (`P<n>`), what happened, and how bad it was.
-3. Triage it: **engine** (add or reorder an item in `/ROADMAP.md`, tagged with the pain-point ID, and link it back here), **game** (fix it in this crate), or **accepted** (live with it, and say why).
+3. Triage it: **engine** (add or reorder an item in `/ROADMAP.md`, tagged with the pain-point ID, and list it under "Unblocked when" for the milestone it blocks), **game** (fix it in this crate), or **accepted** (live with it, and say why).
 4. When the engine item lands, re-run the game, take a new screenshot, and close the pain point.
 
 A milestone is done when its screenshot or behavior is reviewed, not when its code compiles. That's the same bar as the engine's ground rule 5.
 
 ## Milestones
 
-- [x] **M0 — Scaffold.** Crate, first-person controller, manifest-driven CC0 assets, headless render, baseline screenshot ([`screenshots/2026-12-01-baseline.jpg`](screenshots/2026-12-01-baseline.jpg)), first pain-point pass.
-- [ ] **M1 — Looks right in daylight.** Lit by the sky (IBL), a tiled ground, no jaggies, soft shadows, and a ground that doesn't end in a visible edge. Judge side by side with the baseline. Blocked on P1, P2, P3, P11.
-- [ ] **M2 — Feels right to walk.** Colliders that match the meshes, no floating or sinking props, controller tuning that's comfortable at real scale, and ambient audio (wind, birds).
-- [ ] **M3 — A tiny bit of game.** Gather a few pieces of firewood, then light the fire as the sun sets. The fire is a flickering point light plus particles plus emissive embers, and the scene moves from day to dusk. This deliberately pulls in particles, emissive, bloom, many lights, and time-of-day lighting.
-- [ ] **M4 — Ship it.** A standalone build someone else can run.
+**Now:** M1, waiting on 5 engine items (0 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+
+### M0 — Scaffold ✅
+
+Crate, first-person controller, manifest-driven CC0 assets, headless render, baseline screenshot ([`screenshots/2026-12-01-baseline.jpg`](screenshots/2026-12-01-baseline.jpg)), first pain-point pass.
+
+### M1 — Looks right in daylight
+
+Lit by the sky, a tiled ground, no jaggies, soft shadows. Judge a new screenshot side by side with the baseline.
+
+Unblocked when (engine, in `/ROADMAP.md` Now order):
+- [ ] **Material UV transform** (P2)
+- [ ] **Storage-buffer light list** (a prerequisite of IBL)
+- [ ] **Image-based lighting** (P1)
+- [ ] **Anti-aliasing: MSAA** (P3)
+- [ ] **Soft shadows (PCF)**
+
+Game-side work for M1: tile the ground, align the sun light with the HDRI's sun (P12), and enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1).
+
+### M2 — Feels right to walk
+
+Colliders that match the meshes, no floating or sinking props, comfortable controller tuning at real scale, and ambient audio (wind, birds; audio playback already exists).
+
+Unblocked when (engine, currently in backlogs; pull them into Now once M1's group is done):
+- [ ] Collider offsets and a cylinder shape (P7, physics backlog)
+- [ ] Prefabs / templates (P6, scene-format backlog). Not strictly blocking, but M2 means re-placing every prop, and that's painful without them.
+
+### M3 — A tiny bit of game
+
+Gather a few pieces of firewood, then light the fire as the sun sets. The fire is a flickering point light plus particles plus emissive embers, and the scene moves from day to dusk.
+
+Unblocked when (engine, from backlogs; refine this list when M2 is done):
+- [ ] Emissive materials (not on the engine roadmap yet; add it when M3 starts)
+- [ ] Bloom
+- [ ] Particle systems
+- [ ] Mouse buttons, if picking things up uses a click (P13)
+
+### M4 — Ship it
+
+A standalone build someone else can run.
+
+Unblocked when:
+- [ ] Packaging (ship-readiness backlog)
 
 ## Pain-point log
 
@@ -39,7 +77,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 
 | ID | Found | Pain point | Sev | Triage |
 |---|---|---|---|---|
-| P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | engine → IBL item (moved to the top of Now) |
+| P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | engine → IBL item (M1 blocker) |
 | P2 | M0 | No UV tiling. `Material` has no UV scale, and the built-in plane has one 0..1 tile, so a 1K ground texture is stretched over 40 m and looks blurry. | high | engine → new "Material UV transform" item |
 | P3 | M0 | No anti-aliasing. Prop edges are visibly jagged at 1280×720. | med | engine → existing MSAA item |
 | P4 | M0 | `engine render` / `inspect` / `test` / `run` and the MCP tools only know the engine's built-in components, so they can't load a game's own scene. The game has to hand-roll its own `render` path and argument parsing, and an agent can't drive the game through the documented CLI/MCP surface at all. | high | engine → new "game-registry-aware CLI/MCP" item |
