@@ -1,5 +1,6 @@
 pub mod animation;
 mod audio_import;
+pub mod environment_map;
 mod error;
 mod font_import;
 mod gltf_import;
@@ -11,6 +12,7 @@ pub mod tangent;
 mod texture_import;
 
 pub use audio_import::import_audio;
+pub use environment_map::import_environment_map;
 pub use error::AssetError;
 pub use font_import::import_font;
 pub use gltf_import::{import_gltf, ImportedAsset, ImportedPart};

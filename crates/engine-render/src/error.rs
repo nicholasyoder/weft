@@ -18,6 +18,8 @@ pub enum RenderError {
     UnsupportedShadowCaster,
     #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
     InvalidExposure(f32),
+    #[error("the scene's [environment] table is invalid: {0}")]
+    InvalidEnvironment(String),
     #[error("failed to find a compatible GPU adapter: {0}")]
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
@@ -57,6 +59,7 @@ impl RenderError {
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
             Self::UnsupportedShadowCaster => "RENDER_UNSUPPORTED_SHADOW_CASTER",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
+            Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
             Self::ReadbackFailed(_) => "RENDER_READBACK_ERROR",

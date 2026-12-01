@@ -4,7 +4,7 @@ The current plan for getting realistic content into Weft: where assets come from
 
 ## Principle: the engine accepts files, not sources
 
-`engine import` takes standard files (glTF/GLB, PNG/JPEG, TTF/OTF, WAV/OGG) and stores them content-addressed under `assets/`. It doesn't know or care where a file came from. A developer's own Blender model, a marketplace purchase, a CC0 download, and a procedurally generated prop all go through the same command and are equally first-class.
+`engine import` takes standard files (glTF/GLB, PNG/JPEG, HDR/EXR, TTF/OTF, WAV/OGG) and stores them content-addressed under `assets/`. It doesn't know or care where a file came from. A developer's own Blender model, a marketplace purchase, a CC0 download, and a procedurally generated prop all go through the same command and are equally first-class.
 
 Anything source-specific (downloading, converting, generating) is **developer-side tooling** under `tools/`, never engine code ([ADR-0009](../decisions/0009-asset-generation-workflow.md)).
 
@@ -25,14 +25,14 @@ What exists, and what realistic content will need:
 
 - **glTF 2.0 / GLB**: exists. Multi-mesh, PBR metallic-roughness, normal maps, one skin + clips per file.
   - Gaps: instancing (one mesh referenced by several nodes, a structured error today), a node hierarchy (flattened today), and several skinned meshes per file.
-- **HDR images (`.hdr`, `.exr`)**: **needed first.** Every texture is currently decoded and re-encoded as 8-bit PNG (ADR-0005 decision 3), which can't hold an environment map. Store HDR as a separate float format (for example RGBA16F or RGB9E5 raw, or KTX2), not through PNG.
+- **HDR images (`.hdr`, `.exr`)**: exist, as environment maps. Stored as a raw `RGB9E5` blob rather than through PNG ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)), up to 8192 in either dimension. HDR *material* textures (emissive, say) aren't supported yet.
 - **GPU-compressed textures (KTX2 with BC7/BC5/BC6H)**: needed once scenes carry many 2K–4K texture sets. Uncompressed RGBA8 4K textures are ~64 MB each with mips. Encode at import time (deterministic), store the encoded result, and upload directly.
 - **Mip chains**: generate at upload first (simplest), and move to import time alongside compression.
 - **FBX / OBJ**: no native importer is planned. Convert to glTF with a headless-Blender helper script in `tools/`, which reuses the existing Blender workflow.
 
 ## Pipeline needs, roughly in order
 
-1. HDR image import → unblocks skies and IBL.
+1. ~~HDR image import → unblocks skies and IBL.~~ Done ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)).
 2. Mipmaps → unblocks detailed textures that don't shimmer.
 3. CC0 fetch tool → unblocks the vertical slice's content.
 4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences.

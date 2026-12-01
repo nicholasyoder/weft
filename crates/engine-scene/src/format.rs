@@ -55,6 +55,7 @@ fn default_ambient_intensity() -> f32 {
 /// convention `AudioMeta`/`AudioSettings` already established) — keep the
 /// two in sync if either is retuned.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct EnvironmentMeta {
     #[serde(default = "default_sky_color")]
     pub sky_color: [f32; 3],
@@ -62,6 +63,18 @@ pub(crate) struct EnvironmentMeta {
     pub ground_color: [f32; 3],
     #[serde(default = "default_ambient_intensity")]
     pub intensity: f32,
+    /// HDR environment-map content hash (ADR-0025).
+    #[serde(default)]
+    pub map: Option<String>,
+    #[serde(default = "default_map_intensity")]
+    pub map_intensity: f32,
+    /// Degrees around `+Y`.
+    #[serde(default)]
+    pub map_rotation: f32,
+}
+
+fn default_map_intensity() -> f32 {
+    1.0
 }
 
 impl Default for EnvironmentMeta {
@@ -70,6 +83,9 @@ impl Default for EnvironmentMeta {
             sky_color: default_sky_color(),
             ground_color: default_ground_color(),
             intensity: default_ambient_intensity(),
+            map: None,
+            map_intensity: default_map_intensity(),
+            map_rotation: 0.0,
         }
     }
 }

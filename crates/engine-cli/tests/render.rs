@@ -30,6 +30,9 @@ const AMBIENT_ENVIRONMENT_GOLDEN: &str =
     "tests/fixtures/scenes/render_ambient_environment.golden.png";
 const HDR_SCENE: &str = "tests/fixtures/scenes/render_hdr.toml";
 const HDR_GOLDEN: &str = "tests/fixtures/scenes/render_hdr.golden.png";
+const SKYBOX_SCENE: &str = "tests/fixtures/scenes/render_skybox.toml";
+const SKYBOX_GOLDEN: &str = "tests/fixtures/scenes/render_skybox.golden.png";
+const SKYBOX_ASSETS_DIR: &str = "tests/fixtures/assets";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -417,6 +420,35 @@ fn render_of_an_overexposed_hdr_scene_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(HDR_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+    );
+}
+
+#[test]
+fn render_of_an_hdr_skybox_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            SKYBOX_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            SKYBOX_ASSETS_DIR,
+            "--width",
+            "64",
+            "--height",
+            "64",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(SKYBOX_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"

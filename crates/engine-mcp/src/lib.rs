@@ -166,8 +166,9 @@ pub struct MixParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ImportParams {
-    /// Path to a glTF file (.gltf/.glb), a loose image file, a font
-    /// (.ttf/.otf), or an audio file (.wav/.ogg) to import.
+    /// Path to a glTF file (.gltf/.glb), a loose image file, an HDR
+    /// environment map (.hdr/.exr), a font (.ttf/.otf), or an audio file
+    /// (.wav/.ogg) to import.
     pub input: String,
     /// Content-addressed asset store directory. Defaults to "assets".
     pub assets_dir: Option<String>,
@@ -425,7 +426,7 @@ impl WeftServer {
     /// written out).
     #[tool(
         name = "weft_import",
-        description = "Import a glTF, image, font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment."
+        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
         let assets_dir = p.assets_dir.unwrap_or_else(|| "assets".to_string());
@@ -442,6 +443,7 @@ impl WeftServer {
                 "skeleton_hash": result.skeleton_hash,
                 "clip_hash": result.clip_hash,
                 "audio_hash": result.audio_hash,
+                "environment_map_hash": result.environment_map_hash,
             })),
             Err(e) => err(e),
         }

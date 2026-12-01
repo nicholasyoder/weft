@@ -51,6 +51,9 @@ pub fn load(
         sky_color: scene.environment.sky_color,
         ground_color: scene.environment.ground_color,
         intensity: scene.environment.intensity,
+        map: scene.environment.map,
+        map_intensity: scene.environment.map_intensity,
+        map_rotation: scene.environment.map_rotation,
     });
 
     for entity in &scene.entities {

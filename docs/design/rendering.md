@@ -6,7 +6,7 @@ The current plan for `engine-render`: where it is, where it's going, and the ord
 
 A single-pass **forward renderer** on `wgpu`, restricted to `Backends::VULKAN` ([ADR-0004](../decisions/0004-headless-rendering-backend.md)):
 
-- **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then a main pass that draws static meshes and skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)), then the tone-map pass, then an alpha-blended screen-space text/UI pass ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)).
+- **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then a main pass that draws static meshes and skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)) and finally the sky, if the scene sets an environment map ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)), then the tone-map pass, then an alpha-blended screen-space text/UI pass ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)).
 - **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)). Up to 4 directional/point lights in a uniform array, plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
 - **Output:** the 3D passes render into an `Rgba16Float` HDR target. A fullscreen tone-map pass (AgX by default, ACES or none selectable) applies the camera's exposure and writes the output format (`Rgba8UnormSrgb` offscreen, the surface format in a window). UI draws after that, untone-mapped ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). No MSAA (`sample_count: 1`) or mipmaps (`mip_level_count: 1`) yet.
 - **Draw submission:** one draw call per drawable, with no culling or instancing. Per-frame uniform buffers and bind groups are pooled per entity.
@@ -51,10 +51,10 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 
 ### 3. Image-based lighting
 
-- Depends on HDR environment import (see [assets](assets.md#formats-to-support)).
-- At load time, on the GPU: convert equirect → cubemap, then generate a diffuse irradiance map, a roughness-mip prefiltered specular map, and a BRDF integration LUT (this one is scene-independent, so it can be generated once or embedded).
-- The scene's `[environment]` table gains an optional environment-map hash. The hemisphere sky/ground colors stay as the fallback when no map is given.
-- Draw a skybox from the same cubemap.
+- **Done first:** HDR environment import and the skybox ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)). `.hdr`/`.exr` import as `RGB9E5`, `[environment]` has `map`/`map_intensity`/`map_rotation`, and the sky samples the equirect directly at the far plane.
+- At load time, on the GPU: convert the uploaded equirect → cubemap, then generate a diffuse irradiance map, a roughness-mip prefiltered specular map, and a BRDF integration LUT (this one is scene-independent, so it can be generated once or embedded).
+- `map_intensity` scales the IBL contribution too. The hemisphere sky/ground colors stay as the fallback when no map is given.
+- Consider switching the sky to sample the cubemap, which would also allow a blurred background via a roughness mip.
 - Later: local reflection probes, and screen-space reflections for content the environment map can't capture.
 
 ### 4. Clustered lighting

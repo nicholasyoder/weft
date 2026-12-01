@@ -1,0 +1,69 @@
+# HDR environment map drawn as the sky (ADR-0025). The camera looks toward
+# +X, where tests/fixtures/hdr/test_sky.hdr puts its sun (radiance 50, 25
+# degrees up), so the frame shows the sun, the sky gradient, the brown
+# below-horizon ground past the plane's edge, and geometry occluding the
+# sky. Regenerate the map with tools/asset-gen/generate_test_sky.py.
+
+[environment]
+map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"
+map_intensity = 1.0
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [-4.0, 1.5, 0.0]
+
+[entity.components.Camera]
+target = [0.0, 1.6, 0.0]
+fov_y_degrees = 70.0
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [0.0, 0.5, -1.2]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.8, 0.8, 0.8]
+
+[[entity]]
+name = "sphere"
+
+[entity.components.Transform]
+position = [0.0, 0.5, 1.2]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.9, 0.3, 0.2]
+roughness = 0.4
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.45, 0.45, 0.4]
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.9, -0.42, 0.0]
+color = [1.0, 0.95, 0.85]
+intensity = 2.5
+casts_shadow = true

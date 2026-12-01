@@ -178,6 +178,23 @@ struct TonemapSettings {
     operator: Tonemap,
 }
 
+/// `sky_shader.wgsl`'s uniform — see that file for each field.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkyParams {
+    inv_view_proj: [[f32; 4]; 4],
+    params: [f32; 4],
+}
+
+/// The scene's HDR environment map, when `[environment] map` is set: drawn
+/// as the sky behind all geometry (ADR-0025).
+#[derive(Debug, Clone)]
+struct SkySettings {
+    /// Content hash of the stored `WEFTENV1` blob.
+    map: String,
+    params: SkyParams,
+}
+
 /// The per-size render targets one frame needs: a depth buffer and the HDR
 /// color target, plus the tone-map bind group that samples the latter.
 /// Cached in `RenderContext::targets` and rebuilt only when the output size
@@ -403,6 +420,15 @@ pub struct RenderContext {
     tonemap_pipeline_layout: wgpu::PipelineLayout,
     tonemap_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     tonemap_params_buffer: wgpu::Buffer,
+    // Sky pass (ADR-0025) — a fullscreen triangle at the far plane, drawn
+    // last in the main pass. Its bind group holds the environment map, so
+    // it's rebuilt only when the scene's map hash changes; one slot is
+    // enough, since a scene has one environment.
+    sky_pipeline: wgpu::RenderPipeline,
+    sky_bind_group_layout: wgpu::BindGroupLayout,
+    sky_sampler: wgpu::Sampler,
+    sky_params_buffer: wgpu::Buffer,
+    sky_cache: Option<(String, wgpu::BindGroup)>,
     targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
@@ -1030,6 +1056,99 @@ impl RenderContext {
             mapped_at_creation: false,
         });
 
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-sky-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("sky_shader.wgsl").into()),
+        });
+        let sky_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("weft-sky-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("weft-sky-pipeline-layout"),
+            bind_group_layouts: &[Some(&sky_bind_group_layout)],
+            immediate_size: 0,
+        });
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("weft-sky-pipeline"),
+            layout: Some(&sky_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            // Far-plane triangle: passes only where the cleared depth (1.0)
+            // was never overwritten by geometry.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Horizontal wrap across the equirect's u = 0/1 seam; clamp at the
+        // poles.
+        let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-sky-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let sky_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-sky-params"),
+            size: std::mem::size_of::<SkyParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Ok(Self {
             core,
             bind_group_layout,
@@ -1066,6 +1185,11 @@ impl RenderContext {
             tonemap_pipeline_layout,
             tonemap_pipelines: HashMap::new(),
             tonemap_params_buffer,
+            sky_pipeline,
+            sky_bind_group_layout,
+            sky_sampler,
+            sky_params_buffer,
+            sky_cache: None,
             targets: None,
         })
     }
@@ -1143,6 +1267,45 @@ impl RenderContext {
             .clone()
     }
 
+    /// The sky bind group for environment map `hash`, loading and
+    /// uploading the map only when it differs from the cached one.
+    fn sky_bind_group_for(
+        &mut self,
+        hash: &str,
+        store: &engine_assets::AssetStore,
+    ) -> Result<wgpu::BindGroup, RenderError> {
+        if let Some((cached, bind_group)) = &self.sky_cache {
+            if cached == hash {
+                return Ok(bind_group.clone());
+            }
+        }
+        let map = engine_assets::environment_map::decode(&store.get(hash)?)?;
+        let view = upload_environment_map(&self.core.device, &self.core.queue, &map);
+        let bind_group = self
+            .core
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("weft-sky-bind-group"),
+                layout: &self.sky_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.sky_params_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sky_sampler),
+                    },
+                ],
+            });
+        self.sky_cache = Some((hash.to_string(), bind_group.clone()));
+        Ok(bind_group)
+    }
+
     /// Returns this frame's depth/HDR targets at `width`x`height`, reusing
     /// the cached set when the size hasn't changed.
     fn targets_for(&mut self, width: u32, height: u32) -> &FrameTargets {
@@ -1218,6 +1381,7 @@ impl RenderContext {
         view_proj: Mat4,
         camera_pos: Vec3,
         lights: &Lights,
+        sky: Option<&SkySettings>,
         tonemap: TonemapSettings,
         color_view: &wgpu::TextureView,
         color_format: wgpu::TextureFormat,
@@ -1236,6 +1400,18 @@ impl RenderContext {
             )
         };
         let asset_store = engine_assets::AssetStore::new(assets_dir);
+        let sky_bind_group = match sky {
+            Some(sky) => {
+                let bind_group = self.sky_bind_group_for(&sky.map, &asset_store)?;
+                self.core.queue.write_buffer(
+                    &self.sky_params_buffer,
+                    0,
+                    bytemuck::bytes_of(&sky.params),
+                );
+                Some(bind_group)
+            }
+            None => None,
+        };
 
         // Shadow map pass (Phase 5) — recorded first, into `self.shadow_map_view`,
         // so the main pass below can sample it. Skipped (map left cleared to
@@ -1558,6 +1734,14 @@ impl RenderContext {
                 pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
+
+            // Sky last, so the depth test rejects every pixel geometry
+            // already covered (ADR-0025).
+            if let Some(sky_bind_group) = &sky_bind_group {
+                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_bind_group(0, sky_bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
 
         // Tone-map pass: HDR radiance → `color_view`'s format. Every output
@@ -1754,6 +1938,7 @@ struct ExtractedScene {
     drawables: Vec<Drawable>,
     texts: Vec<TextDrawable>,
     lights: Lights,
+    sky: Option<SkySettings>,
     tonemap: TonemapSettings,
 }
 
@@ -1965,12 +2150,48 @@ fn extract_scene(
         glam::camera::rh::view::look_at_mat4(camera_transform.position, camera.target, Vec3::Y);
     let view_proj = projection * view;
 
+    let sky = match &environment.map {
+        None => None,
+        Some(map) => {
+            if !environment.map_intensity.is_finite() || environment.map_intensity < 0.0 {
+                return Err(RenderError::InvalidEnvironment(format!(
+                    "map_intensity must be a finite, non-negative number (got {})",
+                    environment.map_intensity
+                )));
+            }
+            if !environment.map_rotation.is_finite() {
+                return Err(RenderError::InvalidEnvironment(format!(
+                    "map_rotation must be a finite number of degrees (got {})",
+                    environment.map_rotation
+                )));
+            }
+            // Rotation only: the sky is infinitely far away, so the
+            // camera's position must not move it.
+            let mut view_rotation = view;
+            view_rotation.w_axis = glam::Vec4::W;
+            let rotation = environment.map_rotation.to_radians();
+            Some(SkySettings {
+                map: map.clone(),
+                params: SkyParams {
+                    inv_view_proj: (projection * view_rotation).inverse().to_cols_array_2d(),
+                    params: [
+                        environment.map_intensity,
+                        rotation.cos(),
+                        rotation.sin(),
+                        0.0,
+                    ],
+                },
+            })
+        }
+    };
+
     Ok(ExtractedScene {
         view_proj,
         camera_pos: camera_transform.position,
         drawables: drawables.into_iter().map(|(_, d)| d).collect(),
         texts: texts.into_iter().map(|(_, t)| t).collect(),
         lights,
+        sky,
         tonemap: TonemapSettings {
             exposure: camera.exposure,
             operator: camera.tonemap,
@@ -2040,6 +2261,7 @@ pub fn render_scene_with_context(
         scene.view_proj,
         scene.camera_pos,
         &scene.lights,
+        scene.sky.as_ref(),
         scene.tonemap,
         &color_view,
         COLOR_FORMAT,
@@ -2083,6 +2305,7 @@ pub(crate) fn draw_to_surface(
         scene.view_proj,
         scene.camera_pos,
         &scene.lights,
+        scene.sky.as_ref(),
         scene.tonemap,
         color_view,
         color_format,
@@ -2218,6 +2441,47 @@ fn upload_rgba_texture(
             height,
             depth_or_array_layers: 1,
         },
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Uploads a decoded environment map as an `Rgb9e5Ufloat` texture — the
+/// stored texels are already in that packing, so they go up as-is. The
+/// format is filterable and sampleable in WebGPU core, at 4 bytes a texel.
+fn upload_environment_map(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    map: &engine_assets::environment_map::EnvironmentMap,
+) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width: map.width,
+        height: map.height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("weft-environment-map"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgb9e5Ufloat,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&map.texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * map.width),
+            rows_per_image: Some(map.height),
+        },
+        size,
     );
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
@@ -2475,6 +2739,50 @@ mod tests {
                 tonemap: Tonemap::default(),
             },
         )
+    }
+
+    /// The sky is infinitely far away: moving the camera without turning it
+    /// must leave the sky's ray reconstruction untouched.
+    #[test]
+    fn sky_ignores_camera_translation() {
+        let environment = EnvironmentSettings {
+            map: Some("hash".to_string()),
+            ..EnvironmentSettings::default()
+        };
+        let sky_from = |position: Vec3| {
+            let mut world = hecs::World::new();
+            let (transform, mut camera) = camera_at(position);
+            camera.target = position + Vec3::new(0.3, 0.1, -1.0);
+            world.spawn((transform, camera));
+            extract_scene(&world, 16, 16, environment.clone())
+                .unwrap()
+                .sky
+                .unwrap()
+                .params
+                .inv_view_proj
+        };
+        let a = sky_from(Vec3::ZERO);
+        let b = sky_from(Vec3::new(50.0, -3.0, 20.0));
+        for (col_a, col_b) in a.iter().zip(b.iter()) {
+            for (x, y) in col_a.iter().zip(col_b) {
+                assert!((x - y).abs() < 1e-4, "{a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_finite_map_rotation_is_invalid() {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+        let environment = EnvironmentSettings {
+            map: Some("hash".to_string()),
+            map_rotation: f32::NAN,
+            ..EnvironmentSettings::default()
+        };
+        assert!(matches!(
+            extract_scene(&world, 16, 16, environment),
+            Err(RenderError::InvalidEnvironment(_))
+        ));
     }
 
     /// A scene with zero `Light` entities must keep rendering under the

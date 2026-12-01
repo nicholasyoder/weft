@@ -35,7 +35,7 @@ Assets can come from anywhere a developer likes: their own work, free CC0 librar
 In order. Mostly rendering fundamentals that any realistic content needs, plus standing up the vertical slice so it can start steering.
 
 - [x] **HDR render target + tone mapping.** The main pass renders into `Rgba16Float`, then a tone-map pass (AgX by default) writes the output format. Exposure and curve are set per `Camera`. → [ADR-0024](docs/decisions/0024-hdr-target-and-tone-mapping.md), [history](docs/history.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01)
-- [ ] **HDR environment maps + skybox.** Import `.hdr`/`.exr` equirectangular images (today every texture is round-tripped through 8-bit PNG), and draw a sky from them. → [assets](docs/design/assets.md#formats-to-support), [rendering](docs/design/rendering.md#3-image-based-lighting)
+- [x] **HDR environment maps + skybox.** `.hdr`/`.exr` import as `RGB9E5`, and `[environment] map` draws an equirect sky. → [ADR-0025](docs/decisions/0025-hdr-environment-maps-and-skybox.md), [history](docs/history.md#phase-21--hdr-environment-maps--skybox--done-2026-12-01)
 - [ ] **Mipmaps.** Generate mip chains for all textures (`mip_level_count: 1` everywhere today), with trilinear/anisotropic sampling. → [rendering](docs/design/rendering.md#2-texture-quality)
 - [ ] **Vertical slice scaffold.** A new `games/<slice>` crate. Start with a small outdoor or interior space, built from CC0 scanned assets, plus mouse-look first-person movement. Its first job is to produce a screenshot to judge against, and a list of pain points. → [assets](docs/design/assets.md)
 - [ ] **Mouse input.** Cursor delta, buttons, and scroll, for first-person look. Needed by the vertical slice.

@@ -296,7 +296,10 @@ pub fn render_scene(
         build_sim_with_assets_dir(SimSource::Scene(scene.to_path_buf()), seed, assets_dir)?;
     sim.run(ticks)
         .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))?;
-    let environment = *sim.resources.required::<engine_core::EnvironmentSettings>();
+    let environment = sim
+        .resources
+        .required::<engine_core::EnvironmentSettings>()
+        .clone();
     engine_render::render_scene_to_png(&sim.world, width, height, assets_dir, to, environment)
         .map_err(|e| CliError::from_render_error(&e))
 }
@@ -350,6 +353,7 @@ pub fn mix_scene(
 /// accordingly; `texture_hash` stays singular, taken from the first part
 /// that has a base-color texture (a caller that needs every part's own
 /// texture should read `fragment` directly).
+#[derive(Debug, Default)]
 pub struct ImportResult {
     pub fragment: String,
     pub mesh_hashes: Vec<String>,
@@ -359,9 +363,12 @@ pub struct ImportResult {
     pub skeleton_hash: Option<String>,
     pub clip_hash: Option<String>,
     pub audio_hash: Option<String>,
+    /// Set when importing an `.hdr`/`.exr` environment map (ADR-0025).
+    pub environment_map_hash: Option<String>,
 }
 
-/// Converts `input` (a glTF file, a loose image file, or a font file) into
+/// Converts `input` (a glTF file, a loose image file, an HDR environment
+/// map, a font file, or an audio file) into
 /// `assets_dir`'s content-addressed store and builds a pasteable
 /// scene-text-file fragment for it. The one place import + fragment-
 /// formatting are joined, so both the `engine import` CLI command and
@@ -390,7 +397,7 @@ pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, Cli
                     .collect(),
                 skeleton_hash: imported.skeleton_hash.clone(),
                 clip_hash: imported.clip_hash.clone(),
-                audio_hash: None,
+                ..Default::default()
             })
         }
         "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" => {
@@ -398,13 +405,17 @@ pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, Cli
                 .map_err(|e| CliError::from_asset_error(&e))?;
             Ok(ImportResult {
                 fragment: commands::import::texture_fragment(&hash),
-                mesh_hashes: Vec::new(),
                 texture_hash: Some(hash),
-                font_hash: None,
-                skin_hashes: Vec::new(),
-                skeleton_hash: None,
-                clip_hash: None,
-                audio_hash: None,
+                ..Default::default()
+            })
+        }
+        "hdr" | "exr" => {
+            let hash = engine_assets::import_environment_map(input, &store)
+                .map_err(|e| CliError::from_asset_error(&e))?;
+            Ok(ImportResult {
+                fragment: commands::import::environment_map_fragment(&hash),
+                environment_map_hash: Some(hash),
+                ..Default::default()
             })
         }
         "ttf" | "otf" => {
@@ -412,13 +423,8 @@ pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, Cli
                 .map_err(|e| CliError::from_asset_error(&e))?;
             Ok(ImportResult {
                 fragment: commands::import::font_fragment(&hash),
-                mesh_hashes: Vec::new(),
-                texture_hash: None,
                 font_hash: Some(hash),
-                skin_hashes: Vec::new(),
-                skeleton_hash: None,
-                clip_hash: None,
-                audio_hash: None,
+                ..Default::default()
             })
         }
         "wav" | "ogg" => {
@@ -426,13 +432,8 @@ pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, Cli
                 .map_err(|e| CliError::from_asset_error(&e))?;
             Ok(ImportResult {
                 fragment: commands::import::audio_fragment(&hash),
-                mesh_hashes: Vec::new(),
-                texture_hash: None,
-                font_hash: None,
-                skin_hashes: Vec::new(),
-                skeleton_hash: None,
-                clip_hash: None,
                 audio_hash: Some(hash),
+                ..Default::default()
             })
         }
         other => Err(CliError::unsupported_import_extension(input, other)),

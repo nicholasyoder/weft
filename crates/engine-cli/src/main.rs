@@ -103,8 +103,9 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
-    /// Convert a glTF file, a loose image file, a font, or an audio file
-    /// into the content-addressed asset store, emitting a scene-text-file
+    /// Convert a glTF file, a loose image file, an HDR environment map
+    /// (.hdr/.exr), a font, or an audio file into the content-addressed
+    /// asset store, emitting a scene-text-file
     /// fragment ready to paste in.
     Import {
         input: PathBuf,

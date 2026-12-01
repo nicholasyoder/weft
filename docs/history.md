@@ -372,3 +372,23 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - `operator` is a reserved word in WGSL (naga rejects it as a struct field name), so the uniform field is `curve`.
 - A TOML `nan`/`inf` never reaches the renderer's finiteness check. The scene loader goes TOML → `serde_json::Value` → component, and serde_json serializes non-finite floats as `null`, so the scene fails earlier as `SCENE_COMPONENT_ERROR`. That's still a loud, structured failure, so it was left alone. `RENDER_INVALID_EXPOSURE` guards worlds built in code.
 - AgX's output curve is display-encoded (a 2.2 power), so the shader linearizes it before the `*Srgb` target re-encodes it.
+
+## Phase 21 — HDR environment maps + skybox — **done** (2026-12-01)
+
+**Goal**: get HDR skies into the engine. Every image went through 8-bit PNG, which can't hold an environment map, and nothing was drawn behind geometry except a flat clear color. Step one of the IBL work in the [rendering design](design/rendering.md#3-image-based-lighting); the lighting itself is a later item.
+
+- `engine import` / `weft_import` accept `.hdr` and `.exr` (the `image` crate's `hdr` and `exr` features). They're stored as a new `WEFTENV1` blob of `RGB9E5` texels, which uploads as-is to an `Rgb9e5Ufloat` texture. The fragment is `map = "<hash>"` for the `[environment]` table, and the MCP response gains `environment_map_hash`. — **done**
+- `[environment]` gains `map`, `map_intensity` (default 1), and `map_rotation` (degrees around +Y). It now denies unknown keys. — **done**
+- New `sky_shader.wgsl`: a far-plane fullscreen triangle drawn last in the main pass (depth `LessEqual`, no write), sampling the equirect with the Blender / three.js convention. The sky goes through the tone-map pass like everything else. — **done**
+- New structured errors: `ASSET_ENVIRONMENT_MAP_ERROR` (oversized map, or a blob that isn't one), `RENDER_INVALID_ENVIRONMENT` (negative or non-finite intensity or rotation). — **done**
+- Image-based lighting from the map, a cubemap conversion, and mips — **not done, out of scope on purpose**. See [ADR-0025](decisions/0025-hdr-environment-maps-and-skybox.md).
+
+**Definition of done**: proven through the real CLI/scene surface.
+- New `render_skybox.toml`/`.golden.png`, built from a procedural 128×64 test sky (`tools/asset-gen/generate_test_sky.py` → `tests/fixtures/hdr/test_sky.hdr`, with a radiance-50 sun at +X, 25° up). Reviewed at 256²: sun, gradient, below-horizon ground past the plane's edge, geometry occluding the sky, and shadows falling away from the sun. Passes on both radv and lavapipe.
+- New `tests/environment_map.rs` checks behavior a golden can't pin down: sky above and ground below, the equirect center facing +X, `map_rotation = 90` moving the sun to −Z (and `−90` not), intensity monotonic with 0 giving black, plus the error cases (negative intensity, a PNG texture's hash as `map`, an unknown hash, a misspelled `[environment]` key, and an oversized `.exr`). An `.exr` written at test time imports with values above 1.0 intact, and re-importing the `.hdr` gives the same hash.
+- Unit tests: RGB9E5 round-trips (exact values, rounding up to the next exponent, clamping of negatives/NaN/overflow), blob decode rejecting foreign bytes, the sky ignoring camera translation, and a NaN rotation failing.
+- Gate: `cargo nextest run --workspace` passes, and clippy `-D warnings` and fmt are clean. `xvfb-run engine play` on the skybox fixture exits cleanly, which covers the windowed path.
+
+**Implementation notes**:
+- `EnvironmentSettings` lost `Copy` (it now holds the map's hash as a `String`). The two call sites that dereferenced it out of `Resources` clone it instead.
+- The sky's ray is rebuilt from the inverse of `projection * view` with the view's translation zeroed. That keeps it independent of camera position and avoids precision loss far from the origin.

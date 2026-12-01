@@ -36,7 +36,7 @@ Each row: CLI subcommand, its args, and the equivalent MCP tool + params. Args n
 Two deliberate differences, not omissions:
 
 - **No `--watch`, no `--format` on the MCP side.** `--watch` is a long-running human/dev-loop feature; MCP tool calls are one-shot request/response. Every MCP tool always returns structured JSON — there's no human-text mode to select.
-- **`weft_import` never writes a file.** The CLI's `--out` is optional convenience for humans; an agent driving `weft_import` already has filesystem tools of its own if it wants the fragment saved. The tool always returns `fragment` (the pasteable scene-text-file snippet) plus `mesh_hash`/`texture_hash`/`font_hash`/`audio_hash` directly in its response.
+- **`weft_import` never writes a file.** The CLI's `--out` is optional convenience for humans; an agent driving `weft_import` already has filesystem tools of its own if it wants the fragment saved. The tool always returns `fragment` (the pasteable scene-text-file snippet) plus `mesh_hashes`/`texture_hash`/`font_hash`/`audio_hash`/`environment_map_hash` directly in its response. `.hdr`/`.exr` files import as environment maps, whose fragment is a `map = "<hash>"` line for the scene's `[environment]` table.
 
 `run`/`render`/`mix` only ever take a scene file (no `--scenario`); `test`/`inspect` accept either a built-in scenario name or a scene file, defaulting to the `basic` scenario if neither is given.
 

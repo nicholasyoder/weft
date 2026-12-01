@@ -22,6 +22,17 @@ pub enum AssetError {
         #[source]
         source: image::ImageError,
     },
+    #[error(
+        "environment map '{path}' is {width}x{height} — at most {max}x{max} is supported",
+        max = crate::environment_map::MAX_DIMENSION
+    )]
+    EnvironmentMapTooLarge {
+        path: String,
+        width: u32,
+        height: u32,
+    },
+    #[error("failed to decode environment map data: {0}")]
+    EnvironmentMapDecodeFailed(String),
     #[error("failed to encode mesh data: {0}")]
     MeshEncodeFailed(String),
     #[error("failed to decode mesh data: {0}")]
@@ -52,6 +63,9 @@ impl AssetError {
             Self::GltfParseFailed { .. } => "ASSET_GLTF_PARSE_ERROR",
             Self::GltfUnsupported { .. } => "ASSET_GLTF_UNSUPPORTED",
             Self::ImageDecodeFailed { .. } => "ASSET_IMAGE_ERROR",
+            Self::EnvironmentMapTooLarge { .. } | Self::EnvironmentMapDecodeFailed(_) => {
+                "ASSET_ENVIRONMENT_MAP_ERROR"
+            }
             Self::MeshEncodeFailed(_) | Self::MeshDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::SkinEncodeFailed(_) | Self::SkinDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::SkeletonEncodeFailed(_) | Self::SkeletonDecodeFailed(_) => "ASSET_ENCODE_ERROR",

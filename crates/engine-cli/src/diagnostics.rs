@@ -133,7 +133,7 @@ impl CliError {
         Self::new(
             "IMPORT_UNSUPPORTED_EXTENSION",
             format!(
-                "don't know how to import '{}': unsupported extension '{extension}' (expected .gltf/.glb, a common image format, .ttf/.otf, or .wav/.ogg)",
+                "don't know how to import '{}': unsupported extension '{extension}' (expected .gltf/.glb, a common image format, .hdr/.exr, .ttf/.otf, or .wav/.ogg)",
                 path.display()
             ),
         )
