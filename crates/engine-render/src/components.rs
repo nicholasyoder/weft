@@ -118,7 +118,19 @@ pub struct MeshRef {
 /// `MeshRef.tangent` to be set — see its doc comment); `normal_scale`
 /// (default `1.0`, glTF's own default) scales the map's tangent-space X/Y
 /// before it's renormalized, matching glTF's `normalTexture.scale`.
+///
+/// `uv_scale` / `uv_offset` (ADR-0028) transform the mesh's UVs before any
+/// of the textures above are sampled: `uv * uv_scale + uv_offset`, applied
+/// once in the vertex shader so all three maps stay aligned. The material
+/// sampler repeats, so `uv_scale = [10.0, 10.0]` tiles a texture ten times
+/// across each axis. Defaults (`[1, 1]`, `[0, 0]`) are an exact no-op.
+/// `uv_scale` must be finite and positive and `uv_offset` finite, or
+/// rendering fails with `RenderError::InvalidMaterial`.
+///
+/// Unknown keys are rejected (`deny_unknown_fields`), so a misspelled
+/// `uv_scael` is a `SCENE_COMPONENT_ERROR`, not a silently untiled floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Material {
     pub color: [f32; 3],
     #[serde(default)]
@@ -133,6 +145,28 @@ pub struct Material {
     pub normal_texture: Option<String>,
     #[serde(default = "default_normal_scale")]
     pub normal_scale: f32,
+    #[serde(default = "default_uv_scale")]
+    pub uv_scale: [f32; 2],
+    #[serde(default)]
+    pub uv_offset: [f32; 2],
+}
+
+impl Default for Material {
+    /// Plain white, fully rough, dielectric, untextured, untiled — the same
+    /// values a scene file's `Material = { color = [1, 1, 1] }` gets.
+    fn default() -> Self {
+        Self {
+            color: [1.0, 1.0, 1.0],
+            texture: None,
+            roughness: default_roughness(),
+            metallic: 0.0,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: default_normal_scale(),
+            uv_scale: default_uv_scale(),
+            uv_offset: [0.0, 0.0],
+        }
+    }
 }
 
 fn default_roughness() -> f32 {
@@ -141,6 +175,10 @@ fn default_roughness() -> f32 {
 
 fn default_normal_scale() -> f32 {
     1.0
+}
+
+fn default_uv_scale() -> [f32; 2] {
+    [1.0, 1.0]
 }
 
 /// A light's shape. Directional lights carry an explicit `direction`
@@ -227,6 +265,42 @@ mod tests {
         assert_eq!(material.metallic_roughness_texture, None);
         assert_eq!(material.normal_texture, None);
         assert_eq!(material.normal_scale, 1.0);
+        assert_eq!(material.uv_scale, [1.0, 1.0]);
+        assert_eq!(material.uv_offset, [0.0, 0.0]);
+        assert_eq!(
+            material,
+            Material {
+                color: [0.8, 0.2, 0.2],
+                ..Material::default()
+            }
+        );
+    }
+
+    #[test]
+    fn material_uv_transform_round_trips_through_json() {
+        let material = Material {
+            uv_scale: [10.0, 2.5],
+            uv_offset: [0.25, -0.5],
+            ..Material::default()
+        };
+        let json = serde_json::to_value(&material).unwrap();
+        assert_eq!(json["uv_scale"], serde_json::json!([10.0, 2.5]));
+        assert_eq!(json["uv_offset"], serde_json::json!([0.25, -0.5]));
+        let back: Material = serde_json::from_value(json).unwrap();
+        assert_eq!(back, material);
+    }
+
+    #[test]
+    fn material_rejects_unknown_keys_and_malformed_uv_fields() {
+        let misspelled = serde_json::json!({ "color": [1.0, 1.0, 1.0], "uv_scael": [2.0, 2.0] });
+        let err = serde_json::from_value::<Material>(misspelled).unwrap_err();
+        assert!(err.to_string().contains("uv_scael"), "{err}");
+
+        let one_component = serde_json::json!({ "color": [1.0, 1.0, 1.0], "uv_scale": [2.0] });
+        assert!(serde_json::from_value::<Material>(one_component).is_err());
+
+        let scalar = serde_json::json!({ "color": [1.0, 1.0, 1.0], "uv_scale": 2.0 });
+        assert!(serde_json::from_value::<Material>(scalar).is_err());
     }
 
     #[test]

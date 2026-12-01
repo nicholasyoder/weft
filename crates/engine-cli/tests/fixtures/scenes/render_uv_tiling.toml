@@ -1,0 +1,57 @@
+# Material UV transform (ADR-0028). The uv_tile fixture texture (one red
+# cycle across u, one green cycle across v, and a dark dot near the tile's
+# top-left; tools/asset-gen/generate_uv_tile.py) is tiled 4×4 across the
+# built-in 4 m ground plane, and 2×1 with a half-tile u offset on the cube.
+# Without the transform, the plane shows one stretched tile and each cube
+# face one tile with its dot at the top-left.
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [3.0, 2.5, 4.0]
+
+[entity.components.Camera]
+target = [0.0, 0.0, 0.0]
+fov_y_degrees = 45.0
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.4, -1.0, -0.3]
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, -0.5, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+texture = "8d1c5d957f692c50e6eec05e23a61b114ba9426d415242843c56d3bbb0f7299a"
+uv_scale = [4.0, 4.0]
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+texture = "8d1c5d957f692c50e6eec05e23a61b114ba9426d415242843c56d3bbb0f7299a"
+uv_scale = [2.0, 1.0]
+uv_offset = [0.5, 0.0]

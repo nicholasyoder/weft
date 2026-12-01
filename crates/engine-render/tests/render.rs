@@ -47,6 +47,8 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             metallic_roughness_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
+            uv_scale: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
         },
     )
 }
@@ -207,6 +209,8 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             metallic_roughness_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
+            uv_scale: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
         },
     ));
 
@@ -239,6 +243,8 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             metallic_roughness_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
+            uv_scale: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
         },
     ));
 
@@ -338,6 +344,44 @@ fn text_color_is_unaffected_by_exposure_and_tone_mapping() {
         image.pixels().any(|p| p.0[..3] == [255, 255, 255]),
         "expected the white text to land at exactly (255, 255, 255)"
     );
+}
+
+/// ADR-0028: a UV transform that can't tile sensibly fails loudly with a
+/// stable code — zero/negative/non-finite scale, or a non-finite offset.
+/// Scene files can't spell NaN (it's a load-time `SCENE_COMPONENT_ERROR`),
+/// so this guards worlds built in Rust or written back by scripts.
+#[test]
+fn an_invalid_uv_transform_is_a_structured_error() {
+    let cases: [([f32; 2], [f32; 2]); 6] = [
+        ([0.0, 1.0], [0.0, 0.0]),
+        ([1.0, -2.0], [0.0, 0.0]),
+        ([f32::NAN, 1.0], [0.0, 0.0]),
+        ([1.0, f32::INFINITY], [0.0, 0.0]),
+        ([1.0, 1.0], [f32::NAN, 0.0]),
+        ([1.0, 1.0], [0.0, f32::NEG_INFINITY]),
+    ];
+    for (uv_scale, uv_offset) in cases {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, material) = cube_at(Vec3::ZERO);
+        world.spawn((
+            transform,
+            mesh,
+            Material {
+                uv_scale,
+                uv_offset,
+                ..material
+            },
+        ));
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            "RENDER_INVALID_MATERIAL",
+            "uv_scale {uv_scale:?}, uv_offset {uv_offset:?}: {err}"
+        );
+    }
 }
 
 #[test]

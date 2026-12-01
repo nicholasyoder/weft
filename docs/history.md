@@ -434,3 +434,25 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The roadmap's "Mouse input" item was stale: cursor delta and grab already existed from the sandbox's mouse-look. Only buttons and scroll remain, and they moved to the gameplay backlog (P13).
 - Poly Haven "texture" assets download as a glTF preview sphere. Importing the maps as separate images gives the same hashes the glTF import does, without the useless mesh (P10).
 - Scanned props have their origin at the base, and colliders can't be offset, so the props' box colliders sit half underground (P7). That's harmless for blocking the player at this scale.
+
+## Phase 24 — Material UV transform — **done** (2026-12-01)
+
+**Goal**: let a material's textures tile instead of stretching. The campsite's 40 m ground stretched one ~2 m scan across the whole clearing (campsite P2), the first item in the M1 group.
+
+- `Material` gains `uv_scale` (default `[1, 1]`) and `uv_offset` (default `[0, 0]`). The vertex shader (static and skinned) samples at `uv * uv_scale + uv_offset`, one transform shared by the base color, metallic-roughness, and normal maps. It rides in the per-draw uniforms as a new `uv_transform` vec4, so no bind-group changes. — **done**
+- New structured error `RENDER_INVALID_MATERIAL`: `uv_scale` must be finite and positive, `uv_offset` finite. A scene file's `nan` is already a load-time `SCENE_COMPONENT_ERROR`. — **done**
+- `Material` now denies unknown keys, so a typo like `uv_scael` fails loudly, and it implements `Default`. — **done**
+- Campsite: the ground sets `uv_scale = [20, 20]`, a 2 m repeat. P2 is closed. — **done**
+- Per-texture transforms, rotation, mirrored (negative) tiling, and triplanar/world-space UVs — **not done, on purpose**. See [ADR-0028](decisions/0028-material-uv-transform.md).
+
+**Definition of done**: proven through the real CLI/scene surface.
+- New `tests/uv_transform.rs` writes a 2×2 black/white quadrant texture, imports it with `engine import`, and renders it on a square-on cube face under six transforms (scale only per axis, offset only, both, and an offset past one tile). At an 8×8 grid of sample points, each ≥ 6 px from any predicted quadrant edge, every pixel is black or white exactly as `uv * scale + offset` predicts. With the transform removed from the shader, the test fails. The same file checks that omitting both fields renders byte-identically to spelling out the defaults, that both fields round-trip through `engine inspect`, and that bad values fail with stable codes: a one-element `uv_scale`, a misspelled key, and `nan` are `SCENE_COMPONENT_ERROR`, and zero or negative scale is `RENDER_INVALID_MATERIAL`.
+- New `render_uv_tiling.toml`/`.golden.png` (256²): a built-in plane tiled 4×4 and a cube tiled 2×1 with a half-tile offset, using a new smooth procedural texture (`tools/asset-gen/generate_uv_tile.py` → `tests/fixtures/textures/uv_tile.png`). Reviewed against the same scene with the UV fields removed. Passes on both radv and lavapipe (max channel difference 6).
+- `engine-render` tests: an invalid transform (zero, negative, NaN, or infinite scale; NaN or infinite offset) built in Rust is `RENDER_INVALID_MATERIAL`. Unit tests: defaults, a JSON round-trip, and rejection of unknown keys and malformed arrays.
+- New campsite screenshot `games/campsite/screenshots/2026-12-01-uv-tiling.jpg`, reviewed side by side with the baseline. The ground reads as fine gravel and leaf litter at a believable scale instead of a smeared blur, with no visible repetition from the player's eye height.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean. The `engine-cli` render and UV suites also pass with `VK_ICD_FILENAMES` pointing at lavapipe.
+
+**Implementation notes**:
+- The first golden tiled the CesiumLogo texture. radv and lavapipe disagreed by up to 48 on 1.5% of its pixels, all on the logo's hard edges, which put it over ADR-0026's outlier budget at every size and camera tried. Tiling multiplies the hard texel edges on screen. The golden now uses a smooth texture, and the exact tiling math is pinned by the sample-point test instead, which doesn't depend on filtering.
+- Tiling the ground also shrinks P1's sheen. The normal map's bumps are now centimeters across instead of decimeters, so the white blotches become a fine sparkle. P1 is still open; IBL is the fix.
+- Built-in meshes put UV `(0, 0)` at a face's bottom-left, while texture row 0 is the image's top, so textures on the built-in cube and plane appear vertically flipped compared with glTF assets. It predates this phase and is noted here, not changed (it would move every built-in-mesh golden).

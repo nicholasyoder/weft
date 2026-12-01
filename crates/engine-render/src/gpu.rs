@@ -108,6 +108,9 @@ struct Uniforms {
     /// vector the Cook-Torrance specular term reads, which a flat-Lambertian
     /// shader never needed.
     camera_pos: [f32; 4],
+    /// `[scale_u, scale_v, offset_u, offset_v]` — the material's UV
+    /// transform (ADR-0028), applied in the vertex shader.
+    uv_transform: [f32; 4],
 }
 
 struct Drawable {
@@ -132,6 +135,9 @@ struct Drawable {
     /// mathematically exact no-op).
     normal_texture: Option<String>,
     normal_scale: f32,
+    /// `[scale_u, scale_v, offset_u, offset_v]`, validated by
+    /// `validate_uv_transform` in `extract_scene`.
+    uv_transform: [f32; 4],
     /// A content hash into the `SkinData` asset store, plus the same
     /// entity's `JointPalette` matrices (if any) — both must be present to
     /// actually draw skinned; see `draw()`'s `use_skinned` check for why a
@@ -1458,6 +1464,7 @@ impl RenderContext {
                         color: [0.0; 4],
                         material: [0.0; 4],
                         camera_pos: [0.0; 4],
+                        uv_transform: [0.0; 4],
                     };
                     let bind_group = write_pooled_buffer(
                         &self.core.device,
@@ -1613,6 +1620,7 @@ impl RenderContext {
                         0.0,
                     ],
                     camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 0.0],
+                    uv_transform: drawable.uv_transform,
                 };
                 let bind_group = write_pooled_buffer(
                     &self.core.device,
@@ -1983,6 +1991,39 @@ fn shadow_view_proj_for(direction: Vec3, target: Vec3) -> Mat4 {
     proj * view
 }
 
+/// Packs a `Material`'s UV transform for the shader, rejecting values that
+/// can't tile sensibly (ADR-0028). A scene file can't spell NaN or infinity
+/// in a way that survives loading (TOML `nan` reaches serde as JSON null, a
+/// `SCENE_COMPONENT_ERROR`), so the finiteness checks guard programmatically
+/// built worlds and script writes; the positivity check is the one a scene
+/// author hits. Zero would collapse the texture to one texel, and negative
+/// (mirrored) tiling would need the tangent frame flipped to keep normal
+/// maps correct, which nothing needs yet.
+fn validate_uv_transform(
+    entity: hecs::Entity,
+    material: &Material,
+) -> Result<[f32; 4], RenderError> {
+    let invalid = |reason: String| RenderError::InvalidMaterial {
+        entity: format!("{entity:?}"),
+        reason,
+    };
+    let [su, sv] = material.uv_scale;
+    if !(su.is_finite() && sv.is_finite() && su > 0.0 && sv > 0.0) {
+        return Err(invalid(format!(
+            "uv_scale must be two finite, positive numbers (got {:?})",
+            material.uv_scale
+        )));
+    }
+    let [ou, ov] = material.uv_offset;
+    if !(ou.is_finite() && ov.is_finite()) {
+        return Err(invalid(format!(
+            "uv_offset must be two finite numbers (got {:?})",
+            material.uv_offset
+        )));
+    }
+    Ok([su, sv, ou, ov])
+}
+
 fn extract_scene(
     world: &hecs::World,
     width: u32,
@@ -2008,7 +2049,7 @@ fn extract_scene(
         .query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>()
         .iter()
         .map(|(e, (t, m, mat, palette))| {
-            (
+            Ok((
                 e,
                 Drawable {
                     entity: e,
@@ -2021,13 +2062,14 @@ fn extract_scene(
                     metallic_roughness_texture: mat.metallic_roughness_texture.clone(),
                     normal_texture: mat.normal_texture.clone(),
                     normal_scale: mat.normal_scale,
+                    uv_transform: validate_uv_transform(e, mat)?,
                     skin: m.skin.clone(),
                     joint_matrices: palette.map(|p| p.matrices.clone()),
                     tangent: m.tangent.clone(),
                 },
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, RenderError>>()?;
     drawables.sort_by_key(|(e, _)| e.to_bits());
 
     let mut texts: Vec<_> = world

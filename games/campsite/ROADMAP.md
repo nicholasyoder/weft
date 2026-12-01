@@ -27,7 +27,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M1, waiting on 5 engine items (0 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M1, waiting on 5 engine items (1 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -38,13 +38,13 @@ Crate, first-person controller, manifest-driven CC0 assets, headless render, bas
 Lit by the sky, a tiled ground, no jaggies, soft shadows. Judge a new screenshot side by side with the baseline.
 
 Unblocked when (engine, in `/ROADMAP.md` Now order):
-- [ ] **Material UV transform** (P2)
+- [x] **Material UV transform** (P2)
 - [ ] **Storage-buffer light list** (a prerequisite of IBL)
 - [ ] **Image-based lighting** (P1)
 - [ ] **Anti-aliasing: MSAA** (P3)
 - [ ] **Soft shadows (PCF)**
 
-Game-side work for M1: tile the ground, align the sun light with the HDRI's sun (P12), and enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1).
+Game-side work for M1: align the sun light with the HDRI's sun (P12), and enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1). Done: the ground tiles every 2 m (`uv_scale = [20, 20]`, P2).
 
 ### M2 — Feels right to walk
 
@@ -78,7 +78,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | ID | Found | Pain point | Sev | Triage |
 |---|---|---|---|---|
 | P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | engine → IBL item (M1 blocker) |
-| P2 | M0 | No UV tiling. `Material` has no UV scale, and the built-in plane has one 0..1 tile, so a 1K ground texture is stretched over 40 m and looks blurry. | high | engine → new "Material UV transform" item |
+| P2 | M0 | No UV tiling. `Material` has no UV scale, and the built-in plane has one 0..1 tile, so a 1K ground texture is stretched over 40 m and looks blurry. | high | **closed.** engine → "Material UV transform" ([ADR-0028](../../docs/decisions/0028-material-uv-transform.md)). The ground now tiles every 2 m; see [`screenshots/2026-12-01-uv-tiling.jpg`](screenshots/2026-12-01-uv-tiling.jpg) vs. the baseline. The finer grain also shrinks P1's sheen from blotches to sparkle, but doesn't fix it |
 | P3 | M0 | No anti-aliasing. Prop edges are visibly jagged at 1280×720. | med | engine → existing MSAA item |
 | P4 | M0 | `engine render` / `inspect` / `test` / `run` and the MCP tools only know the engine's built-in components, so they can't load a game's own scene. The game has to hand-roll its own `render` path and argument parsing, and an agent can't drive the game through the documented CLI/MCP surface at all. | high | engine → new "game-registry-aware CLI/MCP" item |
 | P5 | M0 | The imported store is about 2.5× the size of its sources (47 MB from 19 MB of JPEG/HDR), because import re-encodes JPEG as PNG. Too big to commit, so the store is gitignored and rebuilt from the manifest. | med | engine → assets backlog (texture compression item; also keep JPEG as-is). Game: gitignored store + manifest ([ADR-0027](../../docs/decisions/0027-vertical-slice-and-pain-point-loop.md)) |

@@ -4,6 +4,8 @@ struct Uniforms {
     color: vec4<f32>,
     material: vec4<f32>,
     camera_pos: vec4<f32>,
+    // [scale_u, scale_v, offset_u, offset_v] (ADR-0028).
+    uv_transform: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -89,7 +91,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let world_pos = u.model * vec4<f32>(in.position, 1.0);
     out.clip_position = u.view_proj * world_pos;
     out.world_normal = (u.model * vec4<f32>(in.normal, 0.0)).xyz;
-    out.uv = in.uv;
+    // Material UV transform (ADR-0028): one place, so the base color,
+    // metallic-roughness, and normal maps stay aligned. The tangent frame
+    // needs no change — a positive scale doesn't change the direction of
+    // increasing u or v, and the fragment shader renormalizes the TBN.
+    out.uv = in.uv * u.uv_transform.xy + u.uv_transform.zw;
     out.world_position = world_pos.xyz;
     // A tangent is an ordinary embedded direction, not a normal — it
     // transforms by the model matrix's plain linear part, not the

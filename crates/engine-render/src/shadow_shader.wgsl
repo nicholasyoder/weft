@@ -9,6 +9,8 @@ struct Uniforms {
     color: vec4<f32>,
     material: vec4<f32>,
     camera_pos: vec4<f32>,
+    // [scale_u, scale_v, offset_u, offset_v] (ADR-0028).
+    uv_transform: vec4<f32>,
 };
 
 @group(0) @binding(0)

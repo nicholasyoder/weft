@@ -42,7 +42,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 ### Unblocks campsite M1 (looks right in daylight)
 
-- [ ] **Material UV transform.** A `uv_scale` (and offset) on `Material`, so ground and wall materials can tile instead of stretching. *campsite P2.*
+- [x] **Material UV transform.** `Material.uv_scale`/`uv_offset` tile a material's textures instead of stretching them, one transform shared by all its maps. *campsite P2.* → [ADR-0028](docs/decisions/0028-material-uv-transform.md), [history](docs/history.md#phase-24--material-uv-transform--done-2026-12-01)
 - [ ] **Storage-buffer light list.** A prerequisite of IBL below. Replace the fixed 4-light uniform array, which removes the cap and frees room in the full lighting bind group. → [rendering](docs/design/rendering.md#4-clustered-lighting)
 - [ ] **Image-based lighting.** Prefiltered specular + irradiance from the environment map, plus a BRDF lookup table. Replaces [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s hemisphere ambient, whose roughness-blind specular puts a white sheen on every normal-mapped surface (*campsite P1*, the slice's worst visual problem). → [rendering](docs/design/rendering.md#3-image-based-lighting)
 - [ ] **Anti-aliasing: MSAA.** `sample_count: 1` is hardcoded today. *campsite P3.* → [rendering](docs/design/rendering.md#2-texture-quality)

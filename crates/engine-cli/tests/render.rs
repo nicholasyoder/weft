@@ -33,6 +33,9 @@ const HDR_GOLDEN: &str = "tests/fixtures/scenes/render_hdr.golden.png";
 const SKYBOX_SCENE: &str = "tests/fixtures/scenes/render_skybox.toml";
 const SKYBOX_GOLDEN: &str = "tests/fixtures/scenes/render_skybox.golden.png";
 const SKYBOX_ASSETS_DIR: &str = "tests/fixtures/assets";
+const UV_TILING_SCENE: &str = "tests/fixtures/scenes/render_uv_tiling.toml";
+const UV_TILING_GOLDEN: &str = "tests/fixtures/scenes/render_uv_tiling.golden.png";
+const UV_TILING_ASSETS_DIR: &str = "tests/fixtures/assets";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -469,6 +472,40 @@ fn render_of_an_hdr_skybox_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(SKYBOX_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// Material UV transform (ADR-0028): a 4×4-tiled ground plane, and a cube
+/// tiled 2×1 with a half-tile u offset. Reviewed at 256² against the same
+/// scene with the UV fields removed (one stretched tile on the plane, one
+/// per cube face). The texture is deliberately smooth: hard texel edges
+/// tiled across the screen put radv and lavapipe over the outlier budget.
+#[test]
+fn render_of_uv_tiled_materials_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            UV_TILING_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            UV_TILING_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(UV_TILING_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"

@@ -7,11 +7,11 @@ The current plan for `engine-render`: where it is, where it's going, and the ord
 A single-pass **forward renderer** on `wgpu`, restricted to `Backends::VULKAN` ([ADR-0004](../decisions/0004-headless-rendering-backend.md)):
 
 - **Passes:** one shadow-map pass (one directional caster, 2048², fixed ±26-unit orthographic volume centered on the camera target), then a main pass that draws static meshes and skinned meshes (GPU skinning, [ADR-0015](../decisions/0015-animation-data-pipeline.md)) and finally the sky, if the scene sets an environment map ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)), then the tone-map pass, then an alpha-blended screen-space text/UI pass ([ADR-0014](../decisions/0014-text-rendering-and-minimal-ui.md)).
-- **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)). Up to 4 directional/point lights in a uniform array, plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
+- **Shading:** a metallic-roughness Cook-Torrance BRDF with base-color, metallic-roughness, and normal-map textures ([ADR-0019](../decisions/0019-pbr-lighting-and-shadows.md)), all sampled through one per-material UV scale + offset so they can tile ([ADR-0028](../decisions/0028-material-uv-transform.md)). Up to 4 directional/point lights in a uniform array, plus a Fresnel-weighted hemisphere ambient term ([ADR-0021](../decisions/0021-hemisphere-ambient-lighting.md)).
 - **Output:** the 3D passes render into an `Rgba16Float` HDR target. A fullscreen tone-map pass (AgX by default, ACES or none selectable) applies the camera's exposure and writes the output format (`Rgba8UnormSrgb` offscreen, the surface format in a window). UI draws after that, untone-mapped ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). Textures carry full mip chains, sampled trilinear + 16× anisotropic ([ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)). No MSAA (`sample_count: 1`) yet.
 - **Draw submission:** one draw call per drawable, with no culling or instancing. Per-frame uniform buffers and bind groups are pooled per entity.
 - **Bind groups (at wgpu's default limit of 4):**
-  - Static pipeline: `0` per-object uniforms (view-proj, model, material factors, camera), `1` material textures + sampler, `2` lights uniform + shadow map + comparison sampler.
+  - Static pipeline: `0` per-object uniforms (view-proj, model, material factors, camera, UV transform), `1` material textures + sampler, `2` lights uniform + shadow map + comparison sampler.
   - Skinned pipeline: the same groups, plus `2` joint palette, with lights moved to `3`. The skinned path has no free group left, so new per-frame resources have to go *inside* an existing group.
 
 The same `RenderContext::draw()` path serves offscreen PNG export (`engine render`) and the live window (`engine play`). Golden-image tests compare within a tolerance. Bit-identical pixels are a same-machine, same-driver property only.
@@ -47,6 +47,7 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 ### 2. Texture quality
 
 - **Mipmaps:** done ([ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)). Chains are built on the CPU at upload with a box filter that knows what the texels mean (sRGB in linear light, normals renormalized, RGB9E5 for environment maps). Move generation to import time when KTX2/BC7 arrives. Possible follow-ups: a sharper filter than a box, and Toksvig-style roughness from normal-map variance.
+- **UV transform:** done ([ADR-0028](../decisions/0028-material-uv-transform.md)). `Material.uv_scale`/`uv_offset`, one transform for all of a material's maps, applied in the vertex shader. Per-texture transforms, rotation, and triplanar/world-space UVs are deliberately left for when something needs them.
 - **MSAA:** 4× on the HDR target, resolved before post-processing. Fix the three hardcoded `sample_count: 1` sites in `gpu.rs`, plus the one in `text.rs`.
 
 ### 3. Image-based lighting

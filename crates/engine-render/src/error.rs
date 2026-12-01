@@ -20,6 +20,8 @@ pub enum RenderError {
     InvalidExposure(f32),
     #[error("the scene's [environment] table is invalid: {0}")]
     InvalidEnvironment(String),
+    #[error("entity {entity} has an invalid Material: {reason}")]
+    InvalidMaterial { entity: String, reason: String },
     #[error("failed to find a compatible GPU adapter: {0}")]
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
@@ -60,6 +62,7 @@ impl RenderError {
             Self::UnsupportedShadowCaster => "RENDER_UNSUPPORTED_SHADOW_CASTER",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
+            Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
             Self::ReadbackFailed(_) => "RENDER_READBACK_ERROR",

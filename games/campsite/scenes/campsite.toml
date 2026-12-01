@@ -45,8 +45,9 @@ fov_y_degrees = 60.0
 far = 300.0
 [entity.components.FirstPersonCamera]
 
-# The built-in plane is 4x4 m with one 0..1 UV tile, so this stretches a
-# 1K ground texture over 40 m (a logged pain point: no UV tiling).
+# The built-in plane is 4x4 m with one 0..1 UV tile, scaled to 40 m here.
+# uv_scale repeats forest_ground_06 (a ~2 m scan) every 2 m instead of
+# stretching one tile over the whole clearing (P2, ADR-0028).
 [[entity]]
 name = "ground"
 [entity.components.Transform]
@@ -63,6 +64,7 @@ texture = "80091b8fc745e4b4c650676430deb27d561b5f5402a6414c9a267a6180fcbbe6"
 metallic_roughness_texture = "25e86e1f9e45075446e9589f13338db75245ed42e6f477652e7d92df5cb8769a"
 normal_texture = "8b8657ce2da8ac235c6be0b63a2112a72ff8c9893b70fad4e7af722582e77c56"
 roughness = 1.0
+uv_scale = [20.0, 20.0]
 
 [[entity]]
 name = "fire_pit"
