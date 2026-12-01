@@ -16,6 +16,54 @@ A 2026-09-01 capability audit weighed the engine against what a fully realized g
 
 Language, scope, and build-vs-wrap decisions are locked (Rust, 3D from day one, built from scratch on focused libraries — see [ADR-0001](docs/decisions/0001-rust-3d-from-scratch.md)); RNG-algorithm and ECS-iteration-order determinism policy are in [ADR-0002](docs/decisions/0002-deterministic-rng-and-hecs-iteration-order.md).
 
+## Getting started
+
+### System dependencies
+
+Rust (stable, with `rustfmt` and `clippy`) plus a C toolchain, and:
+
+| What | Why | Debian/Ubuntu | Fedora |
+|---|---|---|---|
+| Vulkan driver | `engine render` and the golden-image tests; Mesa's `lavapipe` gives software rendering with no GPU | `mesa-vulkan-drivers` | `mesa-vulkan-drivers` |
+| ALSA headers | audio output (`cpal`) | `libasound2-dev` | `alsa-lib-devel` |
+| `pkg-config`, `cmake`, `clang` | native crate builds (Lua is vendored — no Lua package needed) | `pkg-config cmake clang` | `pkgconf-pkg-config cmake clang` |
+| `cargo-nextest` | fast test runs (`cargo install cargo-nextest --locked`) | | |
+| Xvfb *(optional)* | headless windowed tests (`xvfb-run`); not needed to play on a desktop | `xvfb` | `xorg-x11-server-Xvfb` |
+| Blender *(optional)* | regenerating assets with `tools/asset-gen` | `blender` | `blender` |
+
+Windowed play uses `winit`, which works on both X11 and Wayland (verified on native Wayland, Fedora).
+
+### Build and test
+
+```
+cargo build --workspace
+cargo nextest run --workspace
+cargo test --doc --workspace      # nextest doesn't run doc-tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+### Run it
+
+```
+# Play the sandbox game (WASD to move, Space to jump, hold E near pickups/the lever; Esc quits)
+cargo run -p sandbox
+
+# Drive the engine from the CLI (add --format json for structured output).
+# The generic `engine` binary only knows the engine's built-in components, so it can't
+# load games/sandbox's scene (that needs the game's own registry) — use a fixture scene:
+cargo run -p engine-cli --bin engine -- run crates/engine-cli/tests/fixtures/scenes/basic.toml --ticks 60
+cargo run -p engine-cli --bin engine -- render crates/engine-cli/tests/fixtures/scenes/basic.toml --to out.png
+```
+
+See [AGENTS.md](AGENTS.md) for the full CLI/MCP contract.
+
+### Troubleshooting
+
+- **Which Vulkan device is used:** the loader picks whatever is available, so on a machine with a real GPU you render on it rather than on lavapipe. Golden-image tests compare within a tolerance and pass on both, but bit-identical pixels are only a same-machine, same-driver property ([ADR-0004](docs/decisions/0004-headless-rendering-backend.md)). To force software rendering: `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` (path varies by distro).
+- **"not a conformant Vulkan implementation" on stderr:** Mesa's RADV prints this banner. Set `MESA_VK_IGNORE_CONFORMANCE_WARNING=1` to silence it, which matters if you parse the CLI's stderr as JSON.
+- **Window problems on Wayland:** try `WINIT_UNIX_BACKEND=x11` to run through XWayland.
+
 ## Where to start
 
 - [ROADMAP.md](ROADMAP.md) — ground rules, workspace layout, and how the roadmap is organized: completed-phase history plus the four forward-looking capability tiers, all under [`docs/roadmap/`](docs/roadmap/).

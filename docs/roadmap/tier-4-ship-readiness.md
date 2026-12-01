@@ -9,7 +9,7 @@ The lowest urgency of the four tiers — nothing here matters until an actual ga
 ## Packaging & platform
 
 - **Export/packaging pipeline** — no standalone-executable build or asset bundling exists yet; running a game today means `cargo run -p <game>` from source.
-- **Cross-platform verification** — `winit` supports Windows and macOS in principle, but neither has actually been run; only Linux (via `Xvfb` in the dev sandbox) has ever been verified.
+- **Cross-platform verification** — `winit` supports Windows and macOS in principle, but neither has actually been run; only Linux has ever been verified — headlessly via `Xvfb` in the original dev sandbox, and as a native Wayland session on a real desktop (Fedora, 2026-12).
 - **WASM / console / mobile targets** — not attempted.
 - **CI build matrix** — no automated cross-platform build verification exists yet.
 

@@ -846,7 +846,6 @@ dependencies = [
  "rand_chacha",
  "serde",
  "serde_json",
- "thiserror 2.0.20",
 ]
 
 [[package]]

@@ -22,6 +22,11 @@ fn json_error(args: &[&str]) -> serde_json::Value {
     full_args.extend(["--format", "json"]);
     let output = Command::cargo_bin("engine")
         .unwrap()
+        // On machines where the Vulkan loader picks a real GPU driver that
+        // isn't Khronos-conformant (e.g. Mesa's RADV), Mesa prints a
+        // "not a conformant Vulkan implementation" banner to stderr ahead of
+        // our JSON. That's driver noise, not part of the error contract.
+        .env("MESA_VK_IGNORE_CONFORMANCE_WARNING", "1")
         .args(&full_args)
         .output()
         .unwrap();
