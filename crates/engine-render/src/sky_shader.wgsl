@@ -54,8 +54,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let c = sky.params.y;
     let s = sky.params.z;
     let dir = vec3<f32>(c * view_dir.x - s * view_dir.z, view_dir.y, s * view_dir.x + c * view_dir.z);
-    // Explicit LOD 0: implicit derivatives jump across the u = 0/1 seam,
-    // and the map has no mip chain yet anyway.
-    let radiance = textureSampleLevel(env_map, env_sampler, equirect_uv(dir), 0.0).rgb;
+    // Implicit derivatives would jump by ~1 across the u = 0/1 seam and
+    // pick the smallest mip there (a visible line), so take them
+    // explicitly and wrap u's into [-0.5, 0.5).
+    let uv = equirect_uv(dir);
+    var ddx = dpdx(uv);
+    var ddy = dpdy(uv);
+    ddx.x = fract(ddx.x + 0.5) - 0.5;
+    ddy.x = fract(ddy.x + 0.5) - 0.5;
+    let radiance = textureSampleGrad(env_map, env_sampler, uv, ddx, ddy).rgb;
     return vec4<f32>(radiance * sky.params.x, 1.0);
 }

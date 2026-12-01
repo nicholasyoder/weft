@@ -40,6 +40,15 @@ const SKYBOX_ASSETS_DIR: &str = "tests/fixtures/assets";
 /// roadmap calls this out explicitly as an accepted trade-off.
 const MAX_CHANNEL_DIFF: i16 = 8;
 
+/// Up to this fraction of pixels may exceed `MAX_CHANNEL_DIFF`, as long as
+/// none exceeds `MAX_OUTLIER_DIFF`. Trilinear/anisotropic filtering of
+/// minified textures is implementation-defined (LOD precision, footprint
+/// shape), so radv and lavapipe disagree by up to ~20 on a handful of
+/// texels in the textured goldens (ADR-0026). A real regression — e.g.
+/// losing mips, which brings back aliasing — moves many pixels by far more.
+const MAX_OUTLIER_FRACTION: f64 = 0.01;
+const MAX_OUTLIER_DIFF: i16 = 32;
+
 fn scratch_png() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -53,11 +62,22 @@ fn images_match_within_tolerance(a: &image::RgbaImage, b: &image::RgbaImage) -> 
     if a.dimensions() != b.dimensions() {
         return false;
     }
-    a.pixels().zip(b.pixels()).all(|(pa, pb)| {
-        pa.0.iter()
-            .zip(pb.0.iter())
-            .all(|(&ca, &cb)| (ca as i16 - cb as i16).abs() <= MAX_CHANNEL_DIFF)
-    })
+    let mut outliers = 0usize;
+    for (pa, pb) in a.pixels().zip(b.pixels()) {
+        let diff =
+            pa.0.iter()
+                .zip(pb.0.iter())
+                .map(|(&ca, &cb)| (ca as i16 - cb as i16).abs())
+                .max()
+                .unwrap_or(0);
+        if diff > MAX_OUTLIER_DIFF {
+            return false;
+        }
+        if diff > MAX_CHANNEL_DIFF {
+            outliers += 1;
+        }
+    }
+    outliers as f64 <= MAX_OUTLIER_FRACTION * (a.width() * a.height()) as f64
 }
 
 #[test]
@@ -83,7 +103,7 @@ fn render_matches_golden_image_within_tolerance() {
     let golden = image::open(GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -138,7 +158,7 @@ fn render_of_imported_gltf_asset_matches_golden_image_within_tolerance() {
     let golden = image::open(IMPORTED_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -173,7 +193,7 @@ fn render_of_a_multi_part_imported_gltf_matches_golden_image_within_tolerance() 
     let golden = image::open(IMPORTED_MULTI_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -200,7 +220,7 @@ fn render_of_text_over_a_3d_scene_matches_golden_image_within_tolerance() {
     let golden = image::open(TEXT_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -235,7 +255,7 @@ fn render_of_a_metallic_roughness_textured_mesh_matches_golden_image_within_tole
     let golden = image::open(PBR_TEXTURE_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -264,7 +284,7 @@ fn render_of_a_normal_mapped_mesh_matches_golden_image_within_tolerance() {
     let golden = image::open(NORMAL_MAP_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -295,7 +315,7 @@ fn render_of_a_skinned_animated_mesh_matches_golden_image_within_tolerance() {
     let golden = image::open(ANIMATION_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -326,7 +346,7 @@ fn render_of_a_multi_light_scene_matches_golden_image_within_tolerance() {
     let golden = image::open(MULTI_LIGHT_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -357,7 +377,7 @@ fn render_of_a_shadow_casting_scene_matches_golden_image_within_tolerance() {
     let golden = image::open(SHADOW_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -392,7 +412,7 @@ fn render_of_an_environment_lit_scene_matches_golden_image_within_tolerance() {
         .into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -422,7 +442,7 @@ fn render_of_an_overexposed_hdr_scene_matches_golden_image_within_tolerance() {
     let golden = image::open(HDR_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 
@@ -451,7 +471,7 @@ fn render_of_an_hdr_skybox_matches_golden_image_within_tolerance() {
     let golden = image::open(SKYBOX_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
-        "rendered image drifted from the golden reference by more than {MAX_CHANNEL_DIFF} per channel"
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
     );
 }
 

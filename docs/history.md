@@ -392,3 +392,24 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 **Implementation notes**:
 - `EnvironmentSettings` lost `Copy` (it now holds the map's hash as a `String`). The two call sites that dereferenced it out of `Resources` clone it instead.
 - The sky's ray is rebuilt from the inverse of `projection * view` with the view's translation zeroed. That keeps it independent of camera position and avoids precision loss far from the origin.
+
+## Phase 22 — Mipmaps — **done** (2026-12-01)
+
+**Goal**: stop minified textures from aliasing. Every texture had a single level and `Nearest` mip filtering, so fine detail on anything smaller than native size turned into shimmer and moiré. That's the first thing scanned materials on floors would expose in the vertical slice. Item 2 of the [rendering design](design/rendering.md#2-texture-quality).
+
+- New `engine-render/src/mipmap.rs`: full chains to 1×1, built on the CPU with a 2×2 box filter, integer-only for 8-bit textures. `TextureKind` picks the averaging. sRGB base color is averaged in linear light (16-bit LUT decode, midpoint-search encode). Metallic-roughness is averaged as stored. Normal maps are averaged as vectors and renormalized. Alpha is always linear. — **done**
+- Environment maps get RGB9E5 chains (exact decode, `f32` average, re-encode). The sky samples them with `textureSampleGrad` and wraps u's derivatives across the seam, replacing ADR-0025's LOD 0. — **done**
+- The material sampler is now trilinear with `anisotropy_clamp: 16`, which wgpu drops to 1× where unsupported. The glyph atlas got its own bilinear clamped sampler. — **done**
+- Golden comparison: up to 1% of pixels may exceed ±8, but none may exceed 32. Texture filtering is implementation-defined, and radv and lavapipe now disagree by up to ~20 on a few textured pixels. — **done**
+- Import-time mips, KTX2/BC7, and filters sharper than a box — **not done, on purpose**. See [ADR-0026](decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md).
+
+**Definition of done**: proven through the real CLI/scene surface.
+- New `tests/mipmap.rs` writes a 256² 1-texel black/white checker, a flat sRGB 188, and a flat sRGB 128, imports all three with `engine import`, and renders each on a cube face 3 units away. The minified checker must be even (red-channel spread ≤ 4 over the center 5×5), match flat 188 within 4, and be clearly brighter than flat 128. With mips forced off, the same test fails with a spread of ~60. It passes on both radv and lavapipe.
+- `render_imported` and `render_pbr_texture` goldens regenerated and reviewed against the old ones side by side. The new ones lose the jagged texture aliasing on the cube faces, and nothing else changed. All other goldens pass unchanged on both drivers.
+- A by-hand grazing-angle checker floor (384×256) shows the old moiré bands near the horizon replaced by a fine checker that fades to grey.
+- Unit tests: level counts and sizes (including odd and 1-texel axes), the sRGB LUT round-tripping every byte, a checker averaging to 188 (sRGB) vs. 128 (linear), uniform textures staying uniform for every kind, ±45° normals renormalizing to straight up, cancelling normals staying unit-length, an RGB9E5 sun keeping its energy above 1.0 through the chain, and chains being deterministic.
+- Gate: `cargo nextest run --workspace` passes, and clippy `-D warnings` and fmt are clean. The `engine-cli` and `engine-render` suites also pass with `VK_ICD_FILENAMES` pointing at lavapipe.
+
+**Implementation notes**:
+- Even with anisotropy off, radv and lavapipe disagree by up to 11 on minified texels, because trilinear LOD selection differs between them. That's why the golden tolerance changed, not just the anisotropy setting.
+- The text golden broke only on lavapipe once the glyph atlas shared the anisotropic sampler (glyphs shifted ~1 px). A sampler built for 3D materials doesn't belong on screen-space UI.

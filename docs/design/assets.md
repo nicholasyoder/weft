@@ -33,7 +33,7 @@ What exists, and what realistic content will need:
 ## Pipeline needs, roughly in order
 
 1. ~~HDR image import → unblocks skies and IBL.~~ Done ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)).
-2. Mipmaps → unblocks detailed textures that don't shimmer.
+2. ~~Mipmaps~~ (done, [ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)) → unblocks detailed textures that don't shimmer.
 3. CC0 fetch tool → unblocks the vertical slice's content.
 4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences.
 5. Texture compression → memory once scenes grow.

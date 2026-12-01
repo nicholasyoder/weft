@@ -2,6 +2,7 @@ mod components;
 mod error;
 mod gpu;
 pub mod mesh;
+mod mipmap;
 mod text;
 mod window;
 

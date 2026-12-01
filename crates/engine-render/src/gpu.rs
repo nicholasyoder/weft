@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 use crate::components::{Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap};
 use crate::error::RenderError;
 use crate::mesh::{self, SkinnedVertex, Vertex};
+use crate::mipmap;
 use crate::text::{self, GlyphAtlas};
 use engine_core::{EnvironmentSettings, JointPalette, Transform};
 
@@ -377,9 +378,12 @@ pub struct RenderContext {
     shadow_uniform_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
     joint_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
     // UI/text pass — a second shader/pipeline (alpha-blended, depth-always)
-    // reusing `texture_bind_group_layout`/`sampler` above for its glyph
-    // atlas textures, since an R8Unorm atlas fits that same layout shape.
-    // See ADR-0014.
+    // reusing `texture_bind_group_layout` above for its glyph atlas
+    // textures, since an R8Unorm atlas fits that same layout shape. See
+    // ADR-0014. It has its own `ui_sampler`: glyphs draw at 1:1 in screen
+    // space, so the material sampler's anisotropic filtering (ADR-0026)
+    // would only blur them, differently per driver.
+    ui_sampler: wgpu::Sampler,
     ui_shader: wgpu::ShaderModule,
     ui_bind_group_layout: wgpu::BindGroupLayout,
     ui_pipeline_layout: wgpu::PipelineLayout,
@@ -928,7 +932,11 @@ impl RenderContext {
             address_mode_w: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            // Trilinear, plus 16x anisotropic for surfaces seen at grazing
+            // angles (floors, roads). wgpu quietly drops this to 1x on
+            // adapters without anisotropic filtering.
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
         // Untextured drawables sample a shared 1x1 white texture rather than
@@ -974,11 +982,17 @@ impl RenderContext {
             immediate_size: 0,
         });
 
+        let ui_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-ui-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let default_atlas = GlyphAtlas::build(
             device,
             &core.queue,
             &texture_bind_group_layout,
-            &sampler,
+            &ui_sampler,
             text::DEFAULT_FONT_BYTES,
         )?;
 
@@ -1139,7 +1153,7 @@ impl RenderContext {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let sky_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1155,6 +1169,7 @@ impl RenderContext {
             texture_bind_group_layout,
             pipeline,
             sampler,
+            ui_sampler,
             white_view,
             flat_normal_view,
             white_bind_group,
@@ -1844,7 +1859,7 @@ impl RenderContext {
                                 &self.core.device,
                                 &self.core.queue,
                                 &self.texture_bind_group_layout,
-                                &self.sampler,
+                                &self.ui_sampler,
                                 &bytes,
                             )?;
                             self.font_cache.put((*hash).to_string(), atlas);
@@ -2395,95 +2410,108 @@ fn texture_cache_key(
     )
 }
 
-/// `format` matters: base-color textures are authored/stored as sRGB (so
-/// sampling must gamma-decode them), but the metallic-roughness texture's
-/// G/B channels are raw linear scalars per the glTF spec — sampling those
-/// through an sRGB view would silently skew every roughness/metallic value.
-/// Both cases share this one upload path via the `format` parameter rather
-/// than duplicating it, since the write-texture/view-creation logic is
-/// otherwise identical.
+/// Uploads `rgba` with its full mip chain (see `mipmap.rs`). `kind` picks
+/// both the texture format and how levels are averaged: base-color
+/// textures are sRGB (sampled through an sRGB view, and averaged in linear
+/// light), while the metallic-roughness and normal textures hold raw
+/// linear data per the glTF spec — sampling those through an sRGB view
+/// would silently skew every roughness/metallic value or normal.
 fn upload_rgba_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     rgba: &image::RgbaImage,
-    format: wgpu::TextureFormat,
+    kind: mipmap::TextureKind,
 ) -> wgpu::TextureView {
-    let (width, height) = rgba.dimensions();
+    let format = match kind {
+        mipmap::TextureKind::SrgbColor => wgpu::TextureFormat::Rgba8UnormSrgb,
+        mipmap::TextureKind::Linear | mipmap::TextureKind::Normal => {
+            wgpu::TextureFormat::Rgba8Unorm
+        }
+    };
+    let chain = mipmap::rgba8_chain(rgba, kind);
+    let levels: Vec<(u32, u32, &[u8])> = chain
+        .iter()
+        .map(|level| (level.width(), level.height(), level.as_raw().as_slice()))
+        .collect();
+    upload_mip_chain(device, queue, "weft-texture", format, &levels)
+}
+
+/// Creates a texture holding every level in `levels` (level 0 first, each
+/// tightly packed at 4 bytes per texel) and returns a view of all of them.
+fn upload_mip_chain(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    format: wgpu::TextureFormat,
+    levels: &[(u32, u32, &[u8])],
+) -> wgpu::TextureView {
+    let (width, height, _) = levels[0];
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("weft-texture"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: 1,
+        mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * width),
-            rows_per_image: Some(height),
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
+    for (mip_level, &(w, h, bytes)) in levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: mip_level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * w),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// Uploads a decoded environment map as an `Rgb9e5Ufloat` texture — the
-/// stored texels are already in that packing, so they go up as-is. The
-/// format is filterable and sampleable in WebGPU core, at 4 bytes a texel.
+/// Uploads a decoded environment map as an `Rgb9e5Ufloat` texture with a
+/// full mip chain — the stored texels are already in that packing, so
+/// level 0 goes up as-is. The format is filterable and sampleable in
+/// WebGPU core, at 4 bytes a texel.
 fn upload_environment_map(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     map: &engine_assets::environment_map::EnvironmentMap,
 ) -> wgpu::TextureView {
-    let size = wgpu::Extent3d {
-        width: map.width,
-        height: map.height,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("weft-environment-map"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgb9e5Ufloat,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytemuck::cast_slice(&map.texels),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * map.width),
-            rows_per_image: Some(map.height),
-        },
-        size,
-    );
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    let chain = mipmap::rgb9e5_chain(&map.texels, map.width, map.height);
+    let levels: Vec<(u32, u32, &[u8])> = chain
+        .iter()
+        .enumerate()
+        .map(|(level, texels)| {
+            (
+                (map.width >> level).max(1),
+                (map.height >> level).max(1),
+                bytemuck::cast_slice(texels),
+            )
+        })
+        .collect();
+    upload_mip_chain(
+        device,
+        queue,
+        "weft-environment-map",
+        wgpu::TextureFormat::Rgb9e5Ufloat,
+        &levels,
+    )
 }
 
 /// A 1x1 white view — simultaneously a no-op color tint and a no-op
@@ -2493,7 +2521,7 @@ fn upload_environment_map(
 /// bind group.
 fn upload_white_texture_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let white = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]));
-    upload_rgba_texture(device, queue, &white, wgpu::TextureFormat::Rgba8UnormSrgb)
+    upload_rgba_texture(device, queue, &white, mipmap::TextureKind::SrgbColor)
 }
 
 /// A 1x1 flat tangent-space-normal view `(128,128,255)` — decodes to
@@ -2503,7 +2531,7 @@ fn upload_white_texture_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu
 /// call below.
 fn upload_flat_normal_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let flat = image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 128, 255, 255]));
-    upload_rgba_texture(device, queue, &flat, wgpu::TextureFormat::Rgba8Unorm)
+    upload_rgba_texture(device, queue, &flat, mipmap::TextureKind::Normal)
 }
 
 fn create_white_texture_bind_group(
@@ -2537,16 +2565,14 @@ fn create_white_texture_bind_group(
     })
 }
 
-/// Loads and uploads one imported texture asset by content hash. `srgb`
-/// selects the color space (`true` for base color, `false` for the
-/// metallic-roughness texture's linear channel data — see
-/// `upload_rgba_texture`'s doc comment).
+/// Loads and uploads one imported texture asset by content hash. `kind`
+/// selects the color space and mip filtering (see `upload_rgba_texture`).
 fn load_rgba_view(
     hash: &str,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     store: &engine_assets::AssetStore,
-    srgb: bool,
+    kind: mipmap::TextureKind,
 ) -> Result<wgpu::TextureView, RenderError> {
     let bytes = store.get(hash)?;
     let decoded = image::load_from_memory(&bytes).map_err(|source| {
@@ -2555,16 +2581,11 @@ fn load_rgba_view(
             source,
         })
     })?;
-    let format = if srgb {
-        wgpu::TextureFormat::Rgba8UnormSrgb
-    } else {
-        wgpu::TextureFormat::Rgba8Unorm
-    };
     Ok(upload_rgba_texture(
         device,
         queue,
         &decoded.to_rgba8(),
-        format,
+        kind,
     ))
 }
 
@@ -2582,15 +2603,15 @@ fn load_texture_bind_group(
     flat_normal_view: &wgpu::TextureView,
 ) -> Result<wgpu::BindGroup, RenderError> {
     let color_view = match base_color_hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, true)?,
+        Some(hash) => load_rgba_view(hash, device, queue, store, mipmap::TextureKind::SrgbColor)?,
         None => white_view.clone(),
     };
     let mr_view = match metallic_roughness_hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, false)?,
+        Some(hash) => load_rgba_view(hash, device, queue, store, mipmap::TextureKind::Linear)?,
         None => white_view.clone(),
     };
     let normal_view = match normal_hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, false)?,
+        Some(hash) => load_rgba_view(hash, device, queue, store, mipmap::TextureKind::Normal)?,
         None => flat_normal_view.clone(),
     };
     Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
