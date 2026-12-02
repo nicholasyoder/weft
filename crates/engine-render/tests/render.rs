@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use engine_core::Transform;
 use engine_render::{
     render_scene, render_scene_with_context, Camera, EnvironmentSettings, Light, LightKind,
-    Material, MeshKind, MeshRef, RenderContext, Text, Tonemap,
+    Material, MeshKind, MeshRef, ParticleEmitter, RenderContext, Text, Tonemap,
 };
 use glam::Vec3;
 
@@ -614,6 +614,97 @@ fn a_reused_context_follows_camera_bloom_between_frames() {
         glow[0] > dark[0].saturating_add(15),
         "bloom should glow beside the hot cube: {dark:?} -> {glow:?}"
     );
+}
+
+/// A cube behind a fountain of particles at the origin whose run is
+/// `age` seconds old (`None`: no emitter at all).
+fn particle_world(age: Option<f32>) -> hecs::World {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(0.0, 0.5, 4.0)));
+    world.spawn(cube_at(Vec3::new(0.0, 0.0, -1.5)));
+    if let Some(age) = age {
+        world.spawn((
+            Transform::from_position(Vec3::ZERO),
+            ParticleEmitter {
+                velocity: [0.0, 0.8, 0.0],
+                velocity_spread: [0.3, 0.2, 0.3],
+                color_start: [3.0, 1.2, 0.3],
+                size_start: 0.3,
+                age,
+                ..ParticleEmitter::new(40.0, 1.5)
+            },
+        ));
+    }
+    world
+}
+
+/// One context (`engine play`'s path) follows emitters between frames: as
+/// the age changes, as the frame size changes, and as the emitter goes
+/// away (an empty frame binds nothing). Each repeat is byte-identical to
+/// its first render, so nothing stale in the grow-only instance buffer
+/// leaks into a later frame.
+#[test]
+fn a_reused_context_follows_particle_emitters_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let mut frame = |age: Option<f32>, size: u32| {
+        render_scene_with_context(
+            &mut ctx,
+            &particle_world(age),
+            size,
+            size,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap()
+    };
+    let empty = frame(None, 48);
+    let young = frame(Some(0.2), 48);
+    let old = frame(Some(3.0), 48);
+    assert!(young != empty && old != young);
+    let tiny = frame(Some(3.0), 1);
+    assert_eq!(tiny.dimensions(), (1, 1));
+    assert!(frame(Some(0.2), 48) == young, "the young frame changed");
+    assert!(
+        frame(None, 48) == empty,
+        "particles leaked into an empty frame"
+    );
+    assert!(frame(Some(3.0), 48) == old, "the old frame changed");
+    // Age 0: the run hasn't had a birth yet, so it's the empty frame.
+    assert!(frame(Some(0.0), 48) == empty);
+}
+
+#[test]
+fn a_non_finite_particle_emitter_is_a_structured_error() {
+    let bad = |edit: &dyn Fn(&mut ParticleEmitter)| {
+        let mut world = particle_world(None);
+        let mut emitter = ParticleEmitter::new(10.0, 1.0);
+        edit(&mut emitter);
+        world.spawn((Transform::from_position(Vec3::ZERO), emitter));
+        render_scene(
+            &world,
+            16,
+            16,
+            &scratch_assets_dir(),
+            EnvironmentSettings::default(),
+        )
+        .unwrap_err()
+        .code()
+    };
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let edits: [&dyn Fn(&mut ParticleEmitter); 6] = [
+            &|e| e.rate = value,
+            &|e| e.lifetime = value,
+            &|e| e.velocity[1] = value,
+            &|e| e.acceleration[0] = value,
+            &|e| e.color_start[2] = value,
+            &|e| e.stopped_at = Some(value),
+        ];
+        for edit in edits {
+            assert_eq!(bad(edit), "RENDER_INVALID_PARTICLE_EMITTER", "{value}");
+        }
+    }
+    assert_eq!(bad(&|e| e.rate = 1.0e9), "RENDER_TOO_MANY_PARTICLES");
 }
 
 /// A cube lit only by `intensities.len()` point lights on a ring above it,

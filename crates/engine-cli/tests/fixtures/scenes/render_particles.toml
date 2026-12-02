@@ -1,0 +1,110 @@
+# Additive particles (ADR-0039), at night with bloom 0.06. A campfire-like
+# fountain: flames born over a small disc, rising and shrinking from hot
+# orange to dark red, plus a few sparks thrown up and pulled back down. A
+# dark post stands in front of the fire's right side, and hides the
+# particles behind it: they're depth-tested against the scene. They're
+# drawn into the HDR frame before bloom and tone mapping, so the hot cores
+# glow. The `particles` system advances each emitter's age; both start
+# 2 s into their run (age = 2.0), so after the default 60 ticks the fire is
+# 3 s old and steady.
+
+[environment]
+sky_color = [0.02, 0.03, 0.07]
+ground_color = [0.01, 0.01, 0.01]
+intensity = 0.3
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.0, 1.3, 4.0]
+
+[entity.components.Camera]
+target = [0.0, 0.7, 0.0]
+fov_y_degrees = 45.0
+bloom = 0.06
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+scale = [3.0, 1.0, 3.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.35, 0.3, 0.25]
+
+[[entity]]
+name = "firelight"
+
+[entity.components.Transform]
+position = [0.0, 0.5, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 6.0
+color = [1.0, 0.55, 0.2]
+intensity = 3.0
+
+[[entity]]
+name = "post"
+
+[entity.components.Transform]
+position = [0.35, 0.6, 1.0]
+scale = [0.18, 1.2, 0.18]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.12, 0.1, 0.09]
+
+[[entity]]
+name = "flames"
+
+[entity.components.Transform]
+position = [0.0, 0.1, 0.0]
+
+[entity.components.ParticleEmitter]
+rate = 220.0
+lifetime = 1.1
+lifetime_jitter = 0.5
+seed = 1
+shape = "disc"
+radius = 0.25
+velocity = [0.0, 0.7, 0.0]
+velocity_spread = [0.15, 0.25, 0.15]
+acceleration = [0.0, 0.6, 0.0]
+color_start = [1.2, 0.42, 0.09]
+color_end = [0.25, 0.02, 0.0]
+size_start = 0.45
+size_end = 0.1
+age = 2.0
+
+[[entity]]
+name = "sparks"
+
+[entity.components.Transform]
+position = [0.0, 0.2, 0.0]
+
+[entity.components.ParticleEmitter]
+rate = 12.0
+lifetime = 1.6
+lifetime_jitter = 0.3
+seed = 2
+shape = "sphere"
+radius = 0.1
+velocity = [0.0, 2.0, 0.0]
+velocity_spread = [0.7, 0.5, 0.7]
+acceleration = [0.0, -1.8, 0.0]
+color_start = [10.0, 5.0, 1.2]
+color_end = [2.0, 0.4, 0.0]
+size_start = 0.04
+size_end = 0.02
+age = 2.0
+
+[[system]]
+name = "particles"

@@ -4,6 +4,7 @@ mod gpu;
 mod ibl;
 pub mod mesh;
 mod mipmap;
+mod particles;
 mod text;
 mod window;
 
@@ -15,6 +16,7 @@ pub use components::{
 pub use engine_core::EnvironmentSettings;
 pub use error::RenderError;
 pub use gpu::{render_scene, render_scene_with_context, RenderContext};
+pub use particles::{particles_step, EmitterShape, ParticleEmitter, MAX_PARTICLES};
 pub use window::WindowRenderer;
 
 /// Renders `world` and writes it to `path` as a PNG. The only entry point

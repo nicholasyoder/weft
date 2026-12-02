@@ -172,6 +172,12 @@ impl CliError {
             engine_render::RenderError::InvalidBloom(bloom) => {
                 error.with_context(serde_json::json!({ "bloom": bloom }))
             }
+            engine_render::RenderError::InvalidParticleEmitter { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
+            engine_render::RenderError::TooManyParticles(particles) => error.with_context(
+                serde_json::json!({ "particles": particles, "max": engine_render::MAX_PARTICLES }),
+            ),
             engine_render::RenderError::MsaaUnsupported {
                 requested,
                 supported,

@@ -41,6 +41,8 @@ const EMISSIVE_GOLDEN: &str = "tests/fixtures/scenes/render_emissive.golden.png"
 const EMISSIVE_ASSETS_DIR: &str = "tests/fixtures/assets";
 const BLOOM_SCENE: &str = "tests/fixtures/scenes/render_bloom.toml";
 const BLOOM_GOLDEN: &str = "tests/fixtures/scenes/render_bloom.golden.png";
+const PARTICLES_SCENE: &str = "tests/fixtures/scenes/render_particles.toml";
+const PARTICLES_GOLDEN: &str = "tests/fixtures/scenes/render_particles.golden.png";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -592,6 +594,39 @@ fn render_of_bloom_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(BLOOM_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// Additive particles (ADR-0039), at night with bloom 0.06: a campfire-like
+/// fountain of flames over a disc plus a few sparks, after the default 60
+/// ticks of the `particles` system (each emitter is then 3 s into its
+/// run). The dark post in front hides the particles behind it (depth
+/// test), and the hot cores glow (they're in the HDR frame before bloom).
+/// radv and lavapipe differ by at most 2 per channel.
+#[test]
+fn render_of_additive_particles_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            PARTICLES_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(PARTICLES_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"

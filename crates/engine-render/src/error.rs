@@ -1,4 +1,5 @@
 use crate::gpu::MAX_LIGHTS;
+use crate::particles::MAX_PARTICLES;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -32,6 +33,10 @@ pub enum RenderError {
     InvalidEnvironment(String),
     #[error("entity {entity} has an invalid Material: {reason}")]
     InvalidMaterial { entity: String, reason: String },
+    #[error("entity {entity} has an invalid ParticleEmitter: {reason}")]
+    InvalidParticleEmitter { entity: String, reason: String },
+    #[error("the scene's ParticleEmitters can have up to {0} particles alive at once — at most {MAX_PARTICLES} are supported per scene (each emitter counts floor(rate * lifetime) + 1)")]
+    TooManyParticles(usize),
     #[error("failed to find a compatible GPU adapter: {0}")]
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
@@ -76,6 +81,8 @@ impl RenderError {
             Self::MsaaUnsupported { .. } => "RENDER_MSAA_UNSUPPORTED",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
+            Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
+            Self::TooManyParticles(_) => "RENDER_TOO_MANY_PARTICLES",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
             Self::ReadbackFailed(_) => "RENDER_READBACK_ERROR",

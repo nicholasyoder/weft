@@ -11,6 +11,7 @@ use crate::error::RenderError;
 use crate::ibl;
 use crate::mesh::{self, SkinnedVertex, Vertex};
 use crate::mipmap;
+use crate::particles::{ParticleEmitter, MAX_PARTICLES};
 use crate::text::{self, GlyphAtlas};
 use engine_core::{EnvironmentSettings, JointPalette, Transform};
 
@@ -266,6 +267,40 @@ fn bloom_level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
     )
 }
 
+/// One particle as `particle_shader.wgsl` reads it, per instance.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct ParticleInstance {
+    /// xyz: world-space center. w: billboard width in meters.
+    center_size: [f32; 4],
+    /// rgb: linear radiance. w: 1 if the emitter has a sprite texture.
+    color_textured: [f32; 4],
+}
+
+/// `particle_shader.wgsl`'s per-frame uniform — see that file.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ParticleFrameUniform {
+    view_proj: [[f32; 4]; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+}
+
+/// Every live particle in the scene this frame (ADR-0039), evaluated on
+/// the CPU by `extract_scene`: one instance array, split into one batch per
+/// emitter (entity order) so each draw binds that emitter's sprite.
+#[derive(Debug, Default)]
+struct ExtractedParticles {
+    instances: Vec<ParticleInstance>,
+    /// `(sprite texture hash, instance range)`, one per emitter with live
+    /// particles.
+    batches: Vec<(Option<String>, std::ops::Range<u32>)>,
+    /// The camera's world-space right and up vectors (`w` unused): the
+    /// view matrix's first two rows, so each quad lies in the view plane.
+    right: [f32; 4],
+    up: [f32; 4],
+}
+
 /// `sky_shader.wgsl`'s uniform — see that file for each field.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -313,13 +348,15 @@ struct FrameTargets {
     bloom_up: Vec<wgpu::BindGroup>,
 }
 
-/// The three pipelines that draw into the main HDR pass, built for one MSAA
+/// The pipelines that draw into the main HDR pass, built for one MSAA
 /// sample count — a pipeline's sample count must match its attachments'.
 #[derive(Clone)]
 struct MainPipelines {
     static_mesh: wgpu::RenderPipeline,
     skinned: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
+    /// Additive billboards (ADR-0039), drawn after the sky.
+    particles: wgpu::RenderPipeline,
 }
 
 /// The MSAA sample counts the main pass can use on this device: those both
@@ -623,6 +660,18 @@ pub struct RenderContext {
     sky_sampler: wgpu::Sampler,
     sky_params_buffer: wgpu::Buffer,
     sky_cache: Option<(String, wgpu::BindGroup)>,
+    // Particles (ADR-0039): additive billboards drawn last in the main
+    // pass. One bind group per sprite texture (`None` binds 1x1 white and
+    // the shader draws a soft disc), sharing one per-frame uniform. The
+    // instance buffer grows to the largest frame seen and is rewritten
+    // each frame.
+    particle_shader: wgpu::ShaderModule,
+    particle_bind_group_layout: wgpu::BindGroupLayout,
+    particle_pipeline_layout: wgpu::PipelineLayout,
+    particle_sampler: wgpu::Sampler,
+    particle_frame_buffer: wgpu::Buffer,
+    particle_bind_groups: LruCache<Option<String>, wgpu::BindGroup>,
+    particle_instances: Option<wgpu::Buffer>,
     // Image-based lighting (ADR-0031). The prefiltered specular cube is
     // allocated once at a fixed size and bound once in `lights_bind_group`
     // (bindings 4-6, with the BRDF LUT and sampler); a new environment
@@ -661,6 +710,18 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
                 format: wgpu::VertexFormat::Float32x4,
             },
         ],
+    }
+}
+
+/// `ParticleInstance`, stepped once per instance: the six vertices of a
+/// particle's quad come from `vertex_index` (ADR-0039).
+fn particle_instance_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<ParticleInstance>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &ATTRIBUTES,
     }
 }
 
@@ -1544,6 +1605,67 @@ impl RenderContext {
             mapped_at_creation: false,
         });
 
+        let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-particle-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("particle_shader.wgsl").into()),
+        });
+        let particle_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("weft-particle-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let particle_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-particle-pipeline-layout"),
+                bind_group_layouts: &[Some(&particle_bind_group_layout)],
+                immediate_size: 0,
+            });
+        // A sprite is one image across the quad: clamp, so its edge texels
+        // don't wrap around.
+        let particle_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-particle-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let particle_frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-particle-frame"),
+            size: std::mem::size_of::<ParticleFrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let msaa_supported = supported_msaa_counts(&core.adapter, device);
 
         Ok(Self {
@@ -1598,6 +1720,13 @@ impl RenderContext {
             sky_sampler,
             sky_params_buffer,
             sky_cache: None,
+            particle_shader,
+            particle_bind_group_layout,
+            particle_pipeline_layout,
+            particle_sampler,
+            particle_frame_buffer,
+            particle_bind_groups: LruCache::new(CACHE_CAPACITY),
+            particle_instances: None,
             ibl_specular,
             ibl_source: None,
             ibl_irradiance_sh: [[0.0; 4]; 9],
@@ -1719,10 +1848,41 @@ impl RenderContext {
             multiview_mask: None,
             cache: None,
         });
+        // Additive billboards (ADR-0039): one instance per particle, no
+        // culling (a quad faces the camera anyway), depth-tested against
+        // the scene but never writing depth, so particles don't hide each
+        // other and need no sorting. Color adds `One + One`; alpha keeps
+        // the target's.
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let keep = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let particles = build_pipeline(
+            device,
+            "weft-particle-pipeline",
+            &self.particle_pipeline_layout,
+            &self.particle_shader,
+            particle_instance_layout(),
+            HDR_FORMAT,
+            Some(wgpu::BlendState {
+                color: additive,
+                alpha: keep,
+            }),
+            None,
+            Some((false, wgpu::CompareFunction::Less)),
+            samples,
+        );
         let pipelines = MainPipelines {
             static_mesh,
             skinned,
             sky,
+            particles,
         };
         self.main_pipelines.insert(samples, pipelines.clone());
         pipelines
@@ -1764,6 +1924,90 @@ impl RenderContext {
                 })
             })
             .clone()
+    }
+
+    /// Uploads this frame's particles (ADR-0039) and returns the instance
+    /// buffer plus one `(bind group, instance range)` per emitter, or
+    /// `None` when nothing is alive, in which case the main pass draws no
+    /// particles at all. The per-frame uniform carries the camera's right
+    /// and up vectors, so every quad faces the camera.
+    #[allow(clippy::type_complexity)]
+    fn prepare_particles(
+        &mut self,
+        particles: &ExtractedParticles,
+        view_proj: Mat4,
+        store: &engine_assets::AssetStore,
+    ) -> Result<Option<(wgpu::Buffer, Vec<(wgpu::BindGroup, std::ops::Range<u32>)>)>, RenderError>
+    {
+        if particles.batches.is_empty() {
+            return Ok(None);
+        }
+        let mut draws = Vec::with_capacity(particles.batches.len());
+        for (texture, range) in &particles.batches {
+            if !self.particle_bind_groups.contains(texture) {
+                let view = match texture {
+                    Some(hash) => load_rgba_view(
+                        hash,
+                        &self.core.device,
+                        &self.core.queue,
+                        store,
+                        mipmap::TextureKind::SrgbColor,
+                    )?,
+                    None => self.white_view.clone(),
+                };
+                let bind_group = self
+                    .core
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("weft-particle-bind-group"),
+                        layout: &self.particle_bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.particle_frame_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(&self.particle_sampler),
+                            },
+                        ],
+                    });
+                self.particle_bind_groups.put(texture.clone(), bind_group);
+            }
+            let bind_group = self.particle_bind_groups.get(texture).unwrap().clone();
+            draws.push((bind_group, range.clone()));
+        }
+
+        let frame = ParticleFrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            right: particles.right,
+            up: particles.up,
+        };
+        self.core
+            .queue
+            .write_buffer(&self.particle_frame_buffer, 0, bytemuck::bytes_of(&frame));
+        let bytes: &[u8] = bytemuck::cast_slice(&particles.instances);
+        let needed = bytes.len() as u64;
+        let too_small = self
+            .particle_instances
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < needed);
+        if too_small {
+            self.particle_instances =
+                Some(self.core.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("weft-particle-instances"),
+                    size: needed.next_power_of_two().max(4096),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+        }
+        let instances = self.particle_instances.clone().unwrap();
+        self.core.queue.write_buffer(&instances, 0, bytes);
+        Ok(Some((instances, draws)))
     }
 
     /// The sky bind group for environment map `hash`, loading and
@@ -2004,6 +2248,7 @@ impl RenderContext {
         lights: &Lights,
         ibl_source: &IblSource,
         sky: Option<&SkySettings>,
+        particles: &ExtractedParticles,
         tonemap: TonemapSettings,
         msaa: u32,
         color_view: &wgpu::TextureView,
@@ -2196,6 +2441,8 @@ impl RenderContext {
             0,
             bytemuck::cast_slice(&lights.list),
         );
+
+        let particle_draws = self.prepare_particles(particles, view_proj, &asset_store)?;
 
         let mut ui_buffers: Vec<(wgpu::Buffer, wgpu::Buffer, u32)> = Vec::new();
         let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
@@ -2399,6 +2646,19 @@ impl RenderContext {
                 pass.set_pipeline(&main_pipelines.sky);
                 pass.set_bind_group(0, sky_bind_group, &[]);
                 pass.draw(0..3, 0..1);
+            }
+
+            // Particles after the sky (ADR-0039): the sky overwrites what's
+            // at the far plane, and additive blending wants everything
+            // opaque already in place. Into the multisampled target, so
+            // the depth test is per sample like the meshes'.
+            if let Some((instances, draws)) = &particle_draws {
+                pass.set_pipeline(&main_pipelines.particles);
+                pass.set_vertex_buffer(0, instances.slice(..));
+                for (bind_group, range) in draws {
+                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.draw(0..6, range.clone());
+                }
             }
         }
 
@@ -2654,6 +2914,7 @@ struct ExtractedScene {
     lights: Lights,
     ibl_source: IblSource,
     sky: Option<SkySettings>,
+    particles: ExtractedParticles,
     tonemap: TonemapSettings,
     msaa: u32,
 }
@@ -3024,6 +3285,8 @@ fn extract_scene(
         }
     };
 
+    let particles = extract_particles(world, view)?;
+
     Ok(ExtractedScene {
         view_proj,
         camera_pos: camera_transform.position,
@@ -3032,6 +3295,7 @@ fn extract_scene(
         lights,
         ibl_source,
         sky,
+        particles,
         tonemap: TonemapSettings {
             exposure: camera.exposure,
             operator: camera.tonemap,
@@ -3039,6 +3303,60 @@ fn extract_scene(
         },
         msaa,
     })
+}
+
+/// Evaluates every `ParticleEmitter` on an entity with a `Transform`
+/// (ADR-0039), in entity order: validates each, checks the scene's summed
+/// capacity against `MAX_PARTICLES` (so going over fails on the first
+/// frame, whatever the emitters' ages), and lays the live particles out as
+/// instances. `view` supplies the billboards' facing.
+fn extract_particles(world: &hecs::World, view: Mat4) -> Result<ExtractedParticles, RenderError> {
+    let mut emitters: Vec<_> = world
+        .query::<(&Transform, &ParticleEmitter)>()
+        .iter()
+        .map(|(e, (t, p))| (e, t.position, p.clone()))
+        .collect();
+    emitters.sort_by_key(|(e, _, _)| e.to_bits());
+    let mut capacity = 0usize;
+    for (entity, _, emitter) in &emitters {
+        emitter
+            .validate()
+            .map_err(|reason| RenderError::InvalidParticleEmitter {
+                entity: format!("{entity:?}"),
+                reason,
+            })?;
+        capacity = capacity.saturating_add(emitter.capacity());
+    }
+    if capacity > MAX_PARTICLES {
+        return Err(RenderError::TooManyParticles(capacity));
+    }
+    let mut extracted = ExtractedParticles {
+        right: view.row(0).truncate().extend(0.0).to_array(),
+        up: view.row(1).truncate().extend(0.0).to_array(),
+        ..ExtractedParticles::default()
+    };
+    for (_, origin, emitter) in &emitters {
+        let start = extracted.instances.len() as u32;
+        let textured = if emitter.texture.is_some() { 1.0 } else { 0.0 };
+        extracted
+            .instances
+            .extend(
+                emitter
+                    .particles(*origin)
+                    .into_iter()
+                    .map(|p| ParticleInstance {
+                        center_size: [p.position.x, p.position.y, p.position.z, p.size],
+                        color_textured: [p.color[0], p.color[1], p.color[2], textured],
+                    }),
+            );
+        let end = extracted.instances.len() as u32;
+        if end > start {
+            extracted
+                .batches
+                .push((emitter.texture.clone(), start..end));
+        }
+    }
+    Ok(extracted)
 }
 
 /// Renders `world` at `width`x`height` and returns the pixels. Builds a
@@ -3105,6 +3423,7 @@ pub fn render_scene_with_context(
         &scene.lights,
         &scene.ibl_source,
         scene.sky.as_ref(),
+        &scene.particles,
         scene.tonemap,
         scene.msaa,
         &color_view,
@@ -3151,6 +3470,7 @@ pub(crate) fn draw_to_surface(
         &scene.lights,
         &scene.ibl_source,
         scene.sky.as_ref(),
+        &scene.particles,
         scene.tonemap,
         scene.msaa,
         color_view,
