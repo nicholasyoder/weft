@@ -85,7 +85,8 @@ A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot
  "environment": {"sky_color": [...], "ground_color": [...], "intensity": 0.35, "map": "<hash>" | null,
                  "map_intensity": 1.0, "map_rotation": 0.0, "map_lighting_clamp": 16.0,
                  "map_b": "<hash>" | null, "map_b_intensity": 1.0, "map_b_rotation": 0.0,
-                 "map_b_lighting_clamp": 16.0, "map_blend": 0.0},
+                 "map_b_lighting_clamp": 16.0, "map_blend": 0.0,
+                 "sun_disc_size": 0.53, "sun_disc_intensity": 1.0},
  "audio": {"master": 1.0, "music": 1.0, "sfx": 1.0}}
 ```
 `environment` and `audio` are the live `[environment]`/`[audio]` settings at that tick, so a system's writes (a day cycle's `map_blend`) show here and `engine test` diffs them. They are always present with every field, defaults included, even when the scene has no table. `f32` values widen to `f64` (`0.35` prints as `0.3499999940395355`), the same as components. To write a dumped environment back as `[environment]`, drop the `null` keys and, with a `map`, drop `sky_color`/`ground_color`/`intensity`.

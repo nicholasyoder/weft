@@ -32,8 +32,14 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// workload needs tuning; no fixture today approaches this many distinct
 /// live assets, so eviction never triggers in tests.
 const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
-/// Uploaded sky equirects kept by hash: a crossfade's pair (ADR-0040).
+/// Uploaded sky equirects kept by hash and clamp: a crossfade's pair
+/// (ADR-0040).
 const SKY_VIEW_CAPACITY: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
+/// Largest angular diameter `sun_disc_size` may set, in degrees (ADR-0042).
+/// Far past any sun worth drawing; it only rules out a "disc" that's most
+/// of the sky.
+const MAX_SUN_DISC_SIZE: f32 = 90.0;
 
 /// The fallback directional light synthesized when a scene has zero `Light`
 /// entities — matches the pre-Phase-4 hardcoded look exactly (see
@@ -316,16 +322,25 @@ struct SkyParams {
     inv_view_proj: [[f32; 4]; 4],
     params: [f32; 4],
     params_b: [f32; 4],
+    sun: [f32; 4],
+    sun_radiance: [f32; 4],
 }
+
+/// A sky equirect as uploaded: the map's hash and the clamp its texels
+/// were cut to (ADR-0042).
+type SkyKey = (String, u32);
 
 /// The scene's HDR environment map, when `[environment] map` is set: drawn
 /// as the sky behind all geometry (ADR-0025).
 #[derive(Debug, Clone)]
 struct SkySettings {
-    /// Content hash of the stored `WEFTENV1` blob.
-    map: String,
-    /// The crossfade's second map (ADR-0040), when there is one.
-    map_b: Option<String>,
+    /// Content hash of the stored `WEFTENV1` blob, and its
+    /// `map_lighting_clamp`: the visible sky is clamped like the lighting,
+    /// so the map's own sun never shows (ADR-0042).
+    map: (String, f32),
+    /// The crossfade's second map (ADR-0040) and its clamp, when there is
+    /// one.
+    map_b: Option<(String, f32)>,
     params: SkyParams,
 }
 
@@ -672,8 +687,8 @@ pub struct RenderContext {
     sky_bind_group_layout: wgpu::BindGroupLayout,
     sky_sampler: wgpu::Sampler,
     sky_params_buffer: wgpu::Buffer,
-    sky_views: LruCache<String, wgpu::TextureView>,
-    sky_cache: Option<((String, Option<String>), wgpu::BindGroup)>,
+    sky_views: LruCache<SkyKey, wgpu::TextureView>,
+    sky_cache: Option<((SkyKey, Option<SkyKey>), wgpu::BindGroup)>,
     // Particles (ADR-0039): additive billboards drawn last in the main
     // pass. One bind group per sprite texture (`None` binds 1x1 white and
     // the shader draws a soft disc), sharing one per-frame uniform. The
@@ -2068,41 +2083,46 @@ impl RenderContext {
         Ok(Some((instances, draws)))
     }
 
-    /// The uploaded sky texture for environment map `hash`, decoding and
-    /// uploading it only when it isn't one of the cached pair.
+    /// The uploaded sky texture for environment map `key` (hash and
+    /// clamp), decoding it, taking its sun out (`sun::remove_sun`,
+    /// ADR-0042) and uploading it only when it isn't one of the cached
+    /// pair.
     fn sky_view_for(
         &mut self,
-        hash: &str,
+        key: &SkyKey,
         store: &engine_assets::AssetStore,
     ) -> Result<wgpu::TextureView, RenderError> {
-        if let Some(view) = self.sky_views.get(hash) {
+        if let Some(view) = self.sky_views.get(key) {
             return Ok(view.clone());
         }
-        let map = engine_assets::environment_map::decode(&store.get(hash)?)?;
+        let mut map = engine_assets::environment_map::decode(&store.get(&key.0)?)?;
+        crate::sun::remove_sun(&mut map, f32::from_bits(key.1));
         let view = upload_environment_map(&self.core.device, &self.core.queue, &map);
-        self.sky_views.put(hash.to_string(), view.clone());
+        self.sky_views.put(key.clone(), view.clone());
         Ok(view)
     }
 
-    /// The sky bind group for environment map `hash`, plus the
-    /// crossfade's `hash_b` (ADR-0040; `hash` is bound again in its slot
-    /// when there's none). Rebuilt only when either hash changes.
+    /// The sky bind group for environment map `map`, plus the crossfade's
+    /// `map_b` (ADR-0040; `map` is bound again in its slot when there's
+    /// none), each with its clamp. Rebuilt only when either changes.
     fn sky_bind_group_for(
         &mut self,
-        hash: &str,
-        hash_b: Option<&str>,
+        map: &(String, f32),
+        map_b: Option<&(String, f32)>,
         store: &engine_assets::AssetStore,
     ) -> Result<wgpu::BindGroup, RenderError> {
+        let key = (map.0.clone(), map.1.to_bits());
+        let key_b = map_b.map(|(hash, clamp)| (hash.clone(), clamp.to_bits()));
         if let Some(((cached, cached_b), bind_group)) = &self.sky_cache {
-            if cached == hash && cached_b.as_deref() == hash_b {
+            if *cached == key && *cached_b == key_b {
                 return Ok(bind_group.clone());
             }
         }
         // Both are fetched before either is used, so the second fetch
         // can't evict the first from the two-entry cache.
-        let view = self.sky_view_for(hash, store)?;
-        let view_b = match hash_b {
-            Some(hash_b) => self.sky_view_for(hash_b, store)?,
+        let view = self.sky_view_for(&key, store)?;
+        let view_b = match &key_b {
+            Some(key_b) => self.sky_view_for(key_b, store)?,
             None => view.clone(),
         };
         let bind_group = self
@@ -2130,10 +2150,7 @@ impl RenderContext {
                     },
                 ],
             });
-        self.sky_cache = Some((
-            (hash.to_string(), hash_b.map(str::to_string)),
-            bind_group.clone(),
-        ));
+        self.sky_cache = Some(((key, key_b), bind_group.clone()));
         Ok(bind_group)
     }
 
@@ -2386,7 +2403,7 @@ impl RenderContext {
         let sky_bind_group = match sky {
             Some(sky) => {
                 let bind_group =
-                    self.sky_bind_group_for(&sky.map, sky.map_b.as_deref(), &asset_store)?;
+                    self.sky_bind_group_for(&sky.map, sky.map_b.as_ref(), &asset_store)?;
                 self.core.queue.write_buffer(
                     &self.sky_params_buffer,
                     0,
@@ -3182,6 +3199,19 @@ fn environment_lighting(
     let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
     let non_negative = |value: f32| value.is_finite() && value >= 0.0;
     let max_lod = (ibl::SPECULAR_LEVELS - 1) as f32;
+    let size = environment.sun_disc_size;
+    if !(size.is_finite() && (0.0..=MAX_SUN_DISC_SIZE).contains(&size)) {
+        return invalid(format!(
+            "sun_disc_size must be a finite angular diameter from 0 (no disc) to \
+             {MAX_SUN_DISC_SIZE} degrees (got {size})"
+        ));
+    }
+    if !non_negative(environment.sun_disc_intensity) {
+        return invalid(format!(
+            "sun_disc_intensity must be a finite, non-negative number (got {})",
+            environment.sun_disc_intensity
+        ));
+    }
     let blend = environment.map_blend;
     if !(blend.is_finite() && (0.0..=1.0).contains(&blend)) {
         return invalid(format!(
@@ -3254,6 +3284,33 @@ fn environment_lighting(
             })
         }
     }
+}
+
+/// The sky's sun disc (ADR-0042), as `sky_shader.wgsl`'s `sun` and
+/// `sun_radiance`: the unit direction toward the shadow caster (where its
+/// light comes from) with the disc's angular radius in radians, and the
+/// disc's mean radiance. That's the light's `color × intensity` over the
+/// disc's solid angle, so the disc delivers the light's own irradiance,
+/// times `sun_disc_intensity`. A radius of 0 (no caster, a zero
+/// direction, or `sun_disc_size = 0`) draws no disc.
+fn sun_disc(
+    environment: &EnvironmentSettings,
+    light: Option<(Vec3, [f32; 3])>,
+) -> ([f32; 4], [f32; 4]) {
+    let none = ([0.0; 4], [0.0; 4]);
+    let Some((direction, irradiance)) = light else {
+        return none;
+    };
+    let toward = -direction.normalize_or_zero();
+    let radius = (environment.sun_disc_size * 0.5).to_radians();
+    if toward == Vec3::ZERO || radius <= 0.0 {
+        return none;
+    }
+    // 2π(1 − cos r), written so a half-degree disc keeps its precision.
+    let solid_angle = 4.0 * std::f32::consts::PI * (radius * 0.5).sin().powi(2);
+    let scale = environment.sun_disc_intensity / solid_angle;
+    let [r, g, b] = irradiance.map(|e| e * scale);
+    ([toward.x, toward.y, toward.z, radius], [r, g, b, 0.0])
 }
 
 fn extract_scene(
@@ -3362,6 +3419,9 @@ fn extract_scene(
     // synthesized zero-light fallback below never casts a shadow.
     let mut shadow_caster_index: i32 = -1;
     let mut shadow_view_proj = Mat4::IDENTITY.to_cols_array_2d();
+    // The shadow caster's direction (the way its light travels) and
+    // `color × intensity`, which the sky's sun disc is drawn from.
+    let mut sun_light: Option<(Vec3, [f32; 3])> = None;
     let light_count = if scene_lights.is_empty() {
         // No `Light` entity anywhere in the scene — synthesize one fallback
         // directional light matching the pre-Phase-4 hardcoded look exactly,
@@ -3407,6 +3467,7 @@ fn extract_scene(
                 if let LightKind::Directional { direction } = light.kind {
                     shadow_view_proj =
                         shadow_view_proj_for(direction, camera.target).to_cols_array_2d();
+                    sun_light = Some((direction, light.color.map(|c| c * light.intensity)));
                 }
             }
         }
@@ -3447,13 +3508,19 @@ fn extract_scene(
             let mut view_rotation = view;
             view_rotation.w_axis = glam::Vec4::W;
             let [intensity, cos, sin, _] = environment_lighting.params;
+            let (sun, sun_radiance) = sun_disc(&environment, sun_light);
             Some(SkySettings {
-                map: map.clone(),
-                map_b: environment.map_b.clone(),
+                map: (map.clone(), environment.map_lighting_clamp),
+                map_b: environment
+                    .map_b
+                    .clone()
+                    .map(|hash| (hash, environment.map_b_lighting_clamp)),
                 params: SkyParams {
                     inv_view_proj: (projection * view_rotation).inverse().to_cols_array_2d(),
                     params: [intensity, cos, sin, 0.0],
                     params_b: environment_lighting.params_b,
+                    sun,
+                    sun_radiance,
                 },
             })
         }
@@ -4195,6 +4262,39 @@ mod tests {
                 bloom: 0.0,
             },
         )
+    }
+
+    /// The disc (ADR-0042) points back along the light, is `sun_disc_size`
+    /// across, and spreads the light's `color × intensity` over its solid
+    /// angle, so it delivers the light's own irradiance. No caster, a zero
+    /// direction or a zero size draws none.
+    #[test]
+    fn the_sun_disc_carries_the_lights_irradiance() {
+        let environment = EnvironmentSettings {
+            sun_disc_size: 2.0,
+            sun_disc_intensity: 0.5,
+            ..EnvironmentSettings::default()
+        };
+        let light = Some((Vec3::new(0.0, -2.0, 0.0), [3.0, 1.5, 0.3]));
+        let (sun, radiance) = sun_disc(&environment, light);
+        assert_eq!(&sun[..3], &[0.0, 1.0, 0.0]);
+        assert!((sun[3] - 1f32.to_radians()).abs() < 1e-7);
+        let solid_angle = 2.0 * std::f64::consts::PI * (1.0 - 1f64.to_radians().cos());
+        for (c, e) in radiance[..3].iter().zip([3.0, 1.5, 0.3]) {
+            let expected = 0.5 * e / solid_angle;
+            assert!(
+                (f64::from(*c) - expected).abs() / expected < 1e-4,
+                "{c} vs {expected}"
+            );
+        }
+        let none = ([0.0; 4], [0.0; 4]);
+        assert_eq!(sun_disc(&environment, None), none);
+        assert_eq!(sun_disc(&environment, Some((Vec3::ZERO, [1.0; 3]))), none);
+        let off = EnvironmentSettings {
+            sun_disc_size: 0.0,
+            ..environment
+        };
+        assert_eq!(sun_disc(&off, light), none);
     }
 
     /// The sky is infinitely far away: moving the camera without turning it

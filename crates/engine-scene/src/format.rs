@@ -64,7 +64,8 @@ fn default_map_lighting_clamp() -> f32 {
 /// a hemisphere field (`sky_color`, `ground_color`, `intensity`) fails as
 /// `SCENE_PARSE_ERROR`: with a map, the map is the environment and those
 /// fields would silently do nothing. The same goes for a key that needs
-/// something absent: a `map_*` key without `map`, and a `map_b_*` key or
+/// something absent: a `map_*` or `sun_disc_*` key without `map` (only a
+/// map draws a sky to put the disc in, ADR-0042), and a `map_b_*` key or
 /// `map_blend` without `map_b` (ADR-0040).
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "RawEnvironmentMeta")]
@@ -85,6 +86,10 @@ pub(crate) struct EnvironmentMeta {
     pub map_b_lighting_clamp: f32,
     /// 0 = only `map`, 1 = only `map_b`.
     pub map_blend: f32,
+    /// The sun disc at the shadow-casting light (ADR-0042): angular
+    /// diameter in degrees, and a radiance multiplier.
+    pub sun_disc_size: f32,
+    pub sun_disc_intensity: f32,
 }
 
 /// `[environment]` exactly as written, before defaults.
@@ -103,6 +108,8 @@ pub(crate) struct RawEnvironmentMeta {
     map_b_rotation: Option<f32>,
     map_b_lighting_clamp: Option<f32>,
     map_blend: Option<f32>,
+    sun_disc_size: Option<f32>,
+    sun_disc_intensity: Option<f32>,
 }
 
 impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
@@ -128,6 +135,8 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
                 ("map_rotation", raw.map_rotation.is_some()),
                 ("map_lighting_clamp", raw.map_lighting_clamp.is_some()),
                 ("map_b", raw.map_b.is_some()),
+                ("sun_disc_size", raw.sun_disc_size.is_some()),
+                ("sun_disc_intensity", raw.sun_disc_intensity.is_some()),
             ];
             if let Some((name, _)) = map_only.iter().find(|(_, set)| *set) {
                 return Err(format!(
@@ -165,12 +174,19 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
                 .map_b_lighting_clamp
                 .unwrap_or_else(default_map_lighting_clamp),
             map_blend: raw.map_blend.unwrap_or(0.0),
+            sun_disc_size: raw.sun_disc_size.unwrap_or_else(default_sun_disc_size),
+            sun_disc_intensity: raw.sun_disc_intensity.unwrap_or(1.0),
         })
     }
 }
 
 fn default_map_intensity() -> f32 {
     1.0
+}
+
+/// The real sun's angular diameter, in degrees.
+fn default_sun_disc_size() -> f32 {
+    0.53
 }
 
 impl Default for EnvironmentMeta {
@@ -188,6 +204,8 @@ impl Default for EnvironmentMeta {
             map_b_rotation: 0.0,
             map_b_lighting_clamp: default_map_lighting_clamp(),
             map_blend: 0.0,
+            sun_disc_size: default_sun_disc_size(),
+            sun_disc_intensity: 1.0,
         }
     }
 }

@@ -13,6 +13,13 @@ struct SkyParams {
     // The crossfade's second map, `map_b` (ADR-0040): x, y, z as `params`
     // for it. w: `map_blend`, its weight; at 0 `env_map_b` isn't read.
     params_b: vec4<f32>,
+    // The sun disc at the shadow-casting light (ADR-0042). xyz: unit
+    // direction toward the sun. w: the disc's angular radius in radians;
+    // 0 draws no disc.
+    sun: vec4<f32>,
+    // rgb: the disc's mean radiance, the light's color × intensity over
+    // its solid angle (times `sun_disc_intensity`).
+    sun_radiance: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -64,7 +71,48 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let radiance_b = sample_sky(env_map_b, view_dir, sky.params_b);
         radiance = radiance * (1.0 - blend) + radiance_b * (sky.params_b.x * blend);
     }
+    // The sun (ADR-0042): each map's own is clamped out of its texels at
+    // upload, and this disc stands in for it where the light is. Behind a
+    // uniform branch, so a scene without one is the old arithmetic.
+    if (sky.sun.w > 0.0) {
+        radiance = radiance + sun_disc(view_dir);
+    }
     return vec4<f32>(radiance, 1.0);
+}
+
+// Solar limb darkening, I(mu) / I(centre) = 1 - U (1 - mu), with the
+// visible-light coefficient. The profile is divided by its mean over the
+// disc, 1 - U / 3, so the disc's total stays `sun_radiance` × its solid
+// angle.
+const LIMB_U: f32 = 0.6;
+// Kept under Rgba16Float's 65504 with room for the sky beneath and the
+// MSAA resolve: a half-degree sun at intensity 5 is ~75000 on average.
+// Tone mapping has long since gone white by then.
+const SUN_MAX_RADIANCE: f32 = 60000.0;
+
+fn sun_disc(view_dir: vec3<f32>) -> vec3<f32> {
+    let radius = sky.sun.w;
+    // Angle to the sun's centre, from the chord, which keeps its precision
+    // at a fraction of a degree where acos(dot) doesn't.
+    let angle = 2.0 * asin(min(0.5 * length(view_dir - sky.sun.xyz), 1.0));
+    // One pixel's angular size: the disc's edge is antialiased over it,
+    // since the sky's fragment runs once per pixel, not per MSAA sample.
+    let pixel = max(max(length(dpdx(view_dir)), length(dpdy(view_dir))), 1.0e-6);
+    // A disc narrower than a pixel is drawn a pixel wide, dimmer by the
+    // ratio of areas, so it neither vanishes nor flickers at low
+    // resolution and still carries its energy.
+    let drawn = max(radius, 0.5 * pixel);
+    let energy = (radius / drawn) * (radius / drawn);
+    let coverage = clamp((drawn - angle) / pixel + 0.5, 0.0, 1.0);
+    let rho = min(angle / drawn, 1.0);
+    let mu = sqrt(max(1.0 - rho * rho, 0.0));
+    let limb = (1.0 - LIMB_U * (1.0 - mu)) / (1.0 - LIMB_U / 3.0);
+    let disc = sky.sun_radiance.rgb * (energy * limb * coverage);
+    let peak = max(disc.r, max(disc.g, disc.b));
+    if (peak > SUN_MAX_RADIANCE) {
+        return disc * (SUN_MAX_RADIANCE / peak);
+    }
+    return disc;
 }
 
 // Looks `view_dir` up in `map`, turned by the rotation in `params.yz`.

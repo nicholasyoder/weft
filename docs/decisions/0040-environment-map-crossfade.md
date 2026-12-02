@@ -66,7 +66,7 @@ map_blend = 0.0        # a game system ramps this to 1
 ## Consequences
 
 - The campsite can fade from day to dusk by ramping one number from a system. The dusk HDRI is `syferfontein_1d_clear_puresky` (2K, `4740687056bea3de…`), in the campsite's Poly Haven manifest. Wiring the day cycle is game-side work.
-- Mid-blend, the two photographs are simply superimposed. Two suns at different elevations both show at partial strength, and two horizons that don't match would show as a double horizon. Pure-sky HDRIs with flat horizons, like the campsite's pair, avoid the latter, and a scene's sun `Light` is the author's to move.
+- Mid-blend, the two photographs are simply superimposed. Two suns at different elevations both show at partial strength, and two horizons that don't match would show as a double horizon. *(The suns no longer show: [ADR-0042](0042-sun-disc-at-the-directional-light.md) takes each map's sun out of the sky and draws one at the light.)* Pure-sky HDRIs with flat horizons, like the campsite's pair, avoid the latter, and a scene's sun `Light` is the author's to move.
 - `inspect` doesn't show the environment: resources aren't part of the world dump, for `map_blend` as for every other `[environment]` value. A system's blend shows only in renders. *(No longer true: [ADR-0041](0041-scene-settings-in-the-world-dump.md) added `environment` to the dump.)*
 - New fixture `tests/fixtures/hdr/test_dusk.hdr` (from `generate_test_sky.py --dusk`), and a new `render_environment_crossfade` golden.
 

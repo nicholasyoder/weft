@@ -1,10 +1,12 @@
 # Environment-map crossfade (ADR-0040), halfway from the day test sky to
 # the dusk one. The camera looks between +X, where the day sky has its
 # sun (25 degrees up), and +Z, where the dusk sky has its low orange one
-# (8 degrees up), so both suns show at half strength over a sky that's
-# half blue, half orange. The mirror sphere reflects both, the rough one
-# and the ground are lit by the mix of the two irradiances, and the cube
-# occludes the sky. Regenerate the maps with
+# (8 degrees up), over a sky that's half blue, half orange. Both maps'
+# suns are above the default lighting clamps, so they're taken out of the
+# sky (ADR-0042), and with no shadow-casting Light no sun disc is drawn;
+# render_sun_disc.toml adds one. The mirror sphere reflects both maps as
+# they light (clamped, not removed), the rough one and the ground are lit
+# by the mix of the two irradiances, and the cube occludes the sky. Regenerate the maps with
 # tools/asset-gen/generate_test_sky.py (and --dusk).
 
 [environment]

@@ -45,6 +45,8 @@ const PARTICLES_SCENE: &str = "tests/fixtures/scenes/render_particles.toml";
 const PARTICLES_GOLDEN: &str = "tests/fixtures/scenes/render_particles.golden.png";
 const CROSSFADE_SCENE: &str = "tests/fixtures/scenes/render_environment_crossfade.toml";
 const CROSSFADE_GOLDEN: &str = "tests/fixtures/scenes/render_environment_crossfade.golden.png";
+const SUN_DISC_SCENE: &str = "tests/fixtures/scenes/render_sun_disc.toml";
+const SUN_DISC_GOLDEN: &str = "tests/fixtures/scenes/render_sun_disc.golden.png";
 const CROSSFADE_ASSETS_DIR: &str = "tests/fixtures/assets";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
@@ -637,11 +639,11 @@ fn render_of_additive_particles_matches_golden_image_within_tolerance() {
 }
 
 /// Environment-map crossfade (ADR-0040), halfway from the day test sky to
-/// the dusk one: both suns at half strength, the day one at +X and the
-/// dusk one (turned 45 degrees by `map_b_rotation`) to its right, over a
-/// sky half blue, half orange. The mirror sphere reflects the mix, and the
-/// rough sphere and cube are lit by both irradiances. Reviewed beside the
-/// same scene at blend 0 and 1.
+/// the dusk one, over a sky half blue, half orange. Both maps' suns are
+/// taken out of the sky (ADR-0042; until then they showed at half
+/// strength), and there's no shadow-casting light to draw a disc. The
+/// mirror sphere reflects the mix, and the rough sphere and cube are lit
+/// by both irradiances. Reviewed beside the same scene at blend 0 and 1.
 #[test]
 fn render_of_environment_crossfade_matches_golden_image_within_tolerance() {
     let out = scratch_png();
@@ -665,6 +667,41 @@ fn render_of_environment_crossfade_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(CROSSFADE_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// The sun disc (ADR-0042): the crossfade golden's two skies at blend 0.5,
+/// both maps' suns taken out, and one disc, 3 degrees across and dimmed
+/// so its limb and the light's warm color show, exactly where the
+/// shadow-casting light comes from. Reviewed at 512² beside the same scene
+/// with the light turned (the disc moves with it) and with the default
+/// size and intensity (a small white sun).
+#[test]
+fn render_of_the_sun_disc_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            SUN_DISC_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            CROSSFADE_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(SUN_DISC_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"

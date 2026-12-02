@@ -92,6 +92,8 @@ pub fn load_with_files(
         map_b_rotation: scene.environment.map_b_rotation,
         map_b_lighting_clamp: scene.environment.map_b_lighting_clamp,
         map_blend: scene.environment.map_blend,
+        sun_disc_size: scene.environment.sun_disc_size,
+        sun_disc_intensity: scene.environment.sun_disc_intensity,
     });
 
     for entity in entities {

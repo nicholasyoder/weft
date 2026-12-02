@@ -1043,6 +1043,136 @@ fn a_reused_context_follows_the_environment_crossfade_between_frames() {
     }
 }
 
+/// A camera looking at the day test sky's sun (+X, 25° up), with a
+/// shadow-casting sun `Light` whose sun is `toward`.
+fn sun_world(toward: Vec3) -> hecs::World {
+    let mut world = hecs::World::new();
+    let up = 25f32.to_radians();
+    world.spawn(camera_at(-Vec3::new(up.cos(), up.sin(), 0.0)));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional { direction: -toward },
+            color: [1.0, 0.9, 0.8],
+            intensity: 3.0,
+            casts_shadow: true,
+        },
+    ));
+    world
+}
+
+/// One context follows the sun between frames (ADR-0042): the sky
+/// equirect is cached by its map *and* its clamp, so raising the clamp
+/// brings the map's sun back and lowering it takes it out again, and the
+/// disc follows the light and its size. Every frame is byte-identical to
+/// a fresh context's.
+#[test]
+fn a_reused_context_follows_the_sun_between_frames() {
+    let assets_dir = environment_map_assets();
+    let up = 25f32.to_radians();
+    let at_map_sun = Vec3::new(up.cos(), up.sin(), 0.0);
+    let aside = Vec3::new(up.cos(), up.sin() + 0.1, 0.1).normalize();
+    let day = |clamp: f32, size: f32| EnvironmentSettings {
+        map: Some(DAY_SKY.to_string()),
+        map_lighting_clamp: clamp,
+        sun_disc_size: size,
+        ..EnvironmentSettings::default()
+    };
+    let steps = [
+        (sun_world(aside), day(16.0, 0.53)),
+        (sun_world(aside), day(100.0, 0.53)),
+        (sun_world(aside), day(16.0, 0.53)),
+        (sun_world(aside), day(16.0, 0.0)),
+        (sun_world(at_map_sun), day(16.0, 2.0)),
+    ];
+    let expected: Vec<_> = steps
+        .iter()
+        .map(|(world, environment)| {
+            render_scene(world, 48, 48, &assets_dir, environment.clone()).unwrap()
+        })
+        .collect();
+    assert_ne!(
+        expected[0], expected[1],
+        "the map's sun shows above the clamp"
+    );
+    assert_eq!(expected[0], expected[2]);
+    assert_ne!(expected[0], expected[3], "size 0 drops the disc");
+    assert_ne!(expected[3], expected[4], "the disc follows the light");
+
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    for (i, ((world, environment), expected)) in steps.iter().zip(&expected).enumerate() {
+        let frame =
+            render_scene_with_context(&mut ctx, world, 48, 48, &assets_dir, environment.clone())
+                .unwrap();
+        assert_eq!(
+            frame.as_raw(),
+            expected.as_raw(),
+            "step {i} ({environment:?}) differs from a fresh context's render"
+        );
+    }
+}
+
+/// Sun-disc settings that can't be honored fail loudly (ADR-0042), every
+/// frame, since a system can write them.
+#[test]
+fn an_invalid_sun_disc_is_a_structured_error() {
+    let assets_dir = environment_map_assets();
+    let world = sun_world(Vec3::Y);
+    let day = EnvironmentSettings {
+        map: Some(DAY_SKY.to_string()),
+        ..EnvironmentSettings::default()
+    };
+    let cases = [
+        (
+            EnvironmentSettings {
+                sun_disc_size: f32::NAN,
+                ..day.clone()
+            },
+            "sun_disc_size",
+        ),
+        (
+            EnvironmentSettings {
+                sun_disc_size: -0.1,
+                ..day.clone()
+            },
+            "sun_disc_size",
+        ),
+        (
+            EnvironmentSettings {
+                sun_disc_size: 90.5,
+                ..day.clone()
+            },
+            "sun_disc_size",
+        ),
+        (
+            EnvironmentSettings {
+                sun_disc_intensity: -1.0,
+                ..day.clone()
+            },
+            "sun_disc_intensity",
+        ),
+        (
+            EnvironmentSettings {
+                sun_disc_intensity: f32::INFINITY,
+                ..day.clone()
+            },
+            "sun_disc_intensity",
+        ),
+    ];
+    for (environment, key) in cases {
+        let err = render_scene(&world, 16, 16, &assets_dir, environment.clone()).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_ENVIRONMENT", "{environment:?}");
+        assert!(err.to_string().contains(key), "{err}");
+    }
+    for size in [0.0, 90.0] {
+        let environment = EnvironmentSettings {
+            sun_disc_size: size,
+            ..day.clone()
+        };
+        render_scene(&world, 16, 16, &assets_dir, environment).unwrap();
+    }
+}
+
 /// Crossfade settings that can't be honored fail loudly (ADR-0040): a
 /// blend outside `[0, 1]` or non-finite, a blend above 0 with nothing to
 /// fade toward, a second map without a first, and bad `map_b_*` values.

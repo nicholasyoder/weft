@@ -1,8 +1,11 @@
 # HDR environment map drawn as the sky (ADR-0025). The camera looks toward
 # +X, where tests/fixtures/hdr/test_sky.hdr puts its sun (radiance 50, 25
-# degrees up), so the frame shows the sun, the sky gradient, the brown
+# degrees up), so the frame shows the sky gradient, the brown
 # below-horizon ground past the plane's edge, and geometry occluding the
-# sky. Regenerate the map with tools/asset-gen/generate_test_sky.py.
+# sky. The map's own sun is above the default lighting clamp, so it's
+# taken out of the sky, and the sun shown is the disc drawn at the
+# shadow-casting Light, which points from the same place (ADR-0042).
+# Regenerate the map with tools/asset-gen/generate_test_sky.py.
 
 [environment]
 map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"

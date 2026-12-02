@@ -192,7 +192,9 @@ fn the_sky_and_its_lighting_fade_together() {
 
 /// Both maps' own rotations apply: looking toward the dusk sun after the
 /// golden's 45 degree turn (its sun at atan2(z, x) = 45 degrees) shows it
-/// at blend 1, and the same view without the turn doesn't.
+/// at blend 1, and the same view without the turn doesn't. The dusk sun
+/// (radiance 40) only shows in the sky with `map_b_lighting_clamp` above
+/// it; at the default 16 it's taken out of the sky (ADR-0042).
 #[test]
 fn map_b_rotation_turns_only_the_second_map() {
     let toward = [0.6929, 0.1405, 0.6929]; // 45 degrees around, 8 up.
@@ -201,9 +203,10 @@ fn map_b_rotation_turns_only_the_second_map() {
             .get_pixel(16, 16)
             .0
     };
-    let turned = center(&crossfade(1.0));
+    let turned = center(&format!("{}\nmap_b_lighting_clamp = 100.0", crossfade(1.0)));
     let unturned = center(&format!(
-        "map = \"{DAY_HASH}\"\nmap_b = \"{DUSK_HASH}\"\nmap_b_intensity = 1.5\nmap_blend = 1.0"
+        "map = \"{DAY_HASH}\"\nmap_b = \"{DUSK_HASH}\"\nmap_b_intensity = 1.5\nmap_blend = 1.0\n\
+         map_b_lighting_clamp = 100.0"
     ));
     assert!(
         turned[0] > 240 && turned[1] > 200,

@@ -18,9 +18,11 @@
 prefab_files = ["props.toml"]
 
 # The HDRIs are both the sky and the light (IBL, ADR-0031). Their suns
-# (clipped at 65408 on import) are cut out of the lighting by the lighting
-# clamps' defaults and stand in as the "sun" Light below, which casts
-# shadows. `map` is the day; `map_b` is dusk (syferfontein_1d_clear_puresky),
+# (clipped at 65408 on import) are cut out of the lighting and the visible
+# sky by the lighting clamps' defaults and stand in as the "sun" Light
+# below, which casts shadows; the sky draws the one visible sun as a disc
+# where that Light comes from, so it moves with the day cycle (ADR-0042,
+# sun_disc_size/sun_disc_intensity at their defaults). `map` is the day; `map_b` is dusk (syferfontein_1d_clear_puresky),
 # which the sun's DayCycle fades to through map_blend (ADR-0040). Its sun
 # disc is 0.9 degrees up at the same 36-degree azimuth as the day map's
 # (rendered looking along the sun Light at the cycle's end, the disc sits

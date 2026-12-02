@@ -22,6 +22,11 @@
 /// the first frame they appear, so changing `map_blend` every tick (a
 /// day/dusk cycle) only updates a uniform.
 ///
+/// The visible sky clamps each map's texels at its lighting clamp too,
+/// so a photographed sun never shows (or shows twice, mid-crossfade).
+/// The sun on screen is a disc drawn at the shadow-casting directional
+/// `Light` instead, `sun_disc_size` across (ADR-0042).
+///
 /// `engine inspect` dumps it whole, as the world's `environment` key
 /// (ADR-0041), field names as in `[environment]`, `null` for an absent
 /// map.
@@ -62,6 +67,16 @@ pub struct EnvironmentSettings {
     /// How far the environment has faded from `map` (0) to `map_b` (1).
     /// Must be finite and in `[0, 1]`, and above 0 only with a `map_b`.
     pub map_blend: f32,
+    /// Angular diameter, in degrees, of the sun disc the sky draws at the
+    /// shadow-casting directional `Light` (ADR-0042). The real sun is
+    /// 0.53°. 0 draws none. Only drawn with a `map`, since that's what
+    /// draws the sky; each map's own sun is clamped out of it.
+    pub sun_disc_size: f32,
+    /// Multiplier on the disc's radiance, which is otherwise the light's
+    /// `color × intensity` spread over the disc's solid angle (so the
+    /// disc delivers the light's own irradiance). Below 1 lets a dim
+    /// sun's color show through the tone map.
+    pub sun_disc_intensity: f32,
 }
 
 impl Default for EnvironmentSettings {
@@ -79,6 +94,8 @@ impl Default for EnvironmentSettings {
             map_b_rotation: 0.0,
             map_b_lighting_clamp: 16.0,
             map_blend: 0.0,
+            sun_disc_size: 0.53,
+            sun_disc_intensity: 1.0,
         }
     }
 }
@@ -104,6 +121,8 @@ mod tests {
                 map_b_rotation: 0.0,
                 map_b_lighting_clamp: 16.0,
                 map_blend: 0.0,
+                sun_disc_size: 0.53,
+                sun_disc_intensity: 1.0,
             }
         );
     }

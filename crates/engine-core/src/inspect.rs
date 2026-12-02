@@ -137,6 +137,8 @@ mod tests {
                 "map_lighting_clamp",
                 "map_rotation",
                 "sky_color",
+                "sun_disc_intensity",
+                "sun_disc_size",
             ]
         );
         assert_eq!(

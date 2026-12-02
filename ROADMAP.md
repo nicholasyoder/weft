@@ -47,7 +47,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 ### Unblocks campsite M4 (ship it)
 
-- [ ] **Sun disc at the directional light.** Clamp each environment map's own sun out of the visible sky (as `map_lighting_clamp` already does for its lighting) and draw one disc at the shadow-casting directional `Light`'s direction, so the visible sun is always where the light comes from, mid-crossfade included. *campsite P36.* → [rendering](docs/design/rendering.md)
+- [x] **Sun disc at the directional light.** Each environment map's own sun leaves the visible sky (clamped at its lighting clamp, and a high sun's aureole scaled down to the surrounding sky), and one disc is drawn at the shadow-casting directional `Light`'s direction, carrying its irradiance and color: `[environment] sun_disc_size`/`sun_disc_intensity`. The visible sun is always where the light comes from, mid-crossfade included. *campsite P36.* → [ADR-0042](docs/decisions/0042-sun-disc-at-the-directional-light.md), [rendering](docs/design/rendering.md#sun-disc), [history](docs/history.md#phase-38--sun-disc-at-the-directional-light--done-2026-12-02)
 - [ ] **Occlusion maps + specular occlusion.** A material occlusion map (glTF `occlusionTexture`; Poly Haven packs it in the ARM map's R channel) that darkens ambient diffuse, plus specular occlusion so IBL reflections fade in cavities and shadowed faces. Takes the bluish sky sheen off the props. SSAO/GTAO stays in the backlog. *campsite P15.* → [rendering](docs/design/rendering.md)
 - [ ] **Packaging.** A standalone executable plus its asset bundle, so someone else can run a game without `cargo run -p <game>` or the fetch scripts.
 

@@ -5,6 +5,7 @@ mod ibl;
 pub mod mesh;
 mod mipmap;
 mod particles;
+mod sun;
 mod text;
 mod window;
 

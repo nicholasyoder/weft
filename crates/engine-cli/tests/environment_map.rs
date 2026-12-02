@@ -80,6 +80,13 @@ fn mean_luma(image: &image::RgbaImage) -> f64 {
 /// Toward the fixture's sun: +X, 25 degrees up.
 const TOWARD_SUN: [f32; 3] = [1.0, 0.4663, 0.0];
 
+/// The fixture map with its sun (radiance 50) left in the sky: a lighting
+/// clamp above it means it isn't taken out as the map's sun (ADR-0042),
+/// so these tests can use it to find the map's orientation.
+fn map_with_visible_sun() -> String {
+    format!("map = \"{SKY_HASH}\"\nmap_lighting_clamp = 100.0")
+}
+
 fn is_sun(pixel: [u8; 4]) -> bool {
     pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 230
 }
@@ -107,17 +114,14 @@ fn the_sky_fills_the_background_with_sky_above_and_ground_below() {
 
 #[test]
 fn the_equirect_center_faces_plus_x() {
-    let toward = render(&sky_scene(&format!("map = \"{SKY_HASH}\""), TOWARD_SUN));
+    let toward = render(&sky_scene(&map_with_visible_sun(), TOWARD_SUN));
     assert!(
         is_sun(center(&toward)),
         "sun expected at +X: {:?}",
         center(&toward)
     );
 
-    let away = render(&sky_scene(
-        &format!("map = \"{SKY_HASH}\""),
-        [-1.0, 0.4663, 0.0],
-    ));
+    let away = render(&sky_scene(&map_with_visible_sun(), [-1.0, 0.4663, 0.0]));
     assert!(!is_sun(center(&away)), "no sun at -X: {:?}", center(&away));
 }
 
@@ -126,7 +130,7 @@ fn map_rotation_turns_the_sky_counter_clockwise_seen_from_above() {
     // +X rotated 90 degrees counter-clockwise (seen from above) lands on -Z.
     let toward_minus_z = [0.0, 0.4663, -1.0];
     let rotated = render(&sky_scene(
-        &format!("map = \"{SKY_HASH}\"\nmap_rotation = 90.0"),
+        &format!("{}\nmap_rotation = 90.0", map_with_visible_sun()),
         toward_minus_z,
     ));
     assert!(
@@ -136,7 +140,7 @@ fn map_rotation_turns_the_sky_counter_clockwise_seen_from_above() {
     );
 
     let opposite = render(&sky_scene(
-        &format!("map = \"{SKY_HASH}\"\nmap_rotation = -90.0"),
+        &format!("{}\nmap_rotation = -90.0", map_with_visible_sun()),
         toward_minus_z,
     ));
     assert!(!is_sun(center(&opposite)));

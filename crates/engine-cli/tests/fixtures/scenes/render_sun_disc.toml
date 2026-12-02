@@ -1,0 +1,67 @@
+# The sun disc at the shadow-casting light (ADR-0042). The environment-map
+# crossfade's golden setup, halfway from the day test sky (its sun at +X,
+# 25 degrees up) to the dusk one (turned to 45 degrees around, 8 up), with
+# a warm shadow-casting sun Light between the two: 22 degrees around, 16
+# up. Both maps' own suns are taken out of the sky (their radiance, 50 and
+# 40, is above the default lighting clamp of 16), so the frame shows one
+# sun, a disc where the light comes from, plus the cube's shadow cast
+# away from it. The disc is drawn 3 degrees across and dimmed by
+# sun_disc_intensity so its limb darkening, antialiased edge and the
+# light's color show rather than tone-mapping to white. Regenerate the
+# maps with tools/asset-gen/generate_test_sky.py (and --dusk).
+
+[environment]
+map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"
+map_b = "f3175792e14d98c801e79c4bff041ee16541825d9557518960accddf642a0ea6"
+map_b_intensity = 1.5
+map_b_rotation = 45.0
+map_blend = 0.5
+sun_disc_size = 3.0
+sun_disc_intensity = 0.001
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [-3.0, 0.9, -1.2]
+
+[entity.components.Camera]
+target = [0.6, 1.75, 0.25]
+fov_y_degrees = 60.0
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [0.2, 0.5, -1.9]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.5, 0.55, 0.6]
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.45, 0.45, 0.4]
+
+# Travels away from 22 degrees around (atan2(z, x)), 16 up.
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.8913, -0.2756, -0.3601]
+color = [1.0, 0.75, 0.45]
+intensity = 3.0
+casts_shadow = true
