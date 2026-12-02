@@ -77,6 +77,19 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 
 Bloom, color grading, SSAO/GTAO (wants the depth pre-pass), TAA (wants motion vectors), particles, decals, volumetric fog, and GI beyond IBL. Order these by what the vertical slice exposes first. The [roadmap's rendering backlog](../../ROADMAP.md#rendering-backlog) has the list.
 
+Campsite M3 (a fire at dusk) pulls three of these forward, in this order:
+
+#### Emissive and bloom
+
+- **Emissive first.** `Material.emissive` is linear radiance added after lighting, unaffected by lights, shadows or IBL, and allowed to exceed 1 so it carries real HDR energy into bloom and tone mapping. An optional `emissive_texture` (sRGB) multiplies it, and glTF import maps `emissiveFactor`, `emissiveTexture` and `KHR_materials_emissive_strength` onto the two. The factor rides in the per-object uniforms with the other material factors, so a system can animate it per tick. The texture takes a slot in the material group (group `1`), not a new group, since the skinned pipeline has none left.
+- **Then bloom**, between the MSAA resolve and the tone-map pass: a mip chain of the resolved HDR image, downsampled with a firefly-safe filter and upsampled with a small tent filter, added back at a `Camera` strength (off at 0, the default, so existing goldens don't move). It works on whatever is bright, not on a separate emissive buffer. Fixed taps and no randomness, so it stays golden-testable on lavapipe.
+
+#### Particles
+
+- **Additive billboards first.** A scene-authorable emitter component (rate, lifetime, initial velocity cone, gravity, size and color over life, an optional sprite texture) on an entity with a `Transform`. Particles aren't entities: each one's state is a pure function of the emitter's parameters, its seed and its age, so a frame is reproducible from `(seed, ticks)` like everything else, and `inspect` shows the emitter, not thousands of particles. A system advances the emitter's age, so turning it on or off is a field a game sets.
+- They're drawn in a new blended pass after the opaque meshes and the sky, into the same multisampled HDR target: depth-tested against the scene, no depth write, additive, so no sorting is needed. That fits fire and sparks.
+- **Later:** sorted alpha-blended particles (smoke), lit particles, soft-particle depth fade, and GPU simulation once counts call for it. Sorted blending shares its ordering with the transparency item.
+
 ## Constraints to keep in mind
 
 - **Headless first.** Every feature must render through `engine render` on lavapipe, with a golden image. A feature that only works in a window isn't done.

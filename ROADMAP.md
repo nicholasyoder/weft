@@ -44,6 +44,12 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 - [x] **Campsite M2 blockers** (feels right to walk; M2 signed off 2026-12-02): collider offsets and a cylinder shape, prefabs, character-controller settings and a half-space collider. → [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md), [ADR-0035](docs/decisions/0035-load-time-prefabs.md), [ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md), [history](docs/history.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01) (phases 30–32)
 
+### Unblocks campsite M3 (a tiny bit of game)
+
+- [ ] **Emissive materials.** `Material.emissive` (linear HDR radiance, may exceed 1) and an optional `emissive_texture`, added after lighting, and imported from glTF's `emissiveFactor`/`emissiveTexture`/`KHR_materials_emissive_strength`. Nothing in `Material`, the shader or the importer has it today. Pulled in new for M3's embers. → [rendering](docs/design/rendering.md#emissive-and-bloom)
+- [ ] **Bloom.** An HDR pass between the MSAA resolve and tone mapping (a downsample/upsample blur chain), with a strength on `Camera`, so emissive surfaces and bright highlights glow. Needs emissive to have anything to show. Color grading stays in the backlog. → [rendering](docs/design/rendering.md#emissive-and-bloom)
+- [ ] **Particles (additive).** A scene-authorable emitter whose particles are camera-facing, additively blended billboards with color and size over life, drawn after the opaque pass with depth test and no depth write. Particles are a pure function of the emitter, its seed and its age, not entities, so `render` at a tick is reproducible. Nothing blends in the 3D passes today. → [rendering](docs/design/rendering.md#particles)
+
 ### Not blocking a campsite milestone
 
 - [x] **Game-registry-aware CLI/MCP.** `engine_cli::Game` parameterizes every operation, the clap CLI (`cli::main`), and the MCP server (`WeftServer::for_game`) by a game's own registry and defaults. `campsite` is now the full CLI plus `campsite mcp`. *campsite P4.* → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md), [AGENTS.md](AGENTS.md#driving-a-game-not-just-the-engine), [history](docs/history.md#phase-25--game-registry-aware-climcp--done-2026-12-01)
@@ -61,11 +67,11 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [ ] Per-object shadow-casting opt-out.
 - [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.
 - [ ] Ambient occlusion: a material occlusion map (glTF `occlusionTexture`; Poly Haven packs it in the ARM map's R channel) with specular occlusion for IBL, then SSAO or GTAO. *campsite P15.*
-- [ ] Bloom and color grading.
+- [ ] Color grading (bloom moved to Now for campsite M3).
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
 - [ ] Temporal anti-aliasing (TAA), later upscaling. Also addresses shading aliasing MSAA can't (*campsite P16*).
 - [ ] Screen-space reflections, or reflection probes.
-- [ ] Particle systems.
+- [ ] Particles beyond additive emitters (Now, campsite M3): sorted alpha-blended smoke, lit particles, GPU simulation for large counts.
 - [ ] Decals.
 - [ ] Volumetric fog / light shafts.
 - [ ] Global illumination beyond IBL (baked lightmaps/probes, then possibly real-time).
