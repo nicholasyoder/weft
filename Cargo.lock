@@ -923,6 +923,7 @@ name = "engine-scene"
 version = "0.1.0"
 dependencies = [
  "engine-core",
+ "glam 0.33.6",
  "hecs",
  "serde",
  "serde_json",

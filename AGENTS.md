@@ -90,6 +90,25 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
+## Prefabs in scene files
+
+A scene can define a prop once and place it many times ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). Prefabs are `[prefab.<name>]` tables, written inline or in library files that the scene lists in a top-level `prefab_files = ["props.toml"]` (resolved against the scene file's directory). An instance is an `[[entity]]` with `prefab = "<name>"`, usually plus a `Transform`:
+
+```toml
+[[entity]]
+name = "barrel"
+prefab = "barrel"
+components.Transform = { position = [2.7, 0, -0.2] }
+components.Material = { roughness = 0.6 }      # optional per-field override
+```
+
+- An instance's components override the prefab's one field at a time. A field is replaced whole, and a component the prefab lacks is added. `Transform` composes instead: instance, then prefab, then part.
+- A multi-part prefab (`[[prefab.<name>.part]]`, each with a `name`) expands to `<instance>/<part>` entities, in part order. Its top-level `components` are shared by every part. To override one part, write `[entity.parts.<part>.components.<C>]`.
+- Expansion happens at load. `inspect` shows plain entities, each carrying a `ScenePrefab` next to its `SceneName`. `run --watch` also reruns when a library file changes.
+- Failures: `SCENE_UNKNOWN_PREFAB` (`context.available` lists the defined prefabs), `SCENE_DUPLICATE_PREFAB`, `SCENE_PREFAB_READ_ERROR`/`SCENE_PREFAB_PARSE_ERROR` (`context.prefab_file`), `SCENE_PREFAB_ERROR` (a bad definition), and `SCENE_PREFAB_INSTANCE_ERROR` (a bad instance or override; `context.entity`/`part`). Unknown keys in `[[entity]]` and prefab tables are `SCENE_PARSE_ERROR`.
+
+`games/campsite/scenes/props.toml` is a working library.
+
 ## Determinism
 
 Every operation is a pure function of `(seed, scene-or-scenario, referenced .lua scripts)` — same seed, same output, byte-for-byte. `engine test`/`weft_test` exist specifically to assert this: they run the same source twice and diff the JSON. If you're debugging "why did this scene produce X," reproduce it with `inspect`/`weft_inspect` at a fixed seed rather than assuming any hidden state.

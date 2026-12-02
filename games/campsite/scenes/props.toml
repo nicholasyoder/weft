@@ -1,0 +1,129 @@
+# The campsite's props, defined once and placed by scenes/campsite.toml
+# (prefabs, ADR-0035). Each prefab is a scanned Poly Haven model
+# (assets-src/polyhaven.toml): its mesh, its material, and a fixed collider
+# sized from the mesh's bounds (P7, ADR-0034). The scans' origins are at
+# their base, except the fire pit's, which is at its center; offsets lift
+# each collider onto the ground.
+#
+# An instance in a scene is a name, a prefab, and a Transform:
+#
+#   [[entity]]
+#   name = "barrel"
+#   prefab = "barrel"
+#   components.Transform = { position = [2.7, 0, -0.2] }
+
+[prefab.fire_pit.components.RigidBody]
+body_type = "fixed"
+[prefab.fire_pit.components.Collider]
+shape = { kind = "cylinder", half_height = 0.2, radius = 0.72 }
+[prefab.fire_pit.components.MeshRef]
+mesh = { asset = "ee140967f5a3136ff2f5655f63bdfadb0baa9cbc7ff4bafe1905140fd996bc01" }
+tangent = "a4c56ba0e415092f40f96fd58efec72ce2d5a61476c2aa0f9f73b465fb89952a"
+[prefab.fire_pit.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "b8bc2d7fc84f296797c97b848b66f4d6e30cc27362d92c1c00ead5fb33a18b31"
+roughness = 1.000000
+metallic = 0.000000
+metallic_roughness_texture = "305d3a735a311e8985f140ff6f7e39aea8eac9c32a652d1e47d4451ad958386c"
+normal_texture = "bcd9b18cb0e2a44bdfa1e4769a3987d97da803a86a0451bac55d7c616bc17e5d"
+normal_scale = 1.000000
+
+[prefab.bench.components.RigidBody]
+body_type = "fixed"
+[prefab.bench.components.Collider]
+shape = { kind = "box", half_extents = [0.58, 0.445, 0.25] }
+offset = [0.0, 0.445, 0.0]
+[prefab.bench.components.MeshRef]
+mesh = { asset = "b8c3ae070553111231f413636368c1a0432f6d298c1d55345ff2be17564be269" }
+tangent = "0944da1bb08dc3c02ba4b6970e9e8bae1b83c9399ae66a3c875761362721703e"
+[prefab.bench.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "2e38f0e5b7a4e72c9c8bde2029dfc8aba1a21f3abf65c95180dd36708fcb6229"
+roughness = 1.000000
+metallic = 0.000000
+metallic_roughness_texture = "eb6010362ca2db89555341f4afcda71ec6953e7e8b34bc95e1fba65a37aa739f"
+normal_texture = "a2aa9ab852e71fb4227e386d5fceb182c1b7b0e1a6aa222fb16c087f63731cea"
+normal_scale = 1.000000
+
+# Three parts sharing one material, in the order the import emits them.
+# The parts' placement is baked into their meshes (ADR-0020), so they have
+# no Transform of their own. The body's collider covers all three.
+[prefab.crate.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "7c0f05d5c5ba86e0f1c05b1235e2f2f9c91fbb1ea897132413f4f2077b4b8c72"
+roughness = 1.000000
+metallic = 1.000000
+metallic_roughness_texture = "410f34e3aaa6892ccb988081ea0faa5ba1cc9053664cfdf703a2742e1f793910"
+normal_texture = "1d891cce0f7f65478abdcd4452b1730535b4446ba7415ea7b5d4c40d8553374a"
+normal_scale = 1.000000
+
+[[prefab.crate.part]]
+name = "lid"
+[prefab.crate.part.components.MeshRef]
+mesh = { asset = "80de354ed48c9c9de4df4d4451ab848f8be801af4b2e15a5e8ab0c712af1bb3b" }
+tangent = "84558edb27ce73c73c5991c89fb8ed65399baac7a4ccdd05266cca53941f72a6"
+
+[[prefab.crate.part]]
+name = "body"
+[prefab.crate.part.components.RigidBody]
+body_type = "fixed"
+[prefab.crate.part.components.Collider]
+shape = { kind = "box", half_extents = [0.41, 0.175, 0.205] }
+offset = [0.0, 0.167, 0.009]
+[prefab.crate.part.components.MeshRef]
+mesh = { asset = "0840edca5ff5b4e6d55f17e730ba9a466a002a24bc326ad1989ca13f959c8712" }
+tangent = "a2fbec3fb15b351882121c44fb445d0fbddb5f6a7df4caca2d0102570d8718d9"
+
+[[prefab.crate.part]]
+name = "latch"
+[prefab.crate.part.components.MeshRef]
+mesh = { asset = "8906cc3cfeeeb00de39a1814faadbf365a45df658141d007966240627541ffeb" }
+tangent = "87423ccbecc0dc4c0537b217e552367a4a235bb4fb1adcaa52de61cc4d8afeb5"
+
+[prefab.barrel.components.RigidBody]
+body_type = "fixed"
+[prefab.barrel.components.Collider]
+shape = { kind = "cylinder", half_height = 0.44, radius = 0.28 }
+offset = [0.0, 0.44, 0.0]
+[prefab.barrel.components.MeshRef]
+mesh = { asset = "999dc203335a1e38e7c2f1925f93901634cb7655cd9fed1d9586c8737ed8910a" }
+tangent = "85bb96a6d37f21a9a9ec0128ffe7cf1c93e1530270df9ab8a33f2876ec76b59b"
+[prefab.barrel.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "aaf8e9ec6b3efa81ee4b1468f1965f50fcff9223e46590e5fd8e327373856218"
+roughness = 1.000000
+metallic = 1.000000
+metallic_roughness_texture = "6a0f745b8f3a95ea670163d7682a89c81780f5101a05223ea5ea614f28162b83"
+normal_texture = "9c2d21217f387924c9fda104dedba2c88593dd0d12c3668c8432bcdcc7195ecf"
+normal_scale = 1.000000
+
+# The rocks are placed at several sizes, and colliders don't scale with
+# Transform.scale (ADR-0034), so each instance supplies its own Collider
+# (P20). The prefabs carry everything else.
+[prefab.boulder.components.RigidBody]
+body_type = "fixed"
+[prefab.boulder.components.MeshRef]
+mesh = { asset = "ad4a06863975eac5a6420e1e10bd667b9b7eafb7a1fb6e9132ce0d655387ae30" }
+tangent = "8e2ca74a8d8ace0fc742476c4ccb39db6c081c974494efd1baedbecfe60a482f"
+[prefab.boulder.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "eb57b7d694763af7fd4e53507fca87508a89c74d1f43b63d0a711eb00cd12308"
+roughness = 1.000000
+metallic = 0.000000
+metallic_roughness_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
+normal_texture = "b7fd82b6c23576e5a25339df3a014cb65e2e1917f58b09939fd79a297f9bcf71"
+normal_scale = 1.000000
+
+[prefab.stone.components.RigidBody]
+body_type = "fixed"
+[prefab.stone.components.MeshRef]
+mesh = { asset = "a5c1b852fdaf9772870e1811c8fc4036dbb548aa076a1a854cb242c7dfd409b0" }
+tangent = "86c95a7013b9aeb39b5eb7b7af656c25e345e54e25074574cbae5b60d95aa964"
+[prefab.stone.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "ae17fce78a892f5191b6ebcbb4c46b778a3bd84274c0bd6178ed931fe7a0abe4"
+roughness = 1.000000
+metallic = 0.000000
+metallic_roughness_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
+normal_texture = "ba5858e3300bf31529979dd7d5a7c4ebff9a53847a771d046be847975f87872f"
+normal_scale = 1.000000

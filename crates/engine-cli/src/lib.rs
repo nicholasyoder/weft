@@ -58,13 +58,16 @@ impl SimSource {
     ///
     /// A `Scene` loads against `game`'s registries; a `Scenario` is one of
     /// the engine's hardcoded Rust scenarios and ignores them.
+    ///
+    /// Also returns the prefab files a scene read (ADR-0035), which
+    /// `--watch` reruns on; always empty for a scenario.
     fn build(
         &self,
         game: &Game,
         seed: u64,
         assets_dir: &Path,
-    ) -> Result<(Sim, Vec<ComponentDumper>), CliError> {
-        let (mut sim, dumpers) = match self {
+    ) -> Result<(Sim, Vec<ComponentDumper>, Vec<PathBuf>), CliError> {
+        let (mut sim, dumpers, prefab_files) = match self {
             SimSource::Scenario(name) => {
                 let s = scenarios::find(name).ok_or_else(|| CliError::unknown_scenario(name))?;
                 // `Sim::new` already seeds `AudioSettings`/`EnvironmentSettings`
@@ -72,16 +75,16 @@ impl SimSource {
                 // `engine_scene::load`'s `[audio]`/`[environment]` tables — gets
                 // them for free, same as `AssetsDir` below.
                 let sim = (s.build)(seed);
-                (sim, s.dumpers.to_vec())
+                (sim, s.dumpers.to_vec(), Vec::new())
             }
             SimSource::Scene(path) => {
-                engine_scene::load(path, seed, &(game.components)(), &(game.systems)())
+                engine_scene::load_with_files(path, seed, &(game.components)(), &(game.systems)())
                     .map_err(|e| CliError::from_scene_error(path, &e))?
             }
         };
         sim.resources
             .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
-        Ok((sim, dumpers))
+        Ok((sim, dumpers, prefab_files))
     }
 
     /// Like `build`, but also scans the built world for `Script` components
@@ -93,11 +96,26 @@ impl SimSource {
         game: &Game,
         seed: u64,
         assets_dir: &Path,
-    ) -> Result<(Sim, Vec<ComponentDumper>, Option<ScriptHost>), CliError> {
-        let (sim, dumpers) = self.build(game, seed, assets_dir)?;
+    ) -> Result<Built, CliError> {
+        let (sim, dumpers, prefab_files) = self.build(game, seed, assets_dir)?;
         let host = build_script_host(&sim)?;
-        Ok((sim, dumpers, host))
+        Ok(Built {
+            sim,
+            dumpers,
+            host,
+            prefab_files,
+        })
     }
+}
+
+/// What `SimSource::build_with_scripts` hands the batch commands: the `Sim`,
+/// its dumpers, its script host (if any entity has a `Script`), and the
+/// prefab files its scene read (ADR-0035), for `--watch`.
+struct Built {
+    sim: Sim,
+    dumpers: Vec<ComponentDumper>,
+    host: Option<ScriptHost>,
+    prefab_files: Vec<PathBuf>,
 }
 
 /// Scans `sim`'s world for `Script` components (per ADR-0006) and, if any
@@ -201,7 +219,7 @@ impl Game {
         source
             .into()
             .build(self, seed, assets_dir)
-            .map(|(sim, _)| sim)
+            .map(|(sim, _, _)| sim)
     }
 
     /// Builds `source`, runs it for `ticks` ticks, and returns the final
@@ -214,33 +232,39 @@ impl Game {
         ticks: u64,
         assets_dir: &Path,
     ) -> Result<serde_json::Value, CliError> {
-        self.run_and_dump_with_script_paths(source, seed, ticks, assets_dir)
+        self.run_and_dump_with_watch_paths(source, seed, ticks, assets_dir)
             .map(|(json, _)| json)
     }
 
     /// Like `run_and_dump`, but also returns every distinct `.lua` script
-    /// path loaded along the way (not the scene path itself — callers
-    /// already have that). Lets `watch` build its file-watch set without
-    /// building the `Sim` a second time just to ask what scripts it used.
-    pub(crate) fn run_and_dump_with_script_paths(
+    /// path loaded along the way, and every prefab file the scene read
+    /// (ADR-0035), but not the scene path itself — callers already have
+    /// that. Lets `watch` build its file-watch set without building the
+    /// `Sim` a second time just to ask what files it used.
+    pub(crate) fn run_and_dump_with_watch_paths(
         &self,
         source: impl Into<SimSource>,
         seed: u64,
         ticks: u64,
         assets_dir: &Path,
     ) -> Result<(serde_json::Value, Vec<PathBuf>), CliError> {
-        let (mut sim, dumpers, mut host) =
-            source.into().build_with_scripts(self, seed, assets_dir)?;
+        let Built {
+            mut sim,
+            dumpers,
+            mut host,
+            prefab_files,
+        } = source.into().build_with_scripts(self, seed, assets_dir)?;
         let components = (self.components)();
         for _ in 0..ticks {
             step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
         }
-        let script_paths = host
+        let mut paths: Vec<PathBuf> = host
             .as_ref()
             .map(|h| h.loaded_paths().map(PathBuf::from).collect())
             .unwrap_or_default();
+        paths.extend(prefab_files);
         let json = engine_core::inspect::world_to_json(&sim.world, sim.tick, seed, &dumpers);
-        Ok((json, script_paths))
+        Ok((json, paths))
     }
 
     /// Runs `source` for `ticks` ticks, dumping a snapshot every
@@ -255,8 +279,12 @@ impl Game {
         dump_every: u64,
         assets_dir: &Path,
     ) -> Result<Vec<serde_json::Value>, CliError> {
-        let (mut sim, dumpers, mut host) =
-            source.into().build_with_scripts(self, seed, assets_dir)?;
+        let Built {
+            mut sim,
+            dumpers,
+            mut host,
+            ..
+        } = source.into().build_with_scripts(self, seed, assets_dir)?;
         let components = (self.components)();
         let mut snapshots = Vec::new();
         for t in 1..=ticks {
@@ -314,8 +342,12 @@ impl Game {
         assets_dir: &Path,
         to: &Path,
     ) -> Result<(), CliError> {
-        let (mut sim, dumpers, mut host) =
-            SimSource::Scene(scene.to_path_buf()).build_with_scripts(self, seed, assets_dir)?;
+        let Built {
+            mut sim,
+            dumpers,
+            mut host,
+            ..
+        } = SimSource::Scene(scene.to_path_buf()).build_with_scripts(self, seed, assets_dir)?;
         sim.resources.insert(engine_audio::AudioState::with_backend(
             engine_audio::AudioBackend::Mix(engine_audio::Mixdown::new(sample_rate)),
         ));

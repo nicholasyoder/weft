@@ -185,3 +185,54 @@ fn broken_lua_edit_reports_a_structured_error_and_keeps_running() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Prefab library files (ADR-0035) are watched like scripts: editing one
+/// reruns the scene that uses it.
+#[test]
+fn prefab_file_edit_takes_effect_without_restarting() {
+    let dir = scratch_dir("prefab-reload");
+    let library = "[prefab.mover.components.Position]\nx = 0.0\ny = 0.0\nz = 0.0\n[prefab.mover.components.Velocity]\nx = 1.0\ny = 0.0\nz = 0.0\n";
+    let library_path = dir.join("props.toml");
+    std::fs::write(&library_path, library).unwrap();
+    let scene_path = dir.join("scene.toml");
+    std::fs::write(
+        &scene_path,
+        "prefab_files = [\"props.toml\"]\n\n[[entity]]\nname = \"mover\"\nprefab = \"mover\"\n\n[[system]]\nname = \"movement\"\n",
+    )
+    .unwrap();
+
+    let mut proc = WatchProcess::spawn(&scene_path);
+    let first = proc.next_event(TIMEOUT);
+    assert_eq!(first["status"], "ok", "{first}");
+    let watching = proc.next_event(TIMEOUT);
+    assert_eq!(watching["event"], "watching");
+    let canonical = std::fs::canonicalize(&library_path).unwrap();
+    assert!(
+        watching["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == canonical.to_str().unwrap()),
+        "the prefab file should be in the watch set: {watching}"
+    );
+
+    std::fs::write(&library_path, library.replace("x = 1.0", "x = 7.0")).unwrap();
+    let second = proc.next_event(TIMEOUT);
+    assert_eq!(second["status"], "ok", "{second}");
+    assert_ne!(
+        first["world"], second["world"],
+        "editing the prefab file should change the next run's output"
+    );
+
+    // A broken library is reported and the process keeps watching it.
+    assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
+    std::fs::write(&library_path, "[prefab.mover\n").unwrap();
+    let broken = proc.next_event(TIMEOUT);
+    assert_eq!(broken["code"], "SCENE_PREFAB_PARSE_ERROR", "{broken}");
+    assert!(proc.is_alive());
+    assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
+    std::fs::write(&library_path, library).unwrap();
+    assert_eq!(proc.next_event(TIMEOUT)["world"], first["world"]);
+
+    std::fs::remove_dir_all(&dir).ok();
+}

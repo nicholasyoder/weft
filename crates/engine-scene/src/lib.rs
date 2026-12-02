@@ -1,8 +1,9 @@
 pub mod error;
 mod format;
+mod prefab;
 pub mod registry;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
@@ -20,26 +21,57 @@ fn dump_scene_name(e: &hecs::EntityRef) -> Option<(&'static str, serde_json::Val
         .map(|n| ("SceneName", serde_json::Value::String(n.0.clone())))
 }
 
+/// Every entity expanded from a prefab (ADR-0035) carries the prefab's
+/// name, dumped as `ScenePrefab`, so `engine inspect` shows which entities
+/// share a definition (and where to edit them all at once).
+struct ScenePrefab(String);
+
+fn dump_scene_prefab(e: &hecs::EntityRef) -> Option<(&'static str, serde_json::Value)> {
+    e.get::<&ScenePrefab>()
+        .map(|p| ("ScenePrefab", serde_json::Value::String(p.0.clone())))
+}
+
 const DEFAULT_DT: f32 = 1.0 / 60.0;
 
-/// Parses the scene file at `path`, spawns its entities (in file order) and
-/// attaches its systems into a fresh `Sim` seeded with `seed`, and returns
-/// the dumper list `engine_core::inspect::world_to_json` needs to render it.
+/// Parses the scene file at `path`, spawns its entities (in file order,
+/// prefab instances expanded in place, ADR-0035) and attaches its systems
+/// into a fresh `Sim` seeded with `seed`, and returns the dumper list
+/// `engine_core::inspect::world_to_json` needs to render it.
 pub fn load(
     path: &Path,
     seed: u64,
     components: &ComponentRegistry,
     systems: &SystemRegistry,
 ) -> Result<(Sim, Vec<ComponentDumper>), SceneError> {
+    load_with_files(path, seed, components, systems).map(|(sim, dumpers, _)| (sim, dumpers))
+}
+
+/// Like [`load`], but also returns the prefab files the scene read, as
+/// resolved paths, so `engine run --watch` can rerun on edits to them too.
+pub fn load_with_files(
+    path: &Path,
+    seed: u64,
+    components: &ComponentRegistry,
+    systems: &SystemRegistry,
+) -> Result<(Sim, Vec<ComponentDumper>, Vec<PathBuf>), SceneError> {
     let path_str = path.display().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| SceneError::ReadFailed {
         path: path_str.clone(),
         source: e,
     })?;
-    let scene: format::SceneDef = toml::from_str(&text).map_err(|e| SceneError::ParseFailed {
-        path: path_str.clone(),
-        source: e,
-    })?;
+    let mut scene: format::SceneDef =
+        toml::from_str(&text).map_err(|e| SceneError::ParseFailed {
+            path: path_str.clone(),
+            source: e,
+        })?;
+
+    // Expanded up front, before anything is spawned: a prefab error fails
+    // the load the same way a bad component does, with no partial world.
+    let (library, prefab_files) = prefab::Library::gather(path, &path_str, &mut scene)?;
+    let mut entities = Vec::with_capacity(scene.entities.len());
+    for entity in &scene.entities {
+        entities.extend(library.expand(&path_str, entity)?);
+    }
 
     let mut sim = Sim::new(seed, scene.meta.dt.unwrap_or(DEFAULT_DT));
     sim.resources.insert(engine_core::AudioSettings {
@@ -57,22 +89,26 @@ pub fn load(
         map_lighting_clamp: scene.environment.map_lighting_clamp,
     });
 
-    for entity in &scene.entities {
+    for entity in entities {
         let mut builder = hecs::EntityBuilder::new();
         builder.add(SceneName(entity.name.clone()));
-        for (component_name, value) in &entity.components {
+        if let Some(prefab) = &entity.prefab {
+            builder.add(ScenePrefab(prefab.clone()));
+        }
+        for (component_name, json) in entity.components {
             let loader =
                 components
-                    .loader(component_name)
+                    .loader(&component_name)
                     .ok_or_else(|| SceneError::UnknownComponent {
                         path: path_str.clone(),
                         entity: entity.name.clone(),
+                        prefab: entity.prefab.clone(),
                         component: component_name.clone(),
                     })?;
-            let json = serde_json::to_value(value).expect("toml::Value always serializes");
             loader(json, &mut builder).map_err(|e| SceneError::ComponentDeserializeFailed {
                 path: path_str.clone(),
                 entity: entity.name.clone(),
+                prefab: entity.prefab.clone(),
                 component: component_name.clone(),
                 source: e,
             })?;
@@ -90,7 +126,10 @@ pub fn load(
         sim.scheduler_mut().add_system(system.name.clone(), f);
     }
 
-    let mut dumpers = vec![dump_scene_name as ComponentDumper];
+    let mut dumpers = vec![
+        dump_scene_name as ComponentDumper,
+        dump_scene_prefab as ComponentDumper,
+    ];
     dumpers.extend(components.dumpers());
-    Ok((sim, dumpers))
+    Ok((sim, dumpers, prefab_files))
 }

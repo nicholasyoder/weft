@@ -91,21 +91,70 @@ impl CliError {
     /// `context` always has `path`; an unknown component or system also
     /// names it (and its entity), so an agent can tell "this scene needs a
     /// game's own binary" (ADR-0029) from a typo without parsing `message`.
+    /// Prefab errors (ADR-0035) name the prefab, and the entity, part, or
+    /// prefab file involved; a component error on an entity expanded from a
+    /// prefab names the prefab too, since the bad value may live there.
     pub fn from_scene_error(path: &std::path::Path, source: &engine_scene::SceneError) -> Self {
         use engine_scene::SceneError;
         let mut context = serde_json::json!({ "path": path.display().to_string() });
         match source {
             SceneError::UnknownComponent {
-                entity, component, ..
+                entity,
+                prefab,
+                component,
+                ..
             }
             | SceneError::ComponentDeserializeFailed {
-                entity, component, ..
+                entity,
+                prefab,
+                component,
+                ..
             } => {
                 context["entity"] = entity.as_str().into();
                 context["component"] = component.as_str().into();
+                if let Some(prefab) = prefab {
+                    context["prefab"] = prefab.as_str().into();
+                }
             }
             SceneError::UnknownSystem { system, .. } => {
                 context["system"] = system.as_str().into();
+            }
+            SceneError::PrefabReadFailed { file, .. }
+            | SceneError::PrefabParseFailed { file, .. } => {
+                context["prefab_file"] = file.as_str().into();
+            }
+            SceneError::DuplicatePrefab {
+                prefab, defined_in, ..
+            } => {
+                context["prefab"] = prefab.as_str().into();
+                context["defined_in"] = serde_json::json!(defined_in);
+            }
+            SceneError::UnknownPrefab {
+                entity,
+                prefab,
+                available,
+                ..
+            } => {
+                context["entity"] = entity.as_str().into();
+                context["prefab"] = prefab.as_str().into();
+                context["available"] = serde_json::json!(available);
+            }
+            SceneError::InvalidPrefab { prefab, .. } => {
+                context["prefab"] = prefab.as_str().into();
+            }
+            SceneError::InvalidInstance {
+                entity,
+                prefab,
+                part,
+                ..
+            } => {
+                context["entity"] = entity.as_str().into();
+                if let Some(prefab) = prefab {
+                    context["prefab"] = prefab.as_str().into();
+                }
+                if let Some(part) = part {
+                    context["part"] = part.as_str().into();
+                }
             }
             SceneError::ReadFailed { .. } | SceneError::ParseFailed { .. } => {}
         }

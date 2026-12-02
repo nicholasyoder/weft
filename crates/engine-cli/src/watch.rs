@@ -1,5 +1,6 @@
-//! `engine run --watch`: reruns a scene (and any Lua scripts it references)
-//! from scratch whenever the scene file or a script file changes, without
+//! `engine run --watch`: reruns a scene (and any Lua scripts and prefab
+//! files it references) from scratch whenever the scene file, a script, or
+//! a prefab file changes, without
 //! restarting the process. See ADR-0006 for why this is one rebuild-and-
 //! rerun mechanism rather than a cheaper in-place patch, and why it reruns
 //! the existing `--ticks` budget rather than pacing to wall-clock time.
@@ -117,7 +118,8 @@ pub fn run(
 
 /// Builds+runs `scene` once, prints a `{"event": event_name, ...}` line
 /// (success or structured error), and on success returns the full set of
-/// paths to watch (the scene file plus every distinct script it loaded).
+/// paths to watch (the scene file plus every distinct script and prefab
+/// file it loaded).
 fn build_run_and_print(
     game: &crate::Game,
     scene: &Path,
@@ -127,7 +129,7 @@ fn build_run_and_print(
     format: OutputFormat,
     event_name: &str,
 ) -> Result<Vec<PathBuf>, ()> {
-    match game.run_and_dump_with_script_paths(
+    match game.run_and_dump_with_watch_paths(
         SimSource::Scene(scene.to_path_buf()),
         seed,
         ticks,

@@ -45,7 +45,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 ### Unblocks campsite M2 (feels right to walk)
 
 - [x] **Collider offsets and a cylinder shape.** `Collider.offset` (a translation in the entity's frame) and an upright `cylinder` shape, validated at scene load and registration; the campsite's props now stand on the ground with colliders sized from their meshes. *campsite P7.* → [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md), [history](docs/history.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01)
-- [ ] **Prefabs / templates.** Define an asset's `MeshRef` + `Material` (+ collider) once and place it many times. Today every placement repeats seven hashes, and multi-part assets repeat a `Transform` per part. Not strictly blocking, but M2 re-places every prop. *campsite P6.* Pulled from the scene-format backlog for M2.
+- [x] **Prefabs / templates.** `[prefab.<name>]` tables, inline or in `prefab_files` libraries, expanded into plain entities at scene load: an instance is a name, a prefab and a `Transform`, with per-field overrides, multi-part prefabs (`<instance>/<part>`), and `ScenePrefab` in the dump. Every campsite prop is placed from `scenes/props.toml`. *campsite P6.* → [ADR-0035](docs/decisions/0035-load-time-prefabs.md), [history](docs/history.md#phase-31--prefabs--done-2026-12-01)
 
 ### Not blocking a campsite milestone
 
@@ -98,17 +98,19 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
 - [ ] Store JPEG sources as JPEG rather than re-encoding to PNG. The store is ~2.5× its sources today (*campsite P5*). Texture compression above is the fuller fix.
 - [ ] `engine import` (and `weft_import`) should report each imported mesh's bounds (AABB), so colliders can be sized without decoding the store by hand. *campsite P19.*
+- [ ] `engine import` (and `weft_import`) could emit a multi-part file as one `[prefab.<name>]` with parts, ready for a prefab library, instead of one `[[entity]]` per part. *campsite P21.*
 - [ ] `engine import --format json` should return the structured hashes `weft_import` already returns (`mesh_hashes`, `texture_hash`, ...), not just the TOML fragment. *campsite P9.*
 - [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import. → [sources](docs/design/assets.md#sources)
 
 ## Scene format backlog
 
 - [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.*
+- [ ] Nested prefabs (kits) and libraries that include libraries; removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). Nothing needs them yet.
 
 ## Gameplay & engine backlog
 
 - [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
-- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); an opt-in collider that scales with `Transform.scale`, so one prefab's collider fits every placement size (*campsite P20*); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
 - [ ] Audio: spatial/3D audio, pause/resume, real-time fades, music layering, streaming large files ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).

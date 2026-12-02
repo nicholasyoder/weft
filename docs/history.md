@@ -611,3 +611,30 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - Collider sizes came from decoding each mesh in the store (bincode `MeshData` positions) with a throwaway script, since nothing reports a mesh's bounds. Logged as campsite P19, with an assets-backlog item.
 - The fire pit's mesh is centered on its origin, unlike the other scans, so its cylinder needs no offset. The scene's `y = 0.12` placement already sits it on the ground.
 - The first fire-pit test asserted the player stops in front of the pit. With a round pit, a player walking at its center drifts off-axis and slides around it, which is right. The test now asserts the closest approach over the whole walk instead.
+
+## Phase 31 — Prefabs — **done** (2026-12-01)
+
+**Goal**: define a prop once and place it many times. Every campsite placement repeated a mesh, a tangent, three texture hashes and a collider, and the three-part crate repeated its `Transform` on each part (campsite pain point P6). This is the second and last engine item in the campsite M2 group.
+
+- `[prefab.<name>]` tables, in the scene or in library files listed in the scene's new top-level `prefab_files` (resolved against the scene file's directory). A library holds prefabs only, with no `prefab_files` of its own, so there's no nesting and no cycle to detect. — **done**
+- `[[entity]] prefab = "<name>"` places one. Its `components` override the prefab's per component and per field (a field is replaced whole; a component the prefab lacks is added). `Transform` composes instead: instance ∘ prefab ∘ part. A lone `Transform` passes through untouched. — **done**
+- Multi-part prefabs: `[[prefab.<name>.part]]`s, each one entity named `<instance>/<part>`, in the prefab's order, with the prefab's top-level `components` shared by every part. One part of one instance is overridden with `[entity.parts.<part>.components.<C>]`. — **done**
+- Expansion happens in `engine_scene::load`, before anything spawns. Entities stay in file order with instances expanded in place. Each expanded entity carries an engine-owned `ScenePrefab` in the dump, next to `SceneName`. — **done**
+- New stable codes, each with `context.path`: `SCENE_UNKNOWN_PREFAB` (`entity`, `prefab`, `available`), `SCENE_DUPLICATE_PREFAB` (`prefab`, `defined_in`), `SCENE_PREFAB_READ_ERROR`/`SCENE_PREFAB_PARSE_ERROR` (`prefab_file`), `SCENE_PREFAB_ERROR` (`prefab`), and `SCENE_PREFAB_INSTANCE_ERROR` (`entity`, `prefab`, `part`). Component errors on an expanded entity add `context.prefab` and say `(prefab '<name>')` in the message. — **done**
+- `[[entity]]`, prefabs, parts, `[meta]`, `[audio]` and the scene's top level deny unknown keys, so a misspelled `prefab` fails as `SCENE_PARSE_ERROR` rather than spawning an empty entity. — **done**
+- `engine run --watch` watches the library files too (`engine_scene::load_with_files`). — **done**
+- Nested prefabs, library includes, removing a prefab's component from an instance, deep merges, and runtime links from instances to definitions — **not done, on purpose**. See [ADR-0035](decisions/0035-load-time-prefabs.md).
+- Campsite: every prop is placed from `games/campsite/scenes/props.toml`. The scene is 138 lines (5,051 bytes), down from 310 (11,982). The rocks keep a per-placement `Collider`, because colliders don't scale with `Transform.scale` (new pain point P20). — **done**
+
+**Definition of done**: proven through the real CLI/scene surface.
+- New `engine-scene/tests/prefabs.rs`: single-part instances, per-field overrides and added components, `Transform` pass-through and composition (a prefab's 1 m lift becomes 3 m under a 3× placement), multi-part naming and order around plain entities, shared components and part precedence, per-part overrides that touch only their instance's part, a library shared by two scenes in different directories, and identical expansion across repeated loads. Every error above has a case, including a library that tries `prefab_files` or an `[[entity]]`, a part that tries `prefab`, misspelled keys, a part named `a/b`, and a shearing placement. Unit tests cover `compose`.
+- New `engine-cli/tests/prefabs.rs`: `engine inspect`/`run`/`test` on a scene placing prefabs from a library, with the expanded names, `ScenePrefab`, merged components, and a passing determinism check. Each new code's `{code, message, context}` envelope is checked field by field on stderr.
+- `engine-cli/tests/watch.rs`: the library file is in the `watching` event's paths. Editing it reruns the scene with the new value, a broken edit is a `SCENE_PREFAB_PARSE_ERROR` event with the process still alive, and fixing it reruns cleanly.
+- Campsite: `campsite inspect --format json` was compared with the pre-change output. The 14 entities have the same ids, order, and component values. The differences are `ScenePrefab` on each prop, the crate parts' names (`crate_0`/`crate_1`/`crate_2` → `crate/lid`/`crate/body`/`crate/latch`), and the crate's `RigidBody` + `Collider` moving from the lid to the body (same pose). `campsite render` is byte-identical to before. New `props_are_prefab_instances` checks that every meshed prop but the ground is an instance. `campsite test` passes.
+- Determinism: no golden or existing test changed. Every scene in the repo still loads.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- TOML dotted keys make a placement short without new syntax: `components.Transform = { position = [...] }` under `[[entity]]` is the same table as `[entity.components.Transform]`.
+- The crate's collider sat on the lid, because the lid is the first part the import emits. The prefab keeps the import's part order (so entity ids don't move) and puts the collider on the body, where a reader looks for it.
+- Library paths resolve against the scene file, unlike `Script.path`, which resolves against the working directory. ADR-0035 says why.

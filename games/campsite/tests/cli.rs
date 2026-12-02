@@ -50,6 +50,41 @@ fn inspect_defaults_to_the_campsite_scene_and_dumps_game_components() {
     with_component(&world, "FirstPersonCamera");
 }
 
+/// Every prop is placed from `scenes/props.toml` (ADR-0035): each meshed
+/// entity but the ground is a prefab instance, and the crate expands to its
+/// three parts.
+#[test]
+fn props_are_prefab_instances() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mut props = Vec::new();
+    for entity in world["entities"].as_array().unwrap() {
+        let components = &entity["components"];
+        let name = components["SceneName"].as_str().unwrap();
+        if components.get("MeshRef").is_none() || name == "ground" {
+            continue;
+        }
+        let prefab = components["ScenePrefab"]
+            .as_str()
+            .unwrap_or_else(|| panic!("prop '{name}' isn't a prefab instance"));
+        props.push((name, prefab));
+    }
+    assert_eq!(
+        props,
+        [
+            ("fire_pit", "fire_pit"),
+            ("bench", "bench"),
+            ("crate/lid", "crate"),
+            ("crate/body", "crate"),
+            ("crate/latch", "crate"),
+            ("barrel", "barrel"),
+            ("boulder", "boulder"),
+            ("boulder_2", "boulder"),
+            ("stone", "stone"),
+            ("stone_2", "stone"),
+        ]
+    );
+}
+
 #[test]
 fn run_and_test_use_the_game_registry() {
     let scene = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/campsite.toml");

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Meta {
     pub dt: Option<f32>,
 }
@@ -16,6 +17,7 @@ fn default_volume() -> f32 {
 /// own "all fields optional, sensible defaults" shape so every existing
 /// scene file keeps working unchanged (implicit full volume).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AudioMeta {
     #[serde(default = "default_volume")]
     pub master: f32,
@@ -150,28 +152,81 @@ impl Default for EnvironmentMeta {
     }
 }
 
+/// One `[[entity]]`. With `prefab`, it's an instance: `components` and
+/// `parts` are overrides on the prefab's (ADR-0035); without, `components`
+/// is the whole entity. Unknown keys are denied, so a misspelled `prefab`
+/// fails instead of spawning an empty entity.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct EntityDef {
+    pub name: String,
+    pub prefab: Option<String>,
+    #[serde(default)]
+    pub components: BTreeMap<String, toml::Value>,
+    /// Per-part overrides for a multi-part prefab instance, by part name.
+    #[serde(default)]
+    pub parts: BTreeMap<String, PartOverrideDef>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PartOverrideDef {
+    #[serde(default)]
+    pub components: BTreeMap<String, toml::Value>,
+}
+
+/// One `[prefab.<name>]` (ADR-0035). `components` alone is a one-entity
+/// prefab. With `[[prefab.<name>.part]]`s, each part is one entity, and
+/// `components` is shared by every part.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrefabDef {
+    #[serde(default)]
+    pub components: BTreeMap<String, toml::Value>,
+    #[serde(default, rename = "part")]
+    pub parts: Vec<PartDef>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PartDef {
     pub name: String,
     #[serde(default)]
     pub components: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SystemDef {
     pub name: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SceneDef {
+    /// Prefab library files, relative to the scene file's directory.
+    #[serde(default)]
+    pub prefab_files: Vec<String>,
     #[serde(default)]
     pub meta: Meta,
     #[serde(default)]
     pub audio: AudioMeta,
     #[serde(default)]
     pub environment: EnvironmentMeta,
+    #[serde(default, rename = "prefab")]
+    pub prefabs: BTreeMap<String, PrefabDef>,
     #[serde(default, rename = "entity")]
     pub entities: Vec<EntityDef>,
     #[serde(default, rename = "system")]
     pub systems: Vec<SystemDef>,
+}
+
+/// A prefab library file: `[prefab.<name>]` tables and nothing else. In
+/// particular no `prefab_files`, so libraries can't include each other and
+/// there are no include cycles to detect (ADR-0035).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrefabFileDef {
+    #[serde(default, rename = "prefab")]
+    pub prefabs: BTreeMap<String, PrefabDef>,
 }
