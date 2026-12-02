@@ -695,3 +695,84 @@ fn rendering_a_scenario_with_no_camera_is_a_structured_error() {
         .failure()
         .stderr(predicates::str::contains("RENDER_NO_CAMERA"));
 }
+
+/// `render` dispatches the scene's Lua scripts every tick, like `inspect`
+/// and `mix` — it used to step only the native systems, so a script's
+/// writes never reached the image. A script that turns a cube red must
+/// show red at the cube, and a scene without it must not.
+#[test]
+fn render_runs_the_scenes_scripts_every_tick() {
+    let dir = scratch_png().with_extension("dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("redden.lua");
+    std::fs::write(
+        &script,
+        "function on_tick(components, tick, dt)\n\
+         \x20   local m = components.Material\n\
+         \x20   m.color = { 1.0, 0.0, 0.0 }\n\
+         \x20   return { Material = m }\n\
+         end\n",
+    )
+    .unwrap();
+    let scene = |name: &str, script_table: &str| {
+        let path = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &path,
+            format!(
+                "[[entity]]\nname = \"camera\"\n\n\
+                 [entity.components.Transform]\nposition = [0.0, 0.0, 2.0]\n\n\
+                 [entity.components.Camera]\ntarget = [0.0, 0.0, 0.0]\n\n\
+                 [[entity]]\nname = \"cube\"\n\n\
+                 [entity.components.Transform]\n\n\
+                 [entity.components.MeshRef]\nmesh = \"cube\"\n\n\
+                 [entity.components.Material]\ncolor = [1.0, 1.0, 1.0]\n\n{script_table}"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let center = |scene: &std::path::Path| {
+        let out = dir.join(format!(
+            "{}.png",
+            scene.file_stem().unwrap().to_str().unwrap()
+        ));
+        Command::cargo_bin("engine")
+            .unwrap()
+            .env_remove("DISPLAY")
+            .args([
+                "render",
+                scene.to_str().unwrap(),
+                "--to",
+                out.to_str().unwrap(),
+                "--width",
+                "64",
+                "--height",
+                "64",
+                "--ticks",
+                "1",
+            ])
+            .assert()
+            .success();
+        image::open(&out).unwrap().into_rgba8().get_pixel(32, 32).0
+    };
+
+    let plain = center(&scene("plain", ""));
+    let scripted = center(&scene(
+        "scripted",
+        &format!(
+            "[entity.components.Script]\npath = \"{}\"\nfunction = \"on_tick\"\n",
+            script.display()
+        ),
+    ));
+    assert!(
+        plain[1] > 40 && u32::from(plain[1]) * 2 > u32::from(plain[0]),
+        "the unscripted cube should be lit white: {plain:?}"
+    );
+    assert!(
+        scripted[0] > 40
+            && u32::from(scripted[0]) > 4 * u32::from(scripted[1])
+            && u32::from(scripted[0]) > 4 * u32::from(scripted[2]),
+        "the script should have turned the cube red: {scripted:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

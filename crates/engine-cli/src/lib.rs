@@ -301,7 +301,10 @@ impl Game {
     /// Builds `scene`, runs it for `ticks` ticks, and renders the final
     /// world state to a `width`x`height` PNG at `to`. The one place scene
     /// build, run, and render are joined, so every `render` CLI command and
-    /// `weft_render` share this path (see ADR-0007).
+    /// `weft_render` share this path (see ADR-0007). Each tick dispatches
+    /// the scene's Lua scripts after the systems, exactly as `run`/
+    /// `inspect`/`mix`/`play` do, so a render shows the same world state
+    /// `inspect` dumps at that tick.
     #[allow(clippy::too_many_arguments)]
     pub fn render_scene(
         &self,
@@ -313,9 +316,16 @@ impl Game {
         assets_dir: &Path,
         to: &Path,
     ) -> Result<(), CliError> {
-        let mut sim = self.build_sim(SimSource::Scene(scene.to_path_buf()), seed, assets_dir)?;
-        sim.run(ticks)
-            .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))?;
+        let Built {
+            mut sim,
+            dumpers,
+            mut host,
+            ..
+        } = SimSource::Scene(scene.to_path_buf()).build_with_scripts(self, seed, assets_dir)?;
+        let components = (self.components)();
+        for _ in 0..ticks {
+            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+        }
         let environment = sim
             .resources
             .required::<engine_core::EnvironmentSettings>()
