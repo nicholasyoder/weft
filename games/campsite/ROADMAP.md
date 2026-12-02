@@ -31,7 +31,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M3's game-side work is done (firewood, the fire, and day to dusk, all 2026-12-02) and awaits the user's play-test; see "What to judge in the play-test" under M3. M2 was signed off on 2026-12-02 after a play-test. M3's engine blockers (in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section, under "Unblocks campsite M3") have all landed. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M4. M3 was signed off on 2026-12-02 after a play-test (firewood, the fire and day to dusk all looked right for the slice); M2 and M1 before it. M4's "Unblocked when" list still needs refining before its engine items are pulled into [`/ROADMAP.md`](../../ROADMAP.md)'s Now section. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -71,7 +71,9 @@ Game-side work for M2, done 2026-12-02. Screenshot: [`screenshots/2026-12-02-m2.
 
 What to judge in the play-test: walking and jogging pace across the ~10 m clearing, how starts and stops feel (snappy vs. icy), mouse sensitivity (`FirstPerson.mouse_sensitivity` in the scene changes it), the jump, sliding along the rocks and round the fire pit, and whether the wind and birds sit at a comfortable level (`volume` on the `wind` and `birds` entities, or `[audio]`'s master).
 
-### M3 — A tiny bit of game
+### M3 — A tiny bit of game ✅
+
+Signed off 2026-12-02 after the user played it: gathering, lighting the fire and the fade to dusk all looked right for what the slice is aiming at. Two things stood out, both already logged: the two sun discs mid-cycle (P36), and a bluish sky reflection on the props generally, not just the rocks (P15). Both are left for later; neither blocks M3.
 
 Gather a few pieces of firewood, then light the fire as the sun sets. The fire is a flickering point light plus particles plus emissive embers, and the scene moves from day to dusk.
 
@@ -147,7 +149,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P12 | M0 | The sun light and the HDRI's sun are authored separately, so nothing keeps their directions or colors consistent. | low | **closed** (game). The `sun` direction is measured from the map's brightest texels (29° up, 36° azimuth) and documented in the scene. IBL's `map_lighting_clamp` keeps the map's sun out of the lighting so it isn't counted twice. Deriving the light from the map was rejected for now, because the stored sun is clipped at RGB9E5's ceiling, so its energy can't be recovered ([ADR-0031](../../docs/decisions/0031-cpu-prefiltered-image-based-lighting.md)) |
 | P13 | M0 | The "Mouse input" item on the engine roadmap was stale: cursor delta and cursor grab already exist (`MouseDelta`, used by the sandbox). Only buttons and scroll are missing, and nothing needs them yet. | low | engine → item rewritten and moved to the gameplay backlog |
 | P14 | M0 | Every game re-writes a character controller and camera rig (the sandbox has third-person, this game has first-person; same `move_character` + gravity + jump code). | low | accepted for now. Revisit when a third game wants one |
-| P15 | M1 | The scanned rocks are authored glossy (roughness 0.3–0.5), and with IBL they reflect the sky everywhere, crevices and shadowed faces included, which reads as a faint bluish sheen. `Material` has no occlusion map, so nothing darkens the reflections in cavities (Poly Haven ships AO in the ARM map's R channel). | med | engine → rendering backlog "Ambient occlusion" item (occlusion map + specular occlusion first) |
+| P15 | M1 | Seen again in the M3 play-test, on the props generally, not just the rocks. The scanned rocks are authored glossy (roughness 0.3–0.5), and with IBL they reflect the sky everywhere, crevices and shadowed faces included, which reads as a faint bluish sheen. `Material` has no occlusion map, so nothing darkens the reflections in cavities (Poly Haven ships AO in the ARM map's R channel). | med | engine → rendering backlog "Ambient occlusion" item (occlusion map + specular occlusion first) |
 | P16 | M1 | MSAA smooths silhouettes only. The barrel's ribbed normal map and the gravel still show a little shading aliasing (specular crawl), which shows more in motion than in a still. | low | engine → rendering backlog: "Specular anti-aliasing" (Toksvig) item, and the TAA item |
 | P17 | M1 | Shadows end abruptly ~26 m from the camera target: there's one fixed orthographic shadow volume, so distant props and the far ground are never shadowed. | low | engine → rendering backlog "Cascaded shadow maps" item |
 | P18 | M2 | The rocks' colliders are boxes (scaled mesh bounds, trimmed ~10% horizontally), so the player bumps into air at their corners and can't touch the rock where it's narrower than its box. A rock wants a convex hull. | low | engine → gameplay backlog's physics item (convex-hull and compound colliders) |
