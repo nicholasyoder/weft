@@ -79,15 +79,16 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M3"
 - [x] **Emissive materials**: glowing embers, and the first thing bright enough for bloom to catch ([ADR-0037](../../docs/decisions/0037-emissive-materials.md))
 - [ ] **Bloom**: the embers, flames and fire-lit highlights glow instead of clipping to flat shapes
 - [ ] **Particles (additive)**: the flames and sparks
+- [ ] **Environment-map crossfade**: the sky fades from the day HDRI to a CC0 dusk HDRI, its lighting with it
 
-Not yet listed: the sky's change from day to dusk. The sun `Light`, the map's `map_intensity` and `Camera.exposure` can already be animated by a system, but the day HDRI stays a midday sky with its sun disc fixed 29° up. Which engine item fixes that (a tint on the day map, a crossfade to a dusk HDRI, or a procedural sky) is undecided.
+The sky's change to dusk was decided 2026-12-02: crossfade to a dusk HDRI (over tinting the day map, whose sun disc would stay 29° up, or a procedural sky). The two HDRIs' horizons may not match mid-blend; judge that at review.
 
 Already in the engine, so not blockers: point lights (windowed inverse-square falloff with a `range`), and every `Light`, `Material`, `Camera` and `[environment]` value is re-read each frame, so a system can flicker or fade them; `PhysicsState::cast_ray` for looking at a log (sensors are hit, and the character walks through them); despawn (physics, render and audio all evict); screen-space `Text` for a prompt and a counter; keyboard input (`Input::is_held`); and an `AudioSource` with `playing = false` that starts when a system sets it.
 
 Game-side plan:
 - **Firewood**: a few log prefabs around the clearing with sensor colliders, so the camera's ray finds them and the player walks through them rather than needing step-up (P24). Looking at one within ~2 m shows a `Text` prompt; a fresh press of **E** (edge-tracked like the jump) despawns it and counts it in a corner `Text`. E rather than a click, so mouse buttons (P13) don't block M3.
 - **The fire**: with the wood gathered, E at the fire pit lights it. That spawns or enables the fire's parts: a point `Light` whose intensity and color a system flickers from the seeded RNG, ember logs whose `emissive` pulses with it, a particle emitter, and a CC0 crackle loop (`AudioSource` set playing).
-- **Day to dusk**: a game `DayCycle` component, dumped so `inspect` shows the time of day, drives the sun's direction, color and intensity down to the horizon, with `map_intensity` and `Camera.exposure`, plus whatever the sky item turns out to be.
+- **Day to dusk**: a game `DayCycle` component, dumped so `inspect` shows the time of day, drives the sun's direction, color and intensity down to the horizon, with `map_intensity` and `Camera.exposure`, plus the environment-map blend from day to dusk.
 - **Accepted for M3, judged at review**: point lights cast no shadows, so firelight reaches props on the far side of the bench and barrel (rendering backlog); the crackle isn't positional and its volume is fixed once started (P25, audio backlog); HUD text is placed in pixels for the default 1280×720 window.
 
 ### M4 — Ship it
