@@ -64,8 +64,9 @@ fn default_map_lighting_clamp() -> f32 {
 /// a hemisphere field (`sky_color`, `ground_color`, `intensity`) fails as
 /// `SCENE_PARSE_ERROR`: with a map, the map is the environment and those
 /// fields would silently do nothing. The same goes for a key that needs
-/// something absent: a `map_*` or `sun_disc_*` key without `map` (only a
-/// map draws a sky to put the disc in, ADR-0042), and a `map_b_*` key or
+/// something absent: a `map_*`, `sun_disc_*` or `ground_albedo` key
+/// without `map` (only a map draws a sky to put the disc in, ADR-0042, and
+/// the fallback environment has its own `ground_color`, ADR-0045), and a `map_b_*` key or
 /// `map_blend` without `map_b` (ADR-0040).
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "RawEnvironmentMeta")]
@@ -90,6 +91,9 @@ pub(crate) struct EnvironmentMeta {
     /// diameter in degrees, and a radiance multiplier.
     pub sun_disc_size: f32,
     pub sun_disc_intensity: f32,
+    /// A lit ground standing in for the map below its horizon, in the
+    /// lighting only (ADR-0045).
+    pub ground_albedo: Option<[f32; 3]>,
 }
 
 /// `[environment]` exactly as written, before defaults.
@@ -110,6 +114,7 @@ pub(crate) struct RawEnvironmentMeta {
     map_blend: Option<f32>,
     sun_disc_size: Option<f32>,
     sun_disc_intensity: Option<f32>,
+    ground_albedo: Option<[f32; 3]>,
 }
 
 impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
@@ -137,6 +142,7 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
                 ("map_b", raw.map_b.is_some()),
                 ("sun_disc_size", raw.sun_disc_size.is_some()),
                 ("sun_disc_intensity", raw.sun_disc_intensity.is_some()),
+                ("ground_albedo", raw.ground_albedo.is_some()),
             ];
             if let Some((name, _)) = map_only.iter().find(|(_, set)| *set) {
                 return Err(format!(
@@ -176,6 +182,7 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
             map_blend: raw.map_blend.unwrap_or(0.0),
             sun_disc_size: raw.sun_disc_size.unwrap_or_else(default_sun_disc_size),
             sun_disc_intensity: raw.sun_disc_intensity.unwrap_or(1.0),
+            ground_albedo: raw.ground_albedo,
         })
     }
 }
@@ -206,6 +213,7 @@ impl Default for EnvironmentMeta {
             map_blend: 0.0,
             sun_disc_size: default_sun_disc_size(),
             sun_disc_intensity: 1.0,
+            ground_albedo: None,
         }
     }
 }

@@ -94,6 +94,7 @@ pub fn load_with_files(
         map_blend: scene.environment.map_blend,
         sun_disc_size: scene.environment.sun_disc_size,
         sun_disc_intensity: scene.environment.sun_disc_intensity,
+        ground_albedo: scene.environment.ground_albedo,
     });
 
     for entity in entities {

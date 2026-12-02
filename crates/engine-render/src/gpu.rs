@@ -80,6 +80,21 @@ struct Lights {
     uniforms: LightingUniforms,
     /// Every light, in entity-id order. Never longer than `MAX_LIGHTS`.
     list: Vec<GpuLight>,
+    /// The ground standing in below the horizon (ADR-0045), when
+    /// `ground_albedo` is set.
+    ground: Option<GroundLighting>,
+}
+
+/// What a frame's ground radiance is made of (ADR-0045). The sky's share
+/// depends on the prefiltered maps, which `extract_scene` doesn't load, so
+/// `draw()` finishes it: radiance = `albedo × (direct + sky)`.
+#[derive(Debug, Clone, Copy)]
+struct GroundLighting {
+    /// `[environment] ground_albedo`.
+    albedo: [f32; 3],
+    /// Irradiance over π that every directional light gives an open,
+    /// upward-facing plane: `Σ color × intensity × max(−direction.y, 0) / π`.
+    direct: [f32; 3],
 }
 
 /// The lighting bind group's uniform (binding 0): per-frame lighting state
@@ -116,14 +131,28 @@ struct LightingUniforms {
     ibl_b: [f32; 4],
     /// `map_b`'s irradiance SH, like `irradiance_sh`.
     irradiance_sh_b: [[f32; 4]; 9],
+    /// The ground below the horizon (ADR-0045). rgb: its radiance. w: 1
+    /// when there is one; at 0 the shader never reads it or the lobe.
+    ground: [f32; 4],
+    /// `ibl::ground_lobe()`, four entries per vec4: the share of each
+    /// prefiltered level's lobe below the horizon. Zero without a ground.
+    ground_lobe: [[f32; 4]; GROUND_LOBE_VEC4S],
 }
+
+/// `ground_lobe`'s length in vec4s.
+const GROUND_LOBE_VEC4S: usize = ibl::SPECULAR_LEVELS as usize * ibl::GROUND_LOBE_ENTRIES / 4;
 
 /// Which environment the IBL resources were built from. When a frame's key
 /// matches the cached one, nothing is recomputed or re-uploaded.
 #[derive(Debug, Clone, PartialEq)]
 enum IblSource {
-    /// An imported map (by content hash) and its `map_lighting_clamp`.
-    Map { hash: String, clamp: f32 },
+    /// An imported map (by content hash), its `map_lighting_clamp`, and
+    /// whether its lower half is zeroed for a ground (ADR-0045).
+    Map {
+        hash: String,
+        clamp: f32,
+        ground: bool,
+    },
     /// The hemisphere sky/ground fallback.
     Gradient { sky: [f32; 3], ground: [f32; 3] },
 }
@@ -723,9 +752,13 @@ pub struct RenderContext {
     ibl_specular: wgpu::Texture,
     ibl_source: Option<IblSource>,
     ibl_irradiance_sh: [[f32; 4]; 9],
+    /// The sky's irradiance on an upward plane (`ibl::Ibl::sky_up`), for
+    /// the ground's radiance (ADR-0045).
+    ibl_sky_up: [f32; 3],
     ibl_specular_b: wgpu::Texture,
     ibl_source_b: Option<IblSource>,
     ibl_irradiance_sh_b: [[f32; 4]; 9],
+    ibl_sky_up_b: [f32; 3],
     targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
@@ -1823,9 +1856,11 @@ impl RenderContext {
             ibl_specular,
             ibl_source: None,
             ibl_irradiance_sh: [[0.0; 4]; 9],
+            ibl_sky_up: [0.0; 3],
             ibl_specular_b,
             ibl_source_b: None,
             ibl_irradiance_sh_b: [[0.0; 4]; 9],
+            ibl_sky_up_b: [0.0; 3],
             targets: None,
             core,
         })
@@ -2199,9 +2234,13 @@ impl RenderContext {
             return Ok(());
         }
         let ibl = match source {
-            IblSource::Map { hash, clamp } => {
+            IblSource::Map {
+                hash,
+                clamp,
+                ground,
+            } => {
                 let map = engine_assets::environment_map::decode(&store.get(hash)?)?;
-                ibl::from_map(&map, *clamp)
+                ibl::from_map(&map, *clamp, *ground)
             }
             IblSource::Gradient { sky, ground } => ibl::from_gradient(*sky, *ground),
         };
@@ -2233,9 +2272,11 @@ impl RenderContext {
         }
         if slot_b {
             self.ibl_irradiance_sh_b = ibl.irradiance_sh;
+            self.ibl_sky_up_b = ibl.sky_up;
             self.ibl_source_b = Some(source.clone());
         } else {
             self.ibl_irradiance_sh = ibl.irradiance_sh;
+            self.ibl_sky_up = ibl.sky_up;
             self.ibl_source = Some(source.clone());
         }
         Ok(())
@@ -2581,9 +2622,22 @@ impl RenderContext {
         if let Some(source_b) = ibl_source_b {
             self.ensure_ibl(source_b, true, &asset_store)?;
         }
+        let (ground, ground_lobe) = match &lights.ground {
+            None => ([0.0; 4], [[0.0; 4]; GROUND_LOBE_VEC4S]),
+            Some(ground) => {
+                let radiance =
+                    ground_radiance(ground, &lights.uniforms, self.ibl_sky_up, self.ibl_sky_up_b);
+                (
+                    [radiance[0], radiance[1], radiance[2], 1.0],
+                    *ground_lobe_vec4s(),
+                )
+            }
+        };
         let uniforms = LightingUniforms {
             irradiance_sh: self.ibl_irradiance_sh,
             irradiance_sh_b: self.ibl_irradiance_sh_b,
+            ground,
+            ground_lobe,
             ..lights.uniforms
         };
         self.core
@@ -3198,6 +3252,40 @@ struct EnvironmentLighting {
     source_b: Option<IblSource>,
     /// The shader's `LightingUniforms::ibl_b` vector; `w` is the blend.
     params_b: [f32; 4],
+    /// `ground_albedo`, validated (ADR-0045).
+    ground_albedo: Option<[f32; 3]>,
+}
+
+/// `ibl::ground_lobe()` packed four to a vec4 for the lighting uniform,
+/// built on first use (only scenes with a ground pay for it).
+fn ground_lobe_vec4s() -> &'static [[f32; 4]; GROUND_LOBE_VEC4S] {
+    static PACKED: std::sync::OnceLock<[[f32; 4]; GROUND_LOBE_VEC4S]> = std::sync::OnceLock::new();
+    PACKED.get_or_init(|| {
+        let lobe = ibl::ground_lobe();
+        std::array::from_fn(|i| std::array::from_fn(|j| lobe[4 * i + j]))
+    })
+}
+
+/// The ground's radiance this frame (ADR-0045): its albedo times the
+/// irradiance over π an open horizontal plane gets, from the directional
+/// lights and from the environment above the horizon, weighted exactly as
+/// the shader weights the two maps' lighting (each map's intensity, and
+/// `map_blend` when it's above 0).
+fn ground_radiance(
+    ground: &GroundLighting,
+    uniforms: &LightingUniforms,
+    sky_up: [f32; 3],
+    sky_up_b: [f32; 3],
+) -> [f32; 3] {
+    let blend = uniforms.ibl_b[3];
+    std::array::from_fn(|i| {
+        let sky = if blend > 0.0 {
+            sky_up[i] * uniforms.ibl[0] * (1.0 - blend) + sky_up_b[i] * uniforms.ibl_b[0] * blend
+        } else {
+            sky_up[i] * uniforms.ibl[0]
+        };
+        ground.albedo[i] * (ground.direct[i] + sky)
+    })
 }
 
 /// Validates one environment map's settings (`map` or `map_b`, named by
@@ -3208,6 +3296,7 @@ fn map_lighting(
     intensity: f32,
     rotation: f32,
     clamp: f32,
+    ground: bool,
 ) -> Result<(IblSource, [f32; 3]), RenderError> {
     let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
     if !(intensity.is_finite() && intensity >= 0.0) {
@@ -3230,6 +3319,7 @@ fn map_lighting(
         IblSource::Map {
             hash: hash.to_string(),
             clamp,
+            ground,
         },
         [intensity, rotation.cos(), rotation.sin()],
     ))
@@ -3258,6 +3348,24 @@ fn environment_lighting(
             environment.sun_disc_intensity
         ));
     }
+    if let Some(albedo) = environment.ground_albedo {
+        if environment.map.is_none() {
+            return invalid(
+                "ground_albedo is set without a `map`: the fallback environment already has \
+                 its own `ground_color`"
+                    .to_string(),
+            );
+        }
+        if !albedo
+            .iter()
+            .all(|&c| c.is_finite() && (0.0..=1.0).contains(&c))
+        {
+            return invalid(format!(
+                "ground_albedo must be three finite reflectances from 0 to 1 (got {albedo:?})"
+            ));
+        }
+    }
+    let ground = environment.ground_albedo.is_some();
     let blend = environment.map_blend;
     if !(blend.is_finite() && (0.0..=1.0).contains(&blend)) {
         return invalid(format!(
@@ -3282,6 +3390,7 @@ fn environment_lighting(
                 environment.map_b_intensity,
                 environment.map_b_rotation,
                 environment.map_b_lighting_clamp,
+                ground,
             )?;
             (Some(source), [intensity, cos, sin, blend])
         }
@@ -3294,12 +3403,14 @@ fn environment_lighting(
                 environment.map_intensity,
                 environment.map_rotation,
                 environment.map_lighting_clamp,
+                ground,
             )?;
             Ok(EnvironmentLighting {
                 source,
                 params: [intensity, cos, sin, max_lod],
                 source_b,
                 params_b,
+                ground_albedo: environment.ground_albedo,
             })
         }
         None => {
@@ -3327,9 +3438,27 @@ fn environment_lighting(
                 params: [environment.intensity, 1.0, 0.0, max_lod],
                 source_b,
                 params_b,
+                ground_albedo: None,
             })
         }
     }
+}
+
+/// Irradiance over π that the directional lights give an open, upward-
+/// facing plane (ADR-0045): `Σ color × intensity × max(−d.y, 0) / π`, with
+/// `d` each light's normalized direction of travel. Unshadowed, since the
+/// ground a surface sees is mostly open ground; point lights are local and
+/// left out. A zero direction contributes nothing.
+fn ground_direct_irradiance(lights: &[GpuLight]) -> [f32; 3] {
+    let mut sum = [0.0f32; 3];
+    for light in lights.iter().filter(|l| l.pos_or_dir[3] == 0.0) {
+        let direction = Vec3::from_slice(&light.pos_or_dir[..3]).normalize_or_zero();
+        let cosine = (-direction.y).max(0.0);
+        for (s, c) in sum.iter_mut().zip(&light.color_intensity[..3]) {
+            *s += c * light.color_intensity[3] * cosine;
+        }
+    }
+    sum.map(|s| s / std::f32::consts::PI)
 }
 
 /// The sky's sun disc (ADR-0042), as `sky_shader.wgsl`'s `sun` and
@@ -3531,10 +3660,19 @@ fn extract_scene(
         irradiance_sh: [[0.0; 4]; 9],
         ibl_b: environment_lighting.params_b,
         irradiance_sh_b: [[0.0; 4]; 9],
+        ground: [0.0; 4],
+        ground_lobe: [[0.0; 4]; GROUND_LOBE_VEC4S],
     };
+    let ground = environment_lighting
+        .ground_albedo
+        .map(|albedo| GroundLighting {
+            albedo,
+            direct: ground_direct_irradiance(&gpu_lights[..light_count]),
+        });
     let lights = Lights {
         uniforms,
         list: gpu_lights,
+        ground,
     };
 
     let aspect = width as f32 / height as f32;
@@ -4354,6 +4492,61 @@ mod tests {
     /// across, and spreads the light's `color × intensity` over its solid
     /// angle, so it delivers the light's own irradiance. No caster, a zero
     /// direction or a zero size draws none.
+    /// The ground's direct share (ADR-0045) is what the directional lights
+    /// give an upward-facing plane: `color × intensity × cos / π`, the
+    /// direction normalized first. A light from below and a point light
+    /// give nothing.
+    #[test]
+    fn the_ground_is_lit_by_the_directional_lights() {
+        let light = |pos_or_dir: [f32; 4], color: [f32; 3], intensity: f32| GpuLight {
+            pos_or_dir,
+            color_intensity: [color[0], color[1], color[2], intensity],
+            range: [0.0; 4],
+        };
+        let pi = std::f32::consts::PI;
+        let straight_down = light([0.0, -2.0, 0.0, 0.0], [1.0, 0.5, 0.25], pi);
+        assert_eq!(ground_direct_irradiance(&[straight_down]), [1.0, 0.5, 0.25]);
+        let lights = [
+            light([0.0, -1.0, 1.0, 0.0], [1.0; 3], pi),
+            light([0.0, 1.0, 0.0, 0.0], [1.0; 3], 100.0),
+            light([0.0, 5.0, 0.0, 1.0], [1.0; 3], 100.0),
+            light([0.0; 4], [1.0; 3], 100.0),
+        ];
+        let [r, ..] = ground_direct_irradiance(&lights);
+        assert!((r - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6, "{r}");
+    }
+
+    /// The ground's radiance is its albedo times direct plus sky light,
+    /// the sky's share weighted like the shader weights the two maps.
+    #[test]
+    fn the_ground_follows_the_crossfade() {
+        let ground = GroundLighting {
+            albedo: [0.5, 0.25, 1.0],
+            direct: [1.0, 1.0, 0.0],
+        };
+        let mut uniforms: LightingUniforms = bytemuck::Zeroable::zeroed();
+        uniforms.ibl = [2.0, 1.0, 0.0, 5.0];
+        uniforms.ibl_b = [4.0, 1.0, 0.0, 0.0];
+        let (sky, sky_b) = ([1.0; 3], [0.5; 3]);
+        // Blend 0: map only, at its intensity (2).
+        assert_eq!(
+            ground_radiance(&ground, &uniforms, sky, sky_b),
+            [1.5, 0.75, 2.0]
+        );
+        // Blend 0.5: 0.5 × 2 × 1 + 0.5 × 4 × 0.5 = 2.
+        uniforms.ibl_b[3] = 0.5;
+        assert_eq!(
+            ground_radiance(&ground, &uniforms, sky, sky_b),
+            [1.5, 0.75, 2.0]
+        );
+        // Blend 1, map_b at intensity 0: only the direct light is left.
+        uniforms.ibl_b = [0.0, 1.0, 0.0, 1.0];
+        assert_eq!(
+            ground_radiance(&ground, &uniforms, sky, sky_b),
+            [0.5, 0.25, 0.0]
+        );
+    }
+
     #[test]
     fn the_sun_disc_carries_the_lights_irradiance() {
         let environment = EnvironmentSettings {

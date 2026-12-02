@@ -125,6 +125,7 @@ mod tests {
         assert_eq!(
             fields,
             [
+                "ground_albedo",
                 "ground_color",
                 "intensity",
                 "map",

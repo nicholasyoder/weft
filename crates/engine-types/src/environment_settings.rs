@@ -27,6 +27,15 @@
 /// The sun on screen is a disc drawn at the shadow-casting directional
 /// `Light` instead, `sun_disc_size` across (ADR-0042).
 ///
+/// A map with no ground in it (Poly Haven's "puresky") still has sky
+/// below its horizon, which would light every surface from below.
+/// `ground_albedo` stands a lit ground in for it in the lighting (ADR-0045):
+/// below the horizon, image-based lighting sees a uniform ground of
+/// radiance `ground_albedo × (E_sun + E_sky) / π`, the irradiance an open
+/// horizontal plane gets from every directional `Light` and from the
+/// environment above the horizon, re-derived every frame so it follows a
+/// day cycle. The visible sky is unchanged.
+///
 /// `engine inspect` dumps it whole, as the world's `environment` key
 /// (ADR-0041), field names as in `[environment]`, `null` for an absent
 /// map.
@@ -77,6 +86,12 @@ pub struct EnvironmentSettings {
     /// disc delivers the light's own irradiance). Below 1 lets a dim
     /// sun's color show through the tone map.
     pub sun_disc_intensity: f32,
+    /// Diffuse reflectance (linear RGB, each in `[0, 1]`) of a ground that
+    /// replaces the environment below the horizon in the lighting
+    /// (ADR-0045). `None` lights from the map's own lower half, as before.
+    /// Only valid with a `map`, since the fallback environment already has
+    /// its own `ground_color`.
+    pub ground_albedo: Option<[f32; 3]>,
 }
 
 impl Default for EnvironmentSettings {
@@ -96,6 +111,7 @@ impl Default for EnvironmentSettings {
             map_blend: 0.0,
             sun_disc_size: 0.53,
             sun_disc_intensity: 1.0,
+            ground_albedo: None,
         }
     }
 }
@@ -123,6 +139,7 @@ mod tests {
                 map_blend: 0.0,
                 sun_disc_size: 0.53,
                 sun_disc_intensity: 1.0,
+                ground_albedo: None,
             }
         );
     }

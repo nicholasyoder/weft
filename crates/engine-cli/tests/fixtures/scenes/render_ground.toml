@@ -1,0 +1,92 @@
+# The ground-occluded lower hemisphere (ADR-0045). The test sky with no
+# ground in it (test_puresky.hdr, its blue gradient mirrored below the
+# horizon, like Poly Haven's "puresky" maps) lights the scene, with a
+# brown ground_albedo standing in below the horizon. The sun Light comes
+# from the map's own sun (+X, 25 degrees up), and the camera looks at the
+# objects' shadowed sides. Lit from below by the mirrored sky they'd be
+# pale blue; here the cube's shadowed face and the rough sphere's
+# underside are warm, lit by the sunlit ground, and the mirror sphere
+# reflects the ground below its equator and the sky above it. The visible
+# sky is the map's, unchanged; the ground plane hides its lower half.
+# Regenerate the map with tools/asset-gen/generate_test_sky.py --puresky.
+
+[environment]
+map = "f50b1e8caba5ddf1a7eae37e7056d71cd17e4d5c4177da064e207237f787e373"
+ground_albedo = [0.3, 0.2, 0.12]
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [-3.2, 1.1, -1.4]
+
+[entity.components.Camera]
+target = [0.0, 0.6, 0.0]
+fov_y_degrees = 55.0
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [0.3, 0.5, 0.9]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.7, 0.7, 0.7]
+roughness = 0.7
+
+[[entity]]
+name = "rough"
+
+[entity.components.Transform]
+position = [0.2, 0.5, -0.6]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.8, 0.8, 0.8]
+roughness = 0.9
+
+[[entity]]
+name = "mirror"
+
+[entity.components.Transform]
+position = [-1.0, 0.55, 0.0]
+scale = [0.55, 0.55, 0.55]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.95, 0.95, 0.95]
+roughness = 0.05
+metallic = 1.0
+
+# The rendered ground has the albedo the lighting's ground stands in for.
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+scale = [25.0, 1.0, 25.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.3, 0.2, 0.12]
+
+# From the map's sun: travels away from +X, 25 degrees up.
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.9063, -0.4226, 0.0]
+color = [1.0, 0.95, 0.9]
+intensity = 3.0
+casts_shadow = true

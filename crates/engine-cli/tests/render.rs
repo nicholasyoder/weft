@@ -51,6 +51,8 @@ const CROSSFADE_ASSETS_DIR: &str = "tests/fixtures/assets";
 const OCCLUSION_SCENE: &str = "tests/fixtures/scenes/render_occlusion.toml";
 const OCCLUSION_GOLDEN: &str = "tests/fixtures/scenes/render_occlusion.golden.png";
 const OCCLUSION_ASSETS_DIR: &str = "tests/fixtures/assets";
+const GROUND_SCENE: &str = "tests/fixtures/scenes/render_ground.toml";
+const GROUND_GOLDEN: &str = "tests/fixtures/scenes/render_ground.golden.png";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -740,6 +742,42 @@ fn render_of_occlusion_maps_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(OCCLUSION_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// The ground-occluded lower hemisphere (ADR-0045): a sky map with no
+/// ground in it, a brown `ground_albedo` standing in below the horizon,
+/// and the camera on the objects' shadowed sides. The rough sphere's
+/// underside and the cube's shadowed face are lit warm by the sunlit
+/// ground instead of blue by the mirrored sky, and the mirror sphere
+/// reflects the ground below its equator. Every pre-existing golden renders
+/// byte-identically with this change (none sets a ground).
+#[test]
+fn render_of_a_ground_occluded_environment_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            GROUND_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            CROSSFADE_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(GROUND_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"

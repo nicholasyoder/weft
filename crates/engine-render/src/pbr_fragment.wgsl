@@ -162,6 +162,37 @@ fn sh_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     return max(e, vec3<f32>(0.0));
 }
 
+// Entries per prefiltered level in `lighting.ground_lobe` (ibl.rs's
+// GROUND_LOBE_ENTRIES).
+const GROUND_LOBE_ENTRIES: u32 = 64u;
+
+fn ground_lobe_entry(level: u32, k: u32) -> f32 {
+    let i = level * GROUND_LOBE_ENTRIES + k;
+    return lighting.ground_lobe[i / 4u][i % 4u];
+}
+
+// How much of the prefiltered lobe around a direction of height `y`, at
+// mip `lod`, falls below the horizon (ADR-0045): what the specular cube
+// would hold there for a ground of radiance 1 and no sky. Entry k sits at
+// s = 2k / (N - 1) - 1 with y = sign(s) s², so it's linear in s within a
+// level and linear across levels, like the cube's trilinear lookup.
+fn ground_lobe(y: f32, lod: f32) -> f32 {
+    let s = sign(y) * sqrt(abs(y));
+    let last = f32(GROUND_LOBE_ENTRIES - 1u);
+    let x = clamp((s * 0.5 + 0.5) * last, 0.0, last);
+    let k0 = u32(floor(x));
+    let k1 = min(k0 + 1u, GROUND_LOBE_ENTRIES - 1u);
+    let fx = x - f32(k0);
+    let top = u32(lighting.ibl.w);
+    let l = clamp(lod, 0.0, lighting.ibl.w);
+    let l0 = u32(floor(l));
+    let l1 = min(l0 + 1u, top);
+    let fl = l - f32(l0);
+    let a = mix(ground_lobe_entry(l0, k0), ground_lobe_entry(l0, k1), fx);
+    let b = mix(ground_lobe_entry(l1, k0), ground_lobe_entry(l1, k1), fx);
+    return mix(a, b, fl);
+}
+
 // Image-based lighting (ADR-0031): the split-sum approximation, with Fdez-
 // Agüera's multiple-scattering energy compensation, which also supplies a
 // roughness-aware Fresnel for splitting energy between specular and
@@ -203,6 +234,21 @@ fn image_based_lighting(
         let weight_b = lighting.ibl_b.x * blend;
         prefiltered = prefiltered * weight_a + prefiltered_b * weight_b;
         diffuse_light = diffuse_light * weight_a + diffuse_light_b * weight_b;
+        intensity = 1.0;
+    }
+    // The ground (ADR-0045): with a ground, each map was prefiltered with
+    // its lower half zeroed, and a uniform ground of `lighting.ground.rgb`
+    // fills it, after the maps' intensities and the crossfade (it has its
+    // own radiance, re-derived every frame from the sun and the sky). Its
+    // diffuse share is exactly the plane-horizon view factor (1 - n.y) / 2;
+    // its specular share is the lobe below the horizon. Rotating a map
+    // turns it around +Y, so neither depends on the rotation. Behind a
+    // uniform branch, so without a ground the arithmetic is unchanged.
+    if (lighting.ground.w > 0.0) {
+        let ground = lighting.ground.rgb;
+        prefiltered = prefiltered * intensity
+            + ground * ground_lobe(specular_dir.y, roughness * lighting.ibl.w);
+        diffuse_light = diffuse_light * intensity + ground * (0.5 - 0.5 * n.y);
         intensity = 1.0;
     }
     let brdf = textureSampleLevel(brdf_lut, ibl_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;

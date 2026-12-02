@@ -73,6 +73,13 @@ struct Lighting {
     ibl_b: vec4<f32>,
     // `map_b`'s irradiance SH, like `irradiance_sh`.
     irradiance_sh_b: array<vec4<f32>, 9>,
+    // The ground standing in below the horizon (ADR-0045). rgb: its
+    // radiance. w: 1 with a ground; at 0 nothing below is read.
+    ground: vec4<f32>,
+    // The share of each prefiltered level's lobe below the horizon,
+    // GROUND_LOBE_ENTRIES per level, four to a vec4 — see `ground_lobe`
+    // in pbr_fragment.wgsl and ibl.rs.
+    ground_lobe: array<vec4<f32>, 96>,
 };
 
 @group(3) @binding(0)

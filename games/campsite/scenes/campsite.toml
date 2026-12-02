@@ -29,10 +29,19 @@ prefab_files = ["props.toml"]
 # where the light comes from), so it needs no rotation. At 0.25 and the
 # cycle's end exposure (+0.75) the dusk sky reads as dusk, not day, with
 # the clearing still visible (judged by eye, screenshots/2026-12-02-m3-dusk-*).
+#
+# Both "puresky" maps have no ground in them: below the horizon they're
+# still sky, bright blue by day, which lit the props' shadowed sides pale
+# blue from below (P37). ground_albedo stands a lit ground in for it in the
+# lighting (ADR-0045), its radiance re-derived every frame from the sun and
+# the sky above, so it darkens through the day cycle. The value is
+# forest_ground_06's mean linear albedo (the ground texture below); keep the
+# two in step if the ground changes. The visible sky is unchanged.
 [environment]
 map = "3ef41df6e38f40f345d147ffebdbf728bfc0b4241f96fcfd74f52a5ab34e392e"
 map_b = "4740687056bea3de83f31b30c26a1093fd555ed11996a4277870060d95352f25"
 map_b_intensity = 0.25
+ground_albedo = [0.10, 0.06, 0.03]
 
 # Points away from the HDRI's sun disc: 29 degrees up, at atan2(z, x) = 36
 # degrees in the map's frame (measured from the map's brightest texels,

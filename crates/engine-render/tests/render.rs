@@ -1337,6 +1337,115 @@ fn an_invalid_sun_disc_is_a_structured_error() {
     }
 }
 
+/// `tools/asset-gen/generate_test_sky.py --puresky`: the day test sky with
+/// no ground, its gradient mirrored below the horizon.
+const PURESKY: &str = "f50b1e8caba5ddf1a7eae37e7056d71cd17e4d5c4177da064e207237f787e373";
+
+/// The ground-free sky, with a ground of `albedo` standing in below the
+/// horizon (ADR-0045), crossfaded toward the dusk sky by `blend`.
+fn grounded(albedo: Option<[f32; 3]>, blend: f32) -> EnvironmentSettings {
+    EnvironmentSettings {
+        ground_albedo: albedo,
+        ..crossfade(PURESKY, (blend > 0.0).then_some(DUSK_SKY), blend)
+    }
+}
+
+/// One context follows the ground between frames (ADR-0045): turning it on
+/// re-prefilters each map with its lower half zeroed, changing the albedo
+/// or the sun only changes a uniform, the crossfade's second map is
+/// zeroed too, and turning it off restores the map's own lower half. Every
+/// frame is byte-identical to a fresh context's.
+#[test]
+fn a_reused_context_follows_the_ground_between_frames() {
+    let assets_dir = environment_map_assets();
+    let brown = Some([0.3, 0.2, 0.12]);
+    let mut lit = crossfade_world();
+    lit.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.9, -0.42, 0.0),
+            },
+            color: [1.0, 0.95, 0.9],
+            intensity: 3.0,
+            casts_shadow: true,
+        },
+    ));
+    let mut dim = crossfade_world();
+    dim.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.9, -0.42, 0.0),
+            },
+            color: [1.0, 0.95, 0.9],
+            intensity: 0.3,
+            casts_shadow: true,
+        },
+    ));
+    let steps = [
+        (&lit, grounded(None, 0.0)),
+        (&lit, grounded(brown, 0.0)),
+        (&lit, grounded(Some([0.1, 0.1, 0.1]), 0.0)),
+        (&dim, grounded(Some([0.1, 0.1, 0.1]), 0.0)),
+        (&dim, grounded(Some([0.1, 0.1, 0.1]), 0.5)),
+        (&lit, grounded(None, 0.5)),
+        (&lit, grounded(None, 0.0)),
+        (&lit, grounded(brown, 0.0)),
+    ];
+    let expected: Vec<_> = steps
+        .iter()
+        .map(|(world, environment)| {
+            render_scene(world, 48, 48, &assets_dir, environment.clone()).unwrap()
+        })
+        .collect();
+    assert_ne!(expected[0], expected[1], "a ground changes the lighting");
+    assert_ne!(expected[1], expected[2], "the albedo matters");
+    assert_ne!(expected[2], expected[3], "the ground follows the sun");
+    assert_ne!(expected[3], expected[4], "and the crossfade");
+    assert_eq!(expected[0], expected[6]);
+    assert_eq!(expected[1], expected[7]);
+
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    for (i, ((world, environment), expected)) in steps.iter().zip(&expected).enumerate() {
+        let frame =
+            render_scene_with_context(&mut ctx, world, 48, 48, &assets_dir, environment.clone())
+                .unwrap();
+        assert_eq!(
+            frame.as_raw(),
+            expected.as_raw(),
+            "step {i} ({environment:?}) differs from a fresh context's render"
+        );
+    }
+}
+
+/// A ground that can't be honored fails loudly (ADR-0045), every frame,
+/// since a system can write one: an albedo outside `[0, 1]` or non-finite,
+/// and a ground with no map (the fallback has its own `ground_color`).
+#[test]
+fn an_invalid_ground_is_a_structured_error() {
+    let assets_dir = environment_map_assets();
+    let world = crossfade_world();
+    let cases = [
+        grounded(Some([1.01, 0.2, 0.1]), 0.0),
+        grounded(Some([0.3, -0.01, 0.1]), 0.0),
+        grounded(Some([0.3, 0.2, f32::NAN]), 0.0),
+        grounded(Some([f32::INFINITY, 0.2, 0.1]), 0.0),
+        EnvironmentSettings {
+            ground_albedo: Some([0.3, 0.2, 0.1]),
+            ..EnvironmentSettings::default()
+        },
+    ];
+    for environment in cases {
+        let err = render_scene(&world, 16, 16, &assets_dir, environment.clone()).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_ENVIRONMENT", "{environment:?}");
+        assert!(err.to_string().contains("ground_albedo"), "{err}");
+    }
+    for albedo in [[0.0; 3], [1.0; 3]] {
+        render_scene(&world, 16, 16, &assets_dir, grounded(Some(albedo), 0.0)).unwrap();
+    }
+}
+
 /// Crossfade settings that can't be honored fail loudly (ADR-0040): a
 /// blend outside `[0, 1]` or non-finite, a blend above 0 with nothing to
 /// fade toward, a second map without a first, and bad `map_b_*` values.

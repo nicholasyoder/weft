@@ -78,8 +78,9 @@ async fn weft_inspect_dumps_the_environment_and_audio() {
     )
     .await;
     assert!(world["environment"]["map"].is_null(), "{world}");
-    assert_eq!(world["environment"].as_object().unwrap().len(), 14);
+    assert_eq!(world["environment"].as_object().unwrap().len(), 15);
     assert_eq!(world["environment"]["sun_disc_intensity"], 1.0);
+    assert!(world["environment"]["ground_albedo"].is_null(), "{world}");
     assert_eq!(world["environment"]["map_blend"], 0.0);
     client.cancel().await.ok();
 }

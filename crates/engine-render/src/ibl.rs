@@ -16,6 +16,13 @@
 //! scenes without one, the hemisphere sky/ground gradient
 //! ([`from_gradient`]), so both kinds of scene take the same shader path.
 //!
+//! A map can be ground-occluded (ADR-0045): everything below its horizon
+//! is zeroed before prefiltering, and the shader adds a uniform ground of
+//! per-frame radiance there instead. Its diffuse share is exactly
+//! `(1 − n.y) / 2`; its specular share is [`ground_lobe`], the zeroed half
+//! prefiltered through this same pipeline, so sky and ground add up to a
+//! seamless environment at every roughness.
+//!
 //! Everything here is plain single-precision CPU arithmetic in a fixed
 //! order, so the result is the same bytes whichever GPU driver then samples
 //! it. Prefiltering a bright sun on the GPU would make every lit pixel
@@ -53,13 +60,23 @@ pub(crate) struct Ibl {
     /// `size²` packed `RGB9E5` texels, in wgpu's layer order (+X, −X, +Y,
     /// −Y, +Z, −Z), rows top-down.
     pub specular: Vec<Vec<u32>>,
+    /// Irradiance over π that an upward-facing plane gets from the part of
+    /// the environment above the horizon (the clamped map's, exactly, not
+    /// via SH): the sky's share of a ground's lighting (ADR-0045). Zero
+    /// for the gradient fallback, which never has a ground term.
+    pub sky_up: Rgb,
 }
 
 /// Lighting from an imported environment map. Every texel brighter than
 /// `clamp` is scaled down to it first (hue kept), which is how a sky's sun
 /// is left to the scene's directional `Light` — see ADR-0031.
-pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32) -> Ibl {
-    let base = Equirect {
+///
+/// With `ground`, every texel whose centre is below the horizon is zeroed
+/// first (ADR-0045), so the result is the sky alone and the shader adds the
+/// ground. The horizon falls between texel rows for an even height, and
+/// stays there through the 2×2 downsamples below.
+pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32, ground: bool) -> Ibl {
+    let mut base = Equirect {
         width: map.width,
         height: map.height,
         texels: map
@@ -68,6 +85,9 @@ pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32) -> Ibl {
             .map(|&t| clamp_radiance(decode_rgb9e5(t), clamp))
             .collect(),
     };
+    if ground {
+        base.zero_below_horizon();
+    }
     // Go down to the first level no wider than 4 texels per cube texel:
     // the cube's bilinear taps then never skip source texels.
     let mut source = base;
@@ -75,12 +95,9 @@ pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32) -> Ibl {
         source = source.downsample();
     }
     let irradiance_sh = fold_irradiance(project_sh(&source));
+    let sky_up = upward_irradiance(&source);
 
-    let mut chain = vec![equirect_to_cube(&source, SPECULAR_SIZE)];
-    while chain.last().expect("non-empty").size > 1 {
-        let next = chain.last().expect("non-empty").downsample();
-        chain.push(next);
-    }
+    let chain = cube_chain(&source);
     let mut specular = vec![chain[0].pack()];
     for level in 1..SPECULAR_LEVELS {
         specular.push(prefilter(&chain, level).pack());
@@ -88,7 +105,83 @@ pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32) -> Ibl {
     Ibl {
         irradiance_sh,
         specular,
+        sky_up,
     }
+}
+
+/// The source equirect resampled to the specular cube's top size, then
+/// box-downsampled to 1².
+fn cube_chain(source: &Equirect) -> Vec<CubeLevel> {
+    let mut chain = vec![equirect_to_cube(source, SPECULAR_SIZE)];
+    while chain.last().expect("non-empty").size > 1 {
+        let next = chain.last().expect("non-empty").downsample();
+        chain.push(next);
+    }
+    chain
+}
+
+/// Entries per prefiltered level in [`ground_lobe`].
+pub(crate) const GROUND_LOBE_ENTRIES: usize = 64;
+/// The width of the equirect the ground lobe is measured on: the width
+/// every map of 512 texels or more is prefiltered from (see [`from_map`]).
+const GROUND_LOBE_SOURCE_WIDTH: u32 = 4 * SPECULAR_SIZE;
+/// Azimuths averaged per entry, so the cube's face layout doesn't show.
+const GROUND_LOBE_AZIMUTHS: u32 = 8;
+
+/// How much of each prefiltered level's lobe falls below the horizon
+/// (ADR-0045): the value the specular cube would hold, at mip `level` and
+/// a direction of height `y`, for an environment that is 0 above the
+/// horizon and 1 below. A ground-occluded map's cube is its sky with the
+/// lower half zeroed, so adding `ground radiance × lobe` restores a
+/// seamless environment, horizon included, at every roughness.
+///
+/// Laid out level-major, [`GROUND_LOBE_ENTRIES`] per level, entry `k` at
+/// `s = 2k / (N − 1) − 1` and `y = sign(s) · s²`, which spends most entries
+/// near the horizon, where the mirror level's step is. The shader
+/// interpolates linearly in `s` and between levels, like the cube's
+/// trilinear lookup. Measured once per process through the same equirect →
+/// cube → GGX pipeline as every map, so it matches the cube's own blur.
+pub(crate) fn ground_lobe() -> &'static [f32] {
+    static LOBE: OnceLock<Vec<f32>> = OnceLock::new();
+    LOBE.get_or_init(|| {
+        let (width, height) = (GROUND_LOBE_SOURCE_WIDTH, GROUND_LOBE_SOURCE_WIDTH / 2);
+        let step = Equirect {
+            width,
+            height,
+            texels: (0..height)
+                .flat_map(|y| {
+                    let below = if y >= height / 2 { 1.0 } else { 0.0 };
+                    (0..width).map(move |_| [below; 3])
+                })
+                .collect(),
+        };
+        let chain = cube_chain(&step);
+        let samples: Vec<_> = (1..SPECULAR_LEVELS)
+            .map(|level| ggx_samples(level_roughness(level), SPECULAR_SIZE))
+            .collect();
+        let mut lobe = Vec::with_capacity(SPECULAR_LEVELS as usize * GROUND_LOBE_ENTRIES);
+        for level in 0..SPECULAR_LEVELS as usize {
+            for k in 0..GROUND_LOBE_ENTRIES {
+                let s = 2.0 * k as f32 / (GROUND_LOBE_ENTRIES - 1) as f32 - 1.0;
+                let y = s * s.abs();
+                let horizontal = (1.0 - y * y).max(0.0).sqrt();
+                let mut sum = 0.0f32;
+                for a in 0..GROUND_LOBE_AZIMUTHS {
+                    // Offset by half a step, so no azimuth sits exactly on
+                    // a cube face's diagonal.
+                    let phi = 2.0 * PI * (a as f32 + 0.5) / GROUND_LOBE_AZIMUTHS as f32;
+                    let n = [horizontal * phi.cos(), y, horizontal * phi.sin()];
+                    sum += if level == 0 {
+                        sample_cube(&chain, n, 0.0)[0]
+                    } else {
+                        prefilter_at(&chain, &samples[level - 1], n)[0]
+                    };
+                }
+                lobe.push(sum / GROUND_LOBE_AZIMUTHS as f32);
+            }
+        }
+        lobe
+    })
 }
 
 /// Lighting from the hemisphere fallback: radiance `mix(ground, sky, y ·
@@ -127,6 +220,7 @@ pub(crate) fn from_gradient(sky: Rgb, ground: Rgb) -> Ibl {
     Ibl {
         irradiance_sh,
         specular,
+        sky_up: [0.0; 3],
     }
 }
 
@@ -155,6 +249,13 @@ struct Equirect {
 }
 
 impl Equirect {
+    /// Zeroes every texel whose centre is below the horizon (ADR-0045).
+    fn zero_below_horizon(&mut self) {
+        let first = (self.height / 2 + self.height % 2) as usize;
+        let row = self.width as usize;
+        self.texels[first * row..].fill([0.0; 3]);
+    }
+
     /// The next 2×2 box-filtered mip (the same rule as `mipmap.rs`).
     fn downsample(&self) -> Self {
         let (w, h) = ((self.width / 2).max(1), (self.height / 2).max(1));
@@ -270,6 +371,25 @@ fn project_sh(eq: &Equirect) -> [Rgb; 9] {
         }
     }
     sum.map(|c| c.map(|v| v as f32))
+}
+
+/// Irradiance over π on an upward-facing plane, `∫ L · max(y, 0) dΩ / π`,
+/// each texel weighted by its exact solid angle, accumulated in f64.
+fn upward_irradiance(eq: &Equirect) -> Rgb {
+    let mut sum = [0.0f64; 3];
+    for y in 0..eq.height {
+        for x in 0..eq.width {
+            let (dir, solid_angle) = eq.texel_direction(x, y);
+            if dir[1] <= 0.0 {
+                continue;
+            }
+            let radiance = eq.texels[(y * eq.width + x) as usize];
+            for (s, r) in sum.iter_mut().zip(radiance) {
+                *s += f64::from(r) * f64::from(dir[1]) * solid_angle;
+            }
+        }
+    }
+    sum.map(|s| (s / std::f64::consts::PI) as f32)
 }
 
 /// Convolves radiance coefficients with the clamped cosine (Ramamoorthi &
@@ -531,28 +651,31 @@ fn ggx_samples(roughness: f32, source_size: u32) -> Vec<PrefilterSample> {
 /// GGX-convolves the source chain's top level into prefiltered mip `level`.
 fn prefilter(chain: &[CubeLevel], level: u32) -> CubeLevel {
     let samples = ggx_samples(level_roughness(level), chain[0].size);
-    CubeLevel::from_fn(SPECULAR_SIZE >> level, |n| {
-        let up = if n[2].abs() < 0.999 {
-            [0.0, 0.0, 1.0]
-        } else {
-            [1.0, 0.0, 0.0]
-        };
-        let tangent = normalize(cross(up, n));
-        let bitangent = cross(n, tangent);
-        let mut sum = [0.0f32; 3];
-        let mut weight = 0.0f32;
-        for s in &samples {
-            let l: [f32; 3] = std::array::from_fn(|i| {
-                tangent[i] * s.dir[0] + bitangent[i] * s.dir[1] + n[i] * s.dir[2]
-            });
-            let c = sample_cube(chain, l, s.lod);
-            for (acc, v) in sum.iter_mut().zip(c) {
-                *acc += v * s.n_dot_l;
-            }
-            weight += s.n_dot_l;
+    CubeLevel::from_fn(SPECULAR_SIZE >> level, |n| prefilter_at(chain, &samples, n))
+}
+
+/// The GGX-weighted average of the chain around unit direction `n`.
+fn prefilter_at(chain: &[CubeLevel], samples: &[PrefilterSample], n: [f32; 3]) -> Rgb {
+    let up = if n[2].abs() < 0.999 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let tangent = normalize(cross(up, n));
+    let bitangent = cross(n, tangent);
+    let mut sum = [0.0f32; 3];
+    let mut weight = 0.0f32;
+    for s in samples {
+        let l: [f32; 3] = std::array::from_fn(|i| {
+            tangent[i] * s.dir[0] + bitangent[i] * s.dir[1] + n[i] * s.dir[2]
+        });
+        let c = sample_cube(chain, l, s.lod);
+        for (acc, v) in sum.iter_mut().zip(c) {
+            *acc += v * s.n_dot_l;
         }
-        sum.map(|v| v / weight)
-    })
+        weight += s.n_dot_l;
+    }
+    sum.map(|v| v / weight)
 }
 
 /// The split-sum BRDF LUT (Karis 2013): texel `(x, y)` holds the scale and
@@ -673,7 +796,7 @@ mod tests {
             height: 32,
             texels: vec![encode_rgb9e5([0.5, 1.0, 2.0]); 64 * 32],
         };
-        let ibl = from_map(&map, 16.0);
+        let ibl = from_map(&map, 16.0, false);
         assert!(close(ibl.irradiance_sh[0][0], 0.5, 1e-3));
         assert!(close(ibl.irradiance_sh[0][2], 2.0, 1e-3));
         for coeff in &ibl.irradiance_sh[1..] {
@@ -716,6 +839,7 @@ mod tests {
                 texels,
             },
             16.0,
+            false,
         );
         // +X face center, and a texel 45 degrees off it.
         let center = |level: usize| {
@@ -729,6 +853,131 @@ mod tests {
                 "peak should fall with roughness: {peaks:?}"
             );
         }
+    }
+
+    /// `ground_lobe` at height `y` and integer `level`, interpolated the
+    /// way `pbr_fragment.wgsl`'s `ground_lobe` does within a level.
+    fn lobe_at(y: f32, level: usize) -> f32 {
+        let lobe = &ground_lobe()[level * GROUND_LOBE_ENTRIES..][..GROUND_LOBE_ENTRIES];
+        let last = (GROUND_LOBE_ENTRIES - 1) as f32;
+        let x = ((y.signum() * y.abs().sqrt()) * 0.5 + 0.5) * last;
+        let k0 = (x.floor() as usize).min(GROUND_LOBE_ENTRIES - 1);
+        let k1 = (k0 + 1).min(GROUND_LOBE_ENTRIES - 1);
+        let f = x - k0 as f32;
+        lobe[k0] + (lobe[k1] - lobe[k0]) * f
+    }
+
+    /// The lobe is a share: 1 straight down, 0 straight up, about half on
+    /// the horizon, never increasing with height, and a mirror's is a
+    /// step where a rough lobe's is a wide ramp.
+    #[test]
+    fn the_ground_lobe_is_the_share_below_the_horizon() {
+        let lobe = ground_lobe();
+        assert_eq!(lobe.len(), SPECULAR_LEVELS as usize * GROUND_LOBE_ENTRIES);
+        for level in 0..SPECULAR_LEVELS as usize {
+            let row = &lobe[level * GROUND_LOBE_ENTRIES..][..GROUND_LOBE_ENTRIES];
+            // Symmetric about the horizon: what a lobe pointing up sees
+            // of the ground, one pointing down sees of the sky.
+            assert!(
+                close(row[0] + row[GROUND_LOBE_ENTRIES - 1], 1.0, 0.01),
+                "level {level}: {row:?}"
+            );
+            assert!(close(lobe_at(0.0, level), 0.5, 0.01), "level {level}");
+            for pair in row.windows(2) {
+                assert!(pair[1] <= pair[0] + 1e-4, "level {level}: {row:?}");
+            }
+        }
+        // 10 degrees up: a mirror sees no ground, the roughest lobe a lot.
+        let up = 10f32.to_radians().sin();
+        assert!(lobe_at(up, 0) < 0.01, "{}", lobe_at(up, 0));
+        assert!(lobe_at(up, 5) > 0.2, "{}", lobe_at(up, 5));
+        assert!(lobe_at(-up, 0) > 0.99, "{}", lobe_at(-up, 0));
+        assert_eq!((lobe[0], lobe[GROUND_LOBE_ENTRIES - 1]), (1.0, 0.0));
+    }
+
+    /// The decisive property (ADR-0045): a ground-occluded map's cube plus
+    /// `radiance × lobe` is seamless. A uniform map, its lower half
+    /// replaced by a ground of the same radiance, prefilters back to that
+    /// radiance at every level and direction, horizon included; and its
+    /// SH sees only the sky, `(1 + n.y) / 2` of it, which the shader's
+    /// `(1 − n.y) / 2` ground share makes whole.
+    #[test]
+    fn a_ground_of_the_skys_radiance_restores_a_uniform_environment() {
+        let radiance = 0.75;
+        let map = EnvironmentMap {
+            width: 512,
+            height: 256,
+            texels: vec![encode_rgb9e5([radiance; 3]); 512 * 256],
+        };
+        let ibl = from_map(&map, 16.0, true);
+        for (level, texels) in ibl.specular.iter().enumerate() {
+            let size = SPECULAR_SIZE >> level;
+            // The +X face's centre column runs from 45 degrees up to 45
+            // down; the +Y and -Y faces' centres are straight up and down.
+            let column = (0..size).map(|row| (0usize, size / 2, row));
+            let poles = [(2usize, size / 2, size / 2), (3, size / 2, size / 2)];
+            for (face, x, y) in column.chain(poles) {
+                let s = (x as f32 + 0.5) / size as f32;
+                let t = (y as f32 + 0.5) / size as f32;
+                let dir = normalize(face_direction(face, s, t));
+                let index = face as u32 * size * size + y * size + x;
+                let sky = decode_rgb9e5(texels[index as usize])[0];
+                let total = sky + radiance * lobe_at(dir[1], level);
+                assert!(
+                    close(total, radiance, 0.04 * radiance),
+                    "level {level}, y {:.3}: sky {sky} + ground = {total}",
+                    dir[1]
+                );
+            }
+        }
+        // Irradiance: sky only, so up sees all of it and down none.
+        let sh = ibl.irradiance_sh;
+        let up = sh[0][0] + sh[1][0] - sh[8][0] - sh[6][0];
+        let down = sh[0][0] - sh[1][0] - sh[8][0] - sh[6][0];
+        assert!(close(up, radiance, 0.01), "{up}");
+        assert!(close(down, 0.0, 0.01), "{down}");
+        assert!(close(ibl.sky_up[0], radiance, 1e-3), "{:?}", ibl.sky_up);
+    }
+
+    /// Without a ground nothing changes, and the sky's upward irradiance
+    /// is the whole upper hemisphere's either way.
+    #[test]
+    fn the_ground_only_zeroes_below_the_horizon() {
+        let (width, height) = (64u32, 32u32);
+        // Blue sky above, bright orange below.
+        let texels: Vec<u32> = (0..height)
+            .flat_map(|y| {
+                let rgb = if y < height / 2 {
+                    [0.2, 0.4, 1.0]
+                } else {
+                    [3.0, 1.0, 0.1]
+                };
+                (0..width).map(move |_| encode_rgb9e5(rgb))
+            })
+            .collect();
+        let map = EnvironmentMap {
+            width,
+            height,
+            texels,
+        };
+        let (open, occluded) = (from_map(&map, 16.0, false), from_map(&map, 16.0, true));
+        assert!(close(open.sky_up[2], occluded.sky_up[2], 1e-5));
+        assert!(
+            close(occluded.sky_up[2], 1.0, 1e-2),
+            "{:?}",
+            occluded.sky_up
+        );
+        // Straight down (-Y face centre) the open map is orange, the
+        // occluded one black; straight up (+Y) they agree.
+        let centre = |ibl: &Ibl, face: u32| {
+            let size = SPECULAR_SIZE;
+            decode_rgb9e5(
+                ibl.specular[0][(face * size * size + size / 2 * size + size / 2) as usize],
+            )
+        };
+        assert!(centre(&open, 3)[0] > 2.5);
+        assert_eq!(centre(&occluded, 3), [0.0; 3]);
+        assert_eq!(centre(&open, 2), centre(&occluded, 2));
     }
 
     #[test]
@@ -758,7 +1007,7 @@ mod tests {
             height: 32,
             texels,
         };
-        let (a, b) = (from_map(&map, 16.0), from_map(&map, 16.0));
+        let (a, b) = (from_map(&map, 16.0, false), from_map(&map, 16.0, false));
         assert_eq!(a.specular, b.specular);
         assert_eq!(a.irradiance_sh, b.irradiance_sh);
     }
