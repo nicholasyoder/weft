@@ -42,11 +42,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 - [x] **Campsite M1 blockers** (looks right in daylight; M1 signed off 2026-12-01): material UV transform, storage-buffer light list, image-based lighting, MSAA, PCF soft shadows. → [ADR-0028](docs/decisions/0028-material-uv-transform.md), [ADR-0030](docs/decisions/0030-storage-buffer-light-list.md), [ADR-0031](docs/decisions/0031-cpu-prefiltered-image-based-lighting.md), [ADR-0032](docs/decisions/0032-msaa-on-the-hdr-target.md), [ADR-0033](docs/decisions/0033-fixed-kernel-pcf-soft-shadows.md), [history](docs/history.md#phase-24--material-uv-transform--done-2026-12-01) (phases 24, 26–29)
 
-### Unblocks campsite M2 (feels right to walk)
-
-- [x] **Collider offsets and a cylinder shape.** `Collider.offset` (a translation in the entity's frame) and an upright `cylinder` shape, validated at scene load and registration; the campsite's props now stand on the ground with colliders sized from their meshes. *campsite P7.* → [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md), [history](docs/history.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01)
-- [x] **Prefabs / templates.** `[prefab.<name>]` tables, inline or in `prefab_files` libraries, expanded into plain entities at scene load: an instance is a name, a prefab and a `Transform`, with per-field overrides, multi-part prefabs (`<instance>/<part>`), and `ScenePrefab` in the dump. Every campsite prop is placed from `scenes/props.toml`. *campsite P6.* → [ADR-0035](docs/decisions/0035-load-time-prefabs.md), [history](docs/history.md#phase-31--prefabs--done-2026-12-01)
-- [x] **Character-controller settings and a half-space collider** (found while tuning M2's walk). `move_character_with` + `CharacterSettings` (step height, slope limits), and `kind = "half_space"` for flat ground, which ends the capsule's bobbing on a huge ground box. The live loop's mouse delta also now reaches exactly one tick. *campsite P22, P23.* → [ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md), [history](docs/history.md#phase-32--campsite-m2-walk-tuning-a-half-space-ground-and-ambience--done-2026-12-02)
+- [x] **Campsite M2 blockers** (feels right to walk; M2 signed off 2026-12-02): collider offsets and a cylinder shape, prefabs, character-controller settings and a half-space collider. → [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md), [ADR-0035](docs/decisions/0035-load-time-prefabs.md), [ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md), [history](docs/history.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01) (phases 30–32)
 
 ### Not blocking a campsite milestone
 
@@ -58,6 +54,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 → [docs/design/rendering.md](docs/design/rendering.md)
 
+- [ ] Stable shadow maps: snap the shadow volume's centre to whole shadow texels in light space, so edges don't shift as the camera moves. Cascades will need the same fix for each cascade. Small; the volume is built in `shadow_view_proj_for`. *campsite P29.*
 - [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target, so shadows stop abruptly ~26 m out). *campsite P17.*
 - [ ] Spot lights.
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.

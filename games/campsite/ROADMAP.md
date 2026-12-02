@@ -31,7 +31,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M2, awaiting the user's play-test. Its engine blockers are done (2 of 2), and so is its game-side work (controller tuning at real scale, a smooth ground, ambient audio); M2 is signed off when the walk has been played and feels right. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M3. M2 was signed off on 2026-12-02 after a play-test. M3's "Unblocked when" list still needs refining before its engine items are pulled into [`/ROADMAP.md`](../../ROADMAP.md)'s Now section. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -52,7 +52,9 @@ Unblocked when (engine, in `/ROADMAP.md` Now order):
 
 Game-side work for M1, all done: the ground tiles every 2 m (P2), the sun `Light` points away from the HDRI's sun, with an intensity in proportion to its sky (P12), and the ground plane is 400 m across (`scale = 100`, `uv_scale = [200, 200]`), so its edge sits ~200 m out, under half a degree below the horizon, where it reads as the horizon rather than a plane's corners (P11's stopgap; real terrain isn't needed for M1). Latest screenshot: [`screenshots/2026-12-01-pcf.jpg`](screenshots/2026-12-01-pcf.jpg).
 
-### M2 — Feels right to walk
+### M2 — Feels right to walk ✅
+
+Signed off 2026-12-02 after the user played it: walking, the controller and the ambience all felt right. The one new issue was shadow edges jittering as the player moves, logged as P29. P18 and P24–P28 are also still open.
 
 Colliders that match the meshes, no floating or sinking props, comfortable controller tuning at real scale, and ambient audio (wind, birds; audio playback already exists).
 
@@ -61,7 +63,7 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M2"
 - [x] **Prefabs / templates** (P6)
 - [x] **Character-controller settings and a half-space collider** (P23; found while tuning the walk, not a blocker beforehand)
 
-Game-side work for M2, done 2026-12-02 and **awaiting the user's play-test** (not signed off until it's been walked). Screenshot: [`screenshots/2026-12-02-m2.jpg`](screenshots/2026-12-02-m2.jpg), the same view as M1's from the settled 1.665 m eye.
+Game-side work for M2, done 2026-12-02. Screenshot: [`screenshots/2026-12-02-m2.jpg`](screenshots/2026-12-02-m2.jpg), the same view as M1's from the settled 1.665 m eye.
 
 - **Colliders**: every prop's collider was re-audited against its mesh (sizes from P7's bounds, all standing on the ground, `prop_colliders_sit_on_the_ground`), and a new test walks and jogs at every prop: the capsule reaches each one, never gets inside any, and never climbs onto one. The ground's collider is now a half-space (P23). Every prop is a prefab placement (`scenes/props.toml`), so re-placing one is a one-line `Transform` edit.
 - **Controller** (`src/first_person.rs` documents every number): walk 1.4 m/s; Shift jogs at 3.5 m/s, forward only; 8 m/s² to speed (walking pace in 0.18 s) and 12 m/s² to a stop (8 cm from a walk); 2 m/s² of air control; gravity 9.81 m/s²; a 0.4 m jump (2.8 m/s, 0.57 s in the air) that needs a fresh press; eye at 1.665 m on a 1.8 m × 0.3 m capsule; mouse at 0.00115 rad/count (the Source default), arrows at 100°/s. Bumps under ~9 cm are walked over; anything taller is jumped (step-up is off, P24). Mouse look now gets all its motion, once (P22).
@@ -120,3 +122,4 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P26 | M2 | Mixer groups are fixed: a looping `AudioSource` always goes through `[audio]`'s `music` and a one-shot through `sfx`, so the wind bed and the birdsong are in different groups and there's no "ambience" volume. | low | engine → gameplay backlog's audio item (named groups per source) |
 | P27 | M2 | Getting a seamless ambience loop was a dev-side job: the engine wraps a loop with no crossfade (a hard seam clicks or jumps in level, which every CC0 wind recording tried had), and Freesound's originals need a login, so the source is its lossy preview. `direct.py` cuts and crossfades the loop with ffmpeg + numpy, and pins the result's hash, because a different ffmpeg could decode it differently. | low | game/tooling: handled in `tools/asset-fetch/direct.py`. Accepted: loop prep is authoring, not engine work |
 | P28 | M2 | A long ambience is decoded whole at its first tick: the 135 s wind loop is ~52 MB of f32 frames in memory. Fine for one bed, not for several. | low | engine → gameplay backlog's audio item (streaming large files) |
+| P29 | M2 | Shadow edges jitter as the player moves. The shadow map's orthographic volume is re-centred on the camera target every frame without snapping to whole shadow texels (~2.5 cm), so the rasterized edges shift from frame to frame. Seen in the M2 play-test. | med | engine → rendering backlog "Stable shadow maps" |
