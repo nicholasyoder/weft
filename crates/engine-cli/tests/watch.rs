@@ -216,23 +216,46 @@ fn prefab_file_edit_takes_effect_without_restarting() {
         "the prefab file should be in the watch set: {watching}"
     );
 
+    // `fs::write` truncates and then writes, which the watcher can see as
+    // two changes and rerun twice, so each step below reads reruns until
+    // the expected one arrives, skipping `watching` lines and any rerun of
+    // the edit that came before (the half-written file). Any other result
+    // still fails the test.
     std::fs::write(&library_path, library.replace("x = 1.0", "x = 7.0")).unwrap();
-    let second = proc.next_event(TIMEOUT);
+    let second = next_run_until(&mut proc, |run| {
+        run["status"] == "ok" && run["world"] != first["world"]
+    });
     assert_eq!(second["status"], "ok", "{second}");
-    assert_ne!(
-        first["world"], second["world"],
-        "editing the prefab file should change the next run's output"
-    );
 
     // A broken library is reported and the process keeps watching it.
-    assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
     std::fs::write(&library_path, "[prefab.mover\n").unwrap();
-    let broken = proc.next_event(TIMEOUT);
+    let broken = next_run_until(&mut proc, |run| {
+        run["status"] != "ok" || run["world"] != second["world"]
+    });
     assert_eq!(broken["code"], "SCENE_PREFAB_PARSE_ERROR", "{broken}");
     assert!(proc.is_alive());
-    assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
     std::fs::write(&library_path, library).unwrap();
-    assert_eq!(proc.next_event(TIMEOUT)["world"], first["world"]);
+    let restored = next_run_until(&mut proc, |run| run["code"] != "SCENE_PREFAB_PARSE_ERROR");
+    assert_eq!(restored["world"], first["world"], "{restored}");
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Reads `proc`'s events until a rerun matching `done` arrives, skipping
+/// `watching` lines and reruns that don't match yet. Bounded by a total of
+/// `TIMEOUT` per event read, so a rerun that never comes still fails.
+fn next_run_until(
+    proc: &mut WatchProcess,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    for _ in 0..10 {
+        let event = proc.next_event(TIMEOUT);
+        if event["event"] == "watching" {
+            continue;
+        }
+        if done(&event) {
+            return event;
+        }
+    }
+    panic!("no matching rerun after 10 events");
 }
