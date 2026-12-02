@@ -80,6 +80,22 @@ pub enum ColliderShape {
         half_height: f32,
         radius: f32,
     },
+    /// Everything below the entity's local XZ plane (`kind =
+    /// "half_space"`): its surface passes through the collider's position
+    /// with the entity's +Y as its outward normal. Infinite, so it fits
+    /// only a `Fixed` body (`physics_step` rejects any other). Use it for
+    /// flat ground: a box many times larger than the character standing on
+    /// it loses precision in rapier's shape casts, and the character
+    /// controller jitters by centimetres on it (campsite P23).
+    HalfSpace {},
+}
+
+impl ColliderShape {
+    /// Whether this shape is unbounded, and so only valid on a `Fixed`
+    /// body.
+    pub fn is_infinite(&self) -> bool {
+        matches!(self, ColliderShape::HalfSpace {})
+    }
 }
 
 /// A rigid body's collision shape and surface properties.
@@ -229,6 +245,7 @@ impl Collider {
                 positive("half_height", half_height)?;
                 positive("radius", radius)?;
             }
+            ColliderShape::HalfSpace {} => {}
         }
         if !self.offset.is_finite() {
             return Err(format!(
@@ -324,6 +341,23 @@ mod tests {
             }
             _ => panic!("expected Cylinder"),
         }
+    }
+
+    #[test]
+    fn a_half_space_has_no_dimensions_and_denies_unknown_keys() {
+        let collider = parse(serde_json::json!({ "shape": { "kind": "half_space" } })).unwrap();
+        assert!(matches!(collider.shape, ColliderShape::HalfSpace {}));
+        assert!(collider.shape.is_infinite());
+        assert_eq!(
+            serde_json::to_value(collider.shape).unwrap(),
+            serde_json::json!({ "kind": "half_space" })
+        );
+        let err = parse(serde_json::json!({
+            "shape": { "kind": "half_space", "normal": [0.0, 1.0, 0.0] }
+        }))
+        .unwrap_err();
+        assert!(err.contains("normal"), "{err}");
+        assert!(!ColliderShape::Sphere { radius: 1.0 }.is_infinite());
     }
 
     #[test]

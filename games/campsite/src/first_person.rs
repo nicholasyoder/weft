@@ -1,18 +1,51 @@
 //! First-person movement and camera. `FirstPerson` sits on the player body
-//! (a kinematic capsule); `first_person_system` turns live mouse motion into
-//! yaw/pitch and WASD into movement through rapier's character controller.
+//! (a kinematic capsule); `first_person_system` turns live mouse motion and
+//! the arrow keys into yaw/pitch, and WASD (Shift to jog, Space to jump)
+//! into movement through rapier's character controller.
 //! `first_person_camera_system` then puts the `Camera` at eye height and
 //! points it along the look direction.
+//!
+//! The defaults are a person at real scale, and the scene relies on them.
+//! Why each number is what it is:
+//!
+//! - **Body**: the scene's capsule is 1.8 m tall and 0.3 m in radius, and
+//!   the eye is 0.75 m above its centre, so 1.65 m above the ground. That's
+//!   the eye height of a ~1.75 m adult (eyes sit ~6% of stature below the
+//!   crown), and the capsule leaves a little headroom above it.
+//! - **Walking, 1.4 m/s**: the preferred walking speed of adults, the
+//!   figure most gait studies land on. Crossing the ~10 m clearing takes
+//!   about 7 s.
+//! - **Jogging, 3.5 m/s with Shift**: an easy jog (about 8 min/mile), not a
+//!   sprint. Only while moving forward: no one jogs backwards.
+//! - **Acceleration, 8 m/s² up to speed and 12 m/s² down**: walking speed
+//!   in ~0.18 s and a stop in ~0.12 s over 8 cm (from a jog, ~0.3 s over
+//!   half a metre). Real gait takes a step or two to get going, which reads
+//!   as sluggish on a keyboard; an instant start and stop reads as robotic,
+//!   and a slow stop as ice. Braking is faster than accelerating, as on foot.
+//! - **Air control, 2 m/s²**: a jump keeps its run-up, and steering in the
+//!   air is a nudge, not a turn.
+//! - **Gravity, 9.81 m/s²** and a **0.4 m jump** (a modest standing jump;
+//!   2.8 m/s take-off, ~0.57 s in the air).
+//! - **No step-up** (`step_height = 0`): the capsule's round bottom rides
+//!   over bumps under ~9 cm, and anything taller (the stones at 29 and
+//!   38 cm, the fire pit's 32 cm rim) is jumped onto. Rapier's autostep
+//!   works on a straight ledge, but sliding past a box's corner it lifts
+//!   the capsule up to 11 cm, so it stays off until that's fixed (P24).
+//!   Set `step_height` (0.25 m, a tall stair riser, is the natural value)
+//!   to turn it on.
+//! - **Mouse, 0.00115 rad per count**: the Source engine's default
+//!   (0.022° × sensitivity 3): a full turn is ~17 cm of mouse travel at
+//!   800 DPI, ~9 cm at 1600. Arrow keys turn at 100°/s.
 //!
 //! Like the sandbox's controller, this is a no-op in batch commands:
 //! `Input`/`MouseDelta` only exist in the live loop, so `render`/`test`
 //! see the player standing still at its authored yaw/pitch.
 
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{KeyCode, Transform};
-use engine_physics::PhysicsState;
+use engine_core::{Input, KeyCode, Transform};
+use engine_physics::{CharacterSettings, PhysicsState};
 use engine_render::Camera;
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -24,44 +57,118 @@ pub struct FirstPerson {
     /// Radians. Positive looks up.
     #[serde(default)]
     pub pitch: f32,
-    #[serde(default = "default_sensitivity")]
-    pub sensitivity: f32,
+    /// Radians of turn per raw mouse count.
+    #[serde(default = "default_mouse_sensitivity")]
+    pub mouse_sensitivity: f32,
+    /// Radians per second of turn from the arrow keys.
+    #[serde(default = "default_turn_rate")]
+    pub turn_rate: f32,
     /// Metres per second.
-    #[serde(default = "default_speed")]
-    pub speed: f32,
-    #[serde(default = "default_jump_speed")]
-    pub jump_speed: f32,
+    #[serde(default = "default_walk_speed")]
+    pub walk_speed: f32,
+    /// Metres per second, with Shift held while moving forward.
+    #[serde(default = "default_jog_speed")]
+    pub jog_speed: f32,
+    /// m/s² toward the speed the keys ask for, on the ground.
+    #[serde(default = "default_acceleration")]
+    pub acceleration: f32,
+    /// m/s² when stopping or reversing, on the ground.
+    #[serde(default = "default_deceleration")]
+    pub deceleration: f32,
+    /// m/s² of horizontal steering while in the air.
+    #[serde(default = "default_air_acceleration")]
+    pub air_acceleration: f32,
+    /// Metres the body rises on a jump.
+    #[serde(default = "default_jump_height")]
+    pub jump_height: f32,
+    /// m/s².
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    /// Tallest ledge, in metres, the body steps onto without a jump. 0
+    /// (the default) turns stepping off; see the module docs (P24).
+    #[serde(default = "default_step_height")]
+    pub step_height: f32,
     /// Eye height above the body's origin (the capsule's centre).
     #[serde(default = "default_eye_offset")]
     pub eye_offset: f32,
-    /// Current vertical speed; 0 means resting on the ground.
+    /// Current horizontal velocity in world X/Z, m/s.
+    #[serde(default)]
+    pub velocity: Vec2,
+    /// Current vertical speed, m/s.
     #[serde(default)]
     pub vertical: f32,
+    /// Whether the body stood on something after the last move.
+    #[serde(default)]
+    pub grounded: bool,
+    /// Whether Space was held last tick: a jump needs a fresh press, so
+    /// holding Space doesn't bounce.
+    #[serde(default)]
+    pub jump_held: bool,
 }
 
-fn default_sensitivity() -> f32 {
-    0.0025
+fn default_mouse_sensitivity() -> f32 {
+    0.022_f32.to_radians() * 3.0
 }
-fn default_speed() -> f32 {
-    3.0
+fn default_turn_rate() -> f32 {
+    100.0_f32.to_radians()
 }
-fn default_jump_speed() -> f32 {
-    4.5
+fn default_walk_speed() -> f32 {
+    1.4
+}
+fn default_jog_speed() -> f32 {
+    3.5
+}
+fn default_acceleration() -> f32 {
+    8.0
+}
+fn default_deceleration() -> f32 {
+    12.0
+}
+fn default_air_acceleration() -> f32 {
+    2.0
+}
+fn default_jump_height() -> f32 {
+    0.4
 }
 fn default_gravity() -> f32 {
-    15.0
+    9.81
+}
+fn default_step_height() -> f32 {
+    0.0
 }
 fn default_eye_offset() -> f32 {
     0.75
 }
 
 /// Kept short of ±90°: the renderer's look-at uses a fixed +Y up vector.
-const PITCH_LIMIT: f32 = 1.5;
+pub const PITCH_LIMIT: f32 = 1.5;
 
 impl engine_cli::registry::Named for FirstPerson {
     const NAME: &'static str = "FirstPerson";
+}
+
+impl Default for FirstPerson {
+    fn default() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            mouse_sensitivity: default_mouse_sensitivity(),
+            turn_rate: default_turn_rate(),
+            walk_speed: default_walk_speed(),
+            jog_speed: default_jog_speed(),
+            acceleration: default_acceleration(),
+            deceleration: default_deceleration(),
+            air_acceleration: default_air_acceleration(),
+            jump_height: default_jump_height(),
+            gravity: default_gravity(),
+            step_height: default_step_height(),
+            eye_offset: default_eye_offset(),
+            velocity: Vec2::ZERO,
+            vertical: 0.0,
+            grounded: false,
+            jump_held: false,
+        }
+    }
 }
 
 impl FirstPerson {
@@ -69,45 +176,106 @@ impl FirstPerson {
     pub fn forward(&self) -> Vec3 {
         Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch) * Vec3::NEG_Z
     }
+
+    /// Take-off speed that rises `jump_height` under `gravity`.
+    pub fn jump_speed(&self) -> f32 {
+        (2.0 * self.gravity * self.jump_height).sqrt()
+    }
+
+    fn character_settings(&self) -> CharacterSettings {
+        CharacterSettings {
+            step_height: (self.step_height > 0.0).then_some(self.step_height),
+            ..CharacterSettings::default()
+        }
+    }
+
+    /// Turns by this tick's mouse motion and arrow keys.
+    fn look(&mut self, controls: &Controls, dt: f32) {
+        self.yaw +=
+            -controls.mouse.x * self.mouse_sensitivity + controls.turn.x * self.turn_rate * dt;
+        self.pitch = (self.pitch - controls.mouse.y * self.mouse_sensitivity
+            + controls.turn.y * self.turn_rate * dt)
+            .clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+
+    /// Moves `velocity` toward what the keys ask for, at most one tick's
+    /// worth of acceleration.
+    fn steer(&mut self, controls: &Controls, dt: f32) {
+        let jogging = controls.jog && controls.walk.y < 0.0;
+        let speed = if jogging {
+            self.jog_speed
+        } else {
+            self.walk_speed
+        };
+        let local = Vec3::new(controls.walk.x, 0.0, controls.walk.y);
+        let world = Quat::from_rotation_y(self.yaw) * local * speed;
+        let target = Vec2::new(world.x, world.z);
+
+        let rate = if !self.grounded {
+            self.air_acceleration
+        } else if target == Vec2::ZERO || target.dot(self.velocity) < 0.0 {
+            self.deceleration
+        } else {
+            self.acceleration
+        };
+        let change = target - self.velocity;
+        let max_change = rate * dt;
+        self.velocity = if change.length() <= max_change {
+            target
+        } else {
+            self.velocity + change.normalize() * max_change
+        };
+    }
 }
 
-/// Marks the camera that follows the (lowest-id) `FirstPerson` body.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FirstPersonCamera {}
+/// What the player is asking for this tick, read from the live loop's
+/// `Input` and `MouseDelta`. All zero in batch commands.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Controls {
+    /// Raw mouse counts, +X right, +Y down.
+    mouse: Vec2,
+    /// Arrow keys: +X turns left, +Y looks up, each −1..1.
+    turn: Vec2,
+    /// WASD in the body's frame: +X right, −Y forward. Unit length or zero.
+    walk: Vec2,
+    jog: bool,
+    jump: bool,
+}
 
-impl engine_cli::registry::Named for FirstPersonCamera {
-    const NAME: &'static str = "FirstPersonCamera";
+impl Controls {
+    fn read(input: Option<&Input>, mouse: Option<&engine_core::MouseDelta>) -> Self {
+        let mouse = mouse.map_or(Vec2::ZERO, |m| Vec2::new(m.dx, m.dy));
+        let Some(input) = input else {
+            return Self {
+                mouse,
+                ..Self::default()
+            };
+        };
+        let axis = |neg: KeyCode, pos: KeyCode| {
+            f32::from(u8::from(input.is_held(pos))) - f32::from(u8::from(input.is_held(neg)))
+        };
+        Self {
+            mouse,
+            turn: Vec2::new(
+                axis(KeyCode::Right, KeyCode::Left),
+                axis(KeyCode::Down, KeyCode::Up),
+            ),
+            walk: Vec2::new(axis(KeyCode::A, KeyCode::D), axis(KeyCode::W, KeyCode::S))
+                .normalize_or_zero(),
+            jog: input.is_held(KeyCode::LeftShift) || input.is_held(KeyCode::RightShift),
+            jump: input.is_held(KeyCode::Space),
+        }
+    }
 }
 
 /// Look + move. Must run before "physics", which consumes the kinematic
-/// targets `move_character` stages.
+/// targets `move_character_with` stages.
 pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let dt = args.dt;
-    let delta = args
-        .resources
-        .get::<engine_core::MouseDelta>()
-        .copied()
-        .unwrap_or_default();
-    let (local_dir, jump) = match args.resources.get::<engine_core::Input>() {
-        Some(input) => {
-            let mut d = Vec3::ZERO;
-            if input.is_held(KeyCode::W) {
-                d += Vec3::NEG_Z;
-            }
-            if input.is_held(KeyCode::S) {
-                d += Vec3::Z;
-            }
-            if input.is_held(KeyCode::A) {
-                d += Vec3::NEG_X;
-            }
-            if input.is_held(KeyCode::D) {
-                d += Vec3::X;
-            }
-            (d.normalize_or_zero(), input.is_held(KeyCode::Space))
-        }
-        None => (Vec3::ZERO, false),
-    };
+    let controls = Controls::read(
+        args.resources.get::<Input>(),
+        args.resources.get::<engine_core::MouseDelta>(),
+    );
 
     let mut bodies: Vec<(hecs::Entity, FirstPerson)> = args
         .world
@@ -122,20 +290,35 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             return Ok(());
         };
         for (entity, fp) in &mut bodies {
-            fp.yaw -= delta.dx * fp.sensitivity;
-            fp.pitch = (fp.pitch - delta.dy * fp.sensitivity).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+            fp.look(&controls, dt);
+            fp.steer(&controls, dt);
 
-            if jump && fp.vertical == 0.0 {
-                fp.vertical = fp.jump_speed;
+            if controls.jump && !fp.jump_held && fp.grounded {
+                fp.vertical = fp.jump_speed();
+                fp.grounded = false;
             }
+            fp.jump_held = controls.jump;
             fp.vertical -= fp.gravity * dt;
-            let horizontal = Quat::from_rotation_y(fp.yaw) * local_dir * fp.speed * dt;
-            let desired = Vec3::new(horizontal.x, fp.vertical * dt, horizontal.z);
-            if let Some(result) = state.move_character(*entity, desired) {
-                if result.grounded && fp.vertical < 0.0 {
-                    fp.vertical = 0.0;
-                }
+
+            let desired = Vec3::new(fp.velocity.x * dt, fp.vertical * dt, fp.velocity.y * dt);
+            let Some(result) =
+                state.move_character_with(*entity, desired, &fp.character_settings())
+            else {
+                continue;
+            };
+            fp.grounded = result.grounded;
+            if fp.grounded && fp.vertical < 0.0 {
+                fp.vertical = 0.0;
             }
+            // A head bump ends the rise.
+            if fp.vertical > 0.0 && result.translation.y < desired.y - 1e-4 {
+                fp.vertical = 0.0;
+            }
+            // `velocity` is what the player is pushing with, and isn't cut
+            // when something blocks the move: rapier already slides the
+            // body along the obstacle, and a step-up needs the full push
+            // to carry the body onto the ledge in one move (a push slowed
+            // to what got through never gets over it).
         }
     }
 
@@ -145,6 +328,15 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
         }
     }
     Ok(())
+}
+
+/// Marks the camera that follows the (lowest-id) `FirstPerson` body.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstPersonCamera {}
+
+impl engine_cli::registry::Named for FirstPersonCamera {
+    const NAME: &'static str = "FirstPersonCamera";
 }
 
 /// Places every `FirstPersonCamera` at the body's eye. Must run after
@@ -180,12 +372,7 @@ mod tests {
         FirstPerson {
             yaw,
             pitch,
-            sensitivity: 0.0,
-            speed: 0.0,
-            jump_speed: 0.0,
-            gravity: 0.0,
-            eye_offset: 0.0,
-            vertical: 0.0,
+            ..FirstPerson::default()
         }
     }
 
@@ -197,5 +384,38 @@ mod tests {
             .forward()
             .abs_diff_eq(Vec3::NEG_X, 1e-6));
         assert!(fp(0.0, 0.5).forward().y > 0.0);
+    }
+
+    #[test]
+    fn a_jump_rises_its_jump_height() {
+        let body = FirstPerson::default();
+        let v = body.jump_speed();
+        assert!((v * v / (2.0 * body.gravity) - body.jump_height).abs() < 1e-5);
+        assert!((v - 2.8).abs() < 0.01, "{v}");
+    }
+
+    /// Scene files fill in only what they change: an empty table is the
+    /// documented defaults, and the old field names are rejected.
+    #[test]
+    fn an_empty_table_is_the_defaults_and_old_names_fail() {
+        let body: FirstPerson = serde_json::from_str("{}").unwrap();
+        assert_eq!(body.walk_speed, 1.4);
+        assert_eq!(body.gravity, 9.81);
+        assert!((body.mouse_sensitivity - 0.00115).abs() < 1e-5);
+        assert!(serde_json::from_str::<FirstPerson>(r#"{"speed": 3.0}"#).is_err());
+        assert!(serde_json::from_str::<FirstPerson>(r#"{"sensitivity": 0.1}"#).is_err());
+    }
+
+    #[test]
+    fn arrow_keys_turn_at_the_turn_rate_and_pitch_is_clamped() {
+        let mut body = FirstPerson::default();
+        let left = Controls {
+            turn: Vec2::new(1.0, 1.0),
+            ..Controls::default()
+        };
+        body.look(&left, 1.0);
+        assert!((body.yaw - 100f32.to_radians()).abs() < 1e-5);
+        body.look(&left, 1.0);
+        assert_eq!(body.pitch, PITCH_LIMIT);
     }
 }

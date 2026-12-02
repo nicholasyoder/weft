@@ -5,7 +5,7 @@
 //! shape-casting. Not re-exported through `rapier3d::prelude`, hence its
 //! own `use` below.
 
-use rapier3d::control::KinematicCharacterController;
+use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude as rp;
 
 use crate::system::PhysicsState;
@@ -18,11 +18,66 @@ pub struct CharacterMoveResult {
     pub grounded: bool,
 }
 
+/// Per-call tuning for `PhysicsState::move_character_with`, in engine
+/// terms (metres, radians) rather than rapier's. `Default` is exactly what
+/// `move_character` uses: rapier's own defaults, with no stepping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharacterSettings {
+    /// The tallest ledge the character steps up onto on its own, in
+    /// metres, measured from the bottom of its shape. `None` (the
+    /// default) never steps: a capsule still rides up over anything low
+    /// enough for its rounded bottom to treat as a climbable slope.
+    /// Rapier's autostep is reliable on a straight ledge, but a capsule
+    /// sliding past a box's vertical corner can be lifted part of a step
+    /// (up to ~11 cm in the campsite, P24), so turn it on with care.
+    pub step_height: Option<f32>,
+    /// The steepest slope the character can walk up, in radians from
+    /// horizontal. Default π/4.
+    pub max_slope_climb: f32,
+    /// Slopes steeper than this slide the character down, in radians from
+    /// horizontal. Default π/4.
+    pub min_slope_slide: f32,
+}
+
+impl Default for CharacterSettings {
+    fn default() -> Self {
+        let rapier = KinematicCharacterController::default();
+        Self {
+            step_height: None,
+            max_slope_climb: rapier.max_slope_climb_angle,
+            min_slope_slide: rapier.min_slope_slide_angle,
+        }
+    }
+}
+
+impl CharacterSettings {
+    fn controller(&self) -> KinematicCharacterController {
+        KinematicCharacterController {
+            autostep: self.step_height.map(|height| CharacterAutostep {
+                max_height: CharacterLength::Absolute(height),
+                ..CharacterAutostep::default()
+            }),
+            max_slope_climb_angle: self.max_slope_climb,
+            min_slope_slide_angle: self.min_slope_slide,
+            ..KinematicCharacterController::default()
+        }
+    }
+}
+
 impl PhysicsState {
+    /// `move_character_with` with `CharacterSettings::default()`.
+    pub fn move_character(
+        &mut self,
+        entity: hecs::Entity,
+        desired_translation: glam::Vec3,
+    ) -> Option<CharacterMoveResult> {
+        self.move_character_with(entity, desired_translation, &CharacterSettings::default())
+    }
+
     /// Resolves `entity`'s desired movement against the world using rapier's
     /// kinematic character controller (wall sliding, step handling, ground
-    /// snapping, all with rapier's own default tuning — no concrete need
-    /// yet for per-scene configuration), then drives the entity's body to
+    /// snapping), tuned by `settings` (step height and slope limits; the
+    /// rest is rapier's default), then drives the entity's body to
     /// the resulting pose via `set_next_kinematic_translation` — the same
     /// mechanism `set_kinematic_translation` uses, so `physics_step`'s pose
     /// write-back needs no changes to pick it up next tick.
@@ -53,10 +108,11 @@ impl PhysicsState {
     /// once genuinely resolved from a real approach, repeated small
     /// downward calls are blocked cleanly and the pose is stable
     /// indefinitely.
-    pub fn move_character(
+    pub fn move_character_with(
         &mut self,
         entity: hecs::Entity,
         desired_translation: glam::Vec3,
+        settings: &CharacterSettings,
     ) -> Option<CharacterMoveResult> {
         let &body_handle = self.bodies.get(&entity)?;
         let &collider_handle = self.colliders.get(&entity)?;
@@ -90,7 +146,7 @@ impl PhysicsState {
                 .exclude_sensors();
             let query_pipeline = self.world.query_pipeline_with_filter(filter);
 
-            let effective = KinematicCharacterController::default().move_shape(
+            let effective = settings.controller().move_shape(
                 dt,
                 &query_pipeline,
                 shape,
@@ -276,6 +332,147 @@ mod tests {
             .unwrap()
             .move_character(character, desired)
             .expect("expected move_character to find the registered character")
+    }
+
+    /// A fixed box on the floor (top y=0.1) whose top is `height` above
+    /// it, with its near face at x=0.6.
+    fn spawn_ledge(sim: &mut Sim, height: f32) {
+        let mut ledge = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(2.0, height / 2.0, 2.0),
+        });
+        ledge.offset = Vec3::new(0.0, height / 2.0, 0.0);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            ledge,
+            Transform::from_position(Vec3::new(2.6, 0.1, 0.0)),
+        ));
+    }
+
+    /// Walks a settled character toward +X for two seconds at 1.5 m/s
+    /// under `settings` and returns where it ends up.
+    fn walk_at_ledge(height: f32, settings: CharacterSettings) -> Vec3 {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        spawn_ledge(&mut sim, height);
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+        sim.step().unwrap();
+        for _ in 0..30 {
+            sim.resources
+                .get_mut::<PhysicsState>()
+                .unwrap()
+                .move_character_with(character, Vec3::new(0.0, -0.05, 0.0), &settings);
+            sim.step().unwrap();
+        }
+        // A grounded character asks for one tick of gravity, g·dt² down,
+        // with its horizontal move. A much larger downward request cancels
+        // the step: rapier takes the step height back out of what's left
+        // to move vertically, so a fast fall lands it back on the floor.
+        for _ in 0..120 {
+            sim.resources
+                .get_mut::<PhysicsState>()
+                .unwrap()
+                .move_character_with(character, Vec3::new(0.025, -0.0027, 0.0), &settings);
+            sim.step().unwrap();
+        }
+        let position = sim.world.get::<&Transform>(character).unwrap().position;
+        position
+    }
+
+    /// Regression test for campsite P23: a character walking on a box
+    /// hundreds of metres across bobs by centimetres and stutters, because
+    /// shape casts against a box that large lose precision. On a
+    /// half-space it holds its height to a fraction of a millimetre and
+    /// never loses speed.
+    #[test]
+    fn a_character_walks_smoothly_on_a_half_space() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            Collider::new(ColliderShape::HalfSpace {}),
+            Transform::default(),
+        ));
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 5.0));
+        sim.step().unwrap();
+
+        let (mut low, mut high, mut slow_ticks) = (f32::MAX, f32::MIN, 0);
+        let mut vertical = 0.0_f32;
+        let mut last = Vec3::ZERO;
+        for tick in 0..400 {
+            vertical -= 9.81 / 60.0;
+            let result = move_once(
+                &mut sim,
+                character,
+                Vec3::new(0.0, vertical / 60.0, 3.5 / 60.0),
+            );
+            if result.grounded && vertical < 0.0 {
+                vertical = 0.0;
+            }
+            sim.step().unwrap();
+            let p = sim.world.get::<&Transform>(character).unwrap().position;
+            if tick > 60 {
+                low = low.min(p.y);
+                high = high.max(p.y);
+                if (p.z - last.z) * 60.0 < 3.49 {
+                    slow_ticks += 1;
+                }
+            }
+            last = p;
+        }
+        assert!(high - low < 1e-3, "height wandered over {low}..{high}");
+        assert_eq!(slow_ticks, 0);
+    }
+
+    #[test]
+    fn default_settings_are_rapiers_defaults() {
+        let ours = CharacterSettings::default().controller();
+        let rapier = KinematicCharacterController::default();
+        assert!(ours.autostep.is_none());
+        assert_eq!(ours.max_slope_climb_angle, rapier.max_slope_climb_angle);
+        assert_eq!(ours.min_slope_slide_angle, rapier.min_slope_slide_angle);
+        assert_eq!(ours.snap_to_ground, rapier.snap_to_ground);
+        assert_eq!(ours.offset, rapier.offset);
+    }
+
+    /// A 20 cm ledge: too tall for the capsule (radius 0.3) to ride up as
+    /// a slope, so it blocks by default and is stepped onto with a 25 cm
+    /// step height. A 40 cm ledge blocks either way. The capsule rests
+    /// with its center 0.8 above whatever it stands on.
+    #[test]
+    fn step_height_steps_onto_low_ledges_only() {
+        let stepping = CharacterSettings {
+            step_height: Some(0.25),
+            ..CharacterSettings::default()
+        };
+
+        let blocked = walk_at_ledge(0.2, CharacterSettings::default());
+        assert!(
+            blocked.x < 0.35 && (blocked.y - 0.9).abs() < 0.05,
+            "expected the 20 cm ledge to block without stepping, got {blocked}"
+        );
+
+        let stepped = walk_at_ledge(0.2, stepping);
+        assert!(
+            stepped.x > 1.5 && (stepped.y - 1.1).abs() < 0.05,
+            "expected to step onto the 20 cm ledge, got {stepped}"
+        );
+
+        let too_tall = walk_at_ledge(0.4, stepping);
+        assert!(
+            too_tall.x < 0.35 && (too_tall.y - 0.9).abs() < 0.05,
+            "expected the 40 cm ledge to block a 25 cm step, got {too_tall}"
+        );
     }
 
     #[test]

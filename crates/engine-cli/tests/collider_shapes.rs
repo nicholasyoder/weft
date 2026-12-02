@@ -201,3 +201,66 @@ fn bad_collider_values_fail_scene_load_with_scene_component_error() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A `half_space` ground (campsite P23): it loads from scene text, dumps as
+/// `{kind = "half_space"}`, holds a dropped ball at its surface, and fails
+/// the first tick with `PHYSICS_INVALID_COLLIDER` on a body that can move.
+#[test]
+fn a_half_space_ground_loads_holds_a_ball_and_must_be_fixed() {
+    let dir = scratch_dir();
+    let write = |name: &str, body_type: &str| {
+        let path = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+[[entity]]
+name = "ground"
+[entity.components.Transform]
+position = [0.0, 2.0, 0.0]
+[entity.components.RigidBody]
+body_type = "{body_type}"
+[entity.components.Collider]
+shape = {{ kind = "half_space" }}
+
+[[entity]]
+name = "ball"
+[entity.components.Transform]
+position = [5.0, 4.0, -7.0]
+[entity.components.RigidBody]
+body_type = "dynamic"
+[entity.components.Collider]
+shape = {{ kind = "sphere", radius = 0.25 }}
+
+[[system]]
+name = "physics"
+"#
+            ),
+        )
+        .unwrap();
+        path
+    };
+
+    let scene = write("plane", "fixed");
+    let scene = scene.to_str().unwrap();
+    let run = engine(&["run", scene, "--ticks", "240"]).unwrap();
+    assert_eq!(
+        entity(&run["world"], "ground")["components"]["Collider"]["shape"],
+        serde_json::json!({ "kind": "half_space" })
+    );
+    let y = entity(&run["world"], "ball")["components"]["Transform"]["position"][1]
+        .as_f64()
+        .unwrap();
+    assert!((y - 2.25).abs() < 0.02, "ball rests at y={y}");
+    engine(&["test", "--scene", scene, "--ticks", "240"]).unwrap();
+
+    let scene = write("moving", "dynamic");
+    let error = engine(&["run", scene.to_str().unwrap(), "--ticks", "5"]).unwrap_err();
+    assert_eq!(error["code"], "PHYSICS_INVALID_COLLIDER");
+    assert!(
+        error["message"].as_str().unwrap().contains("half_space"),
+        "{error}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -98,6 +98,9 @@ fn build_collider(collider: &Collider) -> rp::ColliderBuilder {
             half_height,
             radius,
         } => rp::ColliderBuilder::cylinder(half_height, radius),
+        ColliderShape::HalfSpace {} => {
+            rp::ColliderBuilder::new(rp::SharedShape::halfspace(rp::Vector::Y))
+        }
     };
     builder
         // Relative to the body, so it turns with the body's rotation
@@ -167,8 +170,18 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     // catches colliders built in Rust, before rapier silently accepts a
     // negative radius or a NaN offset. All are checked before any is
     // registered, so a failing tick leaves the rapier world untouched.
-    for (entity, _, col, _) in &new_entities {
+    for (entity, rb, col, _) in &new_entities {
+        let infinite_on_a_moving_body = || -> Result<(), String> {
+            if col.shape.is_infinite() && rb.body_type != BodyType::Fixed {
+                return Err(format!(
+                    "a half_space collider is infinite, so it needs a fixed body (got {:?})",
+                    rb.body_type
+                ));
+            }
+            Ok(())
+        };
         col.validate()
+            .and_then(|()| infinite_on_a_moving_body())
             .map_err(|reason| PhysicsError::InvalidCollider {
                 entity: format!("{entity:?}"),
                 reason,
@@ -438,6 +451,55 @@ mod tests {
             (resting.y - 2.5).abs() < 0.02 && resting.x.abs() < 1e-3 && resting.z.abs() < 1e-3,
             "expected the ball to rest on the cylinder's flat top at y=2.5, got {resting}"
         );
+    }
+
+    /// A half-space's surface is the entity's local XZ plane, through the
+    /// collider's position: here offset 0.5 down from an entity at y=1.
+    #[test]
+    fn a_ball_comes_to_rest_on_a_half_space() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        let mut ground = Collider::new(ColliderShape::HalfSpace {});
+        ground.offset = Vec3::new(0.0, -0.5, 0.0);
+        spawn_fixed(
+            &mut sim,
+            ground,
+            Transform::from_position(Vec3::new(30.0, 1.0, -40.0)),
+        );
+        let ball = spawn_ball(&mut sim, 5.0);
+
+        sim.run(300).unwrap();
+
+        let resting = sim.world.get::<&Transform>(ball).unwrap().position;
+        assert!(
+            (resting.y - 1.0).abs() < 0.02,
+            "expected the ball (radius 0.5) to rest on the plane at y=0.5, got {resting}"
+        );
+    }
+
+    #[test]
+    fn a_half_space_on_a_moving_body_fails_the_tick() {
+        for body_type in [BodyType::Dynamic, BodyType::KinematicPositionBased] {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut().add_system("physics", physics_step);
+            sim.world.spawn((
+                RigidBody {
+                    body_type,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                Collider::new(ColliderShape::HalfSpace {}),
+                Transform::default(),
+            ));
+            let (_, error) = sim.step().unwrap_err();
+            assert_eq!(error.code, "PHYSICS_INVALID_COLLIDER");
+            assert!(
+                error.message.contains("half_space") && error.message.contains("fixed"),
+                "{}",
+                error.message
+            );
+            assert_eq!(sim.tick, 0);
+        }
     }
 
     #[test]

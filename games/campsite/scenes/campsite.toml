@@ -1,6 +1,7 @@
 # The vertical slice (games/campsite/ROADMAP.md): a small sunlit campsite
 # clearing built from CC0 Poly Haven scans (assets-src/polyhaven.toml),
-# walked in first person. Mouse looks, WASD walks, Space jumps, Esc quits.
+# walked in first person. Mouse (or the arrow keys) looks, WASD walks,
+# Shift jogs, Space jumps, Esc quits.
 #
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position.
@@ -59,8 +60,9 @@ exposure = -0.5
 # inside the camera's 300 m far plane even at the corners (P11's stopgap
 # until real terrain). uv_scale repeats forest_ground_06 (a ~2 m scan)
 # every 2 m instead of stretching one tile over the whole ground (P2,
-# ADR-0028). The collider is offset down by its half-height so its top is
-# the visible plane at y=0 (P7, ADR-0034).
+# ADR-0028). The collider is a half-space whose surface is the visible
+# plane at y=0: a 400 m box made the walking player bob by centimetres and
+# stumble (P23, ADR-0036).
 [[entity]]
 name = "ground"
 [entity.components.Transform]
@@ -68,8 +70,7 @@ scale = [100.0, 1.0, 100.0]
 [entity.components.RigidBody]
 body_type = "fixed"
 [entity.components.Collider]
-shape = { kind = "box", half_extents = [200.0, 0.1, 200.0] }
-offset = [0.0, -0.1, 0.0]
+shape = { kind = "half_space" }
 [entity.components.MeshRef]
 mesh = "plane"
 [entity.components.Material]
