@@ -49,3 +49,10 @@ kind = "model"
 [[asset]]
 id = "rock_09"
 kind = "model"
+
+# Firewood (M3): a dead quiver-tree branch from the Karoo, a weathered log
+# about 53 cm long and 20-29 cm across. The closest CC0 Poly Haven has to
+# a piece of firewood: its other logs are 3-4 m trunks.
+[[asset]]
+id = "dead_quiver_branch_02"
+kind = "model"

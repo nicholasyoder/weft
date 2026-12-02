@@ -1,10 +1,11 @@
 # The vertical slice (games/campsite/ROADMAP.md): a small sunlit campsite
 # clearing built from CC0 Poly Haven scans (assets-src/polyhaven.toml),
 # walked in first person. Mouse (or the arrow keys) looks, WASD walks,
-# Shift jogs, Space jumps, Esc quits.
+# Shift jogs, Space jumps, E picks up firewood, Esc quits.
 #
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position;
+# "firewood" casts the camera's ray against this tick's physics;
 # "birdsong" queues its calls for "audio" to play the same tick.
 #
 # The props are prefabs (ADR-0035), defined once in props.toml: each
@@ -44,6 +45,8 @@ shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
 [entity.components.FirstPerson]
 yaw = 0.0
 pitch = -0.2
+[entity.components.Gatherer]
+reach = 2.0
 
 [[entity]]
 name = "camera"
@@ -132,6 +135,51 @@ prefab = "stone"
 components.Transform = { position = [-1.0, 0, -1.4], rotation = [0, 0.9238795, 0, 0.3826834], scale = [9, 9, 9] }
 components.Collider = { shape = { kind = "box", half_extents = [0.3, 0.149, 0.59] }, offset = [0.0, 0.14, 0.104] }
 
+# Firewood to gather (M3): four logs lying around the clearing, none in
+# the fire pit. Each is a position and a yaw; the prefab lays the log on
+# its side. Look at one within Gatherer.reach and press E to pick it up.
+[[entity]]
+name = "firewood"
+prefab = "firewood"
+components.Transform = { position = [-0.9, 0, 2.6], rotation = [0, 0.3826834, 0, 0.9238795] }
+
+[[entity]]
+name = "firewood_2"
+prefab = "firewood"
+components.Transform = { position = [-2.4, 0, -1.4], rotation = [0, -0.2588190, 0, 0.9659258] }
+
+[[entity]]
+name = "firewood_3"
+prefab = "firewood"
+components.Transform = { position = [3.3, 0, -2.7], rotation = [0, 0.8660254, 0, 0.5] }
+
+[[entity]]
+name = "firewood_4"
+prefab = "firewood"
+components.Transform = { position = [0.4, 0, -3.4], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+# The HUD, in pixels for the default 1280x720 window: the prompt sits just
+# below the centre of the view (the font is monospaced, 0.5 em a glyph, so
+# 20 glyphs at 28 px are 280 px wide), the counter in the top-left corner.
+# firewood_system writes both.
+[[entity]]
+name = "firewood_prompt"
+[entity.components.Text]
+content = ""
+x = 500.0
+y = 440.0
+size = 28.0
+[entity.components.FirewoodPrompt]
+
+[[entity]]
+name = "firewood_counter"
+[entity.components.Text]
+content = ""
+x = 24.0
+y = 20.0
+size = 28.0
+[entity.components.FirewoodCounter]
+
 # Ambience (assets-src/audio.toml). A 135 s loop of wind in the trees under
 # everything, and birds calling every 4-14 s from somewhere around the
 # clearing. Each call's volume is its loudest, close by; Birdsong scales it
@@ -167,6 +215,8 @@ name = "first_person"
 name = "physics"
 [[system]]
 name = "first_person_camera"
+[[system]]
+name = "firewood"
 [[system]]
 name = "birdsong"
 [[system]]

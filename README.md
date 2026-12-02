@@ -56,7 +56,7 @@ cargo fmt --all -- --check
 cargo run -p sandbox
 
 # Walk the vertical slice (fetch its CC0 assets once first; mouse or arrows look, WASD walks,
-# Shift jogs, Space jumps, Esc quits; the sounds need ffmpeg and numpy to cut the wind loop)
+# Shift jogs, Space jumps, E picks up firewood, Esc quits; the sounds need ffmpeg and numpy to cut the wind loop)
 cargo build -p engine-cli --bin engine
 python3 tools/asset-fetch/polyhaven.py games/campsite/assets-src/polyhaven.toml --assets-dir games/campsite/assets
 python3 tools/asset-fetch/direct.py games/campsite/assets-src/audio.toml --assets-dir games/campsite/assets

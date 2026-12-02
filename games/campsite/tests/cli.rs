@@ -48,6 +48,13 @@ fn inspect_defaults_to_the_campsite_scene_and_dumps_game_components() {
     let player = with_component(&world, "FirstPerson");
     assert_eq!(player["components"]["SceneName"], "player");
     with_component(&world, "FirstPersonCamera");
+    // M3's firewood: the player's progress and the HUD it drives.
+    let gatherer = &player["components"]["Gatherer"];
+    assert_eq!(gatherer["gathered"], 0);
+    assert_eq!(gatherer["total"], 4);
+    let counter = with_component(&world, "FirewoodCounter");
+    assert_eq!(counter["components"]["Text"]["content"], "Firewood 0/4");
+    with_component(&world, "FirewoodPrompt");
 }
 
 /// Every prop is placed from `scenes/props.toml` (ADR-0035): each meshed
@@ -81,6 +88,10 @@ fn props_are_prefab_instances() {
             ("boulder_2", "boulder"),
             ("stone", "stone"),
             ("stone_2", "stone"),
+            ("firewood", "firewood"),
+            ("firewood_2", "firewood"),
+            ("firewood_3", "firewood"),
+            ("firewood_4", "firewood"),
         ]
     );
 }

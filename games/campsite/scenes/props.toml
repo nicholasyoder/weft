@@ -127,3 +127,32 @@ metallic = 0.000000
 metallic_roughness_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
 normal_texture = "ba5858e3300bf31529979dd7d5a7c4ebff9a53847a771d046be847975f87872f"
 normal_scale = 1.000000
+
+# Firewood (M3): a dead quiver-tree branch, 53 cm long and 20-29 cm across,
+# scanned standing on its end (origin at the base). The prefab's Transform
+# lays it on its side (90 degrees about X) and centres it on the instance's
+# position, its lowest point on the ground, so an instance only needs a
+# position and a yaw. Its box is the mesh's bounds in the mesh's own frame.
+# It's a sensor: the camera's ray finds it (firewood_system), and the
+# player walks through it rather than needing to step over it (P24).
+[prefab.firewood.components.Transform]
+position = [-0.005, 0.1157, -0.265]
+rotation = [0.7071068, 0, 0, 0.7071068]
+[prefab.firewood.components.RigidBody]
+body_type = "fixed"
+[prefab.firewood.components.Collider]
+shape = { kind = "box", half_extents = [0.1437, 0.2632, 0.1005] }
+offset = [0.005, 0.2649, 0.0151]
+sensor = true
+[prefab.firewood.components.Firewood]
+[prefab.firewood.components.MeshRef]
+mesh = { asset = "b17d902311d39e8082667d259b3a6e8195742336b0952e62495de52a27b8c4db" }
+tangent = "dcde7f28902371325305e3e7eaaf87b90f0225406743cc4d515a82e1e483896f"
+[prefab.firewood.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
+roughness = 1.000000
+metallic = 0.000000
+metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
+normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
+normal_scale = 1.000000

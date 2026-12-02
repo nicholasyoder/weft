@@ -345,7 +345,10 @@ fn props(sim: &Sim) -> Vec<Footprint> {
     sim.world
         .query::<(&RigidBody, &Collider, &Transform)>()
         .iter()
-        .filter(|(_, (rb, c, _))| rb.body_type == BodyType::Fixed && !c.shape.is_infinite())
+        // Sensors (the firewood) don't block the walk; see tests/firewood.rs.
+        .filter(|(_, (rb, c, _))| {
+            rb.body_type == BodyType::Fixed && !c.shape.is_infinite() && !c.sensor
+        })
         .map(|(_, (_, c, t))| Footprint {
             center: t.position + t.rotation * c.offset,
             rotation: t.rotation,
@@ -415,7 +418,8 @@ fn no_prop_can_be_walked_through_or_stepped_onto() {
 
 /// Every prop's collider stands on the ground rather than sinking into it
 /// or floating (P7): scanned props have their origin at the base, and their
-/// colliders are offset up to match.
+/// colliders are offset up to match. The firewood is scanned standing up
+/// and laid on its side, so a box's height is measured along world Y.
 #[test]
 fn prop_colliders_sit_on_the_ground() {
     let sim = load();
@@ -428,7 +432,6 @@ fn prop_colliders_sit_on_the_ground() {
         if rb.body_type != BodyType::Fixed {
             continue;
         }
-        // Only the props' yaw is ever set here, so the offset's Y is world Y.
         let center = transform.position.y + (transform.rotation * collider.offset).y;
         let half_height = match collider.shape {
             ColliderShape::HalfSpace {} => {
@@ -438,7 +441,11 @@ fn prop_colliders_sit_on_the_ground() {
                 checked += 1;
                 continue;
             }
-            ColliderShape::Box { half_extents } => half_extents.y,
+            ColliderShape::Box { half_extents } => {
+                let up = transform.rotation.inverse() * Vec3::Y;
+                (up * half_extents).abs().element_sum()
+            }
+            // Upright, as every round prop here is.
             ColliderShape::Cylinder { half_height, .. } => half_height,
             ColliderShape::Sphere { radius } => radius,
             ColliderShape::Capsule {
@@ -454,5 +461,5 @@ fn prop_colliders_sit_on_the_ground() {
         );
         checked += 1;
     }
-    assert!(checked >= 9, "only {checked} fixed colliders");
+    assert!(checked >= 13, "only {checked} fixed colliders");
 }
