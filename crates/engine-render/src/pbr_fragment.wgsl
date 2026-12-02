@@ -133,11 +133,27 @@ fn environment_dir(dir: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z);
 }
 
+// The same for the crossfade's second map, `map_b` (ADR-0040), which has
+// its own rotation.
+fn environment_dir_b(dir: vec3<f32>) -> vec3<f32> {
+    let c = lighting.ibl_b.y;
+    let s = lighting.ibl_b.z;
+    return vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z);
+}
+
 // Cosine-weighted average radiance around normal `n` (irradiance / pi),
 // from the environment's order-2 spherical harmonics. Clamped at zero:
 // three bands can ring slightly negative opposite a very bright source.
 fn irradiance(n: vec3<f32>) -> vec3<f32> {
-    let sh = lighting.irradiance_sh;
+    return sh_irradiance(lighting.irradiance_sh, n);
+}
+
+// `map_b`'s irradiance (ADR-0040).
+fn irradiance_b(n: vec3<f32>) -> vec3<f32> {
+    return sh_irradiance(lighting.irradiance_sh_b, n);
+}
+
+fn sh_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     let e = sh[0].rgb
         + sh[1].rgb * n.y + sh[2].rgb * n.z + sh[3].rgb * n.x
         + sh[4].rgb * (n.x * n.y) + sh[5].rgb * (n.y * n.z)
@@ -166,10 +182,27 @@ fn image_based_lighting(
     let a = roughness * roughness;
     let lean = (1.0 - a) * (sqrt(1.0 - a) + a);
     let specular_dir = normalize(mix(n, r, lean));
-    let prefiltered = textureSampleLevel(
+    var prefiltered = textureSampleLevel(
         ibl_specular, ibl_sampler, environment_dir(specular_dir), roughness * lighting.ibl.w
     ).rgb;
-    let diffuse_light = irradiance(environment_dir(n));
+    var diffuse_light = irradiance(environment_dir(n));
+    var intensity = lighting.ibl.x;
+    // Crossfade toward `map_b` (ADR-0040). Lighting is linear in the
+    // environment's radiance, so mixing the two maps' lookups, each at
+    // its own intensity, is mixing the two lit results. Behind a uniform
+    // branch so that at blend 0 the arithmetic is exactly the one-map path.
+    let blend = lighting.ibl_b.w;
+    if (blend > 0.0) {
+        let prefiltered_b = textureSampleLevel(
+            ibl_specular_b, ibl_sampler, environment_dir_b(specular_dir), roughness * lighting.ibl.w
+        ).rgb;
+        let diffuse_light_b = irradiance_b(environment_dir_b(n));
+        let weight_a = lighting.ibl.x * (1.0 - blend);
+        let weight_b = lighting.ibl_b.x * blend;
+        prefiltered = prefiltered * weight_a + prefiltered_b * weight_b;
+        diffuse_light = diffuse_light * weight_a + diffuse_light_b * weight_b;
+        intensity = 1.0;
+    }
     let brdf = textureSampleLevel(brdf_lut, ibl_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
 
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
@@ -189,7 +222,7 @@ fn image_based_lighting(
     let horizon = clamp(1.0 + 1.3 * dot(r, geometric_normal), 0.0, 1.0);
 
     let specular = single_scatter * prefiltered * (horizon * horizon);
-    return (specular + (multi_scatter + diffuse) * diffuse_light) * lighting.ibl.x;
+    return (specular + (multi_scatter + diffuse) * diffuse_light) * intensity;
 }
 
 @fragment

@@ -32,6 +32,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// workload needs tuning; no fixture today approaches this many distinct
 /// live assets, so eviction never triggers in tests.
 const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+/// Uploaded sky equirects kept by hash: a crossfade's pair (ADR-0040).
+const SKY_VIEW_CAPACITY: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// The fallback directional light synthesized when a scene has zero `Light`
 /// entities — matches the pre-Phase-4 hardcoded look exactly (see
@@ -102,6 +104,12 @@ struct LightingUniforms {
     /// `ibl::Ibl::irradiance_sh`. Filled in by `draw()` from the cached
     /// environment, since `extract_scene` doesn't load assets.
     irradiance_sh: [[f32; 4]; 9],
+    /// The crossfade's second environment, `map_b` (ADR-0040). x: its
+    /// intensity. y, z: cos/sin of its rotation. w: `map_blend`, the
+    /// weight of `map_b`; at 0 the shader never reads the rest.
+    ibl_b: [f32; 4],
+    /// `map_b`'s irradiance SH, like `irradiance_sh`.
+    irradiance_sh_b: [[f32; 4]; 9],
 }
 
 /// Which environment the IBL resources were built from. When a frame's key
@@ -307,6 +315,7 @@ struct ExtractedParticles {
 struct SkyParams {
     inv_view_proj: [[f32; 4]; 4],
     params: [f32; 4],
+    params_b: [f32; 4],
 }
 
 /// The scene's HDR environment map, when `[environment] map` is set: drawn
@@ -315,6 +324,8 @@ struct SkyParams {
 struct SkySettings {
     /// Content hash of the stored `WEFTENV1` blob.
     map: String,
+    /// The crossfade's second map (ADR-0040), when there is one.
+    map_b: Option<String>,
     params: SkyParams,
 }
 
@@ -653,13 +664,16 @@ pub struct RenderContext {
     bloom_downsample: wgpu::RenderPipeline,
     bloom_upsample: wgpu::RenderPipeline,
     // Sky pass (ADR-0025) — a fullscreen triangle at the far plane, drawn
-    // last in the main pass. Its bind group holds the environment map, so
-    // it's rebuilt only when the scene's map hash changes; one slot is
-    // enough, since a scene has one environment.
+    // last in the main pass. Its bind group holds the environment map and
+    // the crossfade's second map (ADR-0040; the first again when there's
+    // none), so it's rebuilt only when either hash changes. Uploaded maps
+    // are kept by hash, two at most, so changing one map of the pair
+    // doesn't re-upload the other.
     sky_bind_group_layout: wgpu::BindGroupLayout,
     sky_sampler: wgpu::Sampler,
     sky_params_buffer: wgpu::Buffer,
-    sky_cache: Option<(String, wgpu::BindGroup)>,
+    sky_views: LruCache<String, wgpu::TextureView>,
+    sky_cache: Option<((String, Option<String>), wgpu::BindGroup)>,
     // Particles (ADR-0039): additive billboards drawn last in the main
     // pass. One bind group per sprite texture (`None` binds 1x1 white and
     // the shader draws a soft disc), sharing one per-frame uniform. The
@@ -676,9 +690,17 @@ pub struct RenderContext {
     // allocated once at a fixed size and bound once in `lights_bind_group`
     // (bindings 4-6, with the BRDF LUT and sampler); a new environment
     // only rewrites its texels, so the bind group never changes shape.
+    //
+    // The crossfade (ADR-0040) has a second, identical cube for `map_b`
+    // at binding 7, always allocated so the bind group keeps one shape.
+    // Each slot is rebuilt only when its own source changes, so ramping
+    // `map_blend` never prefilters anything.
     ibl_specular: wgpu::Texture,
     ibl_source: Option<IblSource>,
     ibl_irradiance_sh: [[f32; 4]; 9],
+    ibl_specular_b: wgpu::Texture,
+    ibl_source_b: Option<IblSource>,
+    ibl_irradiance_sh_b: [[f32; 4]; 9],
     targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
@@ -1100,6 +1122,16 @@ impl RenderContext {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 7,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::Cube,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
 
@@ -1324,20 +1356,32 @@ impl RenderContext {
         // filled by `draw()` for whatever environment the scene has; the
         // BRDF LUT never changes. Clamp-to-edge so the LUT's n·v = 1 and
         // roughness = 1 edges don't wrap; cube sampling is seamless anyway.
-        let ibl_specular = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weft-ibl-specular"),
-            size: wgpu::Extent3d {
-                width: ibl::SPECULAR_SIZE,
-                height: ibl::SPECULAR_SIZE,
-                depth_or_array_layers: 6,
-            },
-            mip_level_count: ibl::SPECULAR_LEVELS,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgb9e5Ufloat,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let specular_cube = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: ibl::SPECULAR_SIZE,
+                    height: ibl::SPECULAR_SIZE,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: ibl::SPECULAR_LEVELS,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgb9e5Ufloat,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let ibl_specular = specular_cube("weft-ibl-specular");
+        // The crossfade's second environment (ADR-0040): the same shape,
+        // left black until a scene sets `map_b`.
+        let ibl_specular_b = specular_cube("weft-ibl-specular-b");
+        let cube_view = |texture: &wgpu::Texture| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                ..Default::default()
+            })
+        };
         let brdf_lut_view = upload_brdf_lut(device, &core.queue);
         let ibl_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("weft-ibl-sampler"),
@@ -1371,12 +1415,7 @@ impl RenderContext {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&ibl_specular.create_view(
-                        &wgpu::TextureViewDescriptor {
-                            dimension: Some(wgpu::TextureViewDimension::Cube),
-                            ..Default::default()
-                        },
-                    )),
+                    resource: wgpu::BindingResource::TextureView(&cube_view(&ibl_specular)),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -1385,6 +1424,10 @@ impl RenderContext {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: wgpu::BindingResource::Sampler(&ibl_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&cube_view(&ibl_specular_b)),
                 },
             ],
         });
@@ -1579,6 +1622,17 @@ impl RenderContext {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    // The crossfade's second map (ADR-0040).
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1719,6 +1773,7 @@ impl RenderContext {
             sky_bind_group_layout,
             sky_sampler,
             sky_params_buffer,
+            sky_views: LruCache::new(SKY_VIEW_CAPACITY),
             sky_cache: None,
             particle_shader,
             particle_bind_group_layout,
@@ -1730,6 +1785,9 @@ impl RenderContext {
             ibl_specular,
             ibl_source: None,
             ibl_irradiance_sh: [[0.0; 4]; 9],
+            ibl_specular_b,
+            ibl_source_b: None,
+            ibl_irradiance_sh_b: [[0.0; 4]; 9],
             targets: None,
             core,
         })
@@ -2010,20 +2068,43 @@ impl RenderContext {
         Ok(Some((instances, draws)))
     }
 
-    /// The sky bind group for environment map `hash`, loading and
-    /// uploading the map only when it differs from the cached one.
-    fn sky_bind_group_for(
+    /// The uploaded sky texture for environment map `hash`, decoding and
+    /// uploading it only when it isn't one of the cached pair.
+    fn sky_view_for(
         &mut self,
         hash: &str,
         store: &engine_assets::AssetStore,
-    ) -> Result<wgpu::BindGroup, RenderError> {
-        if let Some((cached, bind_group)) = &self.sky_cache {
-            if cached == hash {
-                return Ok(bind_group.clone());
-            }
+    ) -> Result<wgpu::TextureView, RenderError> {
+        if let Some(view) = self.sky_views.get(hash) {
+            return Ok(view.clone());
         }
         let map = engine_assets::environment_map::decode(&store.get(hash)?)?;
         let view = upload_environment_map(&self.core.device, &self.core.queue, &map);
+        self.sky_views.put(hash.to_string(), view.clone());
+        Ok(view)
+    }
+
+    /// The sky bind group for environment map `hash`, plus the
+    /// crossfade's `hash_b` (ADR-0040; `hash` is bound again in its slot
+    /// when there's none). Rebuilt only when either hash changes.
+    fn sky_bind_group_for(
+        &mut self,
+        hash: &str,
+        hash_b: Option<&str>,
+        store: &engine_assets::AssetStore,
+    ) -> Result<wgpu::BindGroup, RenderError> {
+        if let Some(((cached, cached_b), bind_group)) = &self.sky_cache {
+            if cached == hash && cached_b.as_deref() == hash_b {
+                return Ok(bind_group.clone());
+            }
+        }
+        // Both are fetched before either is used, so the second fetch
+        // can't evict the first from the two-entry cache.
+        let view = self.sky_view_for(hash, store)?;
+        let view_b = match hash_b {
+            Some(hash_b) => self.sky_view_for(hash_b, store)?,
+            None => view.clone(),
+        };
         let bind_group = self
             .core
             .device
@@ -2043,9 +2124,16 @@ impl RenderContext {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(&self.sky_sampler),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&view_b),
+                    },
                 ],
             });
-        self.sky_cache = Some((hash.to_string(), bind_group.clone()));
+        self.sky_cache = Some((
+            (hash.to_string(), hash_b.map(str::to_string)),
+            bind_group.clone(),
+        ));
         Ok(bind_group)
     }
 
@@ -2053,12 +2141,21 @@ impl RenderContext {
     /// irradiance SH and prefiltered specular cube on the CPU (`ibl.rs`)
     /// and rewrites the cube's texels in place. A no-op when the scene's
     /// environment is the one already loaded.
+    ///
+    /// `slot_b` picks the crossfade's second environment (ADR-0040), which
+    /// has its own cube, SH and cached source.
     fn ensure_ibl(
         &mut self,
         source: &IblSource,
+        slot_b: bool,
         store: &engine_assets::AssetStore,
     ) -> Result<(), RenderError> {
-        if self.ibl_source.as_ref() == Some(source) {
+        let cached = if slot_b {
+            &self.ibl_source_b
+        } else {
+            &self.ibl_source
+        };
+        if cached.as_ref() == Some(source) {
             return Ok(());
         }
         let ibl = match source {
@@ -2072,7 +2169,11 @@ impl RenderContext {
             let size = ibl::SPECULAR_SIZE >> level;
             self.core.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.ibl_specular,
+                    texture: if slot_b {
+                        &self.ibl_specular_b
+                    } else {
+                        &self.ibl_specular
+                    },
                     mip_level: level as u32,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -2090,8 +2191,13 @@ impl RenderContext {
                 },
             );
         }
-        self.ibl_irradiance_sh = ibl.irradiance_sh;
-        self.ibl_source = Some(source.clone());
+        if slot_b {
+            self.ibl_irradiance_sh_b = ibl.irradiance_sh;
+            self.ibl_source_b = Some(source.clone());
+        } else {
+            self.ibl_irradiance_sh = ibl.irradiance_sh;
+            self.ibl_source = Some(source.clone());
+        }
         Ok(())
     }
 
@@ -2247,6 +2353,7 @@ impl RenderContext {
         camera_pos: Vec3,
         lights: &Lights,
         ibl_source: &IblSource,
+        ibl_source_b: Option<&IblSource>,
         sky: Option<&SkySettings>,
         particles: &ExtractedParticles,
         tonemap: TonemapSettings,
@@ -2278,7 +2385,8 @@ impl RenderContext {
         let asset_store = engine_assets::AssetStore::new(assets_dir);
         let sky_bind_group = match sky {
             Some(sky) => {
-                let bind_group = self.sky_bind_group_for(&sky.map, &asset_store)?;
+                let bind_group =
+                    self.sky_bind_group_for(&sky.map, sky.map_b.as_deref(), &asset_store)?;
                 self.core.queue.write_buffer(
                     &self.sky_params_buffer,
                     0,
@@ -2427,9 +2535,15 @@ impl RenderContext {
         // `lights_buffer`/`lights_bind_group` are both built once in
         // `from_core`, not per `draw()` call (Phase 6) — only the buffer's
         // contents change frame to frame.
-        self.ensure_ibl(ibl_source, &asset_store)?;
+        self.ensure_ibl(ibl_source, false, &asset_store)?;
+        // The crossfade's second map is prefiltered as soon as it appears,
+        // even at blend 0, so ramping the blend later never stalls a frame.
+        if let Some(source_b) = ibl_source_b {
+            self.ensure_ibl(source_b, true, &asset_store)?;
+        }
         let uniforms = LightingUniforms {
             irradiance_sh: self.ibl_irradiance_sh,
+            irradiance_sh_b: self.ibl_irradiance_sh_b,
             ..lights.uniforms
         };
         self.core
@@ -2913,6 +3027,8 @@ struct ExtractedScene {
     texts: Vec<TextDrawable>,
     lights: Lights,
     ibl_source: IblSource,
+    /// The crossfade's second environment (ADR-0040), when `map_b` is set.
+    ibl_source_b: Option<IblSource>,
     sky: Option<SkySettings>,
     particles: ExtractedParticles,
     tonemap: TonemapSettings,
@@ -3009,49 +3125,106 @@ fn validate_emissive(entity: hecs::Entity, material: &Material) -> Result<[f32; 
     Ok(emissive)
 }
 
+/// What image-based lighting is built from this frame (ADR-0031), plus
+/// the crossfade's second environment (ADR-0040).
+struct EnvironmentLighting {
+    source: IblSource,
+    /// The shader's `LightingUniforms::ibl` vector.
+    params: [f32; 4],
+    /// `map_b`'s source, when there is one.
+    source_b: Option<IblSource>,
+    /// The shader's `LightingUniforms::ibl_b` vector; `w` is the blend.
+    params_b: [f32; 4],
+}
+
+/// Validates one environment map's settings (`map` or `map_b`, named by
+/// `prefix`) and returns its IBL source and its `[intensity, cos, sin]`.
+fn map_lighting(
+    prefix: &str,
+    hash: &str,
+    intensity: f32,
+    rotation: f32,
+    clamp: f32,
+) -> Result<(IblSource, [f32; 3]), RenderError> {
+    let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
+    if !(intensity.is_finite() && intensity >= 0.0) {
+        return invalid(format!(
+            "{prefix}_intensity must be a finite, non-negative number (got {intensity})"
+        ));
+    }
+    if !rotation.is_finite() {
+        return invalid(format!(
+            "{prefix}_rotation must be a finite number of degrees (got {rotation})"
+        ));
+    }
+    if !(clamp.is_finite() && clamp > 0.0) {
+        return invalid(format!(
+            "{prefix}_lighting_clamp must be a finite, positive radiance (got {clamp})"
+        ));
+    }
+    let rotation = rotation.to_radians();
+    Ok((
+        IblSource::Map {
+            hash: hash.to_string(),
+            clamp,
+        },
+        [intensity, rotation.cos(), rotation.sin()],
+    ))
+}
+
 /// Validates `[environment]` and picks what image-based lighting is built
 /// from (ADR-0031): the map when there is one, otherwise the hemisphere
-/// sky/ground gradient scaled by `intensity`. Returns the source plus the
-/// shader's `LightingUniforms::ibl` vector.
+/// sky/ground gradient scaled by `intensity`. A `map_b` adds a second map
+/// that `map_blend` fades toward (ADR-0040).
 fn environment_lighting(
     environment: &EnvironmentSettings,
-) -> Result<(IblSource, [f32; 4]), RenderError> {
+) -> Result<EnvironmentLighting, RenderError> {
     let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
     let non_negative = |value: f32| value.is_finite() && value >= 0.0;
     let max_lod = (ibl::SPECULAR_LEVELS - 1) as f32;
+    let blend = environment.map_blend;
+    if !(blend.is_finite() && (0.0..=1.0).contains(&blend)) {
+        return invalid(format!(
+            "map_blend must be a finite number from 0 (only `map`) to 1 (only `map_b`) \
+             (got {blend})"
+        ));
+    }
+    let (source_b, params_b) = match (&environment.map, &environment.map_b) {
+        (None, Some(_)) => {
+            return invalid("map_b is set without a `map` to crossfade from".to_string())
+        }
+        (_, None) if blend > 0.0 => {
+            return invalid(format!(
+                "map_blend is {blend}, but there's no `map_b` to crossfade toward"
+            ))
+        }
+        (_, None) => (None, [1.0, 1.0, 0.0, 0.0]),
+        (Some(_), Some(map_b)) => {
+            let (source, [intensity, cos, sin]) = map_lighting(
+                "map_b",
+                map_b,
+                environment.map_b_intensity,
+                environment.map_b_rotation,
+                environment.map_b_lighting_clamp,
+            )?;
+            (Some(source), [intensity, cos, sin, blend])
+        }
+    };
     match &environment.map {
         Some(map) => {
-            if !non_negative(environment.map_intensity) {
-                return invalid(format!(
-                    "map_intensity must be a finite, non-negative number (got {})",
-                    environment.map_intensity
-                ));
-            }
-            if !environment.map_rotation.is_finite() {
-                return invalid(format!(
-                    "map_rotation must be a finite number of degrees (got {})",
-                    environment.map_rotation
-                ));
-            }
-            let clamp = environment.map_lighting_clamp;
-            if !(clamp.is_finite() && clamp > 0.0) {
-                return invalid(format!(
-                    "map_lighting_clamp must be a finite, positive radiance (got {clamp})"
-                ));
-            }
-            let rotation = environment.map_rotation.to_radians();
-            Ok((
-                IblSource::Map {
-                    hash: map.clone(),
-                    clamp,
-                },
-                [
-                    environment.map_intensity,
-                    rotation.cos(),
-                    rotation.sin(),
-                    max_lod,
-                ],
-            ))
+            let (source, [intensity, cos, sin]) = map_lighting(
+                "map",
+                map,
+                environment.map_intensity,
+                environment.map_rotation,
+                environment.map_lighting_clamp,
+            )?;
+            Ok(EnvironmentLighting {
+                source,
+                params: [intensity, cos, sin, max_lod],
+                source_b,
+                params_b,
+            })
         }
         None => {
             if !non_negative(environment.intensity) {
@@ -3070,13 +3243,15 @@ fn environment_lighting(
                     ));
                 }
             }
-            Ok((
-                IblSource::Gradient {
+            Ok(EnvironmentLighting {
+                source: IblSource::Gradient {
                     sky: environment.sky_color,
                     ground: environment.ground_color,
                 },
-                [environment.intensity, 1.0, 0.0, max_lod],
-            ))
+                params: [environment.intensity, 1.0, 0.0, max_lod],
+                source_b,
+                params_b,
+            })
         }
     }
 }
@@ -3180,7 +3355,7 @@ fn extract_scene(
         }
     }
 
-    let (ibl_source, ibl_params) = environment_lighting(&environment)?;
+    let environment_lighting = environment_lighting(&environment)?;
 
     let mut gpu_lights = Vec::with_capacity(scene_lights.len().max(1));
     // Index into `gpu_lights` of the shadow caster, or `-1` if none — the
@@ -3243,8 +3418,10 @@ fn extract_scene(
         shadow_caster_index,
         shadow_texel_world: SHADOW_TEXEL_WORLD,
         _pad: 0,
-        ibl: ibl_params,
+        ibl: environment_lighting.params,
         irradiance_sh: [[0.0; 4]; 9],
+        ibl_b: environment_lighting.params_b,
+        irradiance_sh_b: [[0.0; 4]; 9],
     };
     let lights = Lights {
         uniforms,
@@ -3269,17 +3446,14 @@ fn extract_scene(
             // camera's position must not move it.
             let mut view_rotation = view;
             view_rotation.w_axis = glam::Vec4::W;
-            let rotation = environment.map_rotation.to_radians();
+            let [intensity, cos, sin, _] = environment_lighting.params;
             Some(SkySettings {
                 map: map.clone(),
+                map_b: environment.map_b.clone(),
                 params: SkyParams {
                     inv_view_proj: (projection * view_rotation).inverse().to_cols_array_2d(),
-                    params: [
-                        environment.map_intensity,
-                        rotation.cos(),
-                        rotation.sin(),
-                        0.0,
-                    ],
+                    params: [intensity, cos, sin, 0.0],
+                    params_b: environment_lighting.params_b,
                 },
             })
         }
@@ -3293,7 +3467,8 @@ fn extract_scene(
         drawables: drawables.into_iter().map(|(_, d)| d).collect(),
         texts: texts.into_iter().map(|(_, t)| t).collect(),
         lights,
-        ibl_source,
+        ibl_source: environment_lighting.source,
+        ibl_source_b: environment_lighting.source_b,
         sky,
         particles,
         tonemap: TonemapSettings {
@@ -3422,6 +3597,7 @@ pub fn render_scene_with_context(
         scene.camera_pos,
         &scene.lights,
         &scene.ibl_source,
+        scene.ibl_source_b.as_ref(),
         scene.sky.as_ref(),
         &scene.particles,
         scene.tonemap,
@@ -3469,6 +3645,7 @@ pub(crate) fn draw_to_surface(
         scene.camera_pos,
         &scene.lights,
         &scene.ibl_source,
+        scene.ibl_source_b.as_ref(),
         scene.sky.as_ref(),
         &scene.particles,
         scene.tonemap,

@@ -14,6 +14,13 @@
 /// hemisphere gradient from `ground_color` (straight down) to `sky_color`
 /// (straight up), scaled by `intensity`. The two are exclusive: a scene
 /// file that sets a map *and* a hemisphere field is rejected at load.
+///
+/// A second map, `map_b`, can be crossfaded in (ADR-0040): `map_blend`
+/// goes from 0 (only `map`) to 1 (only `map_b`) and moves the sky, the
+/// diffuse irradiance and the specular reflections together. Each map has
+/// its own intensity, rotation and lighting clamp. Both are prefiltered
+/// the first frame they appear, so changing `map_blend` every tick (a
+/// day/dusk cycle) only updates a uniform.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvironmentSettings {
     /// Fallback environment radiance straight up (`+Y`), used when
@@ -39,6 +46,18 @@ pub struct EnvironmentSettings {
     /// which casts shadows; image-based lighting can't. Raise it for a map
     /// whose bright spots aren't represented by a `Light`.
     pub map_lighting_clamp: f32,
+    /// Content hash of a second environment map to crossfade toward
+    /// (ADR-0040). Only valid alongside `map`.
+    pub map_b: Option<String>,
+    /// `map_b`'s radiance multiplier, like `map_intensity`.
+    pub map_b_intensity: f32,
+    /// `map_b`'s rotation around `+Y` in degrees, like `map_rotation`.
+    pub map_b_rotation: f32,
+    /// `map_b`'s lighting clamp, like `map_lighting_clamp`.
+    pub map_b_lighting_clamp: f32,
+    /// How far the environment has faded from `map` (0) to `map_b` (1).
+    /// Must be finite and in `[0, 1]`, and above 0 only with a `map_b`.
+    pub map_blend: f32,
 }
 
 impl Default for EnvironmentSettings {
@@ -51,6 +70,11 @@ impl Default for EnvironmentSettings {
             map_intensity: 1.0,
             map_rotation: 0.0,
             map_lighting_clamp: 16.0,
+            map_b: None,
+            map_b_intensity: 1.0,
+            map_b_rotation: 0.0,
+            map_b_lighting_clamp: 16.0,
+            map_blend: 0.0,
         }
     }
 }
@@ -71,6 +95,11 @@ mod tests {
                 map_intensity: 1.0,
                 map_rotation: 0.0,
                 map_lighting_clamp: 16.0,
+                map_b: None,
+                map_b_intensity: 1.0,
+                map_b_rotation: 0.0,
+                map_b_lighting_clamp: 16.0,
+                map_blend: 0.0,
             }
         );
     }

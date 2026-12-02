@@ -953,3 +953,151 @@ fn an_invalid_fallback_environment_is_a_structured_error() {
         assert_eq!(err.code(), "RENDER_INVALID_ENVIRONMENT");
     }
 }
+
+/// The environment-map fixtures in engine-cli's asset store: the day test
+/// sky (sun at +X) and the dusk one (low orange sun at +Z), from
+/// `tools/asset-gen/generate_test_sky.py`.
+const DAY_SKY: &str = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4";
+const DUSK_SKY: &str = "f3175792e14d98c801e79c4bff041ee16541825d9557518960accddf642a0ea6";
+
+fn environment_map_assets() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine-cli/tests/fixtures/assets")
+}
+
+/// `map` faded toward `map_b` by `blend` (ADR-0040).
+fn crossfade(map: &str, map_b: Option<&str>, blend: f32) -> EnvironmentSettings {
+    EnvironmentSettings {
+        map: Some(map.to_string()),
+        map_b: map_b.map(str::to_string),
+        map_b_intensity: 1.5,
+        map_b_rotation: 45.0,
+        map_blend: blend,
+        ..EnvironmentSettings::default()
+    }
+}
+
+/// A smooth metal sphere and a rough cube in front of the sky, so a frame
+/// shows the skybox, specular reflections and diffuse lighting at once.
+fn crossfade_world() -> hecs::World {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(-2.5, 0.4, 0.6)));
+    world.spawn((
+        Transform::from_position(Vec3::new(0.0, 0.0, 0.3)),
+        MeshRef {
+            mesh: MeshKind::Sphere,
+            skin: None,
+            tangent: None,
+        },
+        Material {
+            color: [0.95, 0.95, 0.95],
+            roughness: 0.1,
+            metallic: 1.0,
+            ..cube_at(Vec3::ZERO).2
+        },
+    ));
+    world.spawn(cube_at(Vec3::new(0.3, -0.2, -0.8)));
+    world
+}
+
+/// One context (`engine play`'s path) follows the environment crossfade
+/// between frames: adding a second map, ramping the blend, swapping which
+/// map is which, and dropping the second map again. Every frame is
+/// byte-identical to a fresh context's render of the same settings, so
+/// nothing stale from an earlier pair leaks through; and a second map at
+/// blend 0 is byte-identical to having none.
+#[test]
+fn a_reused_context_follows_the_environment_crossfade_between_frames() {
+    let assets_dir = environment_map_assets();
+    let world = crossfade_world();
+    let fresh = |environment: EnvironmentSettings| {
+        render_scene(&world, 48, 48, &assets_dir, environment).unwrap()
+    };
+    let steps = [
+        crossfade(DAY_SKY, None, 0.0),
+        crossfade(DAY_SKY, Some(DUSK_SKY), 0.0),
+        crossfade(DAY_SKY, Some(DUSK_SKY), 0.5),
+        crossfade(DAY_SKY, Some(DUSK_SKY), 1.0),
+        crossfade(DUSK_SKY, Some(DAY_SKY), 0.5),
+        crossfade(DAY_SKY, None, 0.0),
+        crossfade(DAY_SKY, Some(DUSK_SKY), 0.5),
+    ];
+    let expected: Vec<_> = steps.iter().cloned().map(fresh).collect();
+    assert_eq!(
+        expected[0], expected[1],
+        "a second map at blend 0 must not change the frame"
+    );
+    assert_ne!(expected[0], expected[2], "blend 0.5 must change the frame");
+    assert_ne!(expected[2], expected[3], "blend 1 must differ from 0.5");
+    assert_ne!(expected[2], expected[4], "swapping the maps must matter");
+
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    for (i, (environment, expected)) in steps.iter().zip(&expected).enumerate() {
+        let frame =
+            render_scene_with_context(&mut ctx, &world, 48, 48, &assets_dir, environment.clone())
+                .unwrap();
+        assert_eq!(
+            frame.as_raw(),
+            expected.as_raw(),
+            "step {i} ({environment:?}) differs from a fresh context's render"
+        );
+    }
+}
+
+/// Crossfade settings that can't be honored fail loudly (ADR-0040): a
+/// blend outside `[0, 1]` or non-finite, a blend above 0 with nothing to
+/// fade toward, a second map without a first, and bad `map_b_*` values.
+/// Programmatic worlds (a system writing `EnvironmentSettings`) bypass the
+/// scene file's load-time checks, so the renderer checks every frame.
+#[test]
+fn an_invalid_environment_crossfade_is_a_structured_error() {
+    let assets_dir = environment_map_assets();
+    let world = crossfade_world();
+    let both = |blend| crossfade(DAY_SKY, Some(DUSK_SKY), blend);
+    let cases = [
+        (both(f32::NAN), "map_blend"),
+        (both(f32::INFINITY), "map_blend"),
+        (both(-0.01), "map_blend"),
+        (both(1.01), "map_blend"),
+        (crossfade(DAY_SKY, None, 0.5), "map_b"),
+        (
+            EnvironmentSettings {
+                map: None,
+                ..both(0.0)
+            },
+            "map_b",
+        ),
+        (
+            EnvironmentSettings {
+                map_b_intensity: -1.0,
+                ..both(0.5)
+            },
+            "map_b_intensity",
+        ),
+        (
+            EnvironmentSettings {
+                map_b_rotation: f32::NAN,
+                ..both(0.5)
+            },
+            "map_b_rotation",
+        ),
+        (
+            EnvironmentSettings {
+                map_b_lighting_clamp: 0.0,
+                ..both(0.5)
+            },
+            "map_b_lighting_clamp",
+        ),
+    ];
+    for (environment, key) in cases {
+        let err = render_scene(&world, 16, 16, &assets_dir, environment.clone())
+            .expect_err(&format!("{environment:?} should be rejected"));
+        assert_eq!(err.code(), "RENDER_INVALID_ENVIRONMENT", "{environment:?}");
+        assert!(
+            err.to_string().contains(key),
+            "the error should name `{key}`: {err}"
+        );
+    }
+    for blend in [0.0, 1.0] {
+        render_scene(&world, 16, 16, &assets_dir, both(blend)).unwrap();
+    }
+}

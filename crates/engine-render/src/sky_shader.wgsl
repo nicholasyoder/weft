@@ -10,6 +10,9 @@ struct SkyParams {
     inv_view_proj: mat4x4<f32>,
     // x: radiance multiplier. y, z: cos/sin of the map's rotation around +Y.
     params: vec4<f32>,
+    // The crossfade's second map, `map_b` (ADR-0040): x, y, z as `params`
+    // for it. w: `map_blend`, its weight; at 0 `env_map_b` isn't read.
+    params_b: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -18,6 +21,8 @@ var<uniform> sky: SkyParams;
 var env_map: texture_2d<f32>;
 @group(0) @binding(2)
 var env_sampler: sampler;
+@group(0) @binding(3)
+var env_map_b: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -51,8 +56,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let view_dir = normalize(world.xyz / world.w);
     // Rotating the sky by +theta means looking up the unrotated map at
     // R_y(-theta) * dir.
-    let c = sky.params.y;
-    let s = sky.params.z;
+    var radiance = sample_sky(env_map, view_dir, sky.params) * sky.params.x;
+    // Crossfade toward `map_b` (ADR-0040), behind a uniform branch so
+    // blend 0 is exactly the one-map arithmetic.
+    let blend = sky.params_b.w;
+    if (blend > 0.0) {
+        let radiance_b = sample_sky(env_map_b, view_dir, sky.params_b);
+        radiance = radiance * (1.0 - blend) + radiance_b * (sky.params_b.x * blend);
+    }
+    return vec4<f32>(radiance, 1.0);
+}
+
+// Looks `view_dir` up in `map`, turned by the rotation in `params.yz`.
+fn sample_sky(map: texture_2d<f32>, view_dir: vec3<f32>, params: vec4<f32>) -> vec3<f32> {
+    let c = params.y;
+    let s = params.z;
     let dir = vec3<f32>(c * view_dir.x - s * view_dir.z, view_dir.y, s * view_dir.x + c * view_dir.z);
     // Implicit derivatives would jump by ~1 across the u = 0/1 seam and
     // pick the smallest mip there (a visible line), so take them
@@ -62,6 +80,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var ddy = dpdy(uv);
     ddx.x = fract(ddx.x + 0.5) - 0.5;
     ddy.x = fract(ddy.x + 0.5) - 0.5;
-    let radiance = textureSampleGrad(env_map, env_sampler, uv, ddx, ddy).rgb;
-    return vec4<f32>(radiance * sky.params.x, 1.0);
+    return textureSampleGrad(map, env_sampler, uv, ddx, ddy).rgb;
 }

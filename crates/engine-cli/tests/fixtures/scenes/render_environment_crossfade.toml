@@ -1,0 +1,76 @@
+# Environment-map crossfade (ADR-0040), halfway from the day test sky to
+# the dusk one. The camera looks between +X, where the day sky has its
+# sun (25 degrees up), and +Z, where the dusk sky has its low orange one
+# (8 degrees up), so both suns show at half strength over a sky that's
+# half blue, half orange. The mirror sphere reflects both, the rough one
+# and the ground are lit by the mix of the two irradiances, and the cube
+# occludes the sky. Regenerate the maps with
+# tools/asset-gen/generate_test_sky.py (and --dusk).
+
+[environment]
+map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"
+map_b = "f3175792e14d98c801e79c4bff041ee16541825d9557518960accddf642a0ea6"
+map_b_intensity = 1.5
+map_b_rotation = 45.0
+map_blend = 0.5
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [-3.0, 0.9, -1.7]
+
+[entity.components.Camera]
+target = [0.7, 1.6, -0.17]
+fov_y_degrees = 70.0
+
+[[entity]]
+name = "mirror"
+
+[entity.components.Transform]
+position = [-0.9, 0.6, -0.6]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.95, 0.95, 0.95]
+roughness = 0.05
+metallic = 1.0
+
+[[entity]]
+name = "rough"
+
+[entity.components.Transform]
+position = [-0.6, 0.5, 0.5]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.8, 0.8, 0.8]
+roughness = 0.9
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [0.8, 0.5, -0.9]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.5, 0.55, 0.6]
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.45, 0.45, 0.4]

@@ -60,6 +60,12 @@ struct Lighting {
     // basis constants folded in (rgb) — see `irradiance` in
     // pbr_fragment.wgsl.
     irradiance_sh: array<vec4<f32>, 9>,
+    // The crossfade's second environment, `map_b` (ADR-0040). x: its
+    // intensity. y, z: cos/sin of its rotation. w: `map_blend`, its weight;
+    // at 0 nothing below is read.
+    ibl_b: vec4<f32>,
+    // `map_b`'s irradiance SH, like `irradiance_sh`.
+    irradiance_sh_b: array<vec4<f32>, 9>,
 };
 
 @group(2) @binding(0)
@@ -84,6 +90,9 @@ var ibl_specular: texture_cube<f32>;
 var brdf_lut: texture_2d<f32>;
 @group(2) @binding(6)
 var ibl_sampler: sampler;
+// `map_b`'s prefiltered specular cube (ADR-0040), like `ibl_specular`.
+@group(2) @binding(7)
+var ibl_specular_b: texture_cube<f32>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,

@@ -63,7 +63,9 @@ fn default_map_lighting_clamp() -> f32 {
 /// Parsed through [`RawEnvironmentMeta`] so a table that sets `map` *and*
 /// a hemisphere field (`sky_color`, `ground_color`, `intensity`) fails as
 /// `SCENE_PARSE_ERROR`: with a map, the map is the environment and those
-/// fields would silently do nothing.
+/// fields would silently do nothing. The same goes for a key that needs
+/// something absent: a `map_*` key without `map`, and a `map_b_*` key or
+/// `map_blend` without `map_b` (ADR-0040).
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "RawEnvironmentMeta")]
 pub(crate) struct EnvironmentMeta {
@@ -76,6 +78,13 @@ pub(crate) struct EnvironmentMeta {
     /// Degrees around `+Y`.
     pub map_rotation: f32,
     pub map_lighting_clamp: f32,
+    /// Second map to crossfade toward (ADR-0040), and its own settings.
+    pub map_b: Option<String>,
+    pub map_b_intensity: f32,
+    pub map_b_rotation: f32,
+    pub map_b_lighting_clamp: f32,
+    /// 0 = only `map`, 1 = only `map_b`.
+    pub map_blend: f32,
 }
 
 /// `[environment]` exactly as written, before defaults.
@@ -89,6 +98,11 @@ pub(crate) struct RawEnvironmentMeta {
     map_intensity: Option<f32>,
     map_rotation: Option<f32>,
     map_lighting_clamp: Option<f32>,
+    map_b: Option<String>,
+    map_b_intensity: Option<f32>,
+    map_b_rotation: Option<f32>,
+    map_b_lighting_clamp: Option<f32>,
+    map_blend: Option<f32>,
 }
 
 impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
@@ -113,10 +127,24 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
                 ("map_intensity", raw.map_intensity.is_some()),
                 ("map_rotation", raw.map_rotation.is_some()),
                 ("map_lighting_clamp", raw.map_lighting_clamp.is_some()),
+                ("map_b", raw.map_b.is_some()),
             ];
             if let Some((name, _)) = map_only.iter().find(|(_, set)| *set) {
                 return Err(format!(
                     "[environment] sets `{name}` without a `map` for it to apply to"
+                ));
+            }
+        }
+        if raw.map_b.is_none() {
+            let map_b_only = [
+                ("map_b_intensity", raw.map_b_intensity.is_some()),
+                ("map_b_rotation", raw.map_b_rotation.is_some()),
+                ("map_b_lighting_clamp", raw.map_b_lighting_clamp.is_some()),
+                ("map_blend", raw.map_blend.is_some()),
+            ];
+            if let Some((name, _)) = map_b_only.iter().find(|(_, set)| *set) {
+                return Err(format!(
+                    "[environment] sets `{name}` without a `map_b` for it to apply to"
                 ));
             }
         }
@@ -130,6 +158,13 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
             map_lighting_clamp: raw
                 .map_lighting_clamp
                 .unwrap_or_else(default_map_lighting_clamp),
+            map_b: raw.map_b,
+            map_b_intensity: raw.map_b_intensity.unwrap_or_else(default_map_intensity),
+            map_b_rotation: raw.map_b_rotation.unwrap_or(0.0),
+            map_b_lighting_clamp: raw
+                .map_b_lighting_clamp
+                .unwrap_or_else(default_map_lighting_clamp),
+            map_blend: raw.map_blend.unwrap_or(0.0),
         })
     }
 }
@@ -148,6 +183,11 @@ impl Default for EnvironmentMeta {
             map_intensity: default_map_intensity(),
             map_rotation: 0.0,
             map_lighting_clamp: default_map_lighting_clamp(),
+            map_b: None,
+            map_b_intensity: default_map_intensity(),
+            map_b_rotation: 0.0,
+            map_b_lighting_clamp: default_map_lighting_clamp(),
+            map_blend: 0.0,
         }
     }
 }

@@ -43,6 +43,9 @@ const BLOOM_SCENE: &str = "tests/fixtures/scenes/render_bloom.toml";
 const BLOOM_GOLDEN: &str = "tests/fixtures/scenes/render_bloom.golden.png";
 const PARTICLES_SCENE: &str = "tests/fixtures/scenes/render_particles.toml";
 const PARTICLES_GOLDEN: &str = "tests/fixtures/scenes/render_particles.golden.png";
+const CROSSFADE_SCENE: &str = "tests/fixtures/scenes/render_environment_crossfade.toml";
+const CROSSFADE_GOLDEN: &str = "tests/fixtures/scenes/render_environment_crossfade.golden.png";
+const CROSSFADE_ASSETS_DIR: &str = "tests/fixtures/assets";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -627,6 +630,41 @@ fn render_of_additive_particles_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(PARTICLES_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// Environment-map crossfade (ADR-0040), halfway from the day test sky to
+/// the dusk one: both suns at half strength, the day one at +X and the
+/// dusk one (turned 45 degrees by `map_b_rotation`) to its right, over a
+/// sky half blue, half orange. The mirror sphere reflects the mix, and the
+/// rough sphere and cube are lit by both irradiances. Reviewed beside the
+/// same scene at blend 0 and 1.
+#[test]
+fn render_of_environment_crossfade_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            CROSSFADE_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            CROSSFADE_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(CROSSFADE_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"

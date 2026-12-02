@@ -57,6 +57,7 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 
 - **Done first:** HDR environment import and the skybox ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)). `.hdr`/`.exr` import as `RGB9E5`, `[environment]` has `map`/`map_intensity`/`map_rotation`, and the sky samples the equirect directly at the far plane.
 - **Done:** image-based lighting ([ADR-0031](../decisions/0031-cpu-prefiltered-image-based-lighting.md)). Prefiltered on the CPU whenever the environment changes, for driver-independent bytes: order-2 SH irradiance in the lighting uniform, a 128² × 6-mip `RGB9E5` GGX-prefiltered cube (64 filtered-importance samples per texel), and a 64² `Rg16Float` BRDF LUT. The shader uses roughness-aware Fresnel with multiple-scattering compensation, plus horizon fading for normal maps. `map_intensity` scales the lighting with the sky, and `map_lighting_clamp` (default 16) cuts the sun out of the lighting, leaving it to the shadow-casting `Light`. Scenes without a map light from the sky/ground gradient, whose SH and prefiltered mips are exact closed forms.
+- **Done:** crossfading between two environment maps ([ADR-0040](../decisions/0040-environment-map-crossfade.md)), for a time of day. See [Environment-map crossfade](#environment-map-crossfade) below.
 - Next for IBL: specular occlusion from an AO map, once materials have one (glossy scanned rocks still reflect sky in their crevices, campsite P15).
 - Consider switching the sky to sample the cubemap, which would also allow a blurred background via a roughness mip.
 - Later: local reflection probes, and screen-space reflections for content the environment map can't capture.
@@ -77,7 +78,7 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 
 Bloom, color grading, SSAO/GTAO (wants the depth pre-pass), TAA (wants motion vectors), particles, decals, volumetric fog, and GI beyond IBL. Order these by what the vertical slice exposes first. The [roadmap's rendering backlog](../../ROADMAP.md#rendering-backlog) has the list.
 
-Campsite M3 (a fire at dusk) pulls three of these forward, in this order:
+Campsite M3 (a fire at dusk) pulls three of these forward, in this order, and then a crossfade of the sky to dusk:
 
 #### Emissive and bloom
 
@@ -90,6 +91,12 @@ Campsite M3 (a fire at dusk) pulls three of these forward, in this order:
 - **The run clock is a field a game drives.** `age` is seconds since the run began, advanced by the `particles` system; `emitting` is the switch. Switching off pins `stopped_at` and lets the live particles finish; switching on starts a fresh run at age 0, so a fire lit at runtime begins from nothing. An authored `age` pre-warms on purpose.
 - They're drawn last in the main pass, after the opaque meshes and the sky, into the same multisampled HDR target: depth-tested per sample against the scene, no depth write, `One + One` additive, so no sorting is needed and their radiance feeds bloom and tone mapping. That fits fire and sparks. A scene's emitters may have at most 65 536 particles alive at once (`floor(rate × lifetime) + 1` each), or rendering fails with `RENDER_TOO_MANY_PARTICLES`.
 - **Later:** sorted alpha-blended particles (smoke), lit particles, soft-particle depth fade (billboards crossing a surface show a hard edge today), particles that interact with the world (which a closed-form function of age can't express), and GPU evaluation once counts call for it. Sorted blending shares its ordering with the transparency item.
+
+#### Environment-map crossfade
+
+- **Done** ([ADR-0040](../decisions/0040-environment-map-crossfade.md)): `[environment]` takes a second map, `map_b`, with its own `map_b_intensity`, `map_b_rotation` and `map_b_lighting_clamp`, and `map_blend` (0 = only `map`, 1 = only `map_b`). The sky, the SH irradiance and the prefiltered specular all fade together. Settings are per map because two photographs' suns sit at different azimuths and exposures. A game system ramps the blend by writing the `EnvironmentSettings` resource, which every render path re-reads each frame.
+- Both maps stay resident: a second specular cube (lighting binding 7, always allocated, about 0.5 MB) and SH set in the lighting uniform, and a second sky equirect (sky binding 3, about 11 MB for a 2K map while `map_b` is set). The shaders mix the two lookups by `intensity × weight`, so the blend is a uniform. Each slot is prefiltered only when its own map or clamp changes, and `map_b` is prefiltered as soon as it's set, so ramping never stalls a frame. At blend 0 the second map sits behind a uniform branch, and the output is byte-identical to one map.
+- **Later:** more than two maps at once (a cube array, with the bind-group restructure), a cache of prefiltered results so a long cycle can swap pairs without re-prefiltering, and a Lua-side environment API.
 
 ## Constraints to keep in mind
 
