@@ -20,4 +20,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "io-util"] }
+engine-core = { path = "../engine-core" }
+engine-scene = { path = "../engine-scene" }

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use engine_core::inspect::world_to_json;
+use engine_core::inspect::sim_to_json;
 use engine_core::Transform;
 use engine_scene::{ComponentRegistry, SceneError, SystemRegistry};
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ fn load(path: &Path) -> Vec<Value> {
     let (components, systems) = registries();
     let (sim, dumpers) = engine_scene::load(path, 1, &components, &systems)
         .unwrap_or_else(|e| panic!("{} failed to load: {e}", path.display()));
-    let json = world_to_json(&sim.world, sim.tick, 1, &dumpers);
+    let json = sim_to_json(&sim, 1, &dumpers);
     json["entities"]
         .as_array()
         .unwrap()

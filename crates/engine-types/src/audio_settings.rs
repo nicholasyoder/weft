@@ -6,7 +6,9 @@
 /// and consumed by `engine-audio`'s `audio_step`, the same
 /// producer/consumer relationship `Transform`/`JointPalette` already have
 /// with `engine-physics`/`engine-anim` (see ADR-0015, ADR-0016).
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// `engine inspect` dumps it as the world's `audio` key (ADR-0041).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct AudioSettings {
     pub master: f32,
     pub music: f32,

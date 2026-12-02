@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use engine_core::inspect::world_to_json;
+use engine_core::inspect::sim_to_json;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use serde::{Deserialize, Serialize};
@@ -76,7 +76,7 @@ fn loads_entities_in_file_order_and_runs_systems() {
     let (mut sim, dumpers) = engine_scene::load(&path, 1, &components, &systems).unwrap();
     sim.run(1).unwrap();
 
-    let json = world_to_json(&sim.world, sim.tick, 1, &dumpers);
+    let json = sim_to_json(&sim, 1, &dumpers);
     let entities = json["entities"].as_array().unwrap();
     assert_eq!(entities.len(), 2);
     assert_eq!(entities[0]["components"]["SceneName"], "a");

@@ -21,7 +21,11 @@
 /// its own intensity, rotation and lighting clamp. Both are prefiltered
 /// the first frame they appear, so changing `map_blend` every tick (a
 /// day/dusk cycle) only updates a uniform.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `engine inspect` dumps it whole, as the world's `environment` key
+/// (ADR-0041), field names as in `[environment]`, `null` for an absent
+/// map.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct EnvironmentSettings {
     /// Fallback environment radiance straight up (`+Y`), used when
     /// there's no `map`.

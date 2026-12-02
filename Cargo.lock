@@ -880,6 +880,8 @@ name = "engine-mcp"
 version = "0.1.0"
 dependencies = [
  "engine-cli",
+ "engine-core",
+ "engine-scene",
  "rmcp",
  "serde",
  "serde_json",

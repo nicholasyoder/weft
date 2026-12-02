@@ -263,7 +263,7 @@ impl Game {
             .map(|h| h.loaded_paths().map(PathBuf::from).collect())
             .unwrap_or_default();
         paths.extend(prefab_files);
-        let json = engine_core::inspect::world_to_json(&sim.world, sim.tick, seed, &dumpers);
+        let json = engine_core::inspect::sim_to_json(&sim, seed, &dumpers);
         Ok((json, paths))
     }
 
@@ -290,9 +290,7 @@ impl Game {
         for t in 1..=ticks {
             step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
             if t % dump_every == 0 || t == ticks {
-                snapshots.push(engine_core::inspect::world_to_json(
-                    &sim.world, sim.tick, seed, &dumpers,
-                ));
+                snapshots.push(engine_core::inspect::sim_to_json(&sim, seed, &dumpers));
             }
         }
         Ok(snapshots)

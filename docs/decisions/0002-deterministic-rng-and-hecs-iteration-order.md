@@ -22,7 +22,7 @@ Both were flagged during Phase 0 implementation as decisions worth a paper trail
 
 `hecs::World` stores entities in per-archetype contiguous arrays and uses swap-remove on despawn, so an entity's position within its archetype's backing array is not guaranteed stable once anything has ever been removed. Phase 0's scenario never despawns, so this isn't yet a live bug, but the rule is adopted now rather than discovered later as a flaky test:
 
-- Any code producing output whose exact byte content matters (JSON world dumps today; any future order-sensitive aggregation) must collect `(Entity, ..)` pairs and sort by a stable key derived from the `Entity` handle (`Entity::to_bits()`) before using them. `engine_core::inspect::world_to_json` does this.
+- Any code producing output whose exact byte content matters (JSON world dumps today; any future order-sensitive aggregation) must collect `(Entity, ..)` pairs and sort by a stable key derived from the `Entity` handle (`Entity::to_bits()`) before using them. `engine_core::inspect::world_to_json` (now `sim_to_json`, ADR-0041) does this.
 - Iterating a `hecs` query directly inside a system body remains fine as long as each entity's update is independent of iteration order (true of Phase 0's movement system: `pos += vel * dt` per entity, no shared accumulator, no per-entity RNG draw). It stops being fine the moment a system draws RNG per-entity inside the loop or aggregates across entities in an order-sensitive way — such systems must sort first.
 
 ## Alternatives considered

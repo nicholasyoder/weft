@@ -216,8 +216,9 @@ fn map_b_rotation_turns_only_the_second_map() {
 }
 
 /// The golden scene is deterministic through `engine test`, and `engine
-/// inspect` loads it (the environment is a resource, not an entity, so
-/// the dump itself is the scene's entities).
+/// inspect` shows its entities and, as the top-level `environment` key
+/// (ADR-0041), the `[environment]` it authored with every default filled
+/// in.
 #[test]
 fn the_crossfade_scene_is_deterministic_and_inspectable() {
     Command::cargo_bin("engine")
@@ -243,6 +244,18 @@ fn the_crossfade_scene_is_deterministic_and_inspectable() {
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["entities"].as_array().unwrap().len(), 5, "{json}");
+    let environment = &json["environment"];
+    assert_eq!(environment["map"], DAY_HASH, "{environment}");
+    assert_eq!(environment["map_b"], DUSK_HASH);
+    assert_eq!(environment["map_blend"], 0.5);
+    assert_eq!(environment["map_b_intensity"], 1.5);
+    assert_eq!(environment["map_b_rotation"], 45.0);
+    assert_eq!(environment["map_intensity"], 1.0);
+    assert_eq!(environment["map_b_lighting_clamp"], 16.0);
+    assert_eq!(
+        json["audio"],
+        serde_json::json!({"master": 1.0, "music": 1.0, "sfx": 1.0})
+    );
 
     let dir = scratch_dir();
     let render_twice: Vec<Vec<u8>> = (0..2)
@@ -299,16 +312,8 @@ fn fading_game() -> Game {
 #[test]
 fn a_game_system_can_fade_the_environment() {
     let dir = scratch_dir();
-    let fading = dir.join("fading.toml");
+    let fading = write_fading_scene(&dir);
     let static_text = std::fs::read_to_string(CROSSFADE_SCENE).unwrap();
-    std::fs::write(
-        &fading,
-        format!(
-            "{}\n[[system]]\nname = \"dusk_fade\"\n",
-            static_text.replace("map_blend = 0.5", "map_blend = 0.0")
-        ),
-    )
-    .unwrap();
     let game = fading_game();
     let render_fading = |ticks: u64| {
         let out = dir.join(format!("fading-{ticks}.png"));
@@ -333,6 +338,162 @@ fn a_game_system_can_fade_the_environment() {
     assert_eq!(render_fading(0), render_static("0.0"));
     assert_eq!(render_fading(21), render_static("0.5"));
     assert_eq!(render_fading(60), render_static("1.0"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The fading scene: the golden one, starting at blend 0, with
+/// `dusk_fade` attached.
+fn write_fading_scene(dir: &Path) -> PathBuf {
+    let fading = dir.join("fading.toml");
+    let static_text = std::fs::read_to_string(CROSSFADE_SCENE).unwrap();
+    std::fs::write(
+        &fading,
+        format!(
+            "{}\n[[system]]\nname = \"dusk_fade\"\n",
+            static_text.replace("map_blend = 0.5", "map_blend = 0.0")
+        ),
+    )
+    .unwrap();
+    fading
+}
+
+/// A system's write to `EnvironmentSettings` is in the world dump
+/// (ADR-0041) at exactly the tick it happened, the same dump `engine
+/// inspect`/`run`/`test` and `weft_inspect` print.
+#[test]
+fn a_system_fading_the_environment_shows_in_inspect() {
+    let dir = scratch_dir();
+    let fading = write_fading_scene(&dir);
+    let game = fading_game();
+    let blend_after = |ticks: u64| {
+        let world = game
+            .run_and_dump(
+                engine_cli::SimSource::Scene(fading.clone()),
+                1,
+                ticks,
+                Path::new(ASSETS_DIR),
+            )
+            .unwrap();
+        assert_eq!(world["tick"], ticks);
+        assert_eq!(world["environment"]["map_b"], DUSK_HASH);
+        world["environment"]["map_blend"].as_f64().unwrap()
+    };
+    // The last write after N ticks was (N - 1) / 40, capped at 1.
+    assert_eq!(blend_after(1), 0.0);
+    assert_eq!(blend_after(11), 0.25);
+    assert_eq!(blend_after(21), 0.5);
+    assert_eq!(blend_after(60), 1.0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Bumped on every call, across runs in one process: two runs of the same
+/// scene see different values, which is exactly a nondeterministic system.
+static CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Writes a blend that depends on hidden process state, not on the seed
+/// or the tick: the kind of bug `engine test` exists to catch.
+fn leaky_fade(args: &mut SystemArgs) -> Result<(), SystemError> {
+    let calls = CALLS.fetch_add(1, Ordering::Relaxed);
+    args.resources
+        .get_mut::<engine_core::EnvironmentSettings>()
+        .expect("scenes always have EnvironmentSettings")
+        .map_blend = (calls % 7) as f32 / 8.0;
+    Ok(())
+}
+
+fn leaky_game() -> Game {
+    fn systems() -> SystemRegistry {
+        let mut systems = engine_cli::registry::systems();
+        systems.register("dusk_fade", leaky_fade);
+        systems
+    }
+    Game::new(
+        "leaky-crossfade-test",
+        engine_cli::registry::components,
+        systems,
+    )
+}
+
+/// `engine test` (and `weft_test`, which shares `verify_determinism`)
+/// catches a system writing the environment nondeterministically, though
+/// no entity changes: the two runs differ only in `environment`. The same
+/// scene with the deterministic `dusk_fade` passes.
+#[test]
+fn engine_test_catches_a_nondeterministic_environment_write() {
+    let dir = scratch_dir();
+    let fading = write_fading_scene(&dir);
+    let source = || engine_cli::SimSource::Scene(fading.clone());
+    let assets = Path::new(ASSETS_DIR);
+
+    fading_game()
+        .verify_determinism(source(), 1, 5, assets)
+        .unwrap_or_else(|_| panic!("dusk_fade is deterministic"));
+
+    match leaky_game().verify_determinism(source(), 1, 5, assets) {
+        Err(engine_cli::DeterminismResult::Mismatch(fail)) => {
+            assert_eq!(fail.json_a["entities"], fail.json_b["entities"]);
+            assert_eq!(fail.json_a["audio"], fail.json_b["audio"]);
+            assert_ne!(
+                fail.json_a["environment"]["map_blend"],
+                fail.json_b["environment"]["map_blend"]
+            );
+        }
+        Err(engine_cli::DeterminismResult::Error(e)) => panic!("unexpected error: {e:?}"),
+        Ok(_) => panic!("a nondeterministic environment write must fail `engine test`"),
+    }
+
+    // Through the CLI entry point itself, `engine test` exits non-zero.
+    let scene = fading.to_str().unwrap();
+    let args = [
+        "leaky", "test", "--scene", scene, "--ticks", "5", "--format", "json",
+    ];
+    assert_eq!(
+        engine_cli::cli::run_from(&leaky_game(), args),
+        std::process::ExitCode::FAILURE
+    );
+    let args = [
+        "fading", "test", "--scene", scene, "--ticks", "5", "--format", "json",
+    ];
+    assert_eq!(
+        engine_cli::cli::run_from(&fading_game(), args),
+        std::process::ExitCode::SUCCESS
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The dumped environment written back as `[environment]` reloads to the
+/// same settings, once the keys the dump fills in for the inactive mode
+/// are dropped: `null` maps (TOML has none), and the hemisphere fields
+/// beside a map, which ADR-0031 rejects as silently unused (ADR-0041).
+#[test]
+fn the_dumped_environment_round_trips_into_a_scene() {
+    let dir = scratch_dir();
+    let fading = write_fading_scene(&dir);
+    let game = fading_game();
+    let assets = Path::new(ASSETS_DIR);
+    let dumped = game
+        .run_and_dump(engine_cli::SimSource::Scene(fading.clone()), 1, 21, assets)
+        .unwrap()["environment"]
+        .clone();
+
+    let mut table = String::from("[environment]\n");
+    for (key, value) in dumped.as_object().unwrap() {
+        let hemisphere = matches!(key.as_str(), "sky_color" | "ground_color" | "intensity");
+        if !value.is_null() && !hemisphere {
+            table += &format!("{key} = {value}\n");
+        }
+    }
+    let static_text = std::fs::read_to_string(CROSSFADE_SCENE).unwrap();
+    let entities = &static_text[static_text.find("[[entity]]").unwrap()..];
+    let rebuilt = dir.join("rebuilt.toml");
+    std::fs::write(&rebuilt, format!("{table}\n{entities}")).unwrap();
+
+    let reloaded = game
+        .run_and_dump(engine_cli::SimSource::Scene(rebuilt), 1, 1, assets)
+        .unwrap()["environment"]
+        .clone();
+    assert_eq!(reloaded, dumped);
+    assert_eq!(reloaded["map_blend"], 0.5);
     std::fs::remove_dir_all(&dir).ok();
 }
 

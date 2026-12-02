@@ -88,7 +88,7 @@ Already in the engine, so not blockers: point lights (windowed inverse-square fa
 Game-side plan:
 - **Firewood**: a few log prefabs around the clearing with sensor colliders, so the camera's ray finds them and the player walks through them rather than needing step-up (P24). Looking at one within ~2 m shows a `Text` prompt; a fresh press of **E** (edge-tracked like the jump) despawns it and counts it in a corner `Text`. E rather than a click, so mouse buttons (P13) don't block M3.
 - **The fire**: with the wood gathered, E at the fire pit lights it. That spawns or enables the fire's parts: a point `Light` whose intensity and color a system flickers from the seeded RNG, ember logs whose `emissive` pulses with it, a particle emitter, and a CC0 crackle loop (`AudioSource` set playing).
-- **Day to dusk**: a game `DayCycle` component, dumped so `inspect` shows the time of day, drives the sun's direction, color and intensity down to the horizon, with `map_intensity` and `Camera.exposure`, plus the environment-map blend from day to dusk.
+- **Day to dusk**: a game `DayCycle` component, dumped so `inspect` shows the time of day (the environment it writes is in the dump's `environment` key, [ADR-0041](../../docs/decisions/0041-scene-settings-in-the-world-dump.md)), drives the sun's direction, color and intensity down to the horizon, with `map_intensity` and `Camera.exposure`, plus the environment-map blend from day to dusk.
 - **Accepted for M3, judged at review**: point lights cast no shadows, so firelight reaches props on the far side of the bench and barrel (rendering backlog); the crackle isn't positional and its volume is fixed once started (P25, audio backlog); HUD text is placed in pixels for the default 1280×720 window.
 
 ### M4 — Ship it

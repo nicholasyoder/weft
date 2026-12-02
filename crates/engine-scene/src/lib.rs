@@ -36,7 +36,7 @@ const DEFAULT_DT: f32 = 1.0 / 60.0;
 /// Parses the scene file at `path`, spawns its entities (in file order,
 /// prefab instances expanded in place, ADR-0035) and attaches its systems
 /// into a fresh `Sim` seeded with `seed`, and returns the dumper list
-/// `engine_core::inspect::world_to_json` needs to render it.
+/// `engine_core::inspect::sim_to_json` needs to render it.
 pub fn load(
     path: &Path,
     seed: u64,
