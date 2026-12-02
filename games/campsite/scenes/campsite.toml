@@ -7,6 +7,7 @@
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position;
 # "firewood" casts the camera's ray against this tick's physics;
+# "day_cycle" moves the sun, sky and exposure and sets the embers' glow;
 # "fire" reads this tick's firewood count and casts the same ray, then
 # switches the emitters "particles" advances and the crackle "audio" plays;
 # "birdsong" queues its calls for "audio" to play the same tick.
@@ -16,17 +17,34 @@
 
 prefab_files = ["props.toml"]
 
-# The HDRI is both the sky and the light (IBL, ADR-0031). Its sun (clipped
-# at 65408 on import) is cut out of the lighting by map_lighting_clamp's
-# default and stands in as the "sun" Light below, which casts shadows.
+# The HDRIs are both the sky and the light (IBL, ADR-0031). Their suns
+# (clipped at 65408 on import) are cut out of the lighting by the lighting
+# clamps' defaults and stand in as the "sun" Light below, which casts
+# shadows. `map` is the day; `map_b` is dusk (syferfontein_1d_clear_puresky),
+# which the sun's DayCycle fades to through map_blend (ADR-0040). Its sun
+# disc is 0.9 degrees up at the same 36-degree azimuth as the day map's
+# (rendered looking along the sun Light at the cycle's end, the disc sits
+# where the light comes from), so it needs no rotation. At 0.25 and the
+# cycle's end exposure (+0.75) the dusk sky reads as dusk, not day, with
+# the clearing still visible (judged by eye, screenshots/2026-12-02-m3-dusk-*).
 [environment]
 map = "3ef41df6e38f40f345d147ffebdbf728bfc0b4241f96fcfd74f52a5ab34e392e"
+map_b = "4740687056bea3de83f31b30c26a1093fd555ed11996a4277870060d95352f25"
+map_b_intensity = 0.25
 
 # Points away from the HDRI's sun disc: 29 degrees up, at atan2(z, x) = 36
 # degrees in the map's frame (measured from the map's brightest texels,
 # P12). Change both together if the map is rotated or swapped. The map's
 # own (clipped) sun delivers at least ~5.8 irradiance, so 5.0 keeps the
 # sun-to-sky ratio close to the HDRI's; the camera's exposure compensates.
+#
+# The DayCycle (src/day_cycle.rs) rewrites this Light, the camera's
+# exposure, [environment]'s map_blend and the fire's ember glow every tick,
+# from day ([0] of each pair, the values above) to dusk ([1]) over
+# `duration` seconds, then holds at dusk. The sun sinks to 1 degree, in
+# front of the dusk map's disc, warming to ~2350 K and fading 5 stops.
+# Shorten `duration` to see it all quickly, or set `start` (seconds) to
+# begin partway; `render --ticks N` shows the cycle N/60 s in.
 [[entity]]
 name = "sun"
 [entity.components.Transform]
@@ -36,6 +54,14 @@ direction = [-0.705, -0.486, -0.517]
 color = [1.0, 0.95, 0.88]
 intensity = 5.0
 casts_shadow = true
+[entity.components.DayCycle]
+duration = 240.0
+azimuth = 36.25
+elevation = [29.08, 1.0]
+color = [[1.0, 0.95, 0.88], [1.0, 0.32, 0.04]]
+intensity = [5.0, 0.15]
+exposure = [-0.5, 0.75]
+glow = [1.0, 0.6]
 
 [[entity]]
 name = "player"
@@ -340,6 +366,8 @@ name = "physics"
 name = "first_person_camera"
 [[system]]
 name = "firewood"
+[[system]]
+name = "day_cycle"
 [[system]]
 name = "fire"
 [[system]]

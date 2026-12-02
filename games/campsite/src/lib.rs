@@ -7,6 +7,7 @@
 //! registry.
 
 pub mod birdsong;
+pub mod day_cycle;
 pub mod fire;
 pub mod firewood;
 pub mod first_person;
@@ -14,6 +15,7 @@ pub mod first_person;
 use std::path::Path;
 
 use birdsong::Birdsong;
+use day_cycle::DayCycle;
 use engine_cli::registry::{dump, load};
 use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
@@ -51,6 +53,7 @@ pub fn components() -> ComponentRegistry {
         dump::<FireParticles>,
     );
     components.register("FireCrackle", load::<FireCrackle>, dump::<FireCrackle>);
+    components.register("DayCycle", load::<DayCycle>, dump::<DayCycle>);
     components.register("EmberLog", load::<EmberLog>, dump::<EmberLog>);
     components.register("FirePrompt", load::<FirePrompt>, dump::<FirePrompt>);
     components
@@ -66,6 +69,7 @@ pub fn systems() -> SystemRegistry {
     );
     systems.register("birdsong", birdsong::birdsong_system);
     systems.register("firewood", firewood::firewood_system);
+    systems.register("day_cycle", day_cycle::day_cycle_system);
     systems.register("fire", fire::fire_system);
     systems
 }

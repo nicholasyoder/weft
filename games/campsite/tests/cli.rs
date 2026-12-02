@@ -62,6 +62,25 @@ fn inspect_defaults_to_the_campsite_scene_and_dumps_game_components() {
     assert_eq!(pit["components"]["Fire"]["lit_tick"], Value::Null);
 }
 
+/// The day cycle shows in `inspect`: its time of day on the sun, and the
+/// sky's fade in the dump's `environment`.
+#[test]
+fn inspect_shows_the_day_turning_to_dusk() {
+    let early = stdout_json(&["inspect", "--ticks", "5", "--format", "json"]);
+    let later = stdout_json(&["inspect", "--ticks", "7200", "--format", "json"]);
+    let cycle = |world: &Value| with_component(world, "DayCycle")["components"].clone();
+    assert_eq!(cycle(&early)["SceneName"], "sun");
+    let (p0, p1) = (
+        cycle(&early)["DayCycle"]["progress"].as_f64().unwrap(),
+        cycle(&later)["DayCycle"]["progress"].as_f64().unwrap(),
+    );
+    assert!(p0 < 0.001 && (p1 - 0.5).abs() < 1e-4, "{p0} {p1}");
+    let blend = |world: &Value| world["environment"]["map_blend"].as_f64().unwrap();
+    assert!(blend(&early) < 1e-4, "{}", blend(&early));
+    assert!((blend(&later) - 0.5f64.powf(1.5)).abs() < 1e-3);
+    assert!(early["environment"]["map_b"].is_string());
+}
+
 /// Every prop is placed from `scenes/props.toml` (ADR-0035): each meshed
 /// entity but the ground is a prefab instance, and the crate expands to its
 /// three parts.

@@ -67,6 +67,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [ ] Spot lights.
 - [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.*
 - [ ] A visibility switch for drawables (a `hidden` flag, or `Visible`), so a game can show and hide a mesh without removing its `MeshRef` and keeping a copy aside. *campsite P33.*
+- [ ] A sun disc drawn at the directional light: clamp an environment map's own sun out of the visible sky (as `map_lighting_clamp` already does for its lighting) and draw a disc at the shadow-casting directional `Light`'s direction, so the sky's sun is always where the light comes from. Mid-crossfade between two HDRIs both clipped suns show today, at different elevations. *campsite P36.*
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.
 - [ ] Per-object shadow-casting opt-out.
 - [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.

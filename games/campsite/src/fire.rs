@@ -66,6 +66,9 @@ pub struct Fire {
     pub charred: [f32; 3],
     /// Seconds from lighting to full strength.
     pub catch_time: f32,
+    /// A multiplier on the embers' glow, 1 by default. The day cycle
+    /// dims it at dusk, where the full glow reads as hot plastic (P35).
+    pub glow: f32,
     /// Whether E was held last tick: lighting needs a fresh press.
     pub use_held: bool,
     /// The flicker's state: `None` until the fire first burns.
@@ -86,10 +89,16 @@ struct FireFields {
     ember_flicker: f32,
     charred: [f32; 3],
     catch_time: f32,
+    #[serde(default = "one")]
+    glow: f32,
     #[serde(default)]
     use_held: bool,
     #[serde(default)]
     noise: Option<FlickerNoise>,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl TryFrom<FireFields> for Fire {
@@ -132,6 +141,12 @@ impl TryFrom<FireFields> for Fire {
                 f.catch_time
             ));
         }
+        if !finite_non_negative(f.glow) {
+            return Err(format!(
+                "Fire glow must be finite and non-negative (got {})",
+                f.glow
+            ));
+        }
         Ok(Self {
             lit: f.lit,
             lit_tick: f.lit_tick,
@@ -142,6 +157,7 @@ impl TryFrom<FireFields> for Fire {
             ember_flicker: f.ember_flicker,
             charred: f.charred,
             catch_time: f.catch_time,
+            glow: f.glow,
             use_held: f.use_held,
             noise: f.noise,
         })
@@ -324,7 +340,8 @@ impl Fire {
 
     /// The ember logs' emissive radiance now.
     pub fn ember_emissive(&self, tick: u64, dt: f32) -> [f32; 3] {
-        let k = self.strength(tick, dt) * (1.0 + self.ember_flicker * self.flicker_value());
+        let k =
+            self.glow * self.strength(tick, dt) * (1.0 + self.ember_flicker * self.flicker_value());
         self.ember.map(|c| c * k)
     }
 
