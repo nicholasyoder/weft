@@ -64,3 +64,7 @@ This is a deliberate change from the plan approved before the spike (which expec
 - A file large enough that `StaticSoundData`'s whole-file-in-memory decode becomes a real cost — kira's `StreamingSoundData` exists for this and was out of scope here.
 - The one-tick `engine.play_sound` latency ever becomes audible/matters at something other than 60Hz.
 - `games/sandbox` gets a real moment for looping ambient music (a title screen, a level with sustained atmosphere) — wire `AudioSource` in then, rather than forcing an artificial proof now.
+
+## Amendment (2026-12-02): batch audio reads no clips
+
+With no backend (`run`, `inspect`, `test`, `replay`), `audio_step` is now tracking-only, as the Decision above already described it: it records `SoundsPlayed` and marks `AudioSource`s started, but reads and decodes no clip. Before this, it decoded every clip anyway, so `campsite inspect` failed with `ASSET_NOT_FOUND` on a machine without the campsite's fetched asset store, which includes CI. A missing or corrupt clip is now reported where it would be heard (`mix`, `play`), the same way meshes and textures are only required by `render`. `crates/engine-cli/tests/mix.rs`'s `only_commands_that_play_sound_need_the_clips` pins this.

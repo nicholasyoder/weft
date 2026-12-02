@@ -169,3 +169,47 @@ fn cli_mix_rejects_zero_ticks() {
         .failure()
         .stderr(predicates::str::contains("INVALID_TICKS"));
 }
+
+/// Batch commands that don't play sound don't need the clips (ADR-0016's
+/// tracking-only audio): `run` on a scene whose clips aren't in the asset
+/// store still succeeds and records what played, while `mix`, which does
+/// play them, fails loudly on the same missing clips. This is what lets a
+/// game's tests `run`/`inspect` its scene without its fetched asset store.
+#[test]
+fn only_commands_that_play_sound_need_the_clips() {
+    let empty = std::env::temp_dir().join(format!(
+        "engine-cli-mix-test-{}-empty-assets",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&empty).unwrap();
+
+    Command::cargo_bin("engine")
+        .unwrap()
+        .args(["run", MIX_SCENE, "--ticks", "10", "--format", "json"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("\"status\":\"ok\""));
+
+    let out = scratch_wav();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .args([
+            "mix",
+            MIX_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            empty.to_str().unwrap(),
+            "--ticks",
+            "10",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("ASSET_NOT_FOUND"));
+
+    std::fs::remove_file(&out).ok();
+    std::fs::remove_dir_all(&empty).ok();
+}

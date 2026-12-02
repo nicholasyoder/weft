@@ -176,10 +176,16 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         .cache
         .evict_despawned(args.world, state.backend.as_mut());
 
-    for event in &events {
-        state.cache.ensure_clip(&store, &event.clip)?;
-        let clip = state.cache.clip(&event.clip);
-        if let Some(backend) = &mut state.backend {
+    // With no backend (every batch command), audio is tracking-only, as
+    // ADR-0016 describes: nothing plays, so no clip is read or decoded. A
+    // scene's clips are only required where they're heard (`mix`, `play`),
+    // the same way meshes and textures are only required by `render`. This
+    // keeps `run`/`inspect`/`test` working without a game's fetched asset
+    // store, which CI doesn't have.
+    if let Some(backend) = &mut state.backend {
+        for event in &events {
+            state.cache.ensure_clip(&store, &event.clip)?;
+            let clip = state.cache.clip(&event.clip);
             backend.play_one_shot(clip, event.volume * settings.sfx * settings.master);
         }
     }
@@ -194,15 +200,17 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         if state.cache.is_started(entity) || !source.playing {
             continue;
         }
+        let Some(backend) = state.backend.as_mut() else {
+            state.cache.mark_started(entity, None);
+            continue;
+        };
         state.cache.ensure_clip(&store, &source.clip)?;
         let clip = state.cache.clip(&source.clip);
-        let handle = state.backend.as_mut().and_then(|backend| {
-            backend.play_source(
-                clip,
-                source.volume * settings.music * settings.master,
-                source.looping,
-            )
-        });
+        let handle = backend.play_source(
+            clip,
+            source.volume * settings.music * settings.master,
+            source.looping,
+        );
         state.cache.mark_started(entity, handle);
     }
 
