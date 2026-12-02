@@ -43,6 +43,9 @@ struct Lighting {
     count: u32,
     // Index into `lights` of the shadow caster, or -1 if the scene has none.
     shadow_caster_index: i32,
+    // World-space width of one shadow-map texel, for the PCF kernel's
+    // normal-offset bias (ADR-0033).
+    shadow_texel_world: f32,
     // Image-based lighting (ADR-0031). x: environment intensity. y, z:
     // cos/sin of the map's rotation around +Y. w: the specular cube's last
     // mip, which holds roughness 1.

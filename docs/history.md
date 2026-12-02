@@ -559,3 +559,30 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 **Implementation notes**:
 - `vulkaninfo`'s `framebufferColorSampleCounts` says radv stops at 4×, but its per-format answer for `Rgba16Float` + `Depth32Float`, which is what wgpu reports, includes 8. The ADR's table uses the per-format numbers.
 - Memory at 1280×720 grows by about 40 MB (a 4× `Rgba16Float` color target, and depth going from 1 to 4 samples).
+
+## Phase 29 — Soft shadows (PCF) — **done** (2026-12-01)
+
+**Goal**: soften shadow edges. The shadow caster was sampled with one bilinear comparison tap, which ramps over one 2.5 cm shadow-map texel. At campsite distances a texel spans several pixels, so every shadow edge was a staircase. After MSAA, they were the most aliased thing in the frame. This is the fifth and last item in the campsite M1 group.
+
+- `shadow_visibility` in the shared `pbr_fragment.wgsl`, so the static and skinned pipelines both use it: a 3×3 grid of hardware 2×2 bilinear comparison taps (`textureSampleCompareLevel`), one texel apart, with equal weights. That's a 4×4-texel footprint and a smooth, monotonic ramp about 4 texels (~10 cm) wide. It has fixed offsets, with no per-pixel rotation or noise. — **done**
+- A normal-offset bias. The receiver's lookup point moves along its geometric normal by 1.5 texels × sin θ (θ between normal and light), via a new `shadow_texel_world` field in the lighting uniform, which took one of its two padding words. `SHADOW_BIAS` is unchanged. — **done**
+- Fragments outside the shadow volume (UV outside the map, or past its far plane) are unshadowed. Before, a clamp-to-edge lookup or a reference depth past the far plane darkened ground downwind of the ±26 m box. — **done**
+- A configurable filter radius — **not done, on purpose**. No new scene key: a radius in texels changes meaning under cascades, and one on a non-casting `Light` would do nothing. Physically sized softness is PCSS. See [ADR-0033](decisions/0033-fixed-kernel-pcf-soft-shadows.md).
+- Campsite: the ground plane grows from 40 m to 400 m (`scale = 100`, `uv_scale = [200, 200]`, collider half-extents 200), so its edge is a straight line at the horizon rather than a plane's corners. That's M1's game-side item, and P11's stopgap. — **done**
+
+**Definition of done**: proven through the real CLI/scene surface, on radv and lavapipe.
+- New `engine-cli/tests/soft_shadows.rs`, on generated scenes with `msaa = 1`, so no pixel is blended by geometric coverage:
+  - Looking down on a pillar shadow's side edge, 640 pixels (5 per line) fall between 20% and 80% of the way from shadow to light, where the single tap gave 128. The ramp across the edge is monotonic.
+  - Flat ground under a shadow-casting 5°/10°/20° sun is within 2 levels of the same scene with `casts_shadow = false`. The kernel without the normal offset darkened it by up to 14, and the old single tap by 13 at 5°.
+  - Ground outside the shadow volume, seen downwind over a 400 m plane, is lit. It was darkened by 68 before the volume check.
+  - All three pass on radv and lavapipe with the same counts.
+- An acne sweep on flat ground, as a percentage of ground pixels darkened against a non-casting reference: the old single tap at 5°/10° was 54%/27%. The kernel alone was 100%/100%/48% at 5°/10°/20°. The kernel with the offset is 0% everywhere from 3° to 45°. A cube's contact shadow starts at its base at 10° and 29°, so there's no measurable peter-panning on solid casters. Lowering `SHADOW_BIAS` to 0.0005 with a 2-texel offset was also clean, but was left for when thin casters leak (ADR-0033's table).
+- Five goldens changed: `render_shadow`, `render_hdr`, `render_ambient_environment`, `render_skybox`, and `render_uv_tiling`, the ones with a shadow caster. They were regenerated on radv and reviewed side by side with ×4 difference images. Every change is on a shadow outline: at most 0.24% of pixels move by more than 8, by at most 53 (`render_hdr`'s sphere shadow). The other eight are byte-identical. Against the new goldens, lavapipe is within 3 per channel on every shadow outline. What's left are the known outliers: the textured goldens' filtering (`render_imported` 26, `render_pbr_texture` 17, `render_uv_tiling` 13) and single MSAA edge pixels (≤ 34). All are inside the existing tolerance, which is unchanged.
+- Campsite re-rendered and reviewed against `2026-12-01-msaa.jpg`, with 2× crops of the bench's and the front boulder's shadows: [`screenshots/2026-12-01-pcf.jpg`](../games/campsite/screenshots/2026-12-01-pcf.jpg). Shadow edges are soft, with the staircase gone. Lit ground is unchanged, with no acne. Only shadow outlines and some self-shadowing on the boulders move. The horizon is a straight edge with the sky's haze above it. M1's engine group is done, and M1 is ready for its screenshot review.
+- `engine play` works: `campsite play --max-ticks 120` on the desktop (radv).
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean. The `engine-render`, `engine-cli`, and `campsite` suites also pass with `VK_ICD_FILENAMES` pointing at lavapipe.
+
+**Implementation notes**:
+- The first 400 m campsite render had a dark band along the left horizon. That was ground downwind of the shadow box reading clamped edge texels, or a reference depth past the far plane. It was invisible while the plane fit inside the box, and is now a regression test.
+- The out-of-volume test first looked upwind and passed even without the fix. Only downwind ground is deeper in light space than the box's edge texels, so the test looks the way the sun travels.
+- Cost: nine filtered comparison fetches instead of one, for the one shadow-casting light. A 1080p `render_shadow` frame on lavapipe takes the same end-to-end time as before (0.25–0.26 s, mostly setup).

@@ -46,7 +46,12 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [x] **Storage-buffer light list.** Lights moved from a fixed 4-entry uniform array to a read-only storage buffer (cap 1024, still `RENDER_TOO_MANY_LIGHTS` past it). It stays in the lighting bind group, whose bindings 4+ are left free for IBL. → [ADR-0030](docs/decisions/0030-storage-buffer-light-list.md), [rendering](docs/design/rendering.md#4-clustered-lighting), [history](docs/history.md#phase-26--storage-buffer-light-list--done-2026-12-01)
 - [x] **Image-based lighting.** SH irradiance, a GGX-prefiltered specular cube, and a BRDF LUT, all built on the CPU so the bytes don't depend on the driver. Roughness-aware Fresnel and horizon fading replace [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s roughness-blind sheen (*campsite P1*). Scenes without a map light from the sky/ground gradient. `map_lighting_clamp` leaves the HDRI's sun to the shadow-casting `Light`. → [ADR-0031](docs/decisions/0031-cpu-prefiltered-image-based-lighting.md), [rendering](docs/design/rendering.md#3-image-based-lighting), [history](docs/history.md#phase-27--image-based-lighting--done-2026-12-01)
 - [x] **Anti-aliasing: MSAA.** The main pass is multisampled, color and depth, and resolves before tone mapping. `Camera.msaa` sets the count: default 4 (every adapter has it), `1` is off. An unsupported count is `RENDER_MSAA_UNSUPPORTED`, never a fallback. *campsite P3.* → [ADR-0032](docs/decisions/0032-msaa-on-the-hdr-target.md), [rendering](docs/design/rendering.md#2-texture-quality), [history](docs/history.md#phase-28--anti-aliasing-msaa--done-2026-12-01)
-- [ ] **Soft shadows (PCF).** Filtered shadow-map sampling instead of a single comparison tap, so shadow edges aren't hard and aliased. Pulled from the rendering backlog for M1.
+- [x] **Soft shadows (PCF).** A fixed 3×3 grid of bilinear comparison taps gives a ~4-texel penumbra in place of the one-texel staircase. It has no noise or rotation, so drivers agree, and no new scene key. A 1.5-texel normal offset keeps it acne-free down to a 5° sun, and fragments outside the shadow volume are now lit. → [ADR-0033](docs/decisions/0033-fixed-kernel-pcf-soft-shadows.md), [rendering](docs/design/rendering.md#5-shadows), [history](docs/history.md#phase-29--soft-shadows-pcf--done-2026-12-01)
+
+### Unblocks campsite M2 (feels right to walk)
+
+- [ ] **Collider offsets and a cylinder shape.** A collider can't be offset from its entity's origin, and there's no cylinder. Scanned props have their origin at the base, so a box collider sits half underground, and the barrel and fire pit use approximating boxes. *campsite P7.* Pulled from the gameplay backlog's physics item for M2. → [ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)
+- [ ] **Prefabs / templates.** Define an asset's `MeshRef` + `Material` (+ collider) once and place it many times. Today every placement repeats seven hashes, and multi-part assets repeat a `Transform` per part. Not strictly blocking, but M2 re-places every prop. *campsite P6.* Pulled from the scene-format backlog for M2.
 
 ### Not blocking a campsite milestone
 
@@ -101,13 +106,12 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 ## Scene format backlog
 
-- [ ] Prefabs / templates: define an asset's `MeshRef` + `Material` (+ collider) once and place it many times. Today every placement repeats seven hashes, and multi-part assets repeat a `Transform` per part. *campsite P6.*
 - [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.*
 
 ## Gameplay & engine backlog
 
 - [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
-- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull colliders; collider offsets and a cylinder shape (*campsite P7*: scanned props have their origin at the base); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull colliders; joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
 - [ ] Audio: spatial/3D audio, pause/resume, real-time fades, music layering, streaming large files ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).

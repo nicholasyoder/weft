@@ -86,7 +86,12 @@ struct LightingUniforms {
     /// Index into `Lights::list` of the scene's shadow-casting light, or `-1` if
     /// none. `extract_scene` guarantees at most one.
     shadow_caster_index: i32,
-    _pad: [u32; 2],
+    /// World-space width of one shadow-map texel. The shader offsets each
+    /// receiver along its normal by a multiple of it before the PCF kernel
+    /// samples, so the wider kernel doesn't reach into the receiver's own
+    /// depth on sloped surfaces (ADR-0033).
+    shadow_texel_world: f32,
+    _pad: u32,
     /// Image-based lighting (ADR-0031). x: environment intensity (the
     /// map's `map_intensity`, or the fallback's `intensity`). y, z:
     /// cos/sin of the map's rotation around +Y. w: the prefiltered
@@ -121,6 +126,9 @@ const SHADOW_MAP_SIZE: u32 = 2048;
 /// geometry outgrows this" note is about a bigger structural change
 /// (scene-bounds-fitted/cascaded volumes), not this kind of bump.
 const SHADOW_ORTHO_HALF_EXTENT: f32 = 26.0;
+/// World-space size of one shadow-map texel: the ortho volume's width over
+/// the map's resolution (52 m / 2048 ≈ 2.5 cm).
+const SHADOW_TEXEL_WORLD: f32 = 2.0 * SHADOW_ORTHO_HALF_EXTENT / SHADOW_MAP_SIZE as f32;
 const SHADOW_NEAR: f32 = 0.1;
 const SHADOW_FAR: f32 = 60.0;
 
@@ -2617,7 +2625,8 @@ fn extract_scene(
         shadow_view_proj,
         count: light_count as u32,
         shadow_caster_index,
-        _pad: [0; 2],
+        shadow_texel_world: SHADOW_TEXEL_WORLD,
+        _pad: 0,
         ibl: ibl_params,
         irradiance_sh: [[0.0; 4]; 9],
     };

@@ -25,6 +25,48 @@ struct VertexOutput {
 // the occluder (e.g. near a shadow's silhouette edge).
 const SHADOW_BIAS: f32 = 0.0015;
 
+// Normal-offset bias for the PCF kernel (ADR-0033), in shadow-map texels:
+// the receiver's lookup point moves this far along its geometric normal,
+// scaled by how far the surface turns away from the light (sin of the
+// angle between normal and light). The kernel's outer taps sit up to two
+// texels from the center, where a sloped receiver's own depth rises past
+// `SHADOW_BIAS`; this lifts the lookup clear of it.
+const SHADOW_NORMAL_OFFSET_TEXELS: f32 = 1.5;
+
+// Visibility of the shadow caster at `world_position` (ADR-0033): a 3×3 grid
+// of hardware 2×2 bilinear comparison taps, one texel apart, averaged with
+// equal weights. That's a fixed 4×4-texel footprint whose response to a hard
+// occluder edge is a smooth (piecewise-quadratic) ramp about 4 texels wide,
+// instead of the single tap's one-texel staircase. Fixed offsets, no
+// per-pixel rotation or noise, so every driver evaluates the same taps.
+fn shadow_visibility(world_position: vec3<f32>, geometric_normal: vec3<f32>, l: vec3<f32>) -> f32 {
+    let cos_theta = clamp(dot(geometric_normal, l), 0.0, 1.0);
+    let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
+    let offset = geometric_normal
+        * (lighting.shadow_texel_world * SHADOW_NORMAL_OFFSET_TEXELS * sin_theta);
+    let shadow_clip = lighting.shadow_view_proj * vec4<f32>(world_position + offset, 1.0);
+    let shadow_uv = shadow_clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    // Outside the shadow volume (the fixed ortho box around the camera
+    // target, `SHADOW_ORTHO_HALF_EXTENT` in gpu.rs) nothing was rendered to
+    // the map, so nothing there can be known to shadow it. Without this, a
+    // clamp-to-edge lookup or a reference depth past the far plane darkened
+    // ground beyond the box (seen once the campsite's ground grew to 400 m).
+    if any(shadow_uv < vec2<f32>(0.0)) || any(shadow_uv > vec2<f32>(1.0)) || shadow_clip.z > 1.0 {
+        return 1.0;
+    }
+    let depth = shadow_clip.z - SHADOW_BIAS;
+    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            sum += textureSampleCompareLevel(
+                shadow_map, shadow_sampler, shadow_uv + vec2<f32>(f32(x), f32(y)) * texel, depth
+            );
+        }
+    }
+    return sum / 9.0;
+}
+
 const PI: f32 = 3.14159265359;
 
 // GGX/Trowbridge-Reitz normal distribution.
@@ -194,11 +236,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         var visibility = 1.0;
         if i32(i) == lighting.shadow_caster_index {
-            let shadow_clip = lighting.shadow_view_proj * vec4<f32>(in.world_position, 1.0);
-            let shadow_uv = shadow_clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-            visibility = textureSampleCompare(
-                shadow_map, shadow_sampler, shadow_uv, shadow_clip.z - SHADOW_BIAS
-            );
+            visibility = shadow_visibility(in.world_position, geometric_normal, l);
         }
 
         let contribution = shade_light(n, v, l, base_color.rgb, roughness, metallic);
