@@ -5,7 +5,9 @@ A small sunlit clearing with a stone fire pit, a bench, a crate and a barrel, an
 ```
 cargo build -p engine-cli --bin engine
 python3 tools/asset-fetch/polyhaven.py games/campsite/assets-src/polyhaven.toml --assets-dir games/campsite/assets
-cargo run -p campsite                                  # play: mouse looks, WASD walks, Space jumps, Esc quits
+python3 tools/asset-fetch/direct.py games/campsite/assets-src/audio.toml --assets-dir games/campsite/assets   # needs ffmpeg + numpy
+cargo run -p campsite                                  # play: mouse or arrows look, WASD walks, Shift jogs, Space jumps, Esc quits
+cargo run -p campsite -- mix --to amb.wav --ticks 3600 # one minute of the ambience, headless
 cargo run -p campsite -- render --to shot.png          # one headless frame, 1280x720
 cargo run -p campsite -- inspect --format json         # any `engine` subcommand, over the game's registry
 cargo run -p campsite -- mcp                            # the MCP tools over stdio, same registry
@@ -29,7 +31,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M2. Its engine blockers are done (2 of 2), so what's left of M2 is game-side: walk the clearing and tune the controller at real scale, add ambient audio, and review. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M2, awaiting the user's play-test. Its engine blockers are done (2 of 2), and so is its game-side work (controller tuning at real scale, a smooth ground, ambient audio); M2 is signed off when the walk has been played and feels right. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -57,8 +59,15 @@ Colliders that match the meshes, no floating or sinking props, comfortable contr
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M2"):
 - [x] **Collider offsets and a cylinder shape** (P7)
 - [x] **Prefabs / templates** (P6)
+- [x] **Character-controller settings and a half-space collider** (P23; found while tuning the walk, not a blocker beforehand)
 
-Game-side work left for M2: comfortable controller tuning at real scale, ambient audio, and the review. Every prop is now a prefab placement (`scenes/props.toml`), so re-placing one is a one-line `Transform` edit.
+Game-side work for M2, done 2026-12-02 and **awaiting the user's play-test** (not signed off until it's been walked). Screenshot: [`screenshots/2026-12-02-m2.jpg`](screenshots/2026-12-02-m2.jpg), the same view as M1's from the settled 1.665 m eye.
+
+- **Colliders**: every prop's collider was re-audited against its mesh (sizes from P7's bounds, all standing on the ground, `prop_colliders_sit_on_the_ground`), and a new test walks and jogs at every prop: the capsule reaches each one, never gets inside any, and never climbs onto one. The ground's collider is now a half-space (P23). Every prop is a prefab placement (`scenes/props.toml`), so re-placing one is a one-line `Transform` edit.
+- **Controller** (`src/first_person.rs` documents every number): walk 1.4 m/s; Shift jogs at 3.5 m/s, forward only; 8 m/s² to speed (walking pace in 0.18 s) and 12 m/s² to a stop (8 cm from a walk); 2 m/s² of air control; gravity 9.81 m/s²; a 0.4 m jump (2.8 m/s, 0.57 s in the air) that needs a fresh press; eye at 1.665 m on a 1.8 m × 0.3 m capsule; mouse at 0.00115 rad/count (the Source default), arrows at 100°/s. Bumps under ~9 cm are walked over; anything taller is jumped (step-up is off, P24). Mouse look now gets all its motion, once (P22).
+- **Ambience** (`assets-src/audio.toml`, all CC0 from Freesound): wind in the trees as a seamless 135 s loop, and a great tit, a chaffinch and a blackbird calling every 4–14 s at random distances (`Birdsong`, seeded, so `mix` is reproducible). A one-minute mix peaks at −5 dBFS with no clipping and sits around −33 dBFS RMS. Birds come from nowhere in particular (P25).
+
+What to judge in the play-test: walking and jogging pace across the ~10 m clearing, how starts and stops feel (snappy vs. icy), mouse sensitivity (`FirstPerson.mouse_sensitivity` in the scene changes it), the jump, sliding along the rocks and round the fire pit, and whether the wind and birds sit at a comfortable level (`volume` on the `wind` and `birds` entities, or `[audio]`'s master).
 
 ### M3 — A tiny bit of game
 
@@ -104,3 +113,10 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P19 | M2 | Nothing reports a mesh's bounds, so sizing a collider to a scanned prop meant decoding the store's mesh files by hand (a throwaway script reading the bincode positions). `engine import` (or `inspect`) could report each mesh's AABB. | low | engine → assets backlog (report mesh bounds from import). Prefabs (P6) will make it a once-per-asset chore rather than once per placement |
 | P20 | M2 | Colliders ignore `Transform.scale` (ADR-0034), so the rock prefabs can't carry a collider: each rock placement at a different size writes its own `Collider` in scaled meters, which is the one thing prefabs didn't take out of the scene. | low | engine → gameplay backlog's physics item (an opt-in collider that scales with the entity) |
 | P21 | M2 | `engine import` emits a multi-part model as one `[[entity]]` per part. Turning that into a prefab (shared material, named parts) for `props.toml` is a hand edit, and the part names have to be worked out from the meshes' bounds. | low | engine → assets backlog (import emits a `[prefab]` fragment) |
+| P22 | M2 | Mouse look lost motion: the live loop inserted one `MouseDelta` per rendered frame, so a frame that ran no sim tick (most frames on a display faster than 60 Hz) dropped its motion and a frame that ran two applied it twice. Look was slower than its sensitivity said and uneven. | med | **closed.** engine (bug fix): `run_due_ticks` hands all motion since the last tick to the next tick only, unit-tested without a window |
+| P23 | M2 | The player bobbed by up to 2.3 cm and stumbled about once a second walking on the 400 m ground box: rapier's shape casts lose precision against a box that much larger than the capsule. It shows as the near ground shimmering a pixel or two. | med | **closed.** engine → `ColliderShape::HalfSpace` ([ADR-0036](../../docs/decisions/0036-character-settings-and-half-space-ground.md)). The ground is a half-space; the capsule holds its height within 0.1 mm and walks at exactly 1.4 m/s |
+| P24 | M2 | Rapier's autostep (now `CharacterSettings.step_height`) steps onto a straight ledge cleanly, but a capsule jogging past a box rock's corner is lifted up to 11 cm and pushed ~4 cm into the box. The campsite leaves step-up off; low bumps (< 9 cm) still ride under the capsule, and taller things are jumped. | low | engine → gameplay backlog's physics item (a step-up that holds at corners). Needed by M3 if firewood logs should be stepped over |
+| P25 | M2 | No spatial audio: the birds can't be placed around the clearing, so every call is heard dead centre and "distance" is only a quieter call. The wind doesn't turn with the head either. | med | engine → gameplay backlog's audio item (spatial/3D audio; kira has listeners and spatial tracks) |
+| P26 | M2 | Mixer groups are fixed: a looping `AudioSource` always goes through `[audio]`'s `music` and a one-shot through `sfx`, so the wind bed and the birdsong are in different groups and there's no "ambience" volume. | low | engine → gameplay backlog's audio item (named groups per source) |
+| P27 | M2 | Getting a seamless ambience loop was a dev-side job: the engine wraps a loop with no crossfade (a hard seam clicks or jumps in level, which every CC0 wind recording tried had), and Freesound's originals need a login, so the source is its lossy preview. `direct.py` cuts and crossfades the loop with ffmpeg + numpy, and pins the result's hash, because a different ffmpeg could decode it differently. | low | game/tooling: handled in `tools/asset-fetch/direct.py`. Accepted: loop prep is authoring, not engine work |
+| P28 | M2 | A long ambience is decoded whole at its first tick: the 135 s wind loop is ~52 MB of f32 frames in memory. Fine for one bed, not for several. | low | engine → gameplay backlog's audio item (streaming large files) |

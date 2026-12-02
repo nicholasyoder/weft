@@ -46,6 +46,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 - [x] **Collider offsets and a cylinder shape.** `Collider.offset` (a translation in the entity's frame) and an upright `cylinder` shape, validated at scene load and registration; the campsite's props now stand on the ground with colliders sized from their meshes. *campsite P7.* → [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md), [history](docs/history.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01)
 - [x] **Prefabs / templates.** `[prefab.<name>]` tables, inline or in `prefab_files` libraries, expanded into plain entities at scene load: an instance is a name, a prefab and a `Transform`, with per-field overrides, multi-part prefabs (`<instance>/<part>`), and `ScenePrefab` in the dump. Every campsite prop is placed from `scenes/props.toml`. *campsite P6.* → [ADR-0035](docs/decisions/0035-load-time-prefabs.md), [history](docs/history.md#phase-31--prefabs--done-2026-12-01)
+- [x] **Character-controller settings and a half-space collider** (found while tuning M2's walk). `move_character_with` + `CharacterSettings` (step height, slope limits), and `kind = "half_space"` for flat ground, which ends the capsule's bobbing on a huge ground box. The live loop's mouse delta also now reaches exactly one tick. *campsite P22, P23.* → [ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md), [history](docs/history.md#phase-32--campsite-m2-walk-tuning-a-half-space-ground-and-ambience--done-2026-12-02)
 
 ### Not blocking a campsite milestone
 
@@ -100,7 +101,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [ ] `engine import` (and `weft_import`) should report each imported mesh's bounds (AABB), so colliders can be sized without decoding the store by hand. *campsite P19.*
 - [ ] `engine import` (and `weft_import`) could emit a multi-part file as one `[prefab.<name>]` with parts, ready for a prefab library, instead of one `[[entity]]` per part. *campsite P21.*
 - [ ] `engine import --format json` should return the structured hashes `weft_import` already returns (`mesh_hashes`, `texture_hash`, ...), not just the TOML fragment. *campsite P9.*
-- [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import. → [sources](docs/design/assets.md#sources)
+- [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import, and `tools/asset-fetch/direct.py` URL-pinned files (the campsite's CC0 Freesound audio) with an optional seamless-loop cut. → [sources](docs/design/assets.md#sources)
 
 ## Scene format backlog
 
@@ -110,9 +111,9 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 ## Gameplay & engine backlog
 
 - [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
-- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); an opt-in collider that scales with `Transform.scale`, so one prefab's collider fits every placement size (*campsite P20*); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; an engine-owned, scene-authorable character controller (tuning is per call today, [ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md)); a step-up that holds at box corners, since rapier's autostep lifts a capsule sliding past one (*campsite P24*); a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); an opt-in collider that scales with `Transform.scale`, so one prefab's collider fits every placement size (*campsite P20*); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
-- [ ] Audio: spatial/3D audio, pause/resume, real-time fades, music layering, streaming large files ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
+- [ ] Audio: spatial/3D audio (*campsite P25*: the birds can't be placed), named mixer groups per source rather than loops→music and one-shots→sfx (*campsite P26*), pause/resume, real-time fades, music layering, streaming large files (*campsite P28*: a 135 s bed is ~52 MB decoded) ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
 - [ ] UI beyond screen-space text: panels, buttons, world-space text ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md)).
 - [ ] Mouse buttons and scroll. Cursor delta and grab already exist (`MouseDelta`); nothing needs clicks yet (*campsite P13*).

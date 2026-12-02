@@ -14,6 +14,7 @@ Anything source-specific (downloading, converting, generating) is **developer-si
 |---|---|---|
 | **Developer-made or self-obtained**: Blender, Substance, scans, marketplace purchases (Fab/Quixel, TurboSquid, CGTrader, Sketchfab) | Anything; hero assets especially | Export glTF (or convert, see below), then `engine import`. License terms are the developer's responsibility. |
 | **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | `tools/asset-fetch/polyhaven.py`: manifest-driven Poly Haven fetch + `engine import` (used by `games/campsite`). Planned: search, ambientCG. |
+| **CC0 sound libraries**: [Freesound](https://freesound.org) (filter to Creative Commons 0) | Ambience beds, one-shots | `tools/asset-fetch/direct.py`: URL + sha256 manifest (license and source recorded per entry), optional seamless-loop cut, then `engine import` (the campsite's `assets-src/audio.toml`). Freesound's originals need a login, so it fetches the public HQ previews. |
 | **Procedural**: headless Blender (`tools/asset-gen`) | Modular structure, prop variants, tiling materials, later terrain | Exists: `generate_crate.py`, `generate_humanoid.py` |
 | **AI-generated** (text/image-to-3D tools) | Background clutter, quick placeholders | Developer-side only. Quality isn't photoreal yet: expect messy topology and baked-in lighting. |
 
