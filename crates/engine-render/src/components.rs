@@ -143,6 +143,17 @@ pub struct MeshRef {
 /// `uv_scale` must be finite and positive and `uv_offset` finite, or
 /// rendering fails with `RenderError::InvalidMaterial`.
 ///
+/// `emissive` (ADR-0037) is light the surface gives off itself: linear RGB
+/// radiance, the same quantity the forward pass writes per pixel, added to
+/// the shaded result after lighting and before exposure and tone mapping. Unlike `color` it isn't a reflectance,
+/// so it may exceed 1 — an ember at `[4.0, 1.2, 0.2]` is brighter than any
+/// lit diffuse surface and carries that energy into tone mapping (and,
+/// later, bloom). It's unaffected by lights, shadows and image-based
+/// lighting. `emissive_texture` (sRGB, like `texture`) multiplies it
+/// per-pixel, after the UV transform. The default, `[0, 0, 0]` with no
+/// texture, adds exactly nothing. Each component must be finite and
+/// non-negative, or rendering fails with `RenderError::InvalidMaterial`.
+///
 /// Unknown keys are rejected (`deny_unknown_fields`), so a misspelled
 /// `uv_scael` is a `SCENE_COMPONENT_ERROR`, not a silently untiled floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,10 +176,15 @@ pub struct Material {
     pub uv_scale: [f32; 2],
     #[serde(default)]
     pub uv_offset: [f32; 2],
+    #[serde(default)]
+    pub emissive: [f32; 3],
+    #[serde(default)]
+    pub emissive_texture: Option<String>,
 }
 
 impl Default for Material {
-    /// Plain white, fully rough, dielectric, untextured, untiled — the same
+    /// Plain white, fully rough, dielectric, untextured, untiled,
+    /// non-emissive — the same
     /// values a scene file's `Material = { color = [1, 1, 1] }` gets.
     fn default() -> Self {
         Self {
@@ -181,6 +197,8 @@ impl Default for Material {
             normal_scale: default_normal_scale(),
             uv_scale: default_uv_scale(),
             uv_offset: [0.0, 0.0],
+            emissive: [0.0, 0.0, 0.0],
+            emissive_texture: None,
         }
     }
 }
@@ -213,7 +231,8 @@ pub enum LightKind {
 }
 
 /// A scene-authorable light (see `visual-realism-plan.md` Phase 4 /
-/// ADR-0019). Up to 4 may exist in a scene at once — a 5th is
+/// ADR-0019). Up to 1024 may exist in a scene at once, the capacity of the
+/// storage-buffer light list (ADR-0030) — one more is
 /// `RenderError::TooManyLights`. A scene with zero `Light` entities keeps
 /// rendering under a synthesized fallback directional light matching the
 /// engine's old hardcoded look, so no pre-existing scene file needs
@@ -283,6 +302,8 @@ mod tests {
         assert_eq!(material.normal_scale, 1.0);
         assert_eq!(material.uv_scale, [1.0, 1.0]);
         assert_eq!(material.uv_offset, [0.0, 0.0]);
+        assert_eq!(material.emissive, [0.0, 0.0, 0.0]);
+        assert_eq!(material.emissive_texture, None);
         assert_eq!(
             material,
             Material {
@@ -304,6 +325,23 @@ mod tests {
         assert_eq!(json["uv_offset"], serde_json::json!([0.25, -0.5]));
         let back: Material = serde_json::from_value(json).unwrap();
         assert_eq!(back, material);
+    }
+
+    #[test]
+    fn material_emissive_round_trips_through_json_and_may_exceed_one() {
+        let material = Material {
+            emissive: [4.0, 1.25, 0.0],
+            emissive_texture: Some("emissive-hash".to_string()),
+            ..Material::default()
+        };
+        let json = serde_json::to_value(&material).unwrap();
+        assert_eq!(json["emissive"], serde_json::json!([4.0, 1.25, 0.0]));
+        assert_eq!(json["emissive_texture"], "emissive-hash");
+        let back: Material = serde_json::from_value(json).unwrap();
+        assert_eq!(back, material);
+
+        let two_component = serde_json::json!({ "color": [1.0, 1.0, 1.0], "emissive": [1.0, 1.0] });
+        assert!(serde_json::from_value::<Material>(two_component).is_err());
     }
 
     #[test]

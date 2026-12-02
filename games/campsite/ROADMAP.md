@@ -76,7 +76,7 @@ What to judge in the play-test: walking and jogging pace across the ~10 m cleari
 Gather a few pieces of firewood, then light the fire as the sun sets. The fire is a flickering point light plus particles plus emissive embers, and the scene moves from day to dusk.
 
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M3"):
-- [ ] **Emissive materials**: glowing embers, and the first thing bright enough for bloom to catch
+- [x] **Emissive materials**: glowing embers, and the first thing bright enough for bloom to catch ([ADR-0037](../../docs/decisions/0037-emissive-materials.md))
 - [ ] **Bloom**: the embers, flames and fire-lit highlights glow instead of clipping to flat shapes
 - [ ] **Particles (additive)**: the flames and sparks
 

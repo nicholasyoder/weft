@@ -89,6 +89,17 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
                 part.normal_scale
             ));
         }
+        // Only an emitting material gets the emissive lines, so a non-emissive
+        // import's fragment is unchanged (ADR-0037).
+        if part.emissive != [0.0; 3] {
+            fragment.push_str(&format!(
+                "emissive = [{:.6}, {:.6}, {:.6}]\n",
+                part.emissive[0], part.emissive[1], part.emissive[2]
+            ));
+        }
+        if let Some(emissive_hash) = &part.emissive_texture_hash {
+            fragment.push_str(&format!("emissive_texture = \"{emissive_hash}\"\n"));
+        }
         if let (true, Some(skeleton_hash), Some(clip_hash)) = (
             part.skin_hash.is_some(),
             &imported.skeleton_hash,

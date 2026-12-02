@@ -149,6 +149,10 @@ struct Uniforms {
     /// `[scale_u, scale_v, offset_u, offset_v]` — the material's UV
     /// transform (ADR-0028), applied in the vertex shader.
     uv_transform: [f32; 4],
+    /// `[r, g, b, 0.0]` — the material's emissive radiance (ADR-0037),
+    /// added after lighting. Rides here with the other material factors so
+    /// a system can animate it per tick without touching a bind group.
+    emissive: [f32; 4],
 }
 
 struct Drawable {
@@ -173,6 +177,12 @@ struct Drawable {
     /// mathematically exact no-op).
     normal_texture: Option<String>,
     normal_scale: f32,
+    /// Content hash of an sRGB emissive texture (ADR-0037) multiplying
+    /// `emissive` per-pixel. `None` samples the shared white texture.
+    emissive_texture: Option<String>,
+    /// Linear emissive radiance, validated by `validate_emissive` in
+    /// `extract_scene`.
+    emissive: [f32; 3],
     /// `[scale_u, scale_v, offset_u, offset_v]`, validated by
     /// `validate_uv_transform` in `extract_scene`.
     uv_transform: [f32; 4],
@@ -473,10 +483,10 @@ pub struct RenderContext {
     // longer uniquely identifies the vertex buffer a drawable needs (same
     // reasoning `texture_cache`/`skin_cache` already apply).
     mesh_cache: LruCache<(String, Option<String>), MeshBuffers>,
-    // Keyed by (base_color_hash, metallic_roughness_hash) — Phase 2 lets a
-    // material reference two independent textures, so either hash alone no
-    // longer uniquely identifies the bind group a drawable needs.
-    texture_cache: LruCache<(String, Option<String>, Option<String>), wgpu::BindGroup>,
+    // Keyed by every texture slot a material can fill (`MaterialTextures`):
+    // since Phase 2 a material references several independent textures, so
+    // no one hash alone identifies the bind group a drawable needs.
+    texture_cache: LruCache<MaterialTextures, wgpu::BindGroup>,
     // Skinned mesh pass — a second shader/pipeline (opaque, same depth
     // settings as the 3D pipeline; not alpha-blended like the UI pass
     // below) with a third bind group carrying a per-draw joint-matrix
@@ -875,6 +885,19 @@ impl RenderContext {
                     // too, same reasoning as binding 2 above.
                     wgpu::BindGroupLayoutEntry {
                         binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    // Emissive texture (ADR-0037) — a slot in this group,
+                    // not a new group: the skinned pipeline is already at
+                    // wgpu's default 4. Same shared sampler.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1818,6 +1841,7 @@ impl RenderContext {
                         material: [0.0; 4],
                         camera_pos: [0.0; 4],
                         uv_transform: [0.0; 4],
+                        emissive: [0.0; 4],
                     };
                     let bind_group = write_pooled_buffer(
                         &self.core.device,
@@ -1993,6 +2017,12 @@ impl RenderContext {
                     ],
                     camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 0.0],
                     uv_transform: drawable.uv_transform,
+                    emissive: [
+                        drawable.emissive[0],
+                        drawable.emissive[1],
+                        drawable.emissive[2],
+                        0.0,
+                    ],
                 };
                 let bind_group = write_pooled_buffer(
                     &self.core.device,
@@ -2005,19 +2035,18 @@ impl RenderContext {
                     wgpu::BufferUsages::UNIFORM,
                 );
 
-                let texture_bind_group = match (
-                    &drawable.texture,
-                    &drawable.metallic_roughness_texture,
-                    &drawable.normal_texture,
-                ) {
-                    (None, None, None) => &self.white_bind_group,
-                    (base_color, metallic_roughness, normal) => {
-                        let key = texture_cache_key(base_color, metallic_roughness, normal);
+                let key = MaterialTextures {
+                    base_color: drawable.texture.clone(),
+                    metallic_roughness: drawable.metallic_roughness_texture.clone(),
+                    normal: drawable.normal_texture.clone(),
+                    emissive: drawable.emissive_texture.clone(),
+                };
+                let texture_bind_group = match key.is_untextured() {
+                    true => &self.white_bind_group,
+                    false => {
                         if !self.texture_cache.contains(&key) {
                             let bind_group = load_texture_bind_group(
-                                base_color.as_deref(),
-                                metallic_roughness.as_deref(),
-                                normal.as_deref(),
+                                &key,
                                 &self.core.device,
                                 &self.core.queue,
                                 &asset_store,
@@ -2412,6 +2441,23 @@ fn validate_uv_transform(
     Ok([su, sv, ou, ov])
 }
 
+/// Checks a `Material`'s emissive radiance (ADR-0037): each component
+/// finite and non-negative. Above 1 is fine — emissive is HDR radiance,
+/// not a reflectance — but negative light would subtract from the lit
+/// result, and NaN or infinity would poison tone mapping (and bloom).
+fn validate_emissive(entity: hecs::Entity, material: &Material) -> Result<[f32; 3], RenderError> {
+    let emissive = material.emissive;
+    if !emissive.iter().all(|c| c.is_finite() && *c >= 0.0) {
+        return Err(RenderError::InvalidMaterial {
+            entity: format!("{entity:?}"),
+            reason: format!(
+                "emissive must be three finite, non-negative numbers (got {emissive:?})"
+            ),
+        });
+    }
+    Ok(emissive)
+}
+
 /// Validates `[environment]` and picks what image-based lighting is built
 /// from (ADR-0031): the map when there is one, otherwise the hemisphere
 /// sky/ground gradient scaled by `intensity`. Returns the source plus the
@@ -2523,6 +2569,8 @@ fn extract_scene(
                     metallic_roughness_texture: mat.metallic_roughness_texture.clone(),
                     normal_texture: mat.normal_texture.clone(),
                     normal_scale: mat.normal_scale,
+                    emissive_texture: mat.emissive_texture.clone(),
+                    emissive: validate_emissive(e, mat)?,
                     uv_transform: validate_uv_transform(e, mat)?,
                     skin: m.skin.clone(),
                     joint_matrices: palette.map(|p| p.matrices.clone()),
@@ -2883,20 +2931,26 @@ fn load_skinned_mesh_buffers(
     Ok(upload_skinned_mesh(device, &skinned_mesh))
 }
 
-/// The `texture_cache` key for a drawable's texture triple — `unwrap_or_default`
-/// on the base-color slot is safe here since this is only ever called when
-/// at least one of the three is `Some` (the `(None, None, None)` case
-/// bypasses the cache entirely, using `white_bind_group` directly).
-fn texture_cache_key(
-    base_color: &Option<String>,
-    metallic_roughness: &Option<String>,
-    normal: &Option<String>,
-) -> (String, Option<String>, Option<String>) {
-    (
-        base_color.clone().unwrap_or_default(),
-        metallic_roughness.clone(),
-        normal.clone(),
-    )
+/// Every texture slot a material can fill, by content hash — the
+/// `texture_cache` key, so two materials share a bind group only when all
+/// of their textures match. All `None` bypasses the cache entirely (the
+/// shared `white_bind_group`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MaterialTextures {
+    base_color: Option<String>,
+    metallic_roughness: Option<String>,
+    normal: Option<String>,
+    /// ADR-0037.
+    emissive: Option<String>,
+}
+
+impl MaterialTextures {
+    fn is_untextured(&self) -> bool {
+        self.base_color.is_none()
+            && self.metallic_roughness.is_none()
+            && self.normal.is_none()
+            && self.emissive.is_none()
+    }
 }
 
 /// Uploads `rgba` with its full mip chain (see `mipmap.rs`). `kind` picks
@@ -3078,6 +3132,10 @@ fn create_white_texture_bind_group(
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(flat_normal_view),
             },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
         ],
     })
 }
@@ -3108,9 +3166,7 @@ fn load_rgba_view(
 
 #[allow(clippy::too_many_arguments)]
 fn load_texture_bind_group(
-    base_color_hash: Option<&str>,
-    metallic_roughness_hash: Option<&str>,
-    normal_hash: Option<&str>,
+    textures: &MaterialTextures,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     store: &engine_assets::AssetStore,
@@ -3119,18 +3175,32 @@ fn load_texture_bind_group(
     white_view: &wgpu::TextureView,
     flat_normal_view: &wgpu::TextureView,
 ) -> Result<wgpu::BindGroup, RenderError> {
-    let color_view = match base_color_hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, mipmap::TextureKind::SrgbColor)?,
-        None => white_view.clone(),
+    let view = |hash: &Option<String>, kind, fallback: &wgpu::TextureView| match hash {
+        Some(hash) => load_rgba_view(hash, device, queue, store, kind),
+        None => Ok(fallback.clone()),
     };
-    let mr_view = match metallic_roughness_hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, mipmap::TextureKind::Linear)?,
-        None => white_view.clone(),
-    };
-    let normal_view = match normal_hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, mipmap::TextureKind::Normal)?,
-        None => flat_normal_view.clone(),
-    };
+    let color_view = view(
+        &textures.base_color,
+        mipmap::TextureKind::SrgbColor,
+        white_view,
+    )?;
+    let mr_view = view(
+        &textures.metallic_roughness,
+        mipmap::TextureKind::Linear,
+        white_view,
+    )?;
+    let normal_view = view(
+        &textures.normal,
+        mipmap::TextureKind::Normal,
+        flat_normal_view,
+    )?;
+    // Emissive maps are color, sRGB-encoded like base color (glTF's
+    // `emissiveTexture`). White is the no-op multiplier.
+    let emissive_view = view(
+        &textures.emissive,
+        mipmap::TextureKind::SrgbColor,
+        white_view,
+    )?;
     Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("weft-imported-texture-bind-group"),
         layout,
@@ -3150,6 +3220,10 @@ fn load_texture_bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(&normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&emissive_view),
             },
         ],
     }))
@@ -3258,38 +3332,62 @@ mod tests {
         }
     }
 
-    /// Two materials sharing a base-color hash but differing
-    /// metallic-roughness hashes must produce distinct `texture_cache`
-    /// keys — otherwise the second material's draw would silently reuse
-    /// the first's bind group and render with the wrong metallic-roughness
-    /// texture (see Phase 2 / ADR-0019).
-    #[test]
-    fn texture_cache_key_distinguishes_by_metallic_roughness_hash_too() {
-        let base_color = Some("base-color-hash".to_string());
-        let key_a = texture_cache_key(&base_color, &Some("mr-hash-a".to_string()), &None);
-        let key_b = texture_cache_key(&base_color, &Some("mr-hash-b".to_string()), &None);
-        assert_ne!(key_a, key_b);
+    fn textures(
+        mr: Option<&str>,
+        normal: Option<&str>,
+        emissive: Option<&str>,
+    ) -> MaterialTextures {
+        MaterialTextures {
+            base_color: Some("base-color-hash".to_string()),
+            metallic_roughness: mr.map(str::to_string),
+            normal: normal.map(str::to_string),
+            emissive: emissive.map(str::to_string),
+        }
     }
 
-    /// Same base-color and metallic-roughness hashes, differing only by
-    /// normal-map hash — must still key distinctly, or a second material
-    /// would silently render with the first's normal map.
+    /// Materials sharing a base-color hash but differing in any other
+    /// texture must key distinctly in `texture_cache` — otherwise the
+    /// second material's draw would silently reuse the first's bind group
+    /// and render with the wrong metallic-roughness, normal, or emissive
+    /// map (Phase 2 / ADR-0019, ADR-0037).
     #[test]
-    fn texture_cache_key_distinguishes_by_normal_hash_too() {
-        let base_color = Some("base-color-hash".to_string());
-        let key_a = texture_cache_key(&base_color, &None, &Some("normal-hash-a".to_string()));
-        let key_b = texture_cache_key(&base_color, &None, &Some("normal-hash-b".to_string()));
-        assert_ne!(key_a, key_b);
+    fn texture_cache_key_distinguishes_every_texture_slot() {
+        assert_ne!(
+            textures(Some("mr-a"), None, None),
+            textures(Some("mr-b"), None, None)
+        );
+        assert_ne!(
+            textures(None, Some("normal-a"), None),
+            textures(None, Some("normal-b"), None)
+        );
+        assert_ne!(
+            textures(None, None, Some("emissive-a")),
+            textures(None, None, Some("emissive-b"))
+        );
+        assert_ne!(
+            textures(None, None, None),
+            textures(None, None, Some("emissive-a"))
+        );
     }
 
-    /// Same base-color hash, no metallic-roughness/normal texture on either
-    /// side — must key identically so the cache actually hits.
+    /// Identical texture sets must key identically so the cache hits, and
+    /// only the all-`None` set counts as untextured.
     #[test]
-    fn texture_cache_key_matches_when_both_hashes_match() {
-        let base_color = Some("base-color-hash".to_string());
-        let key_a = texture_cache_key(&base_color, &None, &None);
-        let key_b = texture_cache_key(&base_color, &None, &None);
-        assert_eq!(key_a, key_b);
+    fn texture_cache_key_matches_when_every_hash_matches() {
+        assert_eq!(textures(None, None, None), textures(None, None, None));
+        assert!(!textures(None, None, None).is_untextured());
+        let emissive_only = MaterialTextures {
+            base_color: None,
+            metallic_roughness: None,
+            normal: None,
+            emissive: Some("emissive-a".to_string()),
+        };
+        assert!(!emissive_only.is_untextured());
+        assert!(MaterialTextures {
+            emissive: None,
+            ..emissive_only
+        }
+        .is_untextured());
     }
 
     fn camera_at(position: Vec3) -> (Transform, Camera) {

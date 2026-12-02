@@ -217,7 +217,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let v = normalize(u.camera_pos.xyz - in.world_position);
 
-    var direct = vec3<f32>(0.0);
+    // Emissive (ADR-0037): light the surface gives off itself, untouched by
+    // lights, shadows or IBL, and free to exceed 1 — exposure and tone
+    // mapping (and later bloom) see it as ordinary HDR radiance. It seeds
+    // the light sum rather than being added after `ambient + direct`: the
+    // two are the same math, but a trailing add changed how radv fuses the
+    // final sums, moving two pixels of an existing golden by one level even
+    // with emissive at its default of exactly zero. Seeded here, zero
+    // emission compiles to the same arithmetic as before.
+    let emissive = u.emissive.rgb * textureSample(t_emissive, s_color, in.uv).rgb;
+    var radiance = emissive;
     for (var i = 0u; i < lighting.count; i++) {
         let light = lights[i];
         var l: vec3<f32>;
@@ -240,7 +249,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
 
         let contribution = shade_light(n, v, l, base_color.rgb, roughness, metallic);
-        direct +=
+        radiance +=
             contribution * light.color_intensity.rgb * light.color_intensity.w * attenuation
                 * visibility;
     }
@@ -248,5 +257,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ambient = image_based_lighting(
         n, geometric_normal, v, base_color.rgb, roughness, metallic
     );
-    return vec4<f32>(ambient + direct, 1.0);
+    // `radiance` is emission plus every light (seeded above).
+    return vec4<f32>(ambient + radiance, 1.0);
 }

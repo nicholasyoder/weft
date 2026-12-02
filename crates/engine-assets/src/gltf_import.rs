@@ -29,6 +29,14 @@ pub struct ImportedPart {
     pub metallic_roughness_texture_hash: Option<String>,
     pub normal_texture_hash: Option<String>,
     pub normal_scale: f32,
+    /// Linear emissive radiance (ADR-0037): glTF's `emissiveFactor` times
+    /// `KHR_materials_emissive_strength`'s `emissiveStrength` (1 when the
+    /// extension is absent), so it may exceed 1. `[0, 0, 0]` when the
+    /// material doesn't emit.
+    pub emissive: [f32; 3],
+    /// Content hash of glTF's `emissiveTexture` (sRGB), which multiplies
+    /// `emissive` per-pixel.
+    pub emissive_texture_hash: Option<String>,
     pub tangent_hash: Option<String>,
     /// Content hash of this part's own `engine_assets::skin::SkinData` —
     /// `Some` only for a primitive under the file's one skinned mesh node
@@ -231,6 +239,19 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 .map(|nt| nt.scale())
                 .unwrap_or(1.0);
 
+            // Emissive (ADR-0037): the engine has one HDR factor, so the
+            // strength extension folds into it here rather than becoming a
+            // second `Material` field.
+            let strength = material.emissive_strength().unwrap_or(1.0);
+            let emissive = material.emissive_factor().map(|c| c * strength);
+            let emissive_texture_hash = match material.emissive_texture() {
+                Some(info) => {
+                    let image_data = &images[info.texture().source().index()];
+                    Some(store_embedded_image(image_data, &label, store)?)
+                }
+                None => None,
+            };
+
             // Tangents are only generated/stored when a normal map is
             // actually assigned — no point paying for unused data. Read the
             // glTF file's own TANGENT accessor first (already includes a
@@ -322,6 +343,8 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 metallic_roughness_texture_hash,
                 normal_texture_hash,
                 normal_scale,
+                emissive,
+                emissive_texture_hash,
                 tangent_hash,
                 skin_hash,
             });

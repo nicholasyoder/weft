@@ -50,6 +50,8 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             normal_scale: 1.0,
             uv_scale: [1.0, 1.0],
             uv_offset: [0.0, 0.0],
+            emissive: [0.0, 0.0, 0.0],
+            emissive_texture: None,
         },
     )
 }
@@ -256,6 +258,8 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             normal_scale: 1.0,
             uv_scale: [1.0, 1.0],
             uv_offset: [0.0, 0.0],
+            emissive: [0.0, 0.0, 0.0],
+            emissive_texture: None,
         },
     ));
 
@@ -290,6 +294,8 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             normal_scale: 1.0,
             uv_scale: [1.0, 1.0],
             uv_offset: [0.0, 0.0],
+            emissive: [0.0, 0.0, 0.0],
+            emissive_texture: None,
         },
     ));
 
@@ -427,6 +433,83 @@ fn an_invalid_uv_transform_is_a_structured_error() {
             "uv_scale {uv_scale:?}, uv_offset {uv_offset:?}: {err}"
         );
     }
+}
+
+/// ADR-0037: emission must be finite and non-negative. Scene files can't
+/// spell NaN, so this guards worlds built in Rust or written back by
+/// scripts; a negative component is the case a scene author hits.
+#[test]
+fn an_invalid_emissive_is_a_structured_error() {
+    for emissive in [
+        [-0.5, 0.0, 0.0],
+        [0.0, 0.0, -1e-6],
+        [f32::NAN, 1.0, 1.0],
+        [1.0, f32::INFINITY, 1.0],
+    ] {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, material) = cube_at(Vec3::ZERO);
+        world.spawn((
+            transform,
+            mesh,
+            Material {
+                emissive,
+                ..material
+            },
+        ));
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            "RENDER_INVALID_MATERIAL",
+            "emissive {emissive:?}: {err}"
+        );
+        assert!(err.to_string().contains("emissive"), "{err}");
+    }
+}
+
+/// One context, the cube's `Material.emissive` changing between frames (a
+/// system pulsing an ember in `engine play`): the factor is re-read every
+/// frame into the pooled per-entity uniforms, so the glowing frame is
+/// redder at the cube, and switching emission back off reproduces the
+/// first frame exactly.
+#[test]
+fn a_reused_context_follows_material_emissive_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let mut frame = |emissive: [f32; 3]| {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, material) = cube_at(Vec3::ZERO);
+        world.spawn((
+            transform,
+            mesh,
+            Material {
+                emissive,
+                ..material
+            },
+        ));
+        render_scene_with_context(
+            &mut ctx,
+            &world,
+            48,
+            48,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap()
+    };
+    let off = frame([0.0, 0.0, 0.0]);
+    let glowing = frame([3.0, 0.5, 0.0]);
+    let off_again = frame([0.0, 0.0, 0.0]);
+    assert_eq!(off.as_raw(), off_again.as_raw());
+    let center = |image: &image::RgbaImage| image.get_pixel(24, 24).0;
+    let (dim, lit) = (center(&off), center(&glowing));
+    assert!(
+        lit[0] > dim[0].saturating_add(30) && lit[1] >= dim[1],
+        "emissive [3, 0.5, 0] should brighten the cube: {dim:?} -> {lit:?}"
+    );
 }
 
 #[test]

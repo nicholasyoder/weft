@@ -6,6 +6,8 @@ struct Uniforms {
     camera_pos: vec4<f32>,
     // [scale_u, scale_v, offset_u, offset_v] (ADR-0028).
     uv_transform: vec4<f32>,
+    // rgb: emissive radiance, added after lighting (ADR-0037). w unused.
+    emissive: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -22,6 +24,10 @@ var t_mr: texture_2d<f32>;
 // Tangent-space normal map (Phase 3). Reuses `s_color` too.
 @group(1) @binding(3)
 var t_normal: texture_2d<f32>;
+// Emissive texture (ADR-0037), sRGB; multiplies `u.emissive`. Reuses
+// `s_color` too.
+@group(1) @binding(4)
+var t_emissive: texture_2d<f32>;
 
 // One light, GPU-side (Phase 4). `pos_or_dir.w`: 0.0 = directional (xyz is
 // the direction the light travels), 1.0 = point (xyz is world position).

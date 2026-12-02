@@ -150,6 +150,35 @@ fn importing_a_gltf_with_a_normal_map_generates_one_tangent_per_vertex() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// ADR-0037: `emissiveFactor` times `KHR_materials_emissive_strength`
+/// becomes one HDR factor (`[1, 0.5, 0.25] × 4`), and `emissiveTexture` is
+/// stored like any other texture.
+#[test]
+fn importing_an_emissive_gltf_folds_the_strength_into_the_factor() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("box_emissive.gltf"), &store).unwrap();
+    let part = &imported.parts[0];
+    assert_eq!(part.emissive, [4.0, 2.0, 1.0]);
+    let emissive_hash = part
+        .emissive_texture_hash
+        .clone()
+        .expect("expected an emissive texture");
+    let decoded = image::load_from_memory(&store.get(&emissive_hash).unwrap()).unwrap();
+    assert!(decoded.width() > 0 && decoded.height() > 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn importing_a_non_emissive_gltf_leaves_emissive_zero() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("box_textured_mr.gltf"), &store).unwrap();
+    assert_eq!(imported.parts[0].emissive, [0.0, 0.0, 0.0]);
+    assert_eq!(imported.parts[0].emissive_texture_hash, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn multi_primitive_gltf_imports_one_part_per_primitive() {
     // `multi_primitive.gltf` is one mesh with two primitives, reachable

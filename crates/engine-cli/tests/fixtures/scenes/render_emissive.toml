@@ -1,0 +1,101 @@
+# Emissive materials (ADR-0037), in a dim dusk-lit scene. Left to right:
+# a plain grey cube (no emission, the reference), an ember sphere whose
+# emissive [4, 0.9, 0.12] is well above 1, so AgX rolls it off to a pale
+# warm orange instead of clipping it to a flat shape, and a cube glowing a
+# soft blue below 1. In front, a cube whose emission is masked by the uv_tile fixture
+# texture (tools/asset-gen/generate_uv_tile.py), so it glows in that
+# texture's red/green pattern. Without emission, the three emitters are as
+# dark as their near-black base colors.
+
+[environment]
+sky_color = [0.05, 0.07, 0.15]
+ground_color = [0.03, 0.02, 0.01]
+intensity = 0.5
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.0, 2.2, 5.0]
+
+[entity.components.Camera]
+target = [0.0, 0.2, 0.0]
+fov_y_degrees = 45.0
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.6, -0.5, -0.4]
+color = [1.0, 0.7, 0.45]
+intensity = 0.6
+casts_shadow = true
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, -0.5, 0.0]
+scale = [2.0, 1.0, 2.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.5, 0.5, 0.5]
+
+[[entity]]
+name = "plain"
+
+[entity.components.Transform]
+position = [-1.6, 0.0, -0.5]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "ember"
+
+[entity.components.Transform]
+position = [0.0, 0.0, -0.5]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.05, 0.02, 0.01]
+emissive = [4.0, 0.9, 0.12]
+
+[[entity]]
+name = "blue_glow"
+
+[entity.components.Transform]
+position = [1.6, 0.0, -0.5]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.02, 0.02, 0.02]
+emissive = [0.3, 0.6, 1.0]
+
+[[entity]]
+name = "masked"
+
+[entity.components.Transform]
+position = [0.0, -0.25, 1.3]
+scale = [0.5, 0.5, 0.5]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.02, 0.02, 0.02]
+emissive = [2.0, 2.0, 2.0]
+emissive_texture = "8d1c5d957f692c50e6eec05e23a61b114ba9426d415242843c56d3bbb0f7299a"

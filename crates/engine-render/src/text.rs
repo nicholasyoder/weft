@@ -222,6 +222,11 @@ impl GlyphAtlas {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&view),
                 },
+                // Binding 4 (ADR-0037's emissive slot), likewise unused.
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
             ],
         });
 

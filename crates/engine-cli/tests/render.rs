@@ -36,6 +36,9 @@ const SKYBOX_ASSETS_DIR: &str = "tests/fixtures/assets";
 const UV_TILING_SCENE: &str = "tests/fixtures/scenes/render_uv_tiling.toml";
 const UV_TILING_GOLDEN: &str = "tests/fixtures/scenes/render_uv_tiling.golden.png";
 const UV_TILING_ASSETS_DIR: &str = "tests/fixtures/assets";
+const EMISSIVE_SCENE: &str = "tests/fixtures/scenes/render_emissive.toml";
+const EMISSIVE_GOLDEN: &str = "tests/fixtures/scenes/render_emissive.golden.png";
+const EMISSIVE_ASSETS_DIR: &str = "tests/fixtures/assets";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -520,6 +523,40 @@ fn render_of_uv_tiled_materials_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(UV_TILING_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// Emissive materials (ADR-0037) in a dim scene: an HDR ember sphere, a
+/// soft blue cube below 1, and a small cube whose emission is masked by
+/// the smooth uv_tile texture, next to a plain cube. Reviewed at 256²
+/// against the same scene with the emissive lines removed, where the three
+/// emitters are near-black. radv and lavapipe differ by at most 8.
+#[test]
+fn render_of_emissive_materials_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            EMISSIVE_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            EMISSIVE_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(EMISSIVE_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
