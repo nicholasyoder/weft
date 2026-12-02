@@ -4,7 +4,7 @@
 //! and `engine-mcp` binaries use [`Game::engine`]; a game binary builds its
 //! own from `engine_cli::registry`'s base registries plus its own
 //! registrations, then hands it to [`crate::cli::main`] — and gets
-//! `run`/`test`/`inspect`/`replay`/`render`/`mix`/`import`/`play` (plus
+//! `run`/`test`/`inspect`/`replay`/`render`/`mix`/`import`/`play`/`package` (plus
 //! `mcp`, if it wires one in with [`Game::with_mcp`]) over that registry
 //! without re-implementing any of them.
 
@@ -51,6 +51,15 @@ pub struct Game {
     /// other way), so a game binary that depends on both passes
     /// `engine_mcp::serve_stdio` here. `None` hides the subcommand.
     pub mcp: Option<fn(&Game) -> ExitCode>,
+    /// A game-authored Markdown file for players (controls, asset credits
+    /// and licences) that `package` copies into the package as `NOTES.md`
+    /// (ADR-0044). The default `--notes`; `None` packages without one.
+    pub notes: Option<PathBuf>,
+    /// What a scene's relative `Script.path`s resolve against. `None` (the
+    /// default) is the working directory, as it always was; a packaged
+    /// binary sets it to its package directory (ADR-0044), so its scripts
+    /// load from wherever it's run.
+    pub script_root: Option<PathBuf>,
 }
 
 /// Default render size when a game sets no [`Game::resolution`].
@@ -74,6 +83,8 @@ impl Game {
             assets_dir: PathBuf::from(crate::DEFAULT_ASSETS_DIR),
             resolution: None,
             mcp: None,
+            notes: None,
+            script_root: None,
         }
     }
 
@@ -111,6 +122,17 @@ impl Game {
     pub fn with_mcp(mut self, serve: fn(&Game) -> ExitCode) -> Self {
         self.mcp = Some(serve);
         self
+    }
+
+    pub fn with_notes(mut self, notes: impl Into<PathBuf>) -> Self {
+        self.notes = Some(notes.into());
+        self
+    }
+
+    /// Where a scene's `Script.path` actually is: `path` itself when it's
+    /// absolute or there's no [`Game::script_root`], else joined onto it.
+    pub fn script_file(&self, path: &Path) -> PathBuf {
+        crate::script_file(self.script_root.as_deref(), path)
     }
 
     /// What `test`/`inspect` run when given neither a scenario nor a scene:

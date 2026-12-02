@@ -200,3 +200,31 @@ async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
 
     client.cancel().await.ok();
 }
+
+/// `campsite package` ships NOTES.md as the package's controls and credits
+/// (ADR-0044), so every asset the manifests fetch is credited there: a
+/// Poly Haven asset by its page, a Freesound sound by its source page.
+#[test]
+fn package_notes_credit_every_fetched_asset() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let notes_path = campsite::game().notes.expect("campsite packages its notes");
+    let notes = std::fs::read_to_string(notes_path).unwrap();
+    let field = |line: &str, key: &str| {
+        line.strip_prefix(key)
+            .map(|v| v.trim().trim_matches('"').to_string())
+    };
+    let polyhaven = std::fs::read_to_string(root.join("assets-src/polyhaven.toml")).unwrap();
+    for id in polyhaven.lines().filter_map(|l| field(l, "id = ")) {
+        assert!(
+            notes.contains(&format!("https://polyhaven.com/a/{id})")),
+            "NOTES.md doesn't credit Poly Haven's {id}"
+        );
+    }
+    let audio = std::fs::read_to_string(root.join("assets-src/audio.toml")).unwrap();
+    for source in audio.lines().filter_map(|l| field(l, "source = ")) {
+        assert!(
+            notes.contains(&format!("({source})")),
+            "NOTES.md doesn't credit {source}"
+        );
+    }
+}

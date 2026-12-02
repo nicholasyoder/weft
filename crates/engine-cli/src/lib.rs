@@ -3,6 +3,7 @@ pub mod commands;
 pub mod diagnostics;
 pub mod game;
 pub mod live;
+pub mod package;
 pub mod recording;
 pub mod registry;
 pub mod scenarios;
@@ -98,7 +99,7 @@ impl SimSource {
         assets_dir: &Path,
     ) -> Result<Built, CliError> {
         let (sim, dumpers, prefab_files) = self.build(game, seed, assets_dir)?;
-        let host = build_script_host(&sim)?;
+        let host = build_script_host(&sim, game.script_root.as_deref())?;
         Ok(Built {
             sim,
             dumpers,
@@ -125,7 +126,14 @@ struct Built {
 /// commands) and `live::play` (see ADR-0013), which builds its `Sim` via a
 /// caller-supplied registry rather than `SimSource`, so it can't just call
 /// `build_with_scripts` itself.
-pub(crate) fn build_script_host(sim: &Sim) -> Result<Option<ScriptHost>, CliError> {
+///
+/// Each file is read from [`script_file`]`(script_root, path)`, so a
+/// packaged game's relative script paths resolve against its package
+/// (ADR-0044) rather than the working directory.
+pub(crate) fn build_script_host(
+    sim: &Sim,
+    script_root: Option<&Path>,
+) -> Result<Option<ScriptHost>, CliError> {
     let mut paths: Vec<String> = sim
         .world
         .query::<&Script>()
@@ -140,10 +148,21 @@ pub(crate) fn build_script_host(sim: &Sim) -> Result<Option<ScriptHost>, CliErro
 
     let mut host = ScriptHost::new().map_err(|e| CliError::from_script_error(&e))?;
     for path in &paths {
-        host.load_file(path.as_ref())
+        host.load_file_from(path.as_ref(), &script_file(script_root, path.as_ref()))
             .map_err(|e| CliError::from_script_error(&e))?;
     }
     Ok(Some(host))
+}
+
+/// Where a scene's `Script.path` actually is: `path` itself when it's
+/// absolute or there's no `script_root` (the working directory, as scripts
+/// always resolved), else joined onto the root — a packaged game's
+/// directory (ADR-0044).
+pub fn script_file(script_root: Option<&Path>, path: &Path) -> PathBuf {
+    match script_root {
+        Some(root) if path.is_relative() => root.join(path),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// Advances `sim` by one tick, then — if `host` is present — dispatches
@@ -260,7 +279,7 @@ impl Game {
         }
         let mut paths: Vec<PathBuf> = host
             .as_ref()
-            .map(|h| h.loaded_paths().map(PathBuf::from).collect())
+            .map(|h| h.loaded_paths().map(|p| self.script_file(p)).collect())
             .unwrap_or_default();
         paths.extend(prefab_files);
         let json = engine_core::inspect::sim_to_json(&sim, seed, &dumpers);
@@ -427,6 +446,7 @@ impl Game {
             height,
             backends,
             max_ticks,
+            self.script_root.as_deref(),
         )
     }
 }

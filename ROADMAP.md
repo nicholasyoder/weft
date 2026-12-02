@@ -49,7 +49,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 - [x] **Sun disc at the directional light.** Each environment map's own sun leaves the visible sky (clamped at its lighting clamp, and a high sun's aureole scaled down to the surrounding sky), and one disc is drawn at the shadow-casting directional `Light`'s direction, carrying its irradiance and color: `[environment] sun_disc_size`/`sun_disc_intensity`. The visible sun is always where the light comes from, mid-crossfade included. *campsite P36.* → [ADR-0042](docs/decisions/0042-sun-disc-at-the-directional-light.md), [rendering](docs/design/rendering.md#sun-disc), [history](docs/history.md#phase-38--sun-disc-at-the-directional-light--done-2026-12-02)
 - [x] **Occlusion maps + specular occlusion.** `Material.occlusion_texture` (glTF `occlusionTexture`, R channel; often the ARM map that's already the metallic-roughness texture, uploaded once) and `occlusion_strength` darken image-based lighting only: diffuse by the map, reflections by Lagarde's specular occlusion. The campsite's props and ground use their ARM maps' AO. What's left on shadowed faces is mostly sky light from below the horizon (P37). SSAO/GTAO stays in the backlog. *campsite P15.* → [ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md), [rendering](docs/design/rendering.md#occlusion), [history](docs/history.md#phase-39--occlusion-maps--specular-occlusion--done-2026-12-02)
-- [ ] **Packaging.** A standalone executable plus its asset bundle, so someone else can run a game without `cargo run -p <game>` or the fetch scripts.
+- [x] **Packaging.** A standalone executable plus its asset bundle, so someone else can run a game without `cargo run -p <game>` or the fetch scripts. `<game> package --out <dir>` copies the running (release) binary, its scene, prefab files, scripts and only the assets the scene references into a directory with a manifest, a README and the game's notes; the binary finds the manifest beside itself and runs from anywhere. CLI-only. → [ADR-0044](docs/decisions/0044-self-packaging-game-binaries.md), [AGENTS.md](AGENTS.md#packaging-a-game-cli-only), [assets](docs/design/assets.md#packaging), [history](docs/history.md#phase-40--packaging--done-2026-12-02)
 
 ### Not blocking a campsite milestone
 
@@ -128,7 +128,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 ## Ship readiness backlog
 
-- [ ] Packaging (moved to Now for campsite M4).
+- [ ] Packaging beyond one Linux directory ([ADR-0044](docs/decisions/0044-self-packaging-game-binaries.md)): several scenes per package, Windows/macOS layouts and libraries, an archive or installer (AppImage/Flatpak, `.zip`), and assets named from game Rust code.
 - [ ] Windows and macOS verification. Only Linux has been run (Xvfb, and native Wayland on Fedora).
 - [ ] CI cross-platform build matrix.
 - [ ] WASM / console / mobile targets; touch input alongside mobile.

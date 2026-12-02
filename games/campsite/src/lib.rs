@@ -2,7 +2,7 @@
 //! assets, walked in first person. See `ROADMAP.md` next to this crate.
 //!
 //! The binary is the engine's shared CLI over [`game`] (ADR-0029): `campsite`
-//! plays, and `campsite run|test|inspect|replay|render|mix|import|mcp` are
+//! plays, and `campsite run|test|inspect|replay|render|mix|import|package|mcp` are
 //! the documented `engine` subcommands and MCP tools, over this game's own
 //! registry.
 
@@ -81,8 +81,10 @@ pub fn registry() -> (ComponentRegistry, SystemRegistry) {
 
 /// The campsite as an `engine_cli::Game`: its registries, the default scene
 /// and asset store (absolute, so the binary works from any directory), a
-/// 1280×720 default for `render` and `play`, and an MCP server over stdio
-/// as `campsite mcp`.
+/// 1280×720 default for `render` and `play`, an MCP server over stdio as
+/// `campsite mcp`, and `NOTES.md` (controls and credits) for `campsite
+/// package`. A packaged binary swaps the scene and store for its package's
+/// own (ADR-0044).
 pub fn game() -> Game {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     Game::new("campsite", components, systems)
@@ -91,4 +93,5 @@ pub fn game() -> Game {
         .with_assets_dir(root.join("assets"))
         .with_resolution(1280, 720)
         .with_mcp(engine_mcp::serve_stdio)
+        .with_notes(root.join("NOTES.md"))
 }

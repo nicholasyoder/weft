@@ -144,6 +144,27 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
+    /// Write a standalone, relocatable package of this binary and a scene:
+    /// the binary, the scene and its prefab files, its scripts, the assets
+    /// it references, a README, and the game's notes (ADR-0044). Copy the
+    /// directory anywhere and run the binary inside it. CLI-only.
+    Package {
+        scene: PathBuf,
+        /// The package directory to create (or an earlier package to replace).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "assets")]
+        assets_dir: PathBuf,
+        /// A Markdown file for players (controls, credits, licences), copied
+        /// in as NOTES.md. Defaults to the game's own, if it has one.
+        #[arg(long)]
+        notes: Option<PathBuf>,
+        /// Package a debug build anyway (tests; never for players).
+        #[arg(long)]
+        allow_debug: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
     /// Serve this game's MCP tools (weft_run, weft_test, ...) over stdio,
     /// with the same registry as every other subcommand.
     Mcp,
@@ -179,14 +200,31 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let command = command_for(game);
     let mut args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    // A packaged binary (ADR-0044) takes its scene and assets from the
+    // manifest beside it, before any default is shown or used.
+    let game = &match game.clone().resolve_package() {
+        Ok(game) => game,
+        Err(e) => {
+            e.print(wants_json(&args));
+            return ExitCode::FAILURE;
+        }
+    };
+    let command = command_for(game);
     if game.default_scene.is_some() {
         default_to_play(&command, &mut args);
     }
     let matches = command.get_matches_from(args);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     dispatch(game, cli.command)
+}
+
+/// Whether the arguments ask for `--format json`, for an error raised
+/// before they're parsed.
+fn wants_json(args: &[OsString]) -> bool {
+    args.windows(2)
+        .any(|w| w[0] == "--format" && w[1] == "json")
+        || args.iter().any(|a| a == "--format=json")
 }
 
 /// Inserts `play` when a game with a default scene is invoked without a
@@ -222,12 +260,12 @@ fn command_for(game: &Game) -> clap::Command {
     let (play_w, play_h) = game.play_size();
 
     for name in [
-        "test", "run", "render", "play", "mix", "import", "inspect", "replay",
+        "test", "run", "render", "play", "mix", "import", "inspect", "replay", "package",
     ] {
         command = command.mut_subcommand(name, |mut sub| {
             sub = sub.mut_arg("assets_dir", |a| a.default_value(assets_dir));
             if let Some(scene) = scene {
-                if matches!(name, "run" | "render" | "play" | "mix") {
+                if matches!(name, "run" | "render" | "play" | "mix" | "package") {
                     sub = sub.mut_arg("scene", |a| a.required(false).default_value(scene));
                 }
             }
@@ -370,6 +408,22 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             assets_dir,
             format,
         } => commands::replay::run(game, &recording, &assets_dir, format),
+        Command::Package {
+            scene,
+            out,
+            assets_dir,
+            notes,
+            allow_debug,
+            format,
+        } => commands::package::run(
+            game,
+            &scene,
+            &out,
+            &assets_dir,
+            notes.as_deref().or(game.notes.as_deref()),
+            allow_debug,
+            format,
+        ),
         Command::Mcp => match game.mcp {
             Some(serve) => serve(game),
             None => {

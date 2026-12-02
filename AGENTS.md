@@ -65,11 +65,29 @@ pub fn game() -> engine_cli::Game {
         .with_default_scene(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/main.toml"))
         .with_assets_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets"))
         .with_mcp(engine_mcp::serve_stdio)                      // optional: `mygame mcp`
+        .with_notes(concat!(env!("CARGO_MANIFEST_DIR"), "/NOTES.md")) // optional: controls/credits for `mygame package`
 }
 fn main() -> std::process::ExitCode { engine_cli::cli::main(&mygame::game()) }
 ```
 
 In Rust (tests, tools), the same operations are methods on the `Game`: `game.run_and_dump(..)`, `verify_determinism`, `render_scene`, `mix_scene`, `build_sim`, `play`. `engine_mcp::WeftServer::for_game(game)` is the MCP server. The engine-only free functions (`engine_cli::run_and_dump`, ...) are just `Game::engine()` versions of these. The stock `engine` binary has no MCP server built in, so `engine mcp` fails with `MCP_UNAVAILABLE`. Use `engine-mcp` there.
+
+## Packaging a game (CLI-only)
+
+`<game> package [scene] --out <dir> [--assets-dir] [--notes <file>] [--allow-debug] [--format json]` writes a standalone directory someone else can run ([ADR-0044](docs/decisions/0044-self-packaging-game-binaries.md)). It packages **the running binary**, so build it in release first; a debug build fails with `PACKAGE_DEBUG_BUILD` unless `--allow-debug`:
+
+```
+cargo run --release -p campsite -- package --out dist/campsite --format json
+tar -czf campsite.tar.gz -C dist campsite                # optional: one file to hand over
+dist/campsite/campsite                                    # play, from any working directory
+dist/campsite/campsite render --to shot.png               # every headless subcommand works too
+```
+
+- The package holds the binary, `weft-package.toml`, `scenes/` (the scene and its prefab files), the scene's scripts at their relative paths, `assets/` with **only** the store files the scene references, a generated `README.md`, and the game's `NOTES.md` (`Game::with_notes` or `--notes`).
+- At startup a binary with `weft-package.toml` beside it uses the package's scene, assets and notes, and resolves relative script paths against the package directory. Without one (`cargo run`), nothing changes.
+- `--format json` reports `{status, game, out, binary, profile, scene, prefab_files, scripts, assets, notes, files, bytes}`, with paths relative to `out`.
+- Referenced assets are every asset hash in the loaded scene's tick-0 world dump (game components included) and in its scripts' source. Failures: `PACKAGE_ASSET_MISSING` (`context.missing` lists every `{hash, referenced_by}`), `PACKAGE_UNPORTABLE_PATH` (a prefab file outside the scene's directory, or an absolute or `..` script path), `PACKAGE_PATH_CONFLICT`, `PACKAGE_OUT_UNUSABLE` (`--out` is a file, or a non-empty directory that isn't an earlier package), `PACKAGE_NOTES_NOT_FOUND`, `PACKAGE_IO_ERROR`, `PACKAGE_VERIFY_FAILED` (the staged package didn't load; `context.cause`), and, from a packaged binary at startup, `PACKAGE_MANIFEST_INVALID`.
+- There's no MCP tool: the artifact is the running executable, and an MCP server's executable is the server. Only Linux is verified.
 
 ## Output shape
 

@@ -830,3 +830,26 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The change on the campsite is real but modest: AO maps darken cavities, and a scan's flat faces have AO near 1. The boulder's shadowed side barely moves, and it's where the sheen reads most.
 - Measuring that face: the IBL reflection is about half its brightness (the normal map tilts many texels toward grazing, where the single-scattering reflectance averages 0.12 and reaches 0.25), but removing the reflection entirely, or doubling the rock's roughness, still leaves it pale blue. The rest is diffuse light from below the horizon: the "puresky" HDRI is still bright blue down to −10° and supplies ~40% of a vertical face's irradiance, where real ground would bounce dim brown. Logged as P37.
 - Shadow-modulated specular (`mix(0.3, 1, sun visibility)`) was rendered as an experiment and dropped (see the ADR).
+
+## Phase 40 — Packaging — **done** (2026-12-02)
+
+**Goal**: the last item in "Unblocks campsite M4": a standalone build someone else can run, without `cargo run -p <game>` or the fetch scripts. A game binary's scene and asset store were `CARGO_MANIFEST_DIR` paths baked in at compile time, scripts resolved against the working directory, and nothing said which store files a scene needs.
+
+- `<game> package [scene] --out <dir> [--assets-dir] [--notes <file>] [--allow-debug] [--format json]`, a subcommand of the shared CLI, so every game binary and the stock `engine` have it. It packages the running executable (`current_exe()`); a debug build needs `--allow-debug`. One implementation, `Game::package(&PackageOptions)`. CLI-only, no MCP tool. — **done**
+- The package is a directory: the binary, `weft-package.toml`, `scenes/` (the scene and its prefab files at their relative paths), scripts at their relative paths, `assets/` with only the referenced store files, a generated `README.md`, and the game's `NOTES.md`. — **done**
+- What goes in: the scene is loaded as `run` would load it, and every asset hash in the tick-0 world dump (game components included) and in each script's source is bundled. Missing ones are all reported in one `PACKAGE_ASSET_MISSING`. — **done**
+- Staged at `<out>.partial`, loaded once from there as a check (`PACKAGE_VERIFY_FAILED`), then moved into place. An existing `--out` is replaced only if it's empty or an earlier package (`PACKAGE_OUT_UNUSABLE` otherwise). Prefab files outside the scene's directory and absolute or `..` script paths are `PACKAGE_UNPORTABLE_PATH`. — **done**
+- At startup, `cli::run_from` calls `Game::resolve_package()`: a `weft-package.toml` beside the executable replaces the game's default scene, asset store and notes with the package's, and sets the new `Game::script_root`. With no manifest nothing changes, so `cargo run -p campsite` is as before. A bad manifest is `PACKAGE_MANIFEST_INVALID`. — **done**
+- Relative `Script.path`s resolve against `Game::script_root` when set (`engine_cli::script_file`, `ScriptHost::load_file_from`), in batch commands, `--watch` and `play`. Unset, they resolve against the working directory as before. — **done**
+- Campsite: `Game::with_notes` names the new `games/campsite/NOTES.md` (controls, and credits for every Poly Haven and Freesound asset). — **done**
+- An archive format — **not done, on purpose**: a directory runs in place, and `tar -czf` makes the archive. See [ADR-0044](decisions/0044-self-packaging-game-binaries.md).
+
+**Definition of done**: proven through the real CLI on the campsite and in tests.
+- The campsite, packaged with `cargo run --release -p campsite -- package --out <scratch>/dist/campsite`: 49 assets (the whole store, which is exactly what the scene uses), about 116 MB, 82 MB as `.tar.gz`. Extracted into another directory, with the repo's `games/campsite/assets`, `scenes` and `NOTES.md` renamed away, and run from `/tmp`: `render --to` writes a 1280×720 PNG byte-identical to the source tree's, and `inspect`, `mix`, `test` and a re-`package` from inside the package all succeed.
+- New `tests/package.rs` (engine-cli), through the real `engine` binary: a package of the scripted `mix_demo.toml` holds exactly the binary, manifest, README, scene, script and the one clip (named by both the scene and the script); moved and run from an unrelated directory, its `test` passes on the packaged scene, its `inspect` equals the source scene's, and its `mix` is byte-identical; a moved package of `render_occlusion.toml` renders byte-identically; prefab libraries keep their relative place and notes become `NOTES.md`; missing assets, unportable prefab and script paths, an unusable `--out`, a debug build, and four kinds of broken manifest each fail with their codes; an earlier package is replaced and a non-package directory left alone.
+- Unit tests for the hash scan, portable paths and dump locations. The campsite's `package_notes_credit_every_fetched_asset` keeps `NOTES.md` in step with its fetch manifests.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The packaged campsite was not played in a window here; that's the M4 play-test.
+- The release binary links glibc and `libasound.so.2` dynamically and loads Vulkan at runtime; the generated README lists them. Only Linux x86_64 is verified.

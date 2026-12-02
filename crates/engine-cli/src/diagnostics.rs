@@ -64,6 +64,122 @@ impl CliError {
         .with_context(serde_json::json!({ "binary": binary }))
     }
 
+    /// `package` from a debug build without `--allow-debug` (ADR-0044): a
+    /// debug renderer is far too slow to hand to a player.
+    pub fn package_debug_build(binary: &std::path::Path) -> Self {
+        Self::new(
+            "PACKAGE_DEBUG_BUILD",
+            format!(
+                "'{}' is a debug build; package a release build (`cargo run --release -p <game> -- package ...`) or pass --allow-debug",
+                binary.display()
+            ),
+        )
+        .with_context(serde_json::json!({ "binary": binary.display().to_string() }))
+    }
+
+    /// Asset hashes the scene (or one of its scripts) references that the
+    /// store doesn't have. `context.missing` lists every one, each with
+    /// what referenced it, so one run reports them all.
+    pub fn package_assets_missing(
+        assets_dir: &std::path::Path,
+        missing: &[(String, String)],
+    ) -> Self {
+        let list: Vec<_> = missing
+            .iter()
+            .map(|(hash, by)| serde_json::json!({ "hash": hash, "referenced_by": by }))
+            .collect();
+        let (hash, by) = &missing[0];
+        Self::new(
+            "PACKAGE_ASSET_MISSING",
+            format!(
+                "{} referenced asset(s) missing from '{}' (first: {hash}, referenced by {by})",
+                missing.len(),
+                assets_dir.display()
+            ),
+        )
+        .with_context(serde_json::json!({
+            "assets_dir": assets_dir.display().to_string(),
+            "missing": list,
+        }))
+    }
+
+    /// A prefab file or script the package can't carry to the same relative
+    /// place: absolute, outside the scene's directory, or climbing out with
+    /// `..`. `kind` is `"prefab_file"` or `"script"`.
+    pub fn package_unportable_path(kind: &str, path: &std::path::Path, why: &str) -> Self {
+        Self::new(
+            "PACKAGE_UNPORTABLE_PATH",
+            format!("{kind} '{}' can't be packaged: {why}", path.display()),
+        )
+        .with_context(serde_json::json!({ "kind": kind, "path": path.display().to_string() }))
+    }
+
+    /// Two things the package would write to the same place (a script
+    /// named like the binary, `README.md`, or the asset store, say).
+    pub fn package_path_conflict(path: &std::path::Path) -> Self {
+        Self::new(
+            "PACKAGE_PATH_CONFLICT",
+            format!(
+                "two packaged files would both be written to '{}'",
+                path.display()
+            ),
+        )
+        .with_context(serde_json::json!({ "path": path.display().to_string() }))
+    }
+
+    /// `--out` exists and is neither empty nor an earlier package (it has
+    /// no `weft-package.toml`), so replacing it could destroy someone's
+    /// files; or it names no directory at all (`.`, `/`).
+    pub fn package_out_unusable(out: &std::path::Path, why: &str) -> Self {
+        Self::new(
+            "PACKAGE_OUT_UNUSABLE",
+            format!("can't package into '{}': {why}", out.display()),
+        )
+        .with_context(serde_json::json!({ "out": out.display().to_string() }))
+    }
+
+    pub fn package_notes_not_found(path: &std::path::Path) -> Self {
+        Self::new(
+            "PACKAGE_NOTES_NOT_FOUND",
+            format!("notes file '{}' not found", path.display()),
+        )
+        .with_context(serde_json::json!({ "path": path.display().to_string() }))
+    }
+
+    /// Reading a source file or writing into the package failed.
+    pub fn package_io(op: &str, path: &std::path::Path, source: &std::io::Error) -> Self {
+        Self::new(
+            "PACKAGE_IO_ERROR",
+            format!("failed to {op} '{}': {source}", path.display()),
+        )
+        .with_context(serde_json::json!({ "op": op, "path": path.display().to_string() }))
+    }
+
+    /// The staged package didn't load from its own directory. `cause` is
+    /// the underlying error (a scene or script error, usually).
+    pub fn package_verify_failed(out: &std::path::Path, cause: &CliError) -> Self {
+        Self::new(
+            "PACKAGE_VERIFY_FAILED",
+            format!(
+                "the packaged scene in '{}' doesn't load: {}",
+                out.display(),
+                cause.message
+            ),
+        )
+        .with_context(serde_json::json!({ "out": out.display().to_string(), "cause": cause }))
+    }
+
+    /// A `weft-package.toml` next to the running binary that can't be
+    /// used: unreadable, malformed, a different format version or game, or
+    /// paths that leave the package.
+    pub fn package_manifest_invalid(path: &std::path::Path, why: &str) -> Self {
+        Self::new(
+            "PACKAGE_MANIFEST_INVALID",
+            format!("package manifest '{}' is invalid: {why}", path.display()),
+        )
+        .with_context(serde_json::json!({ "path": path.display().to_string() }))
+    }
+
     pub fn recording_read_failed(path: &str, source: &std::io::Error) -> Self {
         Self::new(
             "RECORDING_READ_ERROR",

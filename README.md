@@ -62,6 +62,10 @@ python3 tools/asset-fetch/polyhaven.py games/campsite/assets-src/polyhaven.toml 
 python3 tools/asset-fetch/direct.py games/campsite/assets-src/audio.toml --assets-dir games/campsite/assets
 cargo run -p campsite
 
+# Package it as a standalone directory someone else can run (Linux; see AGENTS.md)
+cargo run --release -p campsite -- package --out dist/campsite
+dist/campsite/campsite
+
 # Drive the engine from the CLI (add --format json for structured output).
 # The generic `engine` binary only knows the engine's built-in components, so it can't
 # load games/sandbox's scene (that needs the game's own registry) — use a fixture scene:

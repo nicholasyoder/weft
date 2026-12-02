@@ -41,6 +41,12 @@ What exists, and what realistic content will need:
 6. Mesh LODs (generated at import, or authored) → dense scanned meshes at a distance. See [large worlds](large-worlds.md).
 7. glTF instancing + hierarchy → composite props, vegetation scatter.
 
+## Packaging
+
+A game ships as a directory made by `<game> package --out <dir>` ([ADR-0044](../decisions/0044-self-packaging-game-binaries.md)): the running binary, its scene and prefab files, its scripts, and a store holding only the assets the scene references, found by loading the scene and scanning the tick-0 world dump and the scripts for asset hashes. A `weft-package.toml` beside the binary points it at the package's scene and store, so it runs from anywhere. The game supplies a `NOTES.md` (controls, credits); the store itself carries no provenance, so credits come from the fetch manifests by hand.
+
+Next, when needed: several scenes per package, Windows/macOS layouts, and an archive or installer format.
+
 ## Licensing hygiene
 
-Assets checked into this repo (fixtures, `games/*/assets`) must be redistributable. A game whose store is too large to commit can gitignore it and rebuild it from a fetch manifest instead, as `games/campsite` does ([ADR-0027](../decisions/0027-vertical-slice-and-pain-point-loop.md)). CC0 is preferred, and any other license is noted next to the source file. Developers' own games can of course use whatever they've licensed.
+Assets checked into this repo (fixtures, `games/*/assets`) must be redistributable. A game whose store is too large to commit can gitignore it and rebuild it from a fetch manifest instead, as `games/campsite` does ([ADR-0027](../decisions/0027-vertical-slice-and-pain-point-loop.md)). CC0 is preferred, and any other license is noted next to the source file. Developers' own games can of course use whatever they've licensed. A packaged game's `NOTES.md` credits its assets for players.

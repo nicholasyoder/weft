@@ -65,9 +65,18 @@ impl ScriptHost {
     /// reloading the same path builds a brand new environment and replaces
     /// the old one wholesale, so a removed function doesn't linger.
     pub fn load_file(&mut self, path: &Path) -> Result<(), ScriptError> {
+        self.load_file_from(path, path)
+    }
+
+    /// Like [`load_file`](Self::load_file), but reads the chunk from `file`
+    /// while registering it under `path`, the `Script.path` entities name.
+    /// A packaged game (ADR-0044) resolves a scene's relative script paths
+    /// against its package directory rather than the working directory, so
+    /// the file it reads and the key dispatch looks up differ.
+    pub fn load_file_from(&mut self, path: &Path, file: &Path) -> Result<(), ScriptError> {
         let path_str = path.display().to_string();
-        let src = std::fs::read_to_string(path).map_err(|e| ScriptError::ReadFailed {
-            path: path_str.clone(),
+        let src = std::fs::read_to_string(file).map_err(|e| ScriptError::ReadFailed {
+            path: file.display().to_string(),
             source: e,
         })?;
         let env = new_script_environment(&self.lua).map_err(|e| ScriptError::LoadFailed {

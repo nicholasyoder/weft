@@ -75,5 +75,6 @@ pub fn play(
         768,
         wgpu::Backends::PRIMARY,
         max_ticks,
+        None,
     )
 }

@@ -29,7 +29,9 @@ use crate::diagnostics::CliError;
 /// Loads `scene`, opens a window, and runs it live until the window is
 /// closed, Escape is pressed, or (if set) `max_ticks` is reached — the
 /// non-interactive escape hatch that makes this command testable in CI/a
-/// headless sandbox without a human at the keyboard.
+/// headless sandbox without a human at the keyboard. Relative script
+/// paths resolve against `script_root` when given (a packaged game,
+/// ADR-0044), else the working directory.
 #[allow(clippy::too_many_arguments)]
 pub fn play(
     scene: &Path,
@@ -41,8 +43,9 @@ pub fn play(
     height: u32,
     backends: wgpu::Backends,
     max_ticks: Option<u64>,
+    script_root: Option<&Path>,
 ) -> Result<(), CliError> {
-    let (sim, dumpers, host) = build(scene, seed, assets_dir, components, systems)?;
+    let (sim, dumpers, host) = build(scene, seed, assets_dir, components, systems, script_root)?;
 
     let event_loop =
         EventLoop::new().map_err(|e| CliError::play_event_loop_failed(&e.to_string()))?;
@@ -97,10 +100,11 @@ fn build(
     assets_dir: &Path,
     components: &ComponentRegistry,
     systems: &SystemRegistry,
+    script_root: Option<&Path>,
 ) -> Result<(Sim, Vec<ComponentDumper>, Option<ScriptHost>), CliError> {
     let (mut sim, dumpers) = engine_scene::load(scene, seed, components, systems)
         .map_err(|e| CliError::from_scene_error(scene, &e))?;
-    let host = crate::build_script_host(&sim)?;
+    let host = crate::build_script_host(&sim, script_root)?;
 
     sim.resources
         .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
@@ -410,6 +414,7 @@ mod tests {
             Path::new("assets"),
             &components,
             &systems,
+            None,
         )
         .unwrap();
 
@@ -428,6 +433,7 @@ mod tests {
             Path::new("assets"),
             &components,
             &systems,
+            None,
         )
         .unwrap()
         .0

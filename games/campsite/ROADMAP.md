@@ -11,6 +11,8 @@ cargo run -p campsite -- mix --to amb.wav --ticks 3600 # one minute of the ambie
 cargo run -p campsite -- render --to shot.png          # one headless frame, 1280x720
 cargo run -p campsite -- inspect --format json         # any `engine` subcommand, over the game's registry
 cargo run -p campsite -- mcp                            # the MCP tools over stdio, same registry
+cargo run --release -p campsite -- package --out dist/campsite   # a standalone build: binary, scene, used assets, README, NOTES.md
+dist/campsite/campsite                                 # run the package from anywhere (tar -czf campsite.tar.gz -C dist campsite to hand it over)
 ```
 
 ## How this roadmap relates to the engine's
@@ -31,7 +33,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M4. M3 was signed off on 2026-12-02 after a play-test (firewood, the fire and day to dusk all looked right for the slice); M2 and M1 before it. M4's engine items are in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section, under "Unblocks campsite M4". Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M4. M3 was signed off on 2026-12-02 after a play-test (firewood, the fire and day to dusk all looked right for the slice); M2 and M1 before it. M4's engine items, in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section under "Unblocks campsite M4", have all landed; M4 is waiting on its play-test of the packaged build. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -131,7 +133,7 @@ Also free of the slice's two most visible flaws, so a first-time player isn't lo
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M4"):
 - [x] **Sun disc at the directional light** (P36): one sun, where the light comes from, through the whole day cycle ([ADR-0042](../../docs/decisions/0042-sun-disc-at-the-directional-light.md); no scene change needed, the defaults draw a 0.53° disc at the `sun` light. Facing the sun at ticks 60, 7200 and 14 400: [`start`](screenshots/2026-12-02-m4-sun-disc-start.jpg), [`mid`](screenshots/2026-12-02-m4-sun-disc-mid.jpg), [`end`](screenshots/2026-12-02-m4-sun-disc-end.jpg), against [`before`](screenshots/2026-12-02-m4-sun-disc-before.jpg) at 7200. To judge in the play-test: the disc's size, and whether the dusk sun should show orange rather than a white core, which `sun_disc_intensity` around 0.001 at dusk would do through the day cycle)
 - [x] **Occlusion maps + specular occlusion** (P15): the props' ARM maps' AO darkens their cavities and stops them reflecting the sky there ([ADR-0043](../../docs/decisions/0043-occlusion-maps-and-specular-occlusion.md); every prop's ARM map and the ground's is now also its `occlusion_texture`. Before/after: the standard view [`before`](screenshots/2026-12-02-m4-occlusion-before.jpg)/[`after`](screenshots/2026-12-02-m4-occlusion-after.jpg), the near stone and fire pit [`before`](screenshots/2026-12-02-m4-occlusion-close-before.jpg)/[`after`](screenshots/2026-12-02-m4-occlusion-close-after.jpg), and the boulder's shadowed side [`before`](screenshots/2026-12-02-m4-occlusion-shadow-side-before.jpg)/[`after`](screenshots/2026-12-02-m4-occlusion-shadow-side-after.jpg). To judge in the play-test: cavities lose their sky sheen, but the boulder's shadowed side is still pale blue, mostly from P37, and whether the rocks should be rougher than their scans (`roughness = 2` on the boulder and stone takes the glassy streaks off) is a look call)
-- [ ] **Packaging**: a standalone build someone else can run
+- [x] **Packaging**: a standalone build someone else can run ([ADR-0044](../../docs/decisions/0044-self-packaging-game-binaries.md); `cargo run --release -p campsite -- package --out dist/campsite` makes a ~116 MB directory, 82 MB as `.tar.gz`, with [`NOTES.md`](NOTES.md)'s controls and credits. Extracted elsewhere with the repo's store hidden, its headless render is byte-identical to the source tree's. To judge in the play-test: the package played from its own directory on this machine, and ideally copied to another Linux machine that has never built the engine)
 
 ## Pain-point log
 
