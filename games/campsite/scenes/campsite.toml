@@ -4,7 +4,8 @@
 # Shift jogs, Space jumps, Esc quits.
 #
 # System order: "first_person" stages the character move that "physics"
-# consumes; "first_person_camera" reads the post-physics position.
+# consumes; "first_person_camera" reads the post-physics position;
+# "birdsong" queues its calls for "audio" to play the same tick.
 #
 # The props are prefabs (ADR-0035), defined once in props.toml: each
 # placement below is a name, a prefab, and a Transform.
@@ -131,9 +132,42 @@ prefab = "stone"
 components.Transform = { position = [-1.0, 0, -1.4], rotation = [0, 0.9238795, 0, 0.3826834], scale = [9, 9, 9] }
 components.Collider = { shape = { kind = "box", half_extents = [0.3, 0.149, 0.59] }, offset = [0.0, 0.14, 0.104] }
 
+# Ambience (assets-src/audio.toml). A 135 s loop of wind in the trees under
+# everything, and birds calling every 4-14 s from somewhere around the
+# clearing. Each call's volume is its loudest, close by; Birdsong scales it
+# down by up to `quietest` for a bird farther off. Levels: the wind's loop
+# peaks at -3 dBFS and sits around -32 dBFS (RMS), so 0.8 keeps it a quiet
+# bed with its gusts still clear; the calls are set so each peaks near
+# -15 dBFS close up. Wind is a loop, so it goes through [audio] music;
+# the birds are one-shots, so they go through sfx.
+[[entity]]
+name = "wind"
+[entity.components.AudioSource]
+clip = "dcc7cbabbdd8e5f09193b350d287194cdbd44451b5a00c7e450c69cf96f74f31"
+volume = 0.8
+
+[[entity]]
+name = "birds"
+[entity.components.Birdsong]
+min_gap = 4.0
+max_gap = 14.0
+quietest = 0.35
+calls = [
+    # great tit, peaks at -7 dBFS
+    { clip = "507ac61105d7b6b8c601c57fbf520e11639d5033b93b03b310de2a2aefc6a810", volume = 0.35 },
+    # chaffinch, peaks at +3 dBFS (the preview is clipped)
+    { clip = "0edce18e2773b2c260f9d2e2adfa93f60b6bbf2c874cd745fe57c09f97295083", volume = 0.12 },
+    # blackbird, peaks at -9 dBFS
+    { clip = "c0d6905181081b2f37f5ab9928c0907f8c80f24afb16259735de1d6ecbc1d086", volume = 0.45 },
+]
+
 [[system]]
 name = "first_person"
 [[system]]
 name = "physics"
 [[system]]
 name = "first_person_camera"
+[[system]]
+name = "birdsong"
+[[system]]
+name = "audio"

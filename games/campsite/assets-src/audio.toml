@@ -1,0 +1,57 @@
+# The campsite's sounds, all CC0 from Freesound (https://freesound.org),
+# each entry's license checked on its page. Freesound's original files need
+# a login, so these are its public "HQ preview" encodings (Ogg Vorbis,
+# ~192 kbps), pinned by sha256. Rebuild the store with:
+#
+#   cargo build -p engine-cli --bin engine
+#   python3 tools/asset-fetch/direct.py games/campsite/assets-src/audio.toml \
+#       --assets-dir games/campsite/assets
+#
+# Levels are set in the scene (scenes/campsite.toml), not here.
+
+# The ambient bed: wind through trees, swelling and dying away. The tool
+# crossfades the recording's last 4 s into its first, so the 135 s loop
+# wraps without a click or a jump in level, and lifts its very quiet
+# recording (peak -31 dBFS) to a -3 dBFS peak.
+[[asset]]
+id = "wind_in_trees"
+url = "https://cdn.freesound.org/previews/523/523389_2010973-hq.ogg"
+sha256 = "d57fddeea123289a35edb5e98ce6f6e01187f356b8d79627a4b7d4f895040ba8"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Anya_Media/sounds/523389/"
+author = "Anya_Media"
+title = "Forest, close up of trees rustling in the wind.wav"
+[asset.loop]
+start = 0.0
+length = 139.0
+crossfade = 4.0
+peak_db = -3.0
+sha256 = "dcc7cbabbdd8e5f09193b350d287194cdbd44451b5a00c7e450c69cf96f74f31"
+
+# Birdsong, played as sparse one-shots (the Birdsong component).
+[[asset]]
+id = "great_tit"
+url = "https://cdn.freesound.org/previews/429/429156_2056159-hq.ogg"
+sha256 = "507ac61105d7b6b8c601c57fbf520e11639d5033b93b03b310de2a2aefc6a810"
+license = "CC0-1.0"
+source = "https://freesound.org/people/isbeorn/sounds/429156/"
+author = "isbeorn"
+title = "great_tit.wav"
+
+[[asset]]
+id = "chaffinch"
+url = "https://cdn.freesound.org/previews/186/186024_1038806-hq.ogg"
+sha256 = "0edce18e2773b2c260f9d2e2adfa93f60b6bbf2c874cd745fe57c09f97295083"
+license = "CC0-1.0"
+source = "https://freesound.org/people/unfa/sounds/186024/"
+author = "unfa"
+title = "Birdsong Singleshot Denoised Wakeup Alarm"
+
+[[asset]]
+id = "blackbird"
+url = "https://cdn.freesound.org/previews/189/189553_134545-hq.ogg"
+sha256 = "c0d6905181081b2f37f5ab9928c0907f8c80f24afb16259735de1d6ecbc1d086"
+license = "CC0-1.0"
+source = "https://freesound.org/people/tinga/sounds/189553/"
+author = "tinga"
+title = "Turdus_merula_32.wav"

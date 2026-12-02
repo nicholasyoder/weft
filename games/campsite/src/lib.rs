@@ -6,10 +6,12 @@
 //! the documented `engine` subcommands and MCP tools, over this game's own
 //! registry.
 
+pub mod birdsong;
 pub mod first_person;
 
 use std::path::Path;
 
+use birdsong::Birdsong;
 use engine_cli::registry::{dump, load};
 use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
@@ -24,6 +26,7 @@ pub fn components() -> ComponentRegistry {
         load::<FirstPersonCamera>,
         dump::<FirstPersonCamera>,
     );
+    components.register("Birdsong", load::<Birdsong>, dump::<Birdsong>);
     components
 }
 
@@ -35,6 +38,7 @@ pub fn systems() -> SystemRegistry {
         "first_person_camera",
         first_person::first_person_camera_system,
     );
+    systems.register("birdsong", birdsong::birdsong_system);
     systems
 }
 

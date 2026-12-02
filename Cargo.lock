@@ -394,6 +394,7 @@ name = "campsite"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "engine-audio",
  "engine-cli",
  "engine-core",
  "engine-mcp",
@@ -402,6 +403,7 @@ dependencies = [
  "engine-scene",
  "glam 0.33.6",
  "hecs",
+ "rand",
  "rmcp",
  "serde",
  "serde_json",
