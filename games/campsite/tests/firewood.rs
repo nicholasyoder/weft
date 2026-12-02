@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use campsite::fire::EmberLog;
 use campsite::firewood::{Firewood, FirewoodCounter, FirewoodPrompt, Gatherer, PROMPT};
 use campsite::first_person::FirstPerson;
 use engine_core::sim::Sim;
@@ -151,8 +152,17 @@ fn looking_at_a_log_within_reach_shows_the_prompt() {
     assert_eq!(prompt(&sim), PROMPT);
 }
 
+/// Drawn meshes, leaving out the logs in the fire pit.
+fn lying_meshes(sim: &Sim) -> usize {
+    sim.world
+        .query::<&MeshRef>()
+        .without::<&EmberLog>()
+        .iter()
+        .count()
+}
+
 /// E picks up the log in view: it's gone from the world (so from the dump
-/// and the renderer's drawables) and from physics, and the counter moves.
+/// and the renderer's drawables, until it shows up in the pit) and from physics, and the counter moves.
 /// It takes a fresh press: E held down before the log came into view
 /// doesn't pick it up.
 #[test]
@@ -160,7 +170,7 @@ fn e_picks_up_the_log_in_view_once_per_press() {
     let (_, log) = logs(&standing_at(Vec2::ZERO))[0];
     let mut sim = standing_at(beside(log, 1.2));
     let (first, _) = logs(&sim)[0];
-    let meshes = sim.world.query::<&MeshRef>().iter().count();
+    let meshes = lying_meshes(&sim);
 
     // E pressed looking away, then held while turning to the log.
     look_at(&mut sim, log + Vec3::new(0.0, 0.0, 3.0));
@@ -179,7 +189,15 @@ fn e_picks_up_the_log_in_view_once_per_press() {
     sim.step().unwrap();
     assert!(!sim.world.contains(first), "the log is still in the world");
     assert_eq!(logs(&sim).len(), 3);
-    assert_eq!(sim.world.query::<&MeshRef>().iter().count(), meshes - 1);
+    assert_eq!(lying_meshes(&sim), meshes - 1);
+    // It reappears in the fire pit (src/fire.rs), as the first log there.
+    let in_pit: Vec<u32> = sim
+        .world
+        .query::<(&EmberLog, &MeshRef)>()
+        .iter()
+        .map(|(_, (log, _))| log.slot)
+        .collect();
+    assert_eq!(in_pit, [0]);
     assert_eq!(gatherer(&sim).gathered, 1);
     assert_eq!(gatherer(&sim).total, 4);
     assert_eq!(counter(&sim), "Firewood 1/4");

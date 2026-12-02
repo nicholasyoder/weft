@@ -7,6 +7,7 @@
 //! registry.
 
 pub mod birdsong;
+pub mod fire;
 pub mod firewood;
 pub mod first_person;
 
@@ -16,6 +17,7 @@ use birdsong::Birdsong;
 use engine_cli::registry::{dump, load};
 use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
+use fire::{EmberLog, Fire, FireCrackle, FireLight, FireParticles, FirePrompt};
 use firewood::{Firewood, FirewoodCounter, FirewoodPrompt, Gatherer};
 use first_person::{FirstPerson, FirstPersonCamera};
 
@@ -41,6 +43,16 @@ pub fn components() -> ComponentRegistry {
         load::<FirewoodCounter>,
         dump::<FirewoodCounter>,
     );
+    components.register("Fire", load::<Fire>, dump::<Fire>);
+    components.register("FireLight", load::<FireLight>, dump::<FireLight>);
+    components.register(
+        "FireParticles",
+        load::<FireParticles>,
+        dump::<FireParticles>,
+    );
+    components.register("FireCrackle", load::<FireCrackle>, dump::<FireCrackle>);
+    components.register("EmberLog", load::<EmberLog>, dump::<EmberLog>);
+    components.register("FirePrompt", load::<FirePrompt>, dump::<FirePrompt>);
     components
 }
 
@@ -54,6 +66,7 @@ pub fn systems() -> SystemRegistry {
     );
     systems.register("birdsong", birdsong::birdsong_system);
     systems.register("firewood", firewood::firewood_system);
+    systems.register("fire", fire::fire_system);
     systems
 }
 

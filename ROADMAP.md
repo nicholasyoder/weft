@@ -65,6 +65,8 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [x] Stable shadow maps: the shadow volume's centre snaps to whole shadow texels in light space, so edges stay put as the camera moves (`shadow_view_proj_for`). Each cascade will need the same snapping. *campsite P29.*
 - [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target, so shadows stop abruptly ~26 m out). *campsite P17.*
 - [ ] Spot lights.
+- [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.*
+- [ ] A visibility switch for drawables (a `hidden` flag, or `Visible`), so a game can show and hide a mesh without removing its `MeshRef` and keeping a copy aside. *campsite P33.*
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.
 - [ ] Per-object shadow-casting opt-out.
 - [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.

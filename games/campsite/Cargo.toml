@@ -16,6 +16,7 @@ engine-core = { path = "../../crates/engine-core" }
 engine-scene = { path = "../../crates/engine-scene" }
 engine-physics = { path = "../../crates/engine-physics" }
 engine-render = { path = "../../crates/engine-render" }
+engine-audio = { path = "../../crates/engine-audio" }
 engine-cli = { path = "../../crates/engine-cli" }
 engine-mcp = { path = "../../crates/engine-mcp" }
 glam.workspace = true
@@ -24,7 +25,6 @@ hecs.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
-engine-audio = { path = "../../crates/engine-audio" }
 assert_cmd.workspace = true
 serde_json.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }

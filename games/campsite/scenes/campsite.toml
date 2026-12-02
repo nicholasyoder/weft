@@ -1,11 +1,14 @@
 # The vertical slice (games/campsite/ROADMAP.md): a small sunlit campsite
 # clearing built from CC0 Poly Haven scans (assets-src/polyhaven.toml),
 # walked in first person. Mouse (or the arrow keys) looks, WASD walks,
-# Shift jogs, Space jumps, E picks up firewood, Esc quits.
+# Shift jogs, Space jumps, E picks up firewood and lights the fire, Esc
+# quits.
 #
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position;
 # "firewood" casts the camera's ray against this tick's physics;
+# "fire" reads this tick's firewood count and casts the same ray, then
+# switches the emitters "particles" advances and the crackle "audio" plays;
 # "birdsong" queues its calls for "audio" to play the same tick.
 #
 # The props are prefabs (ADR-0035), defined once in props.toml: each
@@ -48,6 +51,9 @@ pitch = -0.2
 [entity.components.Gatherer]
 reach = 2.0
 
+# Bloom (ADR-0038) at 0.06 makes the fire's flames and embers glow; in
+# daylight with the fire out it changes the frame by under 1/255 on
+# average, so the day looks as it did.
 [[entity]]
 name = "camera"
 [entity.components.Transform]
@@ -57,6 +63,7 @@ target = [0.0, 1.45, 4.0]
 fov_y_degrees = 60.0
 far = 300.0
 exposure = -0.5
+bloom = 0.06
 [entity.components.FirstPersonCamera]
 
 # The built-in plane is 4x4 m with one 0..1 UV tile, scaled to 400 m here
@@ -88,10 +95,18 @@ uv_scale = [200.0, 200.0]
 # Props. Their meshes, materials and colliders are in props.toml. The crate
 # expands to three entities, crate/lid, crate/body and crate/latch.
 
+# The fire (M3, src/fire.rs): with all the firewood gathered, E at the pit
+# lights it. Its parts are the entities after the props; fire_system
+# drives them all from this Fire. The light's mean intensity is 2 (a faint
+# warm pool in daylight, the main light at dusk), swinging +-30% with a
+# layered 2.5/5/9 Hz flicker, between 1900 K (dimmest) and 2200 K
+# (brightest). The embers char to `charred` and glow at `ember` +-40% in
+# step with it. Everything ramps up over the 3 s the fire takes to catch.
 [[entity]]
 name = "fire_pit"
 prefab = "fire_pit"
 components.Transform = { position = [0, 0.12, 0] }
+components.Fire = { intensity = 2.0, flicker = 0.3, kelvin = [1900.0, 2200.0], ember = [2.0, 0.45, 0.06], ember_flicker = 0.4, charred = [0.1, 0.09, 0.08], catch_time = 3.0 }
 
 [[entity]]
 name = "bench"
@@ -158,6 +173,90 @@ name = "firewood_4"
 prefab = "firewood"
 components.Transform = { position = [0.4, 0, -3.4], rotation = [0, 0.7071068, 0, 0.7071068] }
 
+# The fire's parts (src/fire.rs). The pit's bowl dips below the ground,
+# so its floor is the ground, ~0.85 m across inside the stones. Each log
+# gathered appears there, in slot order: two side by side along X, then
+# two across them along Z (the scan is ~20 cm thick lying down).
+[[entity]]
+name = "ember_log"
+prefab = "ember_log"
+components.Transform = { position = [0, 0, 0.14], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "ember_log_2"
+prefab = "ember_log"
+components.Transform = { position = [0, 0, -0.14], rotation = [0, 0.7071068, 0, 0.7071068] }
+components.EmberLog = { slot = 1 }
+
+[[entity]]
+name = "ember_log_3"
+prefab = "ember_log"
+components.Transform = { position = [0.13, 0.17, 0] }
+components.EmberLog = { slot = 2 }
+
+[[entity]]
+name = "ember_log_4"
+prefab = "ember_log"
+components.Transform = { position = [-0.13, 0.17, 0] }
+components.EmberLog = { slot = 3 }
+
+# Inside the flames, 0.9 m up: any lower and the logs and the pit's inner
+# stones, a few cm away, burn out to white. The point light casts no
+# shadow, so it also reaches props behind the bench and barrel (accepted
+# for M3).
+[[entity]]
+name = "firelight"
+[entity.components.Transform]
+position = [0.0, 0.9, 0.0]
+[entity.components.Light]
+type = "point"
+range = 10.0
+color = [1.0, 0.25, 0.0]
+intensity = 0.0
+[entity.components.FireLight]
+
+[[entity]]
+name = "flames"
+[entity.components.Transform]
+position = [0.0, 0.25, 0.0]
+[entity.components.ParticleEmitter]
+rate = 160.0
+lifetime = 0.8
+lifetime_jitter = 0.5
+seed = 1
+shape = "disc"
+radius = 0.18
+velocity = [0.0, 0.8, 0.0]
+velocity_spread = [0.1, 0.25, 0.1]
+acceleration = [0.0, 0.6, 0.0]
+color_start = [1.0, 0.34, 0.07]
+color_end = [0.04, 0.0, 0.0]
+size_start = 0.34
+size_end = 0.05
+emitting = false
+[entity.components.FireParticles]
+
+[[entity]]
+name = "sparks"
+[entity.components.Transform]
+position = [0.0, 0.35, 0.0]
+[entity.components.ParticleEmitter]
+rate = 10.0
+lifetime = 1.6
+lifetime_jitter = 0.3
+seed = 2
+shape = "sphere"
+radius = 0.1
+velocity = [0.0, 2.0, 0.0]
+velocity_spread = [0.6, 0.5, 0.6]
+acceleration = [0.0, -1.8, 0.0]
+color_start = [10.0, 5.0, 1.2]
+color_end = [2.0, 0.4, 0.0]
+size_start = 0.03
+size_end = 0.015
+emitting = false
+[entity.components.FireParticles]
+
 # The HUD, in pixels for the default 1280x720 window: the prompt sits just
 # below the centre of the view (the font is monospaced, 0.5 em a glyph, so
 # 20 glyphs at 28 px are 280 px wide), the counter in the top-left corner.
@@ -170,6 +269,18 @@ x = 500.0
 y = 440.0
 size = 28.0
 [entity.components.FirewoodPrompt]
+
+# The fire pit's prompt, in the same place; fire_system centres it on
+# x = 640 for whatever it says.
+[[entity]]
+name = "fire_prompt"
+[entity.components.Text]
+content = ""
+x = 640.0
+y = 440.0
+size = 28.0
+[entity.components.FirePrompt]
+centre = 640.0
 
 [[entity]]
 name = "firewood_counter"
@@ -194,6 +305,18 @@ name = "wind"
 clip = "dcc7cbabbdd8e5f09193b350d287194cdbd44451b5a00c7e450c69cf96f74f31"
 volume = 0.8
 
+# The fire's crackle (assets-src/audio.toml), a 25 s loop that starts when
+# the fire is lit (another "music" loop, P26). It peaks at -3 dBFS and sits
+# around -42 dBFS (RMS): a quiet hiss under sharp pops that carry over the
+# wind. A lit minute of the whole mix peaks at -2.8 dBFS, unclipped.
+[[entity]]
+name = "crackle"
+[entity.components.AudioSource]
+clip = "c0e61ff44252f5a1c4214db6f56c540ddf25d8851e2708ed4250ce6e3049c73e"
+volume = 1.0
+playing = false
+[entity.components.FireCrackle]
+
 [[entity]]
 name = "birds"
 [entity.components.Birdsong]
@@ -217,6 +340,10 @@ name = "physics"
 name = "first_person_camera"
 [[system]]
 name = "firewood"
+[[system]]
+name = "fire"
+[[system]]
+name = "particles"
 [[system]]
 name = "birdsong"
 [[system]]

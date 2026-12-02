@@ -55,3 +55,23 @@ license = "CC0-1.0"
 source = "https://freesound.org/people/tinga/sounds/189553/"
 author = "tinga"
 title = "Turdus_merula_32.wav"
+
+# The fire's crackle, set playing when the fire is lit (scenes/campsite.toml,
+# src/fire.rs): a small fire's steady hiss with crackles and pops. The
+# tool crossfades the recording's last 2 s into its first, so the 25 s
+# loop wraps without a click, and lifts it (peak -11 dBFS) to a -3 dBFS
+# peak; it's spiky, so it sits around -42 dBFS RMS.
+[[asset]]
+id = "campfire_crackle"
+url = "https://cdn.freesound.org/previews/508/508110_6657854-hq.ogg"
+sha256 = "ea808f3f156314a8efc55a85748ede6dff3a6a69247547cc7324bbd12df6f0c4"
+license = "CC0-1.0"
+source = "https://freesound.org/people/ahriik/sounds/508110/"
+author = "ahriik"
+title = "fire ambience, flames, crackles, pops, burning"
+[asset.loop]
+start = 0.0
+length = 27.0
+crossfade = 2.0
+peak_db = -3.0
+sha256 = "c0e61ff44252f5a1c4214db6f56c540ddf25d8851e2708ed4250ce6e3049c73e"

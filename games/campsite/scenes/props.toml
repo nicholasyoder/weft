@@ -156,3 +156,26 @@ metallic = 0.000000
 metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
 normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
 normal_scale = 1.000000
+
+# A log in the fire pit (M3's fire): the firewood scan again, laid the same
+# way, with no collider (it's inside the pit's). Its mesh waits in EmberLog
+# until the log in that slot has been gathered (fire_system shows it; the
+# engine has no visibility switch, P33), and fire_system writes `emissive`
+# once the fire is lit. The emissive is multiplied by the wood's own color
+# map, so the glow is streaked like the grain rather than a flat orange.
+[prefab.ember_log.components.Transform]
+position = [-0.005, 0.1157, -0.265]
+rotation = [0.7071068, 0, 0, 0.7071068]
+[prefab.ember_log.components.EmberLog]
+slot = 0
+mesh = { mesh = { asset = "b17d902311d39e8082667d259b3a6e8195742336b0952e62495de52a27b8c4db" }, tangent = "dcde7f28902371325305e3e7eaaf87b90f0225406743cc4d515a82e1e483896f" }
+[prefab.ember_log.components.Material]
+color = [1.000000, 1.000000, 1.000000]
+texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
+roughness = 1.000000
+metallic = 0.000000
+metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
+normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
+normal_scale = 1.000000
+emissive = [0.0, 0.0, 0.0]
+emissive_texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"

@@ -14,7 +14,7 @@
 //! follows the view (a `render` looking at a log shows it).
 
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{Input, KeyCode, Transform};
+use engine_core::{Input, KeyCode, Resources, Transform};
 use engine_physics::PhysicsState;
 use engine_render::{Camera, Text};
 use serde::{Deserialize, Serialize};
@@ -106,43 +106,63 @@ impl engine_cli::registry::Named for FirewoodCounter {
     const NAME: &'static str = "FirewoodCounter";
 }
 
+/// The player (the first `FirstPerson` body with a `Gatherer`, by entity
+/// order) and its `Gatherer`.
+pub(crate) fn player(world: &hecs::World) -> Option<(hecs::Entity, Gatherer)> {
+    world
+        .query::<(&FirstPerson, &Gatherer)>()
+        .iter()
+        .map(|(e, (_, g))| (e, *g))
+        .min_by_key(|(e, _)| e.to_bits())
+}
+
+/// The first-person camera's eye and unit view direction, this tick.
+pub(crate) fn view_ray(world: &hecs::World) -> Option<(glam::Vec3, glam::Vec3)> {
+    world
+        .query::<(&FirstPersonCamera, &Transform, &Camera)>()
+        .iter()
+        .map(|(e, (_, t, c))| (e, t.position, c.target))
+        .min_by_key(|(e, ..)| e.to_bits())
+        .map(|(_, position, target)| (position, (target - position).normalize_or_zero()))
+}
+
+/// The entity the view ray from the eye hits first within `reach`, if
+/// any, skipping the player's own body. Sensors are hit too.
+pub(crate) fn looked_at(
+    world: &hecs::World,
+    resources: &Resources,
+    player: hecs::Entity,
+    reach: f32,
+) -> Option<hecs::Entity> {
+    let (origin, direction) = view_ray(world)?;
+    if direction == glam::Vec3::ZERO {
+        return None;
+    }
+    resources
+        .get::<PhysicsState>()?
+        .cast_ray(origin, direction, reach, Some(player))
+        .map(|hit| hit.entity)
+}
+
+/// Whether E (use) is held this tick. Batch commands have no `Input`.
+pub(crate) fn use_pressed(resources: &Resources) -> bool {
+    resources
+        .get::<Input>()
+        .is_some_and(|input| input.is_held(KeyCode::E))
+}
+
 /// Finds the log in view, picks it up on a fresh E, and updates the HUD.
 /// Must run after "first_person_camera", so the ray leaves this tick's eye
 /// along this tick's view, and after "physics", whose query state it casts
 /// against. A despawned log leaves physics at the next step and the
 /// renderer at the next frame.
 pub fn firewood_system(args: &mut SystemArgs) -> Result<(), SystemError> {
-    let mut players: Vec<(hecs::Entity, Gatherer)> = args
-        .world
-        .query::<(&FirstPerson, &Gatherer)>()
-        .iter()
-        .map(|(e, (_, g))| (e, *g))
-        .collect();
-    players.sort_by_key(|(e, _)| e.to_bits());
-    let Some((player, mut gatherer)) = players.into_iter().next() else {
+    let Some((player, mut gatherer)) = player(args.world) else {
         return Ok(());
     };
-
-    let eye = args
-        .world
-        .query::<(&FirstPersonCamera, &Transform, &Camera)>()
-        .iter()
-        .map(|(e, (_, t, c))| (e, t.position, c.target))
-        .min_by_key(|(e, ..)| e.to_bits())
-        .map(|(_, position, target)| (position, (target - position).normalize_or_zero()));
-
-    let in_view = match (eye, args.resources.get::<PhysicsState>()) {
-        (Some((origin, direction)), Some(state)) if direction != glam::Vec3::ZERO => state
-            .cast_ray(origin, direction, gatherer.reach, Some(player))
-            .map(|hit| hit.entity)
-            .filter(|&e| args.world.get::<&Firewood>(e).is_ok()),
-        _ => None,
-    };
-
-    let pressed = args
-        .resources
-        .get::<Input>()
-        .is_some_and(|input| input.is_held(KeyCode::E));
+    let in_view = looked_at(args.world, args.resources, player, gatherer.reach)
+        .filter(|&e| args.world.get::<&Firewood>(e).is_ok());
+    let pressed = use_pressed(args.resources);
     let fresh = pressed && !gatherer.use_held;
     gatherer.use_held = pressed;
 

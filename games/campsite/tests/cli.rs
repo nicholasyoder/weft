@@ -55,6 +55,11 @@ fn inspect_defaults_to_the_campsite_scene_and_dumps_game_components() {
     let counter = with_component(&world, "FirewoodCounter");
     assert_eq!(counter["components"]["Text"]["content"], "Firewood 0/4");
     with_component(&world, "FirewoodPrompt");
+    // ...and the fire, not yet lit.
+    let pit = with_component(&world, "Fire");
+    assert_eq!(pit["components"]["SceneName"], "fire_pit");
+    assert_eq!(pit["components"]["Fire"]["lit"], false);
+    assert_eq!(pit["components"]["Fire"]["lit_tick"], Value::Null);
 }
 
 /// Every prop is placed from `scenes/props.toml` (ADR-0035): each meshed
