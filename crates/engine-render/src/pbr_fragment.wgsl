@@ -1,0 +1,214 @@
+
+// ---------------------------------------------------------------------------
+// pbr_fragment.wgsl — the fragment stage shared by shader.wgsl and
+// skinned_shader.wgsl (gpu.rs concatenates it onto each). It uses bindings
+// that each of those files declares: `u` (group 0), the material textures
+// (group 1), and the lighting group (`lighting`, `lights`, the shadow map,
+// and the IBL textures), whose group index differs between the two.
+// ---------------------------------------------------------------------------
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) world_position: vec3<f32>,
+    // xyz tangent direction, w handedness — passed through unchanged, see
+    // `fs_main`'s TBN construction.
+    @location(3) world_tangent: vec4<f32>,
+};
+
+// Depth bias subtracted from the comparison reference depth, to avoid
+// self-shadowing ("shadow acne") at the shadow map's finite resolution.
+// Small relative to the [0,1] NDC range spanned by `SHADOW_NEAR`..`SHADOW_FAR`
+// (`gpu.rs`) — a bias even a few times larger than this erodes genuinely
+// shadowed regions where a grazing light ray only clips a shallow depth of
+// the occluder (e.g. near a shadow's silhouette edge).
+const SHADOW_BIAS: f32 = 0.0015;
+
+const PI: f32 = 3.14159265359;
+
+// GGX/Trowbridge-Reitz normal distribution.
+fn distribution_ggx(n_dot_h: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-6);
+}
+
+// Smith geometry/visibility term (Schlick-GGX approximation), combined for
+// both the view and light directions in one call.
+fn geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    let ggx_v = n_dot_v / (n_dot_v * (1.0 - k) + k);
+    let ggx_l = n_dot_l / (n_dot_l * (1.0 - k) + k);
+    return ggx_v * ggx_l;
+}
+
+// Schlick's approximation of the Fresnel term.
+fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+}
+
+// Cook-Torrance metallic-roughness BRDF for one light, returning its
+// contribution to outgoing radiance (not yet including the light's own
+// color/intensity, which the caller multiplies in).
+fn shade_light(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    albedo: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+) -> vec3<f32> {
+    let n_dot_l = max(dot(n, l), 0.0);
+    if n_dot_l <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let h = normalize(v + l);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let n_dot_h = max(dot(n, h), 0.0);
+    let v_dot_h = max(dot(v, h), 0.0);
+
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let d = distribution_ggx(n_dot_h, roughness);
+    let g = geometry_smith(n_dot_v, n_dot_l, roughness);
+    let f = fresnel_schlick(v_dot_h, f0);
+
+    let specular = (d * g * f) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    let k_diffuse = (vec3<f32>(1.0) - f) * (1.0 - metallic);
+    let diffuse = k_diffuse * albedo / PI;
+
+    return (diffuse + specular) * n_dot_l;
+}
+
+// A world direction in the environment map's own frame: the map turned by
+// `map_rotation` around +Y means looking it up at R_y(-theta) * dir (the
+// same convention as sky_shader.wgsl).
+fn environment_dir(dir: vec3<f32>) -> vec3<f32> {
+    let c = lighting.ibl.y;
+    let s = lighting.ibl.z;
+    return vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z);
+}
+
+// Cosine-weighted average radiance around normal `n` (irradiance / pi),
+// from the environment's order-2 spherical harmonics. Clamped at zero:
+// three bands can ring slightly negative opposite a very bright source.
+fn irradiance(n: vec3<f32>) -> vec3<f32> {
+    let sh = lighting.irradiance_sh;
+    let e = sh[0].rgb
+        + sh[1].rgb * n.y + sh[2].rgb * n.z + sh[3].rgb * n.x
+        + sh[4].rgb * (n.x * n.y) + sh[5].rgb * (n.y * n.z)
+        + sh[6].rgb * (3.0 * n.z * n.z - 1.0)
+        + sh[7].rgb * (n.x * n.z) + sh[8].rgb * (n.x * n.x - n.y * n.y);
+    return max(e, vec3<f32>(0.0));
+}
+
+// Image-based lighting (ADR-0031): the split-sum approximation, with Fdez-
+// Agüera's multiple-scattering energy compensation, which also supplies a
+// roughness-aware Fresnel for splitting energy between specular and
+// diffuse. Rough surfaces get a dim, blurred, nearly Fresnel-free
+// reflection; smooth ones a sharp one that brightens toward grazing.
+fn image_based_lighting(
+    n: vec3<f32>,
+    geometric_normal: vec3<f32>,
+    v: vec3<f32>,
+    albedo: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+) -> vec3<f32> {
+    let n_dot_v = clamp(dot(n, v), 1e-4, 1.0);
+    let r = reflect(-v, n);
+
+    // Rough lobes lean toward the normal (Frostbite's dominant direction).
+    let a = roughness * roughness;
+    let lean = (1.0 - a) * (sqrt(1.0 - a) + a);
+    let specular_dir = normalize(mix(n, r, lean));
+    let prefiltered = textureSampleLevel(
+        ibl_specular, ibl_sampler, environment_dir(specular_dir), roughness * lighting.ibl.w
+    ).rgb;
+    let diffuse_light = irradiance(environment_dir(n));
+    let brdf = textureSampleLevel(brdf_lut, ibl_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    // Roughness-aware Fresnel: a rough surface's grazing reflectance
+    // rises only to max(1 - roughness, f0), not to 1.
+    let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
+    let single_scatter = fresnel * brdf.x + brdf.y;
+    let e_ms = 1.0 - (brdf.x + brdf.y);
+    let f_avg = f0 + (vec3<f32>(1.0) - f0) / 21.0;
+    let multi_scatter = single_scatter * f_avg / (vec3<f32>(1.0) - e_ms * f_avg) * e_ms;
+    let diffuse = albedo * (1.0 - metallic) * (vec3<f32>(1.0) - single_scatter - multi_scatter);
+
+    // Horizon fading (specular occlusion for normal maps): a perturbed
+    // normal can reflect the view ray below the actual surface, toward sky
+    // the geometry would block. Fade those reflections out instead of
+    // letting the bright upper sky glint off every bump at grazing angles.
+    let horizon = clamp(1.0 + 1.3 * dot(r, geometric_normal), 0.0, 1.0);
+
+    let specular = single_scatter * prefiltered * (horizon * horizon);
+    return (specular + (multi_scatter + diffuse) * diffuse_light) * lighting.ibl.x;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let base_color = textureSample(t_color, s_color, in.uv) * u.color;
+    let mr = textureSample(t_mr, s_color, in.uv);
+    let roughness = clamp(u.material.x * mr.g, 0.045, 1.0);
+    let metallic = clamp(u.material.y * mr.b, 0.0, 1.0);
+
+    let geometric_normal = normalize(in.world_normal);
+    // Re-orthogonalize after interpolation (interpolating across a
+    // triangle's 3 corners doesn't preserve exact perpendicularity), then
+    // build the TBN basis and perturb the normal by the tangent-space
+    // normal map. The flat-normal default `(0,0,1)` reproduces
+    // `geometric_normal` exactly regardless of `tangent`/`bitangent`'s
+    // validity (their coefficients are zero in that case).
+    let tangent = normalize(
+        in.world_tangent.xyz - geometric_normal * dot(geometric_normal, in.world_tangent.xyz)
+    );
+    let bitangent = cross(geometric_normal, tangent) * in.world_tangent.w;
+    let tbn = mat3x3<f32>(tangent, bitangent, geometric_normal);
+    let sampled_normal = textureSample(t_normal, s_color, in.uv).rgb * 2.0 - vec3<f32>(1.0);
+    let scaled_normal = normalize(vec3<f32>(sampled_normal.xy * u.material.z, sampled_normal.z));
+    let n = normalize(tbn * scaled_normal);
+
+    let v = normalize(u.camera_pos.xyz - in.world_position);
+
+    var direct = vec3<f32>(0.0);
+    for (var i = 0u; i < lighting.count; i++) {
+        let light = lights[i];
+        var l: vec3<f32>;
+        var attenuation = 1.0;
+        if light.pos_or_dir.w < 0.5 {
+            // Directional: `pos_or_dir.xyz` is the direction the light
+            // travels, so the direction *toward* the light is its negation.
+            l = normalize(-light.pos_or_dir.xyz);
+        } else {
+            let to_light = light.pos_or_dir.xyz - in.world_position;
+            let dist = max(length(to_light), 1e-4);
+            l = to_light / dist;
+            let range = max(light.range.x, 1e-4);
+            let falloff = clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0);
+            attenuation = (falloff * falloff) / (dist * dist);
+        }
+        var visibility = 1.0;
+        if i32(i) == lighting.shadow_caster_index {
+            let shadow_clip = lighting.shadow_view_proj * vec4<f32>(in.world_position, 1.0);
+            let shadow_uv = shadow_clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+            visibility = textureSampleCompare(
+                shadow_map, shadow_sampler, shadow_uv, shadow_clip.z - SHADOW_BIAS
+            );
+        }
+
+        let contribution = shade_light(n, v, l, base_color.rgb, roughness, metallic);
+        direct +=
+            contribution * light.color_intensity.rgb * light.color_intensity.w * attenuation
+                * visibility;
+    }
+
+    let ambient = image_based_lighting(
+        n, geometric_normal, v, base_color.rgb, roughness, metallic
+    );
+    return vec4<f32>(ambient + direct, 1.0);
+}

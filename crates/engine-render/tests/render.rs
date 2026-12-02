@@ -470,3 +470,170 @@ fn zero_lights_renders_like_the_explicit_fallback_sun() {
     assert!(mean_rgb(&implicit) > 0.0);
     assert_eq!(implicit, render_rgba(&explicit));
 }
+
+/// A sphere of `material` at the origin, seen head-on from +Z, lit only by
+/// the environment: the one `Light` has intensity 0, which also replaces
+/// the built-in fallback sun.
+fn environment_lit_sphere(
+    roughness: f32,
+    metallic: f32,
+    color: [f32; 3],
+    environment: EnvironmentSettings,
+) -> image::RgbaImage {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(0.0, 0.0, 2.2)));
+    world.spawn((
+        Transform::default(),
+        MeshRef {
+            mesh: MeshKind::Sphere,
+            skin: None,
+            tangent: None,
+        },
+        Material {
+            color,
+            roughness,
+            metallic,
+            ..cube_at(Vec3::ZERO).2
+        },
+    ));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(0.0, -1.0, 0.0),
+            },
+            color: [1.0, 1.0, 1.0],
+            intensity: 0.0,
+            casts_shadow: false,
+        },
+    ));
+    render_scene(&world, 64, 64, &scratch_assets_dir(), environment).unwrap()
+}
+
+fn luma(p: &image::Rgba<u8>) -> f64 {
+    0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64
+}
+
+/// Mean luma of the sphere's silhouette pixels (covered, with an
+/// uncovered 4-neighbor) and of its central 4x4 block.
+fn rim_and_center_luma(image: &image::RgbaImage) -> (f64, f64) {
+    let background = *image.get_pixel(0, 0);
+    let covered = |x: u32, y: u32| *image.get_pixel(x, y) != background;
+    let (mut rim, mut rim_count) = (0.0, 0);
+    for y in 1..63 {
+        for x in 1..63 {
+            let edge = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                .iter()
+                .any(|&(nx, ny)| !covered(nx, ny));
+            if covered(x, y) && edge {
+                rim += luma(image.get_pixel(x, y));
+                rim_count += 1;
+            }
+        }
+    }
+    let mut center = 0.0;
+    for y in 30..34 {
+        for x in 30..34 {
+            center += luma(image.get_pixel(x, y));
+        }
+    }
+    (rim / rim_count as f64, center / 16.0)
+}
+
+/// The P1 regression (ADR-0031): under an even, bright environment a
+/// smooth dielectric gets a Fresnel rim, but a rough one doesn't. The old
+/// hemisphere ambient applied the full `fresnel x sky` term whatever the
+/// roughness, which is what put a white sheen on every bumpy surface.
+#[test]
+fn only_smooth_dielectrics_get_a_bright_fresnel_rim() {
+    let uniform = EnvironmentSettings {
+        sky_color: [1.0, 1.0, 1.0],
+        ground_color: [1.0, 1.0, 1.0],
+        intensity: 1.0,
+        ..EnvironmentSettings::default()
+    };
+    let dark = [0.1, 0.1, 0.1];
+    let (rough_rim, rough_center) =
+        rim_and_center_luma(&environment_lit_sphere(1.0, 0.0, dark, uniform.clone()));
+    let (smooth_rim, smooth_center) =
+        rim_and_center_luma(&environment_lit_sphere(0.05, 0.0, dark, uniform));
+    assert!(
+        rough_rim < rough_center * 1.25,
+        "a rough dielectric's rim should stay near its center: {rough_rim} vs {rough_center}"
+    );
+    assert!(
+        smooth_rim > smooth_center * 1.4,
+        "a smooth dielectric should brighten toward grazing: {smooth_rim} vs {smooth_center}"
+    );
+}
+
+/// With no map, the environment is the sky/ground gradient (ADR-0031), and
+/// a metal reflects it: a smooth sphere's top mirrors the blue sky and its
+/// bottom the orange ground, while a rough one blurs the two together.
+#[test]
+fn smooth_metal_mirrors_the_fallback_gradient_and_rough_metal_blurs_it() {
+    let gradient = EnvironmentSettings {
+        sky_color: [0.1, 0.3, 1.0],
+        ground_color: [1.0, 0.4, 0.1],
+        intensity: 1.0,
+        ..EnvironmentSettings::default()
+    };
+    let white = [0.95, 0.95, 0.95];
+    // Blue-minus-red, top of the sphere minus bottom.
+    let spread = |image: &image::RgbaImage| {
+        let tint = |y: u32| {
+            let p = image.get_pixel(32, y);
+            p[2] as i32 - p[0] as i32
+        };
+        tint(24) - tint(40)
+    };
+    let smooth = spread(&environment_lit_sphere(0.05, 1.0, white, gradient.clone()));
+    let rough = spread(&environment_lit_sphere(1.0, 1.0, white, gradient));
+    assert!(
+        smooth > 0 && rough > 0,
+        "sky above, ground below: {smooth}, {rough}"
+    );
+    assert!(
+        smooth > rough,
+        "roughness should blur the reflection: {smooth} vs {rough}"
+    );
+}
+
+/// Environment lighting is scaled by `intensity` (no map) and can be
+/// switched off: a metal sphere with no direct light then goes black.
+#[test]
+fn zero_environment_intensity_leaves_only_direct_light() {
+    let off = EnvironmentSettings {
+        intensity: 0.0,
+        ..EnvironmentSettings::default()
+    };
+    let image = environment_lit_sphere(0.3, 1.0, [0.9, 0.9, 0.9], off);
+    let (rim, center) = rim_and_center_luma(&image);
+    assert_eq!((rim, center), (0.0, 0.0));
+}
+
+/// Fallback-environment values that can't be radiance fail loudly instead
+/// of being clamped into something else.
+#[test]
+fn an_invalid_fallback_environment_is_a_structured_error() {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+    for environment in [
+        EnvironmentSettings {
+            intensity: -1.0,
+            ..EnvironmentSettings::default()
+        },
+        EnvironmentSettings {
+            sky_color: [0.5, f32::NAN, 0.5],
+            ..EnvironmentSettings::default()
+        },
+        EnvironmentSettings {
+            ground_color: [-0.1, 0.0, 0.0],
+            ..EnvironmentSettings::default()
+        },
+    ] {
+        let err = render_scene(&world, 16, 16, &scratch_assets_dir(), environment.clone())
+            .expect_err(&format!("{environment:?} should be rejected"));
+        assert_eq!(err.code(), "RENDER_INVALID_ENVIRONMENT");
+    }
+}

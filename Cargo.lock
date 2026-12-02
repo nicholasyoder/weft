@@ -906,6 +906,7 @@ dependencies = [
  "engine-core",
  "fontdue",
  "glam 0.33.6",
+ "half",
  "hecs",
  "image",
  "lru",

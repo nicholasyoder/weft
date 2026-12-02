@@ -8,6 +8,7 @@ use wgpu::util::DeviceExt;
 
 use crate::components::{Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap};
 use crate::error::RenderError;
+use crate::ibl;
 use crate::mesh::{self, SkinnedVertex, Vertex};
 use crate::mipmap;
 use crate::text::{self, GlyphAtlas};
@@ -86,11 +87,25 @@ struct LightingUniforms {
     /// none. `extract_scene` guarantees at most one.
     shadow_caster_index: i32,
     _pad: [u32; 2],
-    /// Hemisphere ambient lighting (see the ambient-lighting ADR). rgb: sky
-    /// color for up-facing surfaces. w: overall ambient intensity.
-    ambient_sky: [f32; 4],
-    /// rgb: ground color for down-facing surfaces. w: unused.
-    ambient_ground: [f32; 4],
+    /// Image-based lighting (ADR-0031). x: environment intensity (the
+    /// map's `map_intensity`, or the fallback's `intensity`). y, z:
+    /// cos/sin of the map's rotation around +Y. w: the prefiltered
+    /// specular cube's last mip (roughness 1).
+    ibl: [f32; 4],
+    /// Diffuse irradiance (E/π) as 9 SH coefficients, rgb — see
+    /// `ibl::Ibl::irradiance_sh`. Filled in by `draw()` from the cached
+    /// environment, since `extract_scene` doesn't load assets.
+    irradiance_sh: [[f32; 4]; 9],
+}
+
+/// Which environment the IBL resources were built from. When a frame's key
+/// matches the cached one, nothing is recomputed or re-uploaded.
+#[derive(Debug, Clone, PartialEq)]
+enum IblSource {
+    /// An imported map (by content hash) and its `map_lighting_clamp`.
+    Map { hash: String, clamp: f32 },
+    /// The hemisphere sky/ground fallback.
+    Gradient { sky: [f32; 3], ground: [f32; 3] },
 }
 
 /// Fixed-resolution square shadow map — independent of the output
@@ -459,6 +474,13 @@ pub struct RenderContext {
     sky_sampler: wgpu::Sampler,
     sky_params_buffer: wgpu::Buffer,
     sky_cache: Option<(String, wgpu::BindGroup)>,
+    // Image-based lighting (ADR-0031). The prefiltered specular cube is
+    // allocated once at a fixed size and bound once in `lights_bind_group`
+    // (bindings 4-6, with the BRDF LUT and sampler); a new environment
+    // only rewrites its texels, so the bind group never changes shape.
+    ibl_specular: wgpu::Texture,
+    ibl_source: Option<IblSource>,
+    ibl_irradiance_sh: [[f32; 4]; 9],
     targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
@@ -697,7 +719,15 @@ impl RenderContext {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            // The fragment stage is shared with the skinned shader, which
+            // declares the same bindings (ADR-0031).
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shader.wgsl"),
+                    include_str!("pbr_fragment.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -772,7 +802,8 @@ impl RenderContext {
         //   0  `LightingUniforms` (shadow matrix, light count, ambient)
         //   1  shadow map            2  shadow comparison sampler
         //   3  light list (read-only storage, `array<GpuLight>`)
-        //   4+ free — reserved for image-based lighting's maps + sampler.
+        //   4  prefiltered specular cube   5  BRDF LUT
+        //   6  IBL filtering sampler (ADR-0031; irradiance is SH in 0)
         let lights_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("weft-lights-layout"),
@@ -815,6 +846,32 @@ impl RenderContext {
                         },
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::Cube,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 6,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             });
 
@@ -841,7 +898,13 @@ impl RenderContext {
 
         let skinned_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-skinned-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("skinned_shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("skinned_shader.wgsl"),
+                    include_str!("pbr_fragment.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let joint_bind_group_layout =
@@ -1054,6 +1117,35 @@ impl RenderContext {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // IBL (ADR-0031): the specular cube starts empty (black) and is
+        // filled by `draw()` for whatever environment the scene has; the
+        // BRDF LUT never changes. Clamp-to-edge so the LUT's n·v = 1 and
+        // roughness = 1 edges don't wrap; cube sampling is seamless anyway.
+        let ibl_specular = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("weft-ibl-specular"),
+            size: wgpu::Extent3d {
+                width: ibl::SPECULAR_SIZE,
+                height: ibl::SPECULAR_SIZE,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: ibl::SPECULAR_LEVELS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgb9e5Ufloat,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let brdf_lut_view = upload_brdf_lut(device, &core.queue);
+        let ibl_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-ibl-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let lights_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("weft-lights-bind-group"),
             layout: &lights_bind_group_layout,
@@ -1073,6 +1165,23 @@ impl RenderContext {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: light_list_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&ibl_specular.create_view(
+                        &wgpu::TextureViewDescriptor {
+                            dimension: Some(wgpu::TextureViewDimension::Cube),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&brdf_lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&ibl_sampler),
                 },
             ],
         });
@@ -1258,6 +1367,9 @@ impl RenderContext {
             sky_sampler,
             sky_params_buffer,
             sky_cache: None,
+            ibl_specular,
+            ibl_source: None,
+            ibl_irradiance_sh: [[0.0; 4]; 9],
             targets: None,
         })
     }
@@ -1374,6 +1486,52 @@ impl RenderContext {
         Ok(bind_group)
     }
 
+    /// Makes the IBL resources match `source`: on a change, computes the
+    /// irradiance SH and prefiltered specular cube on the CPU (`ibl.rs`)
+    /// and rewrites the cube's texels in place. A no-op when the scene's
+    /// environment is the one already loaded.
+    fn ensure_ibl(
+        &mut self,
+        source: &IblSource,
+        store: &engine_assets::AssetStore,
+    ) -> Result<(), RenderError> {
+        if self.ibl_source.as_ref() == Some(source) {
+            return Ok(());
+        }
+        let ibl = match source {
+            IblSource::Map { hash, clamp } => {
+                let map = engine_assets::environment_map::decode(&store.get(hash)?)?;
+                ibl::from_map(&map, *clamp)
+            }
+            IblSource::Gradient { sky, ground } => ibl::from_gradient(*sky, *ground),
+        };
+        for (level, texels) in ibl.specular.iter().enumerate() {
+            let size = ibl::SPECULAR_SIZE >> level;
+            self.core.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.ibl_specular,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * size),
+                    rows_per_image: Some(size),
+                },
+                wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 6,
+                },
+            );
+        }
+        self.ibl_irradiance_sh = ibl.irradiance_sh;
+        self.ibl_source = Some(source.clone());
+        Ok(())
+    }
+
     /// Returns this frame's depth/HDR targets at `width`x`height`, reusing
     /// the cached set when the size hasn't changed.
     fn targets_for(&mut self, width: u32, height: u32) -> &FrameTargets {
@@ -1449,6 +1607,7 @@ impl RenderContext {
         view_proj: Mat4,
         camera_pos: Vec3,
         lights: &Lights,
+        ibl_source: &IblSource,
         sky: Option<&SkySettings>,
         tonemap: TonemapSettings,
         color_view: &wgpu::TextureView,
@@ -1618,9 +1777,14 @@ impl RenderContext {
         // `lights_buffer`/`lights_bind_group` are both built once in
         // `from_core`, not per `draw()` call (Phase 6) — only the buffer's
         // contents change frame to frame.
+        self.ensure_ibl(ibl_source, &asset_store)?;
+        let uniforms = LightingUniforms {
+            irradiance_sh: self.ibl_irradiance_sh,
+            ..lights.uniforms
+        };
         self.core
             .queue
-            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(&lights.uniforms));
+            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(&uniforms));
         // Only the live prefix; entries past `count` are never read.
         self.core.queue.write_buffer(
             &self.light_list_buffer,
@@ -2014,6 +2178,7 @@ struct ExtractedScene {
     drawables: Vec<Drawable>,
     texts: Vec<TextDrawable>,
     lights: Lights,
+    ibl_source: IblSource,
     sky: Option<SkySettings>,
     tonemap: TonemapSettings,
 }
@@ -2075,6 +2240,78 @@ fn validate_uv_transform(
         )));
     }
     Ok([su, sv, ou, ov])
+}
+
+/// Validates `[environment]` and picks what image-based lighting is built
+/// from (ADR-0031): the map when there is one, otherwise the hemisphere
+/// sky/ground gradient scaled by `intensity`. Returns the source plus the
+/// shader's `LightingUniforms::ibl` vector.
+fn environment_lighting(
+    environment: &EnvironmentSettings,
+) -> Result<(IblSource, [f32; 4]), RenderError> {
+    let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
+    let non_negative = |value: f32| value.is_finite() && value >= 0.0;
+    let max_lod = (ibl::SPECULAR_LEVELS - 1) as f32;
+    match &environment.map {
+        Some(map) => {
+            if !non_negative(environment.map_intensity) {
+                return invalid(format!(
+                    "map_intensity must be a finite, non-negative number (got {})",
+                    environment.map_intensity
+                ));
+            }
+            if !environment.map_rotation.is_finite() {
+                return invalid(format!(
+                    "map_rotation must be a finite number of degrees (got {})",
+                    environment.map_rotation
+                ));
+            }
+            let clamp = environment.map_lighting_clamp;
+            if !(clamp.is_finite() && clamp > 0.0) {
+                return invalid(format!(
+                    "map_lighting_clamp must be a finite, positive radiance (got {clamp})"
+                ));
+            }
+            let rotation = environment.map_rotation.to_radians();
+            Ok((
+                IblSource::Map {
+                    hash: map.clone(),
+                    clamp,
+                },
+                [
+                    environment.map_intensity,
+                    rotation.cos(),
+                    rotation.sin(),
+                    max_lod,
+                ],
+            ))
+        }
+        None => {
+            if !non_negative(environment.intensity) {
+                return invalid(format!(
+                    "intensity must be a finite, non-negative number (got {})",
+                    environment.intensity
+                ));
+            }
+            for (name, color) in [
+                ("sky_color", environment.sky_color),
+                ("ground_color", environment.ground_color),
+            ] {
+                if !color.iter().all(|&c| non_negative(c)) {
+                    return invalid(format!(
+                        "{name} must be three finite, non-negative numbers (got {color:?})"
+                    ));
+                }
+            }
+            Ok((
+                IblSource::Gradient {
+                    sky: environment.sky_color,
+                    ground: environment.ground_color,
+                },
+                [environment.intensity, 1.0, 0.0, max_lod],
+            ))
+        }
+    }
 }
 
 fn extract_scene(
@@ -2170,6 +2407,8 @@ fn extract_scene(
         }
     }
 
+    let (ibl_source, ibl_params) = environment_lighting(&environment)?;
+
     let mut gpu_lights = Vec::with_capacity(scene_lights.len().max(1));
     // Index into `gpu_lights` of the shadow caster, or `-1` if none — the
     // synthesized zero-light fallback below never casts a shadow.
@@ -2230,18 +2469,8 @@ fn extract_scene(
         count: light_count as u32,
         shadow_caster_index,
         _pad: [0; 2],
-        ambient_sky: [
-            environment.sky_color[0],
-            environment.sky_color[1],
-            environment.sky_color[2],
-            environment.intensity,
-        ],
-        ambient_ground: [
-            environment.ground_color[0],
-            environment.ground_color[1],
-            environment.ground_color[2],
-            0.0,
-        ],
+        ibl: ibl_params,
+        irradiance_sh: [[0.0; 4]; 9],
     };
     let lights = Lights {
         uniforms,
@@ -2262,18 +2491,6 @@ fn extract_scene(
     let sky = match &environment.map {
         None => None,
         Some(map) => {
-            if !environment.map_intensity.is_finite() || environment.map_intensity < 0.0 {
-                return Err(RenderError::InvalidEnvironment(format!(
-                    "map_intensity must be a finite, non-negative number (got {})",
-                    environment.map_intensity
-                )));
-            }
-            if !environment.map_rotation.is_finite() {
-                return Err(RenderError::InvalidEnvironment(format!(
-                    "map_rotation must be a finite number of degrees (got {})",
-                    environment.map_rotation
-                )));
-            }
             // Rotation only: the sky is infinitely far away, so the
             // camera's position must not move it.
             let mut view_rotation = view;
@@ -2300,6 +2517,7 @@ fn extract_scene(
         drawables: drawables.into_iter().map(|(_, d)| d).collect(),
         texts: texts.into_iter().map(|(_, t)| t).collect(),
         lights,
+        ibl_source,
         sky,
         tonemap: TonemapSettings {
             exposure: camera.exposure,
@@ -2370,6 +2588,7 @@ pub fn render_scene_with_context(
         scene.view_proj,
         scene.camera_pos,
         &scene.lights,
+        &scene.ibl_source,
         scene.sky.as_ref(),
         scene.tonemap,
         &color_view,
@@ -2414,6 +2633,7 @@ pub(crate) fn draw_to_surface(
         scene.view_proj,
         scene.camera_pos,
         &scene.lights,
+        &scene.ibl_source,
         scene.sky.as_ref(),
         scene.tonemap,
         color_view,
@@ -2606,6 +2826,34 @@ fn upload_environment_map(
         wgpu::TextureFormat::Rgb9e5Ufloat,
         &levels,
     )
+}
+
+/// Uploads the split-sum BRDF LUT (`ibl::brdf_lut`) as `Rg16Float`, which
+/// is filterable in WebGPU core. No mips: it's always sampled at LOD 0.
+fn upload_brdf_lut(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let lut = ibl::brdf_lut();
+    let size = ibl::BRDF_LUT_SIZE;
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("weft-brdf-lut"),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(lut),
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// A 1x1 white view — simultaneously a no-op color tint and a no-op

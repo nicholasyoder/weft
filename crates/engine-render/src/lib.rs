@@ -1,6 +1,7 @@
 mod components;
 mod error;
 mod gpu;
+mod ibl;
 pub mod mesh;
 mod mipmap;
 mod text;

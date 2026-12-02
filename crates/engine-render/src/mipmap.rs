@@ -42,7 +42,7 @@ fn level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
 /// The four source texel coordinates that box-filter into destination
 /// texel `(x, y)`. On an odd-sized axis the last source row/column is
 /// dropped; on a 1-texel axis both taps are the same texel.
-fn taps(x: u32, y: u32, src_w: u32, src_h: u32) -> [(u32, u32); 4] {
+pub(crate) fn taps(x: u32, y: u32, src_w: u32, src_h: u32) -> [(u32, u32); 4] {
     let (x0, y0) = ((2 * x).min(src_w - 1), (2 * y).min(src_h - 1));
     let (x1, y1) = ((2 * x + 1).min(src_w - 1), (2 * y + 1).min(src_h - 1));
     [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]

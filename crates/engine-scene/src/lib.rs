@@ -54,6 +54,7 @@ pub fn load(
         map: scene.environment.map,
         map_intensity: scene.environment.map_intensity,
         map_rotation: scene.environment.map_rotation,
+        map_lighting_clamp: scene.environment.map_lighting_clamp,
     });
 
     for entity in &scene.entities {

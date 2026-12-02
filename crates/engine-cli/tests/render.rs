@@ -136,6 +136,12 @@ fn cli_render_subcommand_works_with_no_display_server() {
     assert_eq!((image.width(), image.height()), (32, 32));
 }
 
+/// Rendered at 128², not 64²: the Cesium logo's hard texel edges are where
+/// radv and lavapipe filter differently (ADR-0026), and how far apart they
+/// land scales with how brightly the box is lit. At 64² those edges were
+/// 0.98% of the frame under image-based lighting (ADR-0031), against a 1%
+/// budget; at 128² they're 0.42%, since edges grow with width and the frame
+/// with its square.
 #[test]
 fn render_of_imported_gltf_asset_matches_golden_image_within_tolerance() {
     let out = scratch_png();
@@ -150,9 +156,9 @@ fn render_of_imported_gltf_asset_matches_golden_image_within_tolerance() {
             "--assets-dir",
             IMPORTED_ASSETS_DIR,
             "--width",
-            "64",
+            "128",
             "--height",
-            "64",
+            "128",
         ])
         .assert()
         .success();

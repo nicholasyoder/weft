@@ -1,23 +1,27 @@
-/// Scene-wide hemisphere ambient lighting, carried as a `Resources` entry
-/// (see `Resources`, ADR-0008's precedent). Populated from a scene file's
+/// Scene-wide environment lighting, carried as a `Resources` entry (see
+/// `Resources`, ADR-0008's precedent). Populated from a scene file's
 /// `[environment]` table by `engine_scene::load` (defaulting to a mild
 /// cool-sky/warm-ground pair for scenes/scenarios that don't author one) —
 /// lives here rather than in `engine-scene` or `engine-render` because it's
-/// produced by scene-loading and consumed by `engine-render`'s ambient
-/// term, the same producer/consumer relationship `AudioSettings` already
-/// has with `engine-audio`.
+/// produced by scene-loading and consumed by `engine-render`, the same
+/// producer/consumer relationship `AudioSettings` already has with
+/// `engine-audio`.
 ///
-/// The ambient term is still a single-color-per-hemisphere approximation,
-/// not prefiltered/roughness-aware image-based lighting (see the
-/// ambient-lighting ADR). An optional HDR environment `map` is drawn as the
-/// sky (ADR-0025); image-based lighting from it is a later step.
+/// Surfaces are lit by image-based lighting (ADR-0031) from one of two
+/// environments. With a `map`, the map is both the visible sky (ADR-0025)
+/// and the light: `map_intensity` scales both, and `map_lighting_clamp`
+/// cuts its sun out of the lighting. Without one, the environment is the
+/// hemisphere gradient from `ground_color` (straight down) to `sky_color`
+/// (straight up), scaled by `intensity`. The two are exclusive: a scene
+/// file that sets a map *and* a hemisphere field is rejected at load.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvironmentSettings {
-    /// Ambient color for surfaces facing "up" (`+Y`).
+    /// Fallback environment radiance straight up (`+Y`), used when
+    /// there's no `map`.
     pub sky_color: [f32; 3],
-    /// Ambient color for surfaces facing "down" (`-Y`).
+    /// Fallback environment radiance straight down (`-Y`).
     pub ground_color: [f32; 3],
-    /// Overall ambient intensity multiplier.
+    /// Multiplier on the fallback environment (unused with a `map`).
     pub intensity: f32,
     /// Content hash of an imported `.hdr`/`.exr` equirectangular
     /// environment map (`engine import sky.hdr`), drawn behind all
@@ -29,6 +33,12 @@ pub struct EnvironmentSettings {
     /// positive turns the sky counter-clockwise seen from above. Used to
     /// line an HDRI's sun up with the scene's directional light.
     pub map_rotation: f32,
+    /// Radiance above this is scaled down to it before `map` lights
+    /// surfaces (the visible sky is never clamped). An HDRI's sun is many
+    /// thousands, so this leaves it to the scene's directional `Light`,
+    /// which casts shadows; image-based lighting can't. Raise it for a map
+    /// whose bright spots aren't represented by a `Light`.
+    pub map_lighting_clamp: f32,
 }
 
 impl Default for EnvironmentSettings {
@@ -40,6 +50,7 @@ impl Default for EnvironmentSettings {
             map: None,
             map_intensity: 1.0,
             map_rotation: 0.0,
+            map_lighting_clamp: 16.0,
         }
     }
 }
@@ -59,6 +70,7 @@ mod tests {
                 map: None,
                 map_intensity: 1.0,
                 map_rotation: 0.0,
+                map_lighting_clamp: 16.0,
             }
         );
     }

@@ -29,7 +29,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M1, waiting on 5 engine items (2 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M1, waiting on 5 engine items (3 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -42,11 +42,11 @@ Lit by the sky, a tiled ground, no jaggies, soft shadows. Judge a new screenshot
 Unblocked when (engine, in `/ROADMAP.md` Now order):
 - [x] **Material UV transform** (P2)
 - [x] **Storage-buffer light list** (a prerequisite of IBL)
-- [ ] **Image-based lighting** (P1)
+- [x] **Image-based lighting** (P1)
 - [ ] **Anti-aliasing: MSAA** (P3)
 - [ ] **Soft shadows (PCF)**
 
-Game-side work for M1: align the sun light with the HDRI's sun (P12), and enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1). Done: the ground tiles every 2 m (`uv_scale = [20, 20]`, P2).
+Game-side work for M1: enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1). Done: the ground tiles every 2 m (`uv_scale = [20, 20]`, P2), and the sun `Light` points away from the HDRI's sun, with an intensity in proportion to its sky (P12). Latest screenshot: [`screenshots/2026-12-01-ibl.jpg`](screenshots/2026-12-01-ibl.jpg).
 
 ### M2 — Feels right to walk
 
@@ -79,7 +79,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 
 | ID | Found | Pain point | Sev | Triage |
 |---|---|---|---|---|
-| P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | engine → IBL item (M1 blocker) |
+| P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | **closed.** engine → "Image-based lighting" ([ADR-0031](../../docs/decisions/0031-cpu-prefiltered-image-based-lighting.md)). Roughness-aware Fresnel and horizon fading took the sheen off the ground entirely; see [`screenshots/2026-12-01-ibl.jpg`](screenshots/2026-12-01-ibl.jpg) vs. the UV-tiling shot. The boulders lose their white streaks, and what's left on them is P15 |
 | P2 | M0 | No UV tiling. `Material` has no UV scale, and the built-in plane has one 0..1 tile, so a 1K ground texture is stretched over 40 m and looks blurry. | high | **closed.** engine → "Material UV transform" ([ADR-0028](../../docs/decisions/0028-material-uv-transform.md)). The ground now tiles every 2 m; see [`screenshots/2026-12-01-uv-tiling.jpg`](screenshots/2026-12-01-uv-tiling.jpg) vs. the baseline. The finer grain also shrinks P1's sheen from blotches to sparkle, but doesn't fix it |
 | P3 | M0 | No anti-aliasing. Prop edges are visibly jagged at 1280×720. | med | engine → existing MSAA item |
 | P4 | M0 | `engine render` / `inspect` / `test` / `run` and the MCP tools only know the engine's built-in components, so they can't load a game's own scene. The game has to hand-roll its own `render` path and argument parsing, and an agent can't drive the game through the documented CLI/MCP surface at all. | high | engine → "game-registry-aware CLI/MCP" item. **Closed**: `campsite` is now the shared engine CLI (and `campsite mcp` the MCP server) over the game's registry, and the hand-rolled render path and parser are gone ([ADR-0029](../../docs/decisions/0029-game-registry-aware-cli-mcp.md)) |
@@ -90,6 +90,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P9 | M0 | `engine import --format json` returns only the TOML `fragment`. The hashes (`mesh_hashes`, `texture_hash`, ...) that `weft_import` returns aren't there, so a script has to regex them out of TOML. | low | engine → assets backlog |
 | P10 | M0 | Poly Haven "texture" downloads ship as a glTF preview sphere, so importing one gives a useless mesh. The fetch tool imports the three maps as separate images instead, and the scene wires them into a `Material` by hand. | low | game/tooling: handled in `tools/asset-fetch` |
 | P11 | M0 | The ground is a finite 40 m plane, and its edge is visible against the sky. | med | engine → existing heightmap terrain item (large-worlds backlog); a bigger plane is fine meanwhile |
-| P12 | M0 | The sun light and the HDRI's sun are authored separately, so nothing keeps their directions or colors consistent. | low | accepted for now. Revisit with IBL (the engine could derive the light from the map) |
+| P12 | M0 | The sun light and the HDRI's sun are authored separately, so nothing keeps their directions or colors consistent. | low | **closed** (game). The `sun` direction is measured from the map's brightest texels (29° up, 36° azimuth) and documented in the scene. IBL's `map_lighting_clamp` keeps the map's sun out of the lighting so it isn't counted twice. Deriving the light from the map was rejected for now, because the stored sun is clipped at RGB9E5's ceiling, so its energy can't be recovered ([ADR-0031](../../docs/decisions/0031-cpu-prefiltered-image-based-lighting.md)) |
 | P13 | M0 | The "Mouse input" item on the engine roadmap was stale: cursor delta and cursor grab already exist (`MouseDelta`, used by the sandbox). Only buttons and scroll are missing, and nothing needs them yet. | low | engine → item rewritten and moved to the gameplay backlog |
 | P14 | M0 | Every game re-writes a character controller and camera rig (the sandbox has third-person, this game has first-person; same `move_character` + gravity + jump code). | low | accepted for now. Revisit when a third game wants one |
+| P15 | M1 | The scanned rocks are authored glossy (roughness 0.3–0.5), and with IBL they reflect the sky everywhere, crevices and shadowed faces included, which reads as a faint bluish sheen. `Material` has no occlusion map, so nothing darkens the reflections in cavities (Poly Haven ships AO in the ARM map's R channel). | med | engine → rendering backlog "Ambient occlusion" item (occlusion map + specular occlusion first) |

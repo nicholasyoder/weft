@@ -1,6 +1,6 @@
 # ADR-0021: Hemisphere ambient lighting
 
-- **Status**: accepted
+- **Status**: superseded by [ADR-0031](0031-cpu-prefiltered-image-based-lighting.md) (the sky/ground gradient survives as the fallback environment for scenes without a map)
 - **Date**: 2026-09-10
 
 ## Context

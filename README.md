@@ -12,7 +12,7 @@ This project starts from the opposite assumption: every operation should be doab
 
 Phases 0–19 are done:
 - **Core:** a deterministic ECS (`engine-core`) and a text scene format (`engine-scene`).
-- **Rendering:** headless-first `wgpu` rendering with live windowed play. It has basic PBR, up to 1024 lights, one shadow-casting sun, hemisphere ambient light, GPU skinning, and screen-space text (`engine-render`).
+- **Rendering:** headless-first `wgpu` rendering with live windowed play. It has basic PBR, up to 1024 lights, one shadow-casting sun, image-based lighting from HDR environment maps, GPU skinning, and screen-space text (`engine-render`).
 - **Assets:** content-addressed glTF/image/font/audio import (`engine-assets`).
 - **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), and audio with deterministic offline mixdown (`engine-audio`).
 - **Interfaces:** all of it is exposed through a CLI and an MCP server (`engine-cli`, `engine-mcp`).
