@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::Transform;
 use engine_render::{
-    render_scene, Camera, EnvironmentSettings, Light, LightKind, Material, MeshKind, MeshRef, Text,
-    Tonemap,
+    render_scene, render_scene_with_context, Camera, EnvironmentSettings, Light, LightKind,
+    Material, MeshKind, MeshRef, RenderContext, Text, Tonemap,
 };
 use glam::Vec3;
 
@@ -27,6 +27,7 @@ fn camera_at(position: Vec3) -> (Transform, Camera) {
             far: 100.0,
             exposure: 0.0,
             tonemap: Default::default(),
+            msaa: 4,
         },
     )
 }
@@ -98,6 +99,50 @@ fn rendering_the_same_world_twice_is_byte_identical() {
     let a = render_scene(&world, 48, 48, &assets_dir, EnvironmentSettings::default()).unwrap();
     let b = render_scene(&world, 48, 48, &assets_dir, EnvironmentSettings::default()).unwrap();
     assert_eq!(a.into_raw(), b.into_raw());
+}
+
+/// Every adapter supports 4× MSAA for the HDR and depth formats (WebGPU
+/// guarantees it), so the default `Camera.msaa` always renders (ADR-0032).
+#[test]
+fn the_adapter_always_supports_msaa_1_and_4() {
+    let ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let supported = ctx.supported_msaa();
+    assert!(
+        supported.contains(&1) && supported.contains(&4),
+        "{supported:?}"
+    );
+}
+
+/// One context, the sample count switching between frames (a live
+/// `engine play` session whose camera changes `msaa`): the pipelines and
+/// targets are cached per sample count, so going back to 4 reproduces the
+/// first frame exactly, and the 1-sample frame in between differs.
+#[test]
+fn a_reused_context_follows_the_camera_msaa_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let mut frame = |msaa: u32| {
+        let mut world = hecs::World::new();
+        let (transform, mut camera) = camera_at(Vec3::new(2.0, 2.0, 4.0));
+        camera.msaa = msaa;
+        world.spawn((transform, camera));
+        world.spawn(cube_at(Vec3::ZERO));
+        render_scene_with_context(
+            &mut ctx,
+            &world,
+            48,
+            48,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap()
+        .into_raw()
+    };
+    let first = frame(4);
+    let hard = frame(1);
+    let again = frame(4);
+    assert_eq!(first, again);
+    assert_ne!(first, hard);
 }
 
 #[test]
@@ -481,7 +526,11 @@ fn environment_lit_sphere(
     environment: EnvironmentSettings,
 ) -> image::RgbaImage {
     let mut world = hecs::World::new();
-    world.spawn(camera_at(Vec3::new(0.0, 0.0, 2.2)));
+    // MSAA off: `rim_and_center_luma` measures shading at the silhouette,
+    // and 4× MSAA would blend those pixels with the background (ADR-0032).
+    let (transform, mut camera) = camera_at(Vec3::new(0.0, 0.0, 2.2));
+    camera.msaa = 1;
+    world.spawn((transform, camera));
     world.spawn((
         Transform::default(),
         MeshRef {

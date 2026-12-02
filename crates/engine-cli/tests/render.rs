@@ -49,8 +49,16 @@ const MAX_CHANNEL_DIFF: i16 = 8;
 /// shape), so radv and lavapipe disagree by up to ~20 on a handful of
 /// texels in the textured goldens (ADR-0026). A real regression — e.g.
 /// losing mips, which brings back aliasing — moves many pixels by far more.
+///
+/// The outlier cap is 48, not 32, since MSAA (ADR-0032): an edge that
+/// passes almost exactly through a sample point can be covered on one
+/// driver and not the other, which moves that pixel by a quarter of the
+/// edge's contrast. The suite's strongest edge (bright geometry against the
+/// dark clear color) is ~190 levels, so one flipped sample of four is ≤ 48.
+/// Seen once, at the frame-edge corner of the shared ground plane (34 in
+/// `render_ambient_environment` on lavapipe vs. radv).
 const MAX_OUTLIER_FRACTION: f64 = 0.01;
-const MAX_OUTLIER_DIFF: i16 = 32;
+const MAX_OUTLIER_DIFF: i16 = 48;
 
 fn scratch_png() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);

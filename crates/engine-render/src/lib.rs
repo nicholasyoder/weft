@@ -9,7 +9,9 @@ mod window;
 
 use std::path::Path;
 
-pub use components::{Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap};
+pub use components::{
+    Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap, DEFAULT_MSAA,
+};
 pub use engine_core::EnvironmentSettings;
 pub use error::RenderError;
 pub use gpu::{render_scene, render_scene_with_context, RenderContext};

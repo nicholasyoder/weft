@@ -18,6 +18,12 @@ pub enum RenderError {
     UnsupportedShadowCaster,
     #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
     InvalidExposure(f32),
+    #[error(
+        "the scene's Camera has msaa = {0} — it must be 1 (off), 2, 4, 8, or 16 samples per pixel"
+    )]
+    InvalidMsaa(u32),
+    #[error("the scene's Camera asks for msaa = {requested}, which this GPU adapter doesn't support for the HDR target — supported sample counts here are {supported:?} (4 works everywhere)")]
+    MsaaUnsupported { requested: u32, supported: Vec<u32> },
     #[error("the scene's [environment] table is invalid: {0}")]
     InvalidEnvironment(String),
     #[error("entity {entity} has an invalid Material: {reason}")]
@@ -61,6 +67,8 @@ impl RenderError {
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
             Self::UnsupportedShadowCaster => "RENDER_UNSUPPORTED_SHADOW_CASTER",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
+            Self::InvalidMsaa(_) => "RENDER_INVALID_MSAA",
+            Self::MsaaUnsupported { .. } => "RENDER_MSAA_UNSUPPORTED",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",

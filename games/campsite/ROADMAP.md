@@ -29,7 +29,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M1, waiting on 5 engine items (3 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M1, waiting on 5 engine items (4 of 5 done). Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -43,10 +43,10 @@ Unblocked when (engine, in `/ROADMAP.md` Now order):
 - [x] **Material UV transform** (P2)
 - [x] **Storage-buffer light list** (a prerequisite of IBL)
 - [x] **Image-based lighting** (P1)
-- [ ] **Anti-aliasing: MSAA** (P3)
+- [x] **Anti-aliasing: MSAA** (P3)
 - [ ] **Soft shadows (PCF)**
 
-Game-side work for M1: enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1). Done: the ground tiles every 2 m (`uv_scale = [20, 20]`, P2), and the sun `Light` points away from the HDRI's sun, with an intensity in proportion to its sky (P12). Latest screenshot: [`screenshots/2026-12-01-ibl.jpg`](screenshots/2026-12-01-ibl.jpg).
+Game-side work for M1: enlarge the ground plane so its edge sits past the horizon haze (P11's stopgap; real terrain isn't needed for M1). Done: the ground tiles every 2 m (`uv_scale = [20, 20]`, P2), and the sun `Light` points away from the HDRI's sun, with an intensity in proportion to its sky (P12). Latest screenshot: [`screenshots/2026-12-01-msaa.jpg`](screenshots/2026-12-01-msaa.jpg).
 
 ### M2 — Feels right to walk
 
@@ -81,7 +81,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 |---|---|---|---|---|
 | P1 | M0 | Bumpy, normal-mapped surfaces (ground, rocks) get a white "wet" sheen. The hemisphere-ambient specular term is `fresnel × sky`, and it ignores roughness, so perturbed normals near grazing angles reflect the full sky. Confirmed: with ambient intensity 0, the sheen disappears. | high | **closed.** engine → "Image-based lighting" ([ADR-0031](../../docs/decisions/0031-cpu-prefiltered-image-based-lighting.md)). Roughness-aware Fresnel and horizon fading took the sheen off the ground entirely; see [`screenshots/2026-12-01-ibl.jpg`](screenshots/2026-12-01-ibl.jpg) vs. the UV-tiling shot. The boulders lose their white streaks, and what's left on them is P15 |
 | P2 | M0 | No UV tiling. `Material` has no UV scale, and the built-in plane has one 0..1 tile, so a 1K ground texture is stretched over 40 m and looks blurry. | high | **closed.** engine → "Material UV transform" ([ADR-0028](../../docs/decisions/0028-material-uv-transform.md)). The ground now tiles every 2 m; see [`screenshots/2026-12-01-uv-tiling.jpg`](screenshots/2026-12-01-uv-tiling.jpg) vs. the baseline. The finer grain also shrinks P1's sheen from blotches to sparkle, but doesn't fix it |
-| P3 | M0 | No anti-aliasing. Prop edges are visibly jagged at 1280×720. | med | engine → existing MSAA item |
+| P3 | M0 | No anti-aliasing. Prop edges are visibly jagged at 1280×720. | med | **closed.** engine → "Anti-aliasing: MSAA" ([ADR-0032](../../docs/decisions/0032-msaa-on-the-hdr-target.md)). 4× by default. The bench's legs, the fire-pit stones, the barrel's rim, and the ground's far edge against the sky are smooth; see [`screenshots/2026-12-01-msaa.jpg`](screenshots/2026-12-01-msaa.jpg) vs. the IBL shot. Shadow edges are still stair-stepped (the PCF item) |
 | P4 | M0 | `engine render` / `inspect` / `test` / `run` and the MCP tools only know the engine's built-in components, so they can't load a game's own scene. The game has to hand-roll its own `render` path and argument parsing, and an agent can't drive the game through the documented CLI/MCP surface at all. | high | engine → "game-registry-aware CLI/MCP" item. **Closed**: `campsite` is now the shared engine CLI (and `campsite mcp` the MCP server) over the game's registry, and the hand-rolled render path and parser are gone ([ADR-0029](../../docs/decisions/0029-game-registry-aware-cli-mcp.md)) |
 | P5 | M0 | The imported store is about 2.5× the size of its sources (47 MB from 19 MB of JPEG/HDR), because import re-encodes JPEG as PNG. Too big to commit, so the store is gitignored and rebuilt from the manifest. | med | engine → assets backlog (texture compression item; also keep JPEG as-is). Game: gitignored store + manifest ([ADR-0027](../../docs/decisions/0027-vertical-slice-and-pain-point-loop.md)) |
 | P6 | M0 | The scene format has no prefabs. Every placement repeats the mesh, tangent, and five texture hashes, and a multi-part asset (the crate is 3 meshes) needs one entity per part, each with a duplicated `Transform`. | med | engine → new scene-format backlog item (prefabs), plus the existing hierarchy item |
@@ -94,3 +94,4 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P13 | M0 | The "Mouse input" item on the engine roadmap was stale: cursor delta and cursor grab already exist (`MouseDelta`, used by the sandbox). Only buttons and scroll are missing, and nothing needs them yet. | low | engine → item rewritten and moved to the gameplay backlog |
 | P14 | M0 | Every game re-writes a character controller and camera rig (the sandbox has third-person, this game has first-person; same `move_character` + gravity + jump code). | low | accepted for now. Revisit when a third game wants one |
 | P15 | M1 | The scanned rocks are authored glossy (roughness 0.3–0.5), and with IBL they reflect the sky everywhere, crevices and shadowed faces included, which reads as a faint bluish sheen. `Material` has no occlusion map, so nothing darkens the reflections in cavities (Poly Haven ships AO in the ARM map's R channel). | med | engine → rendering backlog "Ambient occlusion" item (occlusion map + specular occlusion first) |
+| P16 | M1 | MSAA smooths silhouettes only. The barrel's ribbed normal map and the gravel still show a little shading aliasing (specular crawl), which shows more in motion than in a still. | low | engine → rendering backlog: TAA, or Toksvig-style roughness from normal-map variance (a mipmap follow-up in the rendering design doc) |

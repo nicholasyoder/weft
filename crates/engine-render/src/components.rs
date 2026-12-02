@@ -24,6 +24,22 @@ pub struct Camera {
     /// range — see `Tonemap`.
     #[serde(default)]
     pub tonemap: Tonemap,
+    /// Multisample anti-aliasing: samples per pixel in the HDR main pass,
+    /// resolved before tone mapping (ADR-0032). `4` (the default) is the
+    /// one multisampled count every adapter supports for the HDR and depth
+    /// formats; `1` turns MSAA off. `2`, `8`, and `16` work only where the
+    /// adapter supports them — otherwise rendering fails with
+    /// `RenderError::MsaaUnsupported`, never a silent fallback. Any other
+    /// value is `RenderError::InvalidMsaa`.
+    #[serde(default = "default_msaa")]
+    pub msaa: u32,
+}
+
+/// `Camera.msaa`'s default (ADR-0032).
+pub const DEFAULT_MSAA: u32 = 4;
+
+fn default_msaa() -> u32 {
+    DEFAULT_MSAA
 }
 
 /// Tone-mapping operator applied after the HDR main pass (see the

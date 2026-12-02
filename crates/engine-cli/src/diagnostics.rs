@@ -113,7 +113,19 @@ impl CliError {
     }
 
     pub fn from_render_error(source: &engine_render::RenderError) -> Self {
-        Self::new(source.code(), source.to_string())
+        let error = Self::new(source.code(), source.to_string());
+        match source {
+            engine_render::RenderError::InvalidMsaa(requested) => {
+                error.with_context(serde_json::json!({ "requested": requested }))
+            }
+            engine_render::RenderError::MsaaUnsupported {
+                requested,
+                supported,
+            } => error.with_context(
+                serde_json::json!({ "requested": requested, "supported": supported }),
+            ),
+            _ => error,
+        }
     }
 
     pub fn from_asset_error(source: &engine_assets::AssetError) -> Self {

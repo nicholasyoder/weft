@@ -234,15 +234,79 @@ struct SkySettings {
 
 /// The per-size render targets one frame needs: a depth buffer and the HDR
 /// color target, plus the tone-map bind group that samples the latter.
+/// With MSAA (ADR-0032) the main pass draws into `msaa_view` and resolves
+/// into `hdr_view`, and the depth buffer has the same sample count.
 /// Cached in `RenderContext::targets` and rebuilt only when the output size
-/// changes, so a live window doesn't allocate two full-size textures every
-/// frame.
+/// or sample count changes, so a live window doesn't allocate full-size
+/// textures every frame.
 struct FrameTargets {
     width: u32,
     height: u32,
+    samples: u32,
     depth_view: wgpu::TextureView,
+    /// The multisampled HDR color target; `None` when `samples == 1`, in
+    /// which case the main pass draws straight into `hdr_view`.
+    msaa_view: Option<wgpu::TextureView>,
     hdr_view: wgpu::TextureView,
     tonemap_bind_group: wgpu::BindGroup,
+}
+
+/// The three pipelines that draw into the main HDR pass, built for one MSAA
+/// sample count — a pipeline's sample count must match its attachments'.
+#[derive(Clone)]
+struct MainPipelines {
+    static_mesh: wgpu::RenderPipeline,
+    skinned: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
+}
+
+/// The MSAA sample counts the main pass can use on this device: those both
+/// `HDR_FORMAT` (rendered *and* resolved) and `DEPTH_FORMAT` support. Uses
+/// the adapter's own answer when the device enabled adapter-specific format
+/// features, WebGPU's guaranteed set (1 and 4) otherwise.
+fn supported_msaa_counts(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
+    let flags = |format: wgpu::TextureFormat| {
+        if device
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+        {
+            adapter.get_texture_format_features(format).flags
+        } else {
+            format.guaranteed_format_features(device.features()).flags
+        }
+    };
+    let (hdr, depth) = (flags(HDR_FORMAT), flags(DEPTH_FORMAT));
+    let resolvable = hdr.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    [1, 2, 4, 8, 16]
+        .into_iter()
+        .filter(|&n| {
+            n == 1
+                || (resolvable && hdr.sample_count_supported(n) && depth.sample_count_supported(n))
+        })
+        .collect()
+}
+
+/// `Camera.msaa` must be a power of two from 1 to 16 (ADR-0032). Checked at
+/// extraction, before any GPU work; whether the adapter supports the count
+/// is checked separately in `RenderContext::draw`.
+fn validate_msaa(samples: u32) -> Result<u32, RenderError> {
+    match samples {
+        1 | 2 | 4 | 8 | 16 => Ok(samples),
+        n => Err(RenderError::InvalidMsaa(n)),
+    }
+}
+
+/// `samples` against the counts both the HDR color and depth formats
+/// support, and (past 1) can resolve.
+fn check_msaa_supported(samples: u32, supported: &[u32]) -> Result<(), RenderError> {
+    if supported.contains(&samples) {
+        Ok(())
+    } else {
+        Err(RenderError::MsaaUnsupported {
+            requested: samples,
+            supported: supported.to_vec(),
+        })
+    }
 }
 
 type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32);
@@ -322,9 +386,16 @@ impl GraphicsCore {
             .await
             .map_err(|e| RenderError::AdapterRequestFailed(e.to_string()))?;
 
+        // Adapter-specific format features unlock the MSAA counts beyond
+        // WebGPU's guaranteed 1 and 4 (radv adds 2 and 8, lavapipe adds 8)
+        // for a `Camera.msaa` that asks for them (ADR-0032). Requested only
+        // when offered, so no adapter is turned away for lacking it.
+        let required_features =
+            adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("weft-render-device"),
+                required_features,
                 ..Default::default()
             })
             .await
@@ -361,9 +432,19 @@ pub struct RenderContext {
     bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     // The 3D pipelines always target `HDR_FORMAT`, whatever the output
-    // format, so (unlike the UI/tone-map pipelines below) one of each is
-    // built up front rather than cached per output format.
-    pipeline: wgpu::RenderPipeline,
+    // format, but their sample count follows `Camera.msaa` (ADR-0032), so
+    // they're cached per sample count and built on first use from these
+    // shaders and layouts. `main_pipelines` holds the static, skinned, and
+    // sky pipelines for each count seen; `msaa_supported` is what this
+    // device can do, checked before any of them is built.
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    skinned_shader: wgpu::ShaderModule,
+    skinned_pipeline_layout: wgpu::PipelineLayout,
+    sky_shader: wgpu::ShaderModule,
+    sky_pipeline_layout: wgpu::PipelineLayout,
+    main_pipelines: HashMap<u32, MainPipelines>,
+    msaa_supported: Vec<u32>,
     sampler: wgpu::Sampler,
     // Shared 1x1 white view — the "no texture here" default for *any* of
     // the texture bind group's slots (base color, and since Phase 2,
@@ -393,7 +474,6 @@ pub struct RenderContext {
     // below) with a third bind group carrying a per-draw joint-matrix
     // storage buffer. See ADR-0015.
     joint_bind_group_layout: wgpu::BindGroupLayout,
-    skinned_pipeline: wgpu::RenderPipeline,
     // Keyed by (mesh_hash, skin_hash) — a mesh could in principle be
     // referenced with different skins, though `engine import` never
     // produces that today.
@@ -469,7 +549,6 @@ pub struct RenderContext {
     // last in the main pass. Its bind group holds the environment map, so
     // it's rebuilt only when the scene's map hash changes; one slot is
     // enough, since a scene has one environment.
-    sky_pipeline: wgpu::RenderPipeline,
     sky_bind_group_layout: wgpu::BindGroupLayout,
     sky_sampler: wgpu::Sampler,
     sky_params_buffer: wgpu::Buffer,
@@ -564,11 +643,12 @@ fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// `RenderPipelineDescriptor`s are ~95% identical, differing only in the
 /// params below. `depth` is `Some((write_enabled, compare))` for a pass with
 /// a depth attachment, `None` for one without (the UI pass, which runs
-/// after tone mapping against the output target alone). Everything else
-/// (entry points, `compilation_options`, `write_mask`,
-/// `topology`/`front_face`, `depth_stencil.format`, `stencil`/`bias`
-/// defaults, `multisample`/`multiview_mask`/`cache`) is the same across all
-/// three call sites.
+/// after tone mapping against the output target alone). `sample_count` is
+/// the main pass's MSAA count for the 3D pipelines and 1 for the UI pass
+/// (ADR-0032). Everything else (entry points, `compilation_options`,
+/// `write_mask`, `topology`/`front_face`, `depth_stencil.format`,
+/// `stencil`/`bias` defaults, `multiview_mask`/`cache`) is the same across
+/// all three call sites.
 #[allow(clippy::too_many_arguments)]
 fn build_pipeline(
     device: &wgpu::Device,
@@ -580,6 +660,7 @@ fn build_pipeline(
     blend: Option<wgpu::BlendState>,
     cull_mode: Option<wgpu::Face>,
     depth: Option<(bool, wgpu::CompareFunction)>,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -613,7 +694,10 @@ fn build_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -884,17 +968,6 @@ impl RenderContext {
             ],
             immediate_size: 0,
         });
-        let pipeline = build_pipeline(
-            device,
-            "weft-pipeline",
-            &pipeline_layout,
-            &shader,
-            vertex_layout(),
-            HDR_FORMAT,
-            None,
-            Some(wgpu::Face::Back),
-            Some((true, wgpu::CompareFunction::Less)),
-        );
 
         let skinned_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-skinned-shader"),
@@ -933,20 +1006,6 @@ impl RenderContext {
                 ],
                 immediate_size: 0,
             });
-        // Same opaque/depth-tested shape as `pipeline`, just a different
-        // shader, vertex layout, and a third (joint-matrix storage buffer)
-        // bind group — see `skinned_shader.wgsl`.
-        let skinned_pipeline = build_pipeline(
-            device,
-            "weft-skinned-pipeline",
-            &skinned_pipeline_layout,
-            &skinned_shader,
-            skinned_vertex_layout(),
-            HDR_FORMAT,
-            None,
-            Some(wgpu::Face::Back),
-            Some((true, wgpu::CompareFunction::Less)),
-        );
 
         // Shadow map render pass (Phase 5). `shadow_pipeline_layout` reuses
         // `bind_group_layout` as-is (group 0) — the shadow pass fills the
@@ -1272,39 +1331,6 @@ impl RenderContext {
             bind_group_layouts: &[Some(&sky_bind_group_layout)],
             immediate_size: 0,
         });
-        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("weft-sky-pipeline"),
-            layout: Some(&sky_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &sky_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &sky_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Far-plane triangle: passes only where the cleared depth (1.0)
-            // was never overwritten by geometry.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         // Horizontal wrap across the equirect's u = 0/1 seam; clamp at the
         // poles.
         let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1324,11 +1350,19 @@ impl RenderContext {
             mapped_at_creation: false,
         });
 
+        let msaa_supported = supported_msaa_counts(&core.adapter, device);
+
         Ok(Self {
-            core,
             bind_group_layout,
             texture_bind_group_layout,
-            pipeline,
+            shader,
+            pipeline_layout,
+            skinned_shader,
+            skinned_pipeline_layout,
+            sky_shader,
+            sky_pipeline_layout,
+            main_pipelines: HashMap::new(),
+            msaa_supported,
             sampler,
             ui_sampler,
             white_view,
@@ -1340,7 +1374,6 @@ impl RenderContext {
             mesh_cache: LruCache::new(CACHE_CAPACITY),
             texture_cache: LruCache::new(CACHE_CAPACITY),
             joint_bind_group_layout,
-            skinned_pipeline,
             skin_cache: LruCache::new(CACHE_CAPACITY),
             uniform_pool: HashMap::new(),
             shadow_uniform_pool: HashMap::new(),
@@ -1362,7 +1395,6 @@ impl RenderContext {
             tonemap_pipeline_layout,
             tonemap_pipelines: HashMap::new(),
             tonemap_params_buffer,
-            sky_pipeline,
             sky_bind_group_layout,
             sky_sampler,
             sky_params_buffer,
@@ -1371,7 +1403,14 @@ impl RenderContext {
             ibl_source: None,
             ibl_irradiance_sh: [[0.0; 4]; 9],
             targets: None,
+            core,
         })
+    }
+
+    /// The `Camera.msaa` sample counts this context's adapter can render
+    /// the main pass at (ADR-0032). Always includes 1 and 4.
+    pub fn supported_msaa(&self) -> &[u32] {
+        &self.msaa_supported
     }
 
     pub(crate) fn device(&self) -> &wgpu::Device {
@@ -1404,9 +1443,90 @@ impl RenderContext {
                     Some(wgpu::BlendState::ALPHA_BLENDING),
                     None,
                     None,
+                    1,
                 )
             })
             .clone()
+    }
+
+    /// The static, skinned, and sky pipelines for a main pass with
+    /// `samples` samples per pixel, built on first use (ADR-0032).
+    fn main_pipelines_for(&mut self, samples: u32) -> MainPipelines {
+        let device = &self.core.device;
+        if let Some(pipelines) = self.main_pipelines.get(&samples) {
+            return pipelines.clone();
+        }
+        let static_mesh = build_pipeline(
+            device,
+            "weft-pipeline",
+            &self.pipeline_layout,
+            &self.shader,
+            vertex_layout(),
+            HDR_FORMAT,
+            None,
+            Some(wgpu::Face::Back),
+            Some((true, wgpu::CompareFunction::Less)),
+            samples,
+        );
+        // Same opaque/depth-tested shape as `static_mesh`, just a different
+        // shader, vertex layout, and a third (joint-matrix storage buffer)
+        // bind group — see `skinned_shader.wgsl`.
+        let skinned = build_pipeline(
+            device,
+            "weft-skinned-pipeline",
+            &self.skinned_pipeline_layout,
+            &self.skinned_shader,
+            skinned_vertex_layout(),
+            HDR_FORMAT,
+            None,
+            Some(wgpu::Face::Back),
+            Some((true, wgpu::CompareFunction::Less)),
+            samples,
+        );
+        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("weft-sky-pipeline"),
+            layout: Some(&self.sky_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.sky_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.sky_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            // Far-plane triangle: passes only where the cleared depth (1.0)
+            // was never overwritten by geometry — per sample, so the sky
+            // fills exactly the samples a silhouette edge left uncovered.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let pipelines = MainPipelines {
+            static_mesh,
+            skinned,
+            sky,
+        };
+        self.main_pipelines.insert(samples, pipelines.clone());
+        pipelines
     }
 
     /// The fullscreen tone-map pipeline for an output `format`: no vertex
@@ -1532,13 +1652,15 @@ impl RenderContext {
         Ok(())
     }
 
-    /// Returns this frame's depth/HDR targets at `width`x`height`, reusing
-    /// the cached set when the size hasn't changed.
-    fn targets_for(&mut self, width: u32, height: u32) -> &FrameTargets {
-        let stale = !matches!(&self.targets, Some(t) if t.width == width && t.height == height);
+    /// Returns this frame's depth/HDR targets at `width`x`height` with
+    /// `samples` samples per pixel, reusing the cached set when neither has
+    /// changed.
+    fn targets_for(&mut self, width: u32, height: u32, samples: u32) -> &FrameTargets {
+        let stale = !matches!(&self.targets,
+            Some(t) if t.width == width && t.height == height && t.samples == samples);
         if stale {
             let device = &self.core.device;
-            let make = |label, format, usage| {
+            let make = |label, format, usage, sample_count| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some(label),
@@ -1548,7 +1670,7 @@ impl RenderContext {
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
-                        sample_count: 1,
+                        sample_count,
                         dimension: wgpu::TextureDimension::D2,
                         format,
                         usage,
@@ -1560,11 +1682,22 @@ impl RenderContext {
                 "weft-depth-target",
                 DEPTH_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
+                samples,
             );
+            // Never sampled: the main pass resolves it into `hdr_view`.
+            let msaa_view = (samples > 1).then(|| {
+                make(
+                    "weft-hdr-msaa-target",
+                    HDR_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    samples,
+                )
+            });
             let hdr_view = make(
                 "weft-hdr-target",
                 HDR_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                1,
             );
             let tonemap_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("weft-tonemap-bind-group"),
@@ -1583,7 +1716,9 @@ impl RenderContext {
             self.targets = Some(FrameTargets {
                 width,
                 height,
+                samples,
                 depth_view,
+                msaa_view,
                 hdr_view,
                 tonemap_bind_group,
             });
@@ -1610,18 +1745,22 @@ impl RenderContext {
         ibl_source: &IblSource,
         sky: Option<&SkySettings>,
         tonemap: TonemapSettings,
+        msaa: u32,
         color_view: &wgpu::TextureView,
         color_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
         assets_dir: &Path,
     ) -> Result<(), RenderError> {
+        check_msaa_supported(msaa, &self.msaa_supported)?;
+        let main_pipelines = self.main_pipelines_for(msaa);
         let ui_pipeline = self.ui_pipeline_for(color_format);
         let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
-        let (depth_view, hdr_view, tonemap_bind_group) = {
-            let targets = self.targets_for(width, height);
+        let (depth_view, msaa_view, hdr_view, tonemap_bind_group) = {
+            let targets = self.targets_for(width, height, msaa);
             (
                 targets.depth_view.clone(),
+                targets.msaa_view.clone(),
                 targets.hdr_view.clone(),
                 targets.tonemap_bind_group.clone(),
             )
@@ -1796,11 +1935,19 @@ impl RenderContext {
         let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
 
         {
+            // With MSAA, draw into the multisampled target and resolve
+            // (average each pixel's samples) into `hdr_view` at the end of
+            // the pass, before tone mapping (ADR-0032). The samples
+            // themselves are never read again, so they aren't stored.
+            let (view, resolve_target, store) = match &msaa_view {
+                Some(msaa_view) => (msaa_view, Some(&hdr_view), wgpu::StoreOp::Discard),
+                None => (&hdr_view, None, wgpu::StoreOp::Store),
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weft-render-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &hdr_view,
-                    resolve_target: None,
+                    view,
+                    resolve_target,
                     depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -1809,7 +1956,7 @@ impl RenderContext {
                             b: 0.08,
                             a: 1.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1923,7 +2070,7 @@ impl RenderContext {
                         wgpu::BufferUsages::STORAGE,
                     );
 
-                    pass.set_pipeline(&self.skinned_pipeline);
+                    pass.set_pipeline(&main_pipelines.skinned);
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_bind_group(1, texture_bind_group, &[]);
                     pass.set_bind_group(2, joint_bind_group, &[]);
@@ -1966,7 +2113,7 @@ impl RenderContext {
                     }
                 };
 
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(&main_pipelines.static_mesh);
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_bind_group(1, texture_bind_group, &[]);
                 pass.set_bind_group(2, &self.lights_bind_group, &[]);
@@ -1978,7 +2125,7 @@ impl RenderContext {
             // Sky last, so the depth test rejects every pixel geometry
             // already covered (ADR-0025).
             if let Some(sky_bind_group) = &sky_bind_group {
-                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_pipeline(&main_pipelines.sky);
                 pass.set_bind_group(0, sky_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -2181,6 +2328,7 @@ struct ExtractedScene {
     ibl_source: IblSource,
     sky: Option<SkySettings>,
     tonemap: TonemapSettings,
+    msaa: u32,
 }
 
 /// The shadow-casting directional light's light-space view-projection
@@ -2334,6 +2482,7 @@ fn extract_scene(
     if !camera.exposure.is_finite() {
         return Err(RenderError::InvalidExposure(camera.exposure));
     }
+    let msaa = validate_msaa(camera.msaa)?;
 
     let mut drawables: Vec<_> = world
         .query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>()
@@ -2523,6 +2672,7 @@ fn extract_scene(
             exposure: camera.exposure,
             operator: camera.tonemap,
         },
+        msaa,
     })
 }
 
@@ -2591,6 +2741,7 @@ pub fn render_scene_with_context(
         &scene.ibl_source,
         scene.sky.as_ref(),
         scene.tonemap,
+        scene.msaa,
         &color_view,
         COLOR_FORMAT,
         width,
@@ -2636,6 +2787,7 @@ pub(crate) fn draw_to_surface(
         &scene.ibl_source,
         scene.sky.as_ref(),
         scene.tonemap,
+        scene.msaa,
         color_view,
         color_format,
         width,
@@ -3100,6 +3252,7 @@ mod tests {
                 far: 100.0,
                 exposure: 0.0,
                 tonemap: Tonemap::default(),
+                msaa: crate::components::DEFAULT_MSAA,
             },
         )
     }
@@ -3151,6 +3304,47 @@ mod tests {
     /// A scene with zero `Light` entities must keep rendering under the
     /// exact pre-Phase-4 hardcoded look, not go dark — see `extract_scene`'s
     /// own doc comment.
+    #[test]
+    fn msaa_must_be_a_power_of_two_from_1_to_16() {
+        for ok in [1, 2, 4, 8, 16] {
+            assert_eq!(validate_msaa(ok).unwrap(), ok);
+        }
+        for bad in [0, 3, 5, 6, 12, 32, u32::MAX] {
+            let err = validate_msaa(bad).unwrap_err();
+            assert_eq!(err.code(), "RENDER_INVALID_MSAA", "msaa = {bad}");
+        }
+    }
+
+    #[test]
+    fn an_msaa_count_the_adapter_lacks_is_unsupported_never_a_fallback() {
+        // lavapipe's set for Rgba16Float + Depth32Float.
+        let supported = [1, 4, 8];
+        assert!(check_msaa_supported(4, &supported).is_ok());
+        assert!(check_msaa_supported(8, &supported).is_ok());
+        match check_msaa_supported(2, &supported).unwrap_err() {
+            RenderError::MsaaUnsupported {
+                requested,
+                supported: listed,
+            } => {
+                assert_eq!(requested, 2);
+                assert_eq!(listed, supported);
+            }
+            other => panic!("expected MsaaUnsupported, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_invalid_camera_msaa_fails_extraction() {
+        let mut world = hecs::World::new();
+        let (transform, mut camera) = camera_at(Vec3::new(0.0, 0.0, 5.0));
+        camera.msaa = 3;
+        world.spawn((transform, camera));
+        let err = extract_scene(&world, 8, 8, EnvironmentSettings::default())
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "RENDER_INVALID_MSAA");
+    }
+
     #[test]
     fn zero_light_scene_falls_back_to_the_pre_phase_4_hardcoded_light() {
         let mut world = hecs::World::new();
