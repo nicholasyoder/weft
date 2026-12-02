@@ -40,13 +40,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [x] **Mipmaps.** Full mip chains are built on the CPU at upload (sRGB-correct, normals renormalized, HDR maps included), sampled trilinear + 16× anisotropic. → [ADR-0026](docs/decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md), [history](docs/history.md#phase-22--mipmaps--done-2026-12-01)
 - [x] **Vertical slice scaffold.** `games/campsite`: a CC0 campsite clearing in first person, with its own roadmap and pain-point log, a manifest-driven Poly Haven fetch (`tools/asset-fetch/polyhaven.py`), and a baseline screenshot. → [ADR-0027](docs/decisions/0027-vertical-slice-and-pain-point-loop.md), [game roadmap](games/campsite/ROADMAP.md), [history](docs/history.md#phase-23--vertical-slice-scaffold--done-2026-12-01)
 
-### Unblocks campsite M1 (looks right in daylight)
-
-- [x] **Material UV transform.** `Material.uv_scale`/`uv_offset` tile a material's textures instead of stretching them, one transform shared by all its maps. *campsite P2.* → [ADR-0028](docs/decisions/0028-material-uv-transform.md), [history](docs/history.md#phase-24--material-uv-transform--done-2026-12-01)
-- [x] **Storage-buffer light list.** Lights moved from a fixed 4-entry uniform array to a read-only storage buffer (cap 1024, still `RENDER_TOO_MANY_LIGHTS` past it). It stays in the lighting bind group, whose bindings 4+ are left free for IBL. → [ADR-0030](docs/decisions/0030-storage-buffer-light-list.md), [rendering](docs/design/rendering.md#4-clustered-lighting), [history](docs/history.md#phase-26--storage-buffer-light-list--done-2026-12-01)
-- [x] **Image-based lighting.** SH irradiance, a GGX-prefiltered specular cube, and a BRDF LUT, all built on the CPU so the bytes don't depend on the driver. Roughness-aware Fresnel and horizon fading replace [ADR-0021](docs/decisions/0021-hemisphere-ambient-lighting.md)'s roughness-blind sheen (*campsite P1*). Scenes without a map light from the sky/ground gradient. `map_lighting_clamp` leaves the HDRI's sun to the shadow-casting `Light`. → [ADR-0031](docs/decisions/0031-cpu-prefiltered-image-based-lighting.md), [rendering](docs/design/rendering.md#3-image-based-lighting), [history](docs/history.md#phase-27--image-based-lighting--done-2026-12-01)
-- [x] **Anti-aliasing: MSAA.** The main pass is multisampled, color and depth, and resolves before tone mapping. `Camera.msaa` sets the count: default 4 (every adapter has it), `1` is off. An unsupported count is `RENDER_MSAA_UNSUPPORTED`, never a fallback. *campsite P3.* → [ADR-0032](docs/decisions/0032-msaa-on-the-hdr-target.md), [rendering](docs/design/rendering.md#2-texture-quality), [history](docs/history.md#phase-28--anti-aliasing-msaa--done-2026-12-01)
-- [x] **Soft shadows (PCF).** A fixed 3×3 grid of bilinear comparison taps gives a ~4-texel penumbra in place of the one-texel staircase. It has no noise or rotation, so drivers agree, and no new scene key. A 1.5-texel normal offset keeps it acne-free down to a 5° sun, and fragments outside the shadow volume are now lit. → [ADR-0033](docs/decisions/0033-fixed-kernel-pcf-soft-shadows.md), [rendering](docs/design/rendering.md#5-shadows), [history](docs/history.md#phase-29--soft-shadows-pcf--done-2026-12-01)
+- [x] **Campsite M1 blockers** (looks right in daylight; M1 signed off 2026-12-01): material UV transform, storage-buffer light list, image-based lighting, MSAA, PCF soft shadows. → [ADR-0028](docs/decisions/0028-material-uv-transform.md), [ADR-0030](docs/decisions/0030-storage-buffer-light-list.md), [ADR-0031](docs/decisions/0031-cpu-prefiltered-image-based-lighting.md), [ADR-0032](docs/decisions/0032-msaa-on-the-hdr-target.md), [ADR-0033](docs/decisions/0033-fixed-kernel-pcf-soft-shadows.md), [history](docs/history.md#phase-24--material-uv-transform--done-2026-12-01) (phases 24, 26–29)
 
 ### Unblocks campsite M2 (feels right to walk)
 
@@ -63,14 +57,15 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 → [docs/design/rendering.md](docs/design/rendering.md)
 
-- [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target).
+- [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target, so shadows stop abruptly ~26 m out). *campsite P17.*
 - [ ] Spot lights.
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.
 - [ ] Per-object shadow-casting opt-out.
 - [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.
 - [ ] Ambient occlusion: a material occlusion map (glTF `occlusionTexture`; Poly Haven packs it in the ARM map's R channel) with specular occlusion for IBL, then SSAO or GTAO. *campsite P15.*
 - [ ] Bloom and color grading.
-- [ ] Temporal anti-aliasing (TAA), later upscaling.
+- [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
+- [ ] Temporal anti-aliasing (TAA), later upscaling. Also addresses shading aliasing MSAA can't (*campsite P16*).
 - [ ] Screen-space reflections, or reflection probes.
 - [ ] Particle systems.
 - [ ] Decals.
@@ -85,7 +80,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 - [ ] Mesh LOD (distance-based swap), then impostors for very distant objects.
 - [ ] Occlusion culling.
-- [ ] Cascaded shadows (shared with the rendering backlog above).
+- [ ] Cascaded shadows (shared with the rendering backlog above). *campsite P17.*
 - [ ] Camera-relative rendering / origin rebasing. `Transform.position` is `f32`, which jitters at kilometer scale.
 - [ ] Heightmap terrain. *campsite P11* (the ground is a finite plane with a visible edge).
 - [ ] World streaming (chunked load/unload of entities and assets).

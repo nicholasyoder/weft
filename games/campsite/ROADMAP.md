@@ -29,13 +29,15 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M1. Its engine items are all done (5 of 5), and so is its game-side work, so it's ready for the side-by-side screenshot review against the baseline ([`screenshots/2026-12-01-pcf.jpg`](screenshots/2026-12-01-pcf.jpg) vs. [`screenshots/2026-12-01-baseline.jpg`](screenshots/2026-12-01-baseline.jpg)). M2's engine blockers are now in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M2, waiting on 2 engine items (0 of 2 done), both now in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
 Crate, first-person controller, manifest-driven CC0 assets, headless render, baseline screenshot ([`screenshots/2026-12-01-baseline.jpg`](screenshots/2026-12-01-baseline.jpg)), first pain-point pass.
 
-### M1 — Looks right in daylight
+### M1 — Looks right in daylight ✅
+
+Signed off 2026-12-01 on the side-by-side review: [`screenshots/2026-12-01-pcf.jpg`](screenshots/2026-12-01-pcf.jpg) vs. [`screenshots/2026-12-01-baseline.jpg`](screenshots/2026-12-01-baseline.jpg). Known leftovers are tracked as P15, P16 and P17.
 
 Lit by the sky, a tiled ground, no jaggies, soft shadows. Judge a new screenshot side by side with the baseline.
 
@@ -94,4 +96,5 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P13 | M0 | The "Mouse input" item on the engine roadmap was stale: cursor delta and cursor grab already exist (`MouseDelta`, used by the sandbox). Only buttons and scroll are missing, and nothing needs them yet. | low | engine → item rewritten and moved to the gameplay backlog |
 | P14 | M0 | Every game re-writes a character controller and camera rig (the sandbox has third-person, this game has first-person; same `move_character` + gravity + jump code). | low | accepted for now. Revisit when a third game wants one |
 | P15 | M1 | The scanned rocks are authored glossy (roughness 0.3–0.5), and with IBL they reflect the sky everywhere, crevices and shadowed faces included, which reads as a faint bluish sheen. `Material` has no occlusion map, so nothing darkens the reflections in cavities (Poly Haven ships AO in the ARM map's R channel). | med | engine → rendering backlog "Ambient occlusion" item (occlusion map + specular occlusion first) |
-| P16 | M1 | MSAA smooths silhouettes only. The barrel's ribbed normal map and the gravel still show a little shading aliasing (specular crawl), which shows more in motion than in a still. | low | engine → rendering backlog: TAA, or Toksvig-style roughness from normal-map variance (a mipmap follow-up in the rendering design doc) |
+| P16 | M1 | MSAA smooths silhouettes only. The barrel's ribbed normal map and the gravel still show a little shading aliasing (specular crawl), which shows more in motion than in a still. | low | engine → rendering backlog: "Specular anti-aliasing" (Toksvig) item, and the TAA item |
+| P17 | M1 | Shadows end abruptly ~26 m from the camera target: there's one fixed orthographic shadow volume, so distant props and the far ground are never shadowed. | low | engine → rendering backlog "Cascaded shadow maps" item |
