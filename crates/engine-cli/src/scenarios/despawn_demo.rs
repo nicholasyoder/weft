@@ -69,6 +69,7 @@ pub fn build(seed: u64) -> Sim {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
     ));
     // Physics-attached entity that despawns mid-flight — exercises
@@ -87,6 +88,7 @@ pub fn build(seed: u64) -> Sim {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
         DespawnAfter {
             ticks_remaining: 10,

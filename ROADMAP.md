@@ -44,7 +44,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 ### Unblocks campsite M2 (feels right to walk)
 
-- [ ] **Collider offsets and a cylinder shape.** A collider can't be offset from its entity's origin, and there's no cylinder. Scanned props have their origin at the base, so a box collider sits half underground, and the barrel and fire pit use approximating boxes. *campsite P7.* Pulled from the gameplay backlog's physics item for M2. → [ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)
+- [x] **Collider offsets and a cylinder shape.** `Collider.offset` (a translation in the entity's frame) and an upright `cylinder` shape, validated at scene load and registration; the campsite's props now stand on the ground with colliders sized from their meshes. *campsite P7.* → [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md), [history](docs/history.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01)
 - [ ] **Prefabs / templates.** Define an asset's `MeshRef` + `Material` (+ collider) once and place it many times. Today every placement repeats seven hashes, and multi-part assets repeat a `Transform` per part. Not strictly blocking, but M2 re-places every prop. *campsite P6.* Pulled from the scene-format backlog for M2.
 
 ### Not blocking a campsite milestone
@@ -97,6 +97,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [ ] Multi-part skinned characters: more than one skinned mesh per file, kept in animation lockstep.
 - [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
 - [ ] Store JPEG sources as JPEG rather than re-encoding to PNG. The store is ~2.5× its sources today (*campsite P5*). Texture compression above is the fuller fix.
+- [ ] `engine import` (and `weft_import`) should report each imported mesh's bounds (AABB), so colliders can be sized without decoding the store by hand. *campsite P19.*
 - [ ] `engine import --format json` should return the structured hashes `weft_import` already returns (`mesh_hashes`, `texture_hash`, ...), not just the TOML fragment. *campsite P9.*
 - [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import. → [sources](docs/design/assets.md#sources)
 
@@ -107,7 +108,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 ## Gameplay & engine backlog
 
 - [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
-- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull colliders; joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; scene-authorable character-controller tuning; a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
 - [ ] Audio: spatial/3D audio, pause/resume, real-time fades, music layering, streaming large files ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).

@@ -44,6 +44,7 @@ fn spawn_ground(sim: &mut Sim) {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
         engine_core::Transform::from_position(Vec3::ZERO),
     ));
@@ -74,6 +75,7 @@ fn spawn_player(sim: &mut Sim, x: f32, z: f32, control: PlayerControl) -> hecs::
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
         engine_core::Transform::from_position(Vec3::new(x, SPAWN_Y, z)),
         control,
@@ -142,6 +144,7 @@ fn a_wall_blocks_horizontal_movement() {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
         engine_core::Transform::from_position(Vec3::new(1.5, 0.0, 0.0)),
     ));

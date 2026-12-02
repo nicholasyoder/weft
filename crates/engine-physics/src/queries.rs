@@ -141,6 +141,7 @@ mod tests {
                 sensor: true,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -157,6 +158,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(1.0, 0.0, 0.0)), // well inside the sensor
         ));
@@ -217,6 +219,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(position),
         ))

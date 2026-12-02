@@ -65,7 +65,14 @@ impl PhysicsState {
         let (next_translation, move_result) = {
             let body = self.world.bodies.get(body_handle)?;
             let collider = self.world.colliders.get(collider_handle)?;
-            let character_pos = body.position();
+            let body_pos = body.position();
+            // The shape is swept from where it actually is: the body's pose
+            // composed with the collider's offset (ADR-0034). The result is
+            // a translation, so it applies to the body unchanged.
+            let shape_pos = match collider.position_wrt_parent() {
+                Some(offset) => *body_pos * *offset,
+                None => *body_pos,
+            };
             let shape = collider.shape();
 
             // `exclude_sensors()` is required, not incidental:
@@ -87,13 +94,13 @@ impl PhysicsState {
                 dt,
                 &query_pipeline,
                 shape,
-                character_pos,
+                &shape_pos,
                 desired_translation,
                 |_| {},
             );
 
             (
-                character_pos.translation + effective.translation,
+                body_pos.translation + effective.translation,
                 CharacterMoveResult {
                     translation: effective.translation,
                     grounded: effective.grounded,
@@ -153,6 +160,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -174,6 +182,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(x, 0.0, 0.0)),
         ));
@@ -195,6 +204,7 @@ mod tests {
                 sensor: true,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(x, 0.0, 0.0)),
         ))
@@ -217,6 +227,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(position),
         ))
@@ -256,6 +267,131 @@ mod tests {
             result.translation.x > 0.0,
             "expected the character to still move some distance toward the wall, got translation.x={}",
             result.translation.x
+        );
+    }
+
+    fn move_once(sim: &mut Sim, character: hecs::Entity, desired: Vec3) -> CharacterMoveResult {
+        sim.resources
+            .get_mut::<PhysicsState>()
+            .unwrap()
+            .move_character(character, desired)
+            .expect("expected move_character to find the registered character")
+    }
+
+    #[test]
+    fn move_character_is_blocked_by_an_upright_base_origin_cylinder() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 0.9, 0.0));
+        // A barrel: origin at its base on the floor, 2 m tall, 0.5 m radius,
+        // its axis at x=2.
+        let mut barrel = Collider::new(ColliderShape::Cylinder {
+            half_height: 1.0,
+            radius: 0.5,
+        });
+        barrel.offset = Vec3::new(0.0, 1.0, 0.0);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            barrel,
+            Transform::from_position(Vec3::new(2.0, 0.1, 0.0)),
+        ));
+        sim.step().unwrap();
+
+        let result = move_once(&mut sim, character, Vec3::new(10.0, 0.0, 0.0));
+
+        // Contact at x = 2 - 0.5 (barrel radius) - 0.3 (capsule radius) =
+        // 1.2, less rapier's small skin offset.
+        assert!(
+            result.translation.x > 1.0 && result.translation.x <= 1.2,
+            "expected the cylinder to stop the character around x=1.2, got {}",
+            result.translation
+        );
+    }
+
+    #[test]
+    fn an_offset_wall_blocks_where_its_offset_puts_it_not_at_its_origin() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 0.9, 0.0));
+        // Origin at x=10, shape pulled back to x=1.5: the same wall as
+        // `spawn_wall(&mut sim, 1.5)`.
+        let mut wall = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(0.1, 5.0, 5.0),
+        });
+        wall.offset = Vec3::new(-8.5, 0.0, 0.0);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            wall,
+            Transform::from_position(Vec3::new(10.0, 0.0, 0.0)),
+        ));
+        sim.step().unwrap();
+
+        let result = move_once(&mut sim, character, Vec3::new(10.0, 0.0, 0.0));
+
+        // Wall face at 1.4, capsule radius 0.3: contact at x=1.1.
+        assert!(
+            result.translation.x > 0.9 && result.translation.x <= 1.1,
+            "expected the offset wall to stop the character around x=1.1, got {}",
+            result.translation
+        );
+    }
+
+    /// The character's own collider can be offset too: an origin at the
+    /// feet is swept from where the capsule actually is. Sweeping from the
+    /// body's origin instead (the shape centered on the feet) would start
+    /// the capsule half inside the floor.
+    #[test]
+    fn a_feet_origin_character_lands_on_the_floor_and_walks_into_a_wall() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        spawn_wall(&mut sim, 1.5);
+        let mut capsule = Collider::new(ColliderShape::Capsule {
+            half_height: 0.5,
+            radius: 0.3,
+        });
+        capsule.offset = Vec3::new(0.0, 0.8, 0.0);
+        // Feet 0.2 above the floor top (y=0.1): a real gap, per the
+        // zero-gap gotcha on `move_character`.
+        let character = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::KinematicPositionBased,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            capsule,
+            Transform::from_position(Vec3::new(0.0, 0.3, 0.0)),
+        ));
+        sim.step().unwrap();
+
+        let fall = move_once(&mut sim, character, Vec3::new(0.0, -1.0, 0.0));
+        assert!(
+            fall.translation.y < -0.15 && fall.translation.y > -0.2,
+            "expected the feet to stop on the floor top, 0.2 below, got {}",
+            fall.translation
+        );
+        sim.step().unwrap();
+        let feet = sim.world.get::<&Transform>(character).unwrap().position;
+        assert!((feet.y - 0.1).abs() < 0.05, "feet at {feet}");
+
+        let walk = move_once(&mut sim, character, Vec3::new(10.0, 0.0, 0.0));
+        assert!(
+            walk.translation.x > 0.9 && walk.translation.x <= 1.1,
+            "expected the wall to stop the offset capsule around x=1.1, got {}",
+            walk.translation
         );
     }
 

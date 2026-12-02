@@ -51,24 +51,58 @@ pub struct RigidBody {
 /// A collider's shape, in engine-native terms — never a raw rapier type in
 /// a scene file (see ADR-0008). An unrecognized `kind` fails scene load
 /// with a normal, structured serde/TOML error, the same as any other
-/// malformed component field. `Capsule` maps to rapier's Y-axis-aligned
-/// `ColliderBuilder::capsule_y` — the standard upright-character
-/// orientation; no separate axis field, matching `Box`/`Sphere`'s own "no
-/// orientation knob" simplicity.
+/// malformed component field. `Capsule` and `Cylinder` map to rapier's
+/// Y-axis-aligned `ColliderBuilder::capsule_y`/`cylinder` — the upright
+/// orientation characters, barrels and fire pits all want; no separate
+/// axis field, matching `Box`/`Sphere`'s own "no orientation knob"
+/// simplicity. A shape lying on its side follows its entity's rotation
+/// (see ADR-0034).
+///
+/// Every dimension is in world units (meters) and must be finite and
+/// positive (`Capsule.half_height` may be `0`, which is a sphere); see
+/// [`Collider::validate`]. `Transform.scale` never scales a collider.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ColliderShape {
-    Box { half_extents: Vec3 },
-    Sphere { radius: f32 },
-    Capsule { half_height: f32, radius: f32 },
+    Box {
+        half_extents: Vec3,
+    },
+    Sphere {
+        radius: f32,
+    },
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    /// An upright cylinder: flat caps `half_height` above and below its
+    /// center, `radius` around the Y axis.
+    Cylinder {
+        half_height: f32,
+        radius: f32,
+    },
 }
 
+/// A rigid body's collision shape and surface properties.
+///
+/// Deserialized through [`ColliderFields`] so a scene file can't load an
+/// invalid collider (`SCENE_COMPONENT_ERROR`), and with unknown keys
+/// denied, so a misspelled `ofset` fails loudly instead of leaving the
+/// collider at the origin. `physics_step` re-checks [`Collider::validate`]
+/// when it registers a body, which covers colliders built in Rust
+/// (`PHYSICS_INVALID_COLLIDER`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "ColliderFields")]
 pub struct Collider {
     pub shape: ColliderShape,
-    #[serde(default)]
+    /// Where the shape's center sits relative to the entity's origin, in
+    /// the entity's local frame: it turns with `Transform.rotation` but,
+    /// like the shape's dimensions, ignores `Transform.scale`. Defaults to
+    /// zero (the shape is centered on the origin). Scanned props usually
+    /// have their origin at the base, so an upright collider wants
+    /// `offset = [0, half_height, 0]` to stand on the ground instead of
+    /// sinking halfway into it (ADR-0034).
+    pub offset: Vec3,
     pub restitution: f32,
-    #[serde(default = "default_friction")]
     pub friction: f32,
     /// Marks this collider a sensor ("trigger zone"): rapier reports
     /// overlaps against it (see `PhysicsState::overlapping`) but never
@@ -77,7 +111,6 @@ pub struct Collider {
     /// "intersection pair" (what `overlapping` reads) when at least one of
     /// the two colliders involved is a sensor; two non-sensor colliders
     /// always get an ordinary contact pair instead.
-    #[serde(default)]
     pub sensor: bool,
     /// Which collision group(s) this collider is a member of — a raw
     /// bitmask (bit 0 = rapier's `Group::GROUP_1`), not a named-layer
@@ -86,7 +119,6 @@ pub struct Collider {
     /// raw rapier type into a scene file" rule). Defaults to `1`
     /// (`Group::GROUP_1`), matching rapier's own
     /// `InteractionGroups::default()`.
-    #[serde(default = "default_membership")]
     pub membership: u32,
     /// Which collision group(s) this collider interacts with — tested
     /// bidirectionally against the *other* collider's `membership`, and
@@ -95,8 +127,127 @@ pub struct Collider {
     /// matching rapier's own `InteractionGroups::default()` — an untouched
     /// `Collider` interacts with everything, identical to pre-Phase-2
     /// behavior.
-    #[serde(default = "default_filter")]
     pub filter: u32,
+}
+
+/// [`Collider`]'s fields exactly as a scene file spells them, before
+/// [`Collider::validate`]. Every field but `shape` is optional.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColliderFields {
+    shape: ColliderShape,
+    #[serde(default)]
+    offset: Vec3,
+    #[serde(default)]
+    restitution: f32,
+    #[serde(default = "default_friction")]
+    friction: f32,
+    #[serde(default)]
+    sensor: bool,
+    #[serde(default = "default_membership")]
+    membership: u32,
+    #[serde(default = "default_filter")]
+    filter: u32,
+}
+
+impl TryFrom<ColliderFields> for Collider {
+    type Error = String;
+
+    fn try_from(f: ColliderFields) -> Result<Self, String> {
+        let collider = Collider {
+            shape: f.shape,
+            offset: f.offset,
+            restitution: f.restitution,
+            friction: f.friction,
+            sensor: f.sensor,
+            membership: f.membership,
+            filter: f.filter,
+        };
+        collider.validate()?;
+        Ok(collider)
+    }
+}
+
+impl Collider {
+    /// A collider with `shape` centered on its entity's origin and every
+    /// other field at its scene-file default (friction 0.5, no
+    /// restitution, solid, group 1, collides with everything).
+    pub fn new(shape: ColliderShape) -> Self {
+        Self {
+            shape,
+            offset: Vec3::ZERO,
+            restitution: 0.0,
+            friction: default_friction(),
+            sensor: false,
+            membership: default_membership(),
+            filter: default_filter(),
+        }
+    }
+
+    /// Checks every value rapier would otherwise accept silently and then
+    /// misbehave on: shape dimensions must be finite and positive
+    /// (`Capsule.half_height` may be zero), `offset` finite, and
+    /// `friction`/`restitution` finite and non-negative. The error is a
+    /// sentence naming the field and the value it got.
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = |name: &str, value: f32| {
+            if value.is_finite() && value > 0.0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "collider {name} must be a finite, positive number of meters (got {value})"
+                ))
+            }
+        };
+        match self.shape {
+            ColliderShape::Box { half_extents } => {
+                if !(half_extents.is_finite() && half_extents.min_element() > 0.0) {
+                    return Err(format!(
+                        "box collider half_extents must be three finite, positive numbers of \
+                         meters (got {:?})",
+                        half_extents.to_array()
+                    ));
+                }
+            }
+            ColliderShape::Sphere { radius } => positive("radius", radius)?,
+            ColliderShape::Capsule {
+                half_height,
+                radius,
+            } => {
+                positive("radius", radius)?;
+                if !(half_height.is_finite() && half_height >= 0.0) {
+                    return Err(format!(
+                        "capsule collider half_height must be a finite, non-negative number of \
+                         meters (got {half_height})"
+                    ));
+                }
+            }
+            ColliderShape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                positive("half_height", half_height)?;
+                positive("radius", radius)?;
+            }
+        }
+        if !self.offset.is_finite() {
+            return Err(format!(
+                "collider offset must be three finite numbers (got {:?})",
+                self.offset.to_array()
+            ));
+        }
+        for (name, value) in [
+            ("friction", self.friction),
+            ("restitution", self.restitution),
+        ] {
+            if !(value.is_finite() && value >= 0.0) {
+                return Err(format!(
+                    "collider {name} must be a finite, non-negative number (got {value})"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn default_friction() -> f32 {
@@ -150,6 +301,127 @@ mod tests {
         }
     }
 
+    fn parse(json: serde_json::Value) -> Result<Collider, String> {
+        serde_json::from_value(json).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn collider_shape_cylinder_round_trips_through_json() {
+        let shape = ColliderShape::Cylinder {
+            half_height: 0.45,
+            radius: 0.28,
+        };
+        let json = serde_json::to_value(shape).unwrap();
+        assert_eq!(json["kind"], "cylinder");
+        let back: ColliderShape = serde_json::from_value(json).unwrap();
+        match back {
+            ColliderShape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                assert_eq!(half_height, 0.45);
+                assert_eq!(radius, 0.28);
+            }
+            _ => panic!("expected Cylinder"),
+        }
+    }
+
+    #[test]
+    fn collider_offset_round_trips_and_defaults_to_zero() {
+        let collider = parse(serde_json::json!({
+            "shape": { "kind": "box", "half_extents": [0.5, 0.5, 0.5] },
+            "offset": [0.0, 0.5, -0.25],
+        }))
+        .unwrap();
+        assert_eq!(collider.offset, Vec3::new(0.0, 0.5, -0.25));
+        let dumped = serde_json::to_value(collider).unwrap();
+        assert_eq!(dumped["offset"], serde_json::json!([0.0, 0.5, -0.25]));
+        assert_eq!(parse(dumped).unwrap().offset, collider.offset);
+
+        let centered =
+            parse(serde_json::json!({ "shape": { "kind": "sphere", "radius": 0.5 } })).unwrap();
+        assert_eq!(centered.offset, Vec3::ZERO);
+    }
+
+    #[test]
+    fn invalid_shape_dimensions_fail_to_deserialize_naming_the_field() {
+        let cases = [
+            (
+                serde_json::json!({ "kind": "sphere", "radius": 0.0 }),
+                "radius",
+            ),
+            (
+                serde_json::json!({ "kind": "sphere", "radius": -1.0 }),
+                "radius",
+            ),
+            (
+                serde_json::json!({ "kind": "box", "half_extents": [1.0, 0.0, 1.0] }),
+                "half_extents",
+            ),
+            (
+                serde_json::json!({ "kind": "capsule", "half_height": -0.1, "radius": 0.3 }),
+                "half_height",
+            ),
+            (
+                serde_json::json!({ "kind": "capsule", "half_height": 0.5, "radius": 0.0 }),
+                "radius",
+            ),
+            (
+                serde_json::json!({ "kind": "cylinder", "half_height": 0.0, "radius": 0.3 }),
+                "half_height",
+            ),
+            (
+                serde_json::json!({ "kind": "cylinder", "half_height": 0.5, "radius": -0.3 }),
+                "radius",
+            ),
+        ];
+        for (shape, field) in cases {
+            let error = parse(serde_json::json!({ "shape": shape.clone() })).unwrap_err();
+            assert!(error.contains(field), "{shape}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_zero_height_capsule_is_a_valid_sphere() {
+        let shape = serde_json::json!({ "kind": "capsule", "half_height": 0.0, "radius": 0.3 });
+        assert!(parse(serde_json::json!({ "shape": shape })).is_ok());
+    }
+
+    #[test]
+    fn non_finite_values_are_rejected_by_validate() {
+        // JSON (and TOML-via-JSON) can't spell NaN/inf, so these come from Rust.
+        let mut collider = Collider::new(ColliderShape::Sphere { radius: 0.5 });
+        collider.offset = Vec3::new(0.0, f32::NAN, 0.0);
+        assert!(collider.validate().unwrap_err().contains("offset"));
+        collider.offset = Vec3::ZERO;
+        collider.friction = f32::INFINITY;
+        assert!(collider.validate().unwrap_err().contains("friction"));
+        collider.friction = 0.5;
+        collider.restitution = -0.1;
+        assert!(collider.validate().unwrap_err().contains("restitution"));
+        collider.restitution = 0.0;
+        collider.shape = ColliderShape::Cylinder {
+            half_height: f32::INFINITY,
+            radius: 0.5,
+        };
+        assert!(collider.validate().unwrap_err().contains("half_height"));
+    }
+
+    #[test]
+    fn unknown_collider_and_shape_keys_are_rejected() {
+        let misspelled_offset = parse(serde_json::json!({
+            "shape": { "kind": "sphere", "radius": 0.5 },
+            "ofset": [0.0, 1.0, 0.0],
+        }))
+        .unwrap_err();
+        assert!(misspelled_offset.contains("ofset"), "{misspelled_offset}");
+        let misspelled_radius = parse(serde_json::json!({
+            "shape": { "kind": "cylinder", "half_height": 0.5, "raduis": 0.3 },
+        }))
+        .unwrap_err();
+        assert!(misspelled_radius.contains("raduis"), "{misspelled_radius}");
+    }
+
     #[test]
     fn collider_defaults_friction_when_omitted() {
         let json = serde_json::json!({ "shape": { "kind": "sphere", "radius": 0.5 } });
@@ -159,5 +431,17 @@ mod tests {
         assert!(!collider.sensor);
         assert_eq!(collider.membership, 1);
         assert_eq!(collider.filter, u32::MAX);
+        assert_eq!(collider.offset, Vec3::ZERO);
+    }
+
+    #[test]
+    fn collider_new_matches_the_scene_file_defaults() {
+        let json = serde_json::json!({ "shape": { "kind": "sphere", "radius": 0.5 } });
+        let parsed: Collider = serde_json::from_value(json).unwrap();
+        let built = Collider::new(ColliderShape::Sphere { radius: 0.5 });
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap(),
+            serde_json::to_value(built).unwrap()
+        );
     }
 }

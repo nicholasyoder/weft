@@ -5,6 +5,7 @@ use engine_core::Transform;
 use rapier3d::prelude as rp;
 
 use crate::components::{BodyType, Collider, ColliderShape, RigidBody};
+use crate::error::PhysicsError;
 
 /// Cross-tick rapier state, held in a `Sim`'s `Resources` bag (see
 /// ADR-0008) — never touched from a scene file or agent-facing surface
@@ -93,8 +94,15 @@ fn build_collider(collider: &Collider) -> rp::ColliderBuilder {
             half_height,
             radius,
         } => rp::ColliderBuilder::capsule_y(half_height, radius),
+        ColliderShape::Cylinder {
+            half_height,
+            radius,
+        } => rp::ColliderBuilder::cylinder(half_height, radius),
     };
     builder
+        // Relative to the body, so it turns with the body's rotation
+        // (ADR-0034). A zero offset is rapier's own default identity pose.
+        .translation(collider.offset)
         .restitution(collider.restitution)
         .friction(collider.friction)
         .sensor(collider.sensor)
@@ -136,8 +144,10 @@ fn evict_despawned(state: &mut PhysicsState, world: &hecs::World) {
 }
 
 /// Steps physics by one tick: evicts any despawned entity's body first
-/// (see `evict_despawned`/ADR-0011), lazily registers newly-spawned
-/// `(RigidBody, Collider, Transform)` entities into the rapier world,
+/// (see `evict_despawned`/ADR-0011), validates and lazily registers
+/// newly-spawned `(RigidBody, Collider, Transform)` entities into the
+/// rapier world (an invalid `Collider` fails the tick with
+/// `PHYSICS_INVALID_COLLIDER`),
 /// advances the simulation by `args.dt`, then writes each non-fixed body's
 /// updated pose back to its `Transform`. Registered into `SystemRegistry`
 /// as `"physics"`.
@@ -153,6 +163,17 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         .map(|(entity, (rb, col, transform))| (entity, *rb, *col, *transform))
         .collect();
 
+    // Scene loading already rejects these (SCENE_COMPONENT_ERROR); this
+    // catches colliders built in Rust, before rapier silently accepts a
+    // negative radius or a NaN offset. All are checked before any is
+    // registered, so a failing tick leaves the rapier world untouched.
+    for (entity, _, col, _) in &new_entities {
+        col.validate()
+            .map_err(|reason| PhysicsError::InvalidCollider {
+                entity: format!("{entity:?}"),
+                reason,
+            })?;
+    }
     for (entity, rb, col, transform) in new_entities {
         let pose = rp::Pose::from_parts(transform.position, transform.rotation);
         let body_builder = match rb.body_type {
@@ -223,6 +244,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -242,6 +264,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(0.0, height, 0.0)),
         ))
@@ -264,6 +287,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(position),
         ))
@@ -281,6 +305,7 @@ mod tests {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         };
         let built = build_collider(&collider).build();
         let capsule = built
@@ -296,6 +321,152 @@ mod tests {
     }
 
     #[test]
+    fn build_collider_maps_cylinder_shape_to_an_upright_rapier_cylinder() {
+        let built = build_collider(&Collider::new(ColliderShape::Cylinder {
+            half_height: 0.45,
+            radius: 0.28,
+        }))
+        .build();
+        let cylinder = built
+            .shape()
+            .as_cylinder()
+            .expect("expected a cylinder shape");
+        assert_eq!(cylinder.half_height, 0.45);
+        assert_eq!(cylinder.radius, 0.28);
+    }
+
+    #[test]
+    fn build_collider_places_the_shape_at_its_offset_relative_to_the_body() {
+        let mut collider = Collider::new(ColliderShape::Sphere { radius: 0.5 });
+        collider.offset = Vec3::new(0.25, 0.5, -1.0);
+        let built = build_collider(&collider).build();
+        assert_eq!(built.translation(), Vec3::new(0.25, 0.5, -1.0));
+    }
+
+    fn spawn_fixed(sim: &mut Sim, collider: Collider, transform: Transform) -> hecs::Entity {
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            collider,
+            transform,
+        ))
+    }
+
+    fn collider_world_translation(sim: &Sim, entity: hecs::Entity) -> Vec3 {
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+        let handle = state.colliders[&entity];
+        state.world.colliders.get(handle).unwrap().translation()
+    }
+
+    #[test]
+    fn an_offset_turns_with_the_entity_rotation_but_ignores_its_scale() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        let mut collider = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::splat(0.5),
+        });
+        collider.offset = Vec3::new(0.0, 2.0, 0.0);
+        let mut transform = Transform::from_position(Vec3::new(1.0, 0.0, 0.0));
+        // 90 degrees about +Z turns local +Y into world -X.
+        transform.rotation = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        transform.scale = Vec3::splat(10.0);
+        let entity = spawn_fixed(&mut sim, collider, transform);
+
+        sim.step().unwrap();
+
+        let center = collider_world_translation(&sim, entity);
+        assert!(
+            (center - Vec3::new(-1.0, 0.0, 0.0)).length() < 1e-5,
+            "expected the offset rotated into world -X and unscaled, got {center}"
+        );
+        // The entity itself stays where it was put.
+        let position = sim.world.get::<&Transform>(entity).unwrap().position;
+        assert_eq!(position, Vec3::new(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_base_origin_dynamic_box_comes_to_rest_with_its_origin_on_the_ground() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        spawn_ground(&mut sim);
+        let mut collider = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(0.4, 0.5, 0.4),
+        });
+        collider.offset = Vec3::new(0.0, 0.5, 0.0);
+        let crate_ = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Dynamic,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            collider,
+            Transform::from_position(Vec3::new(0.0, 2.0, 0.0)),
+        ));
+
+        sim.run(300).unwrap();
+
+        // Ground top is at y=0.1; the box's bottom is the entity's origin.
+        let resting_y = sim.world.get::<&Transform>(crate_).unwrap().position.y;
+        assert!(
+            (resting_y - 0.1).abs() < 0.02,
+            "expected the box's origin (its base) to rest on the ground top at y=0.1, got y={resting_y}"
+        );
+    }
+
+    #[test]
+    fn a_ball_comes_to_rest_on_top_of_an_upright_base_origin_cylinder() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        spawn_ground(&mut sim);
+        let mut barrel = Collider::new(ColliderShape::Cylinder {
+            half_height: 1.0,
+            radius: 1.0,
+        });
+        barrel.offset = Vec3::new(0.0, 1.0, 0.0);
+        spawn_fixed(&mut sim, barrel, Transform::from_position(Vec3::ZERO));
+        let ball = spawn_ball(&mut sim, 5.0);
+
+        sim.run(300).unwrap();
+
+        // Flat cap at y=2 (offset 1 + half_height 1), ball radius 0.5. A
+        // box/capsule/sphere stand-in would rest elsewhere or roll off.
+        let resting = sim.world.get::<&Transform>(ball).unwrap().position;
+        assert!(
+            (resting.y - 2.5).abs() < 0.02 && resting.x.abs() < 1e-3 && resting.z.abs() < 1e-3,
+            "expected the ball to rest on the cylinder's flat top at y=2.5, got {resting}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_collider_built_in_rust_fails_the_tick_with_a_structured_code() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        spawn_ground(&mut sim);
+        let mut collider = Collider::new(ColliderShape::Cylinder {
+            half_height: 0.5,
+            radius: -0.3,
+        });
+        collider.offset = Vec3::ZERO;
+        spawn_fixed(&mut sim, collider, Transform::from_position(Vec3::ZERO));
+
+        let (system, error) = sim.step().unwrap_err();
+        assert_eq!(system, "physics");
+        assert_eq!(error.code, "PHYSICS_INVALID_COLLIDER");
+        assert!(error.message.contains("radius"), "{}", error.message);
+        assert_eq!(sim.tick, 0, "a failed tick isn't consumed");
+        // Nothing was registered, not even the valid ground.
+        assert!(sim
+            .resources
+            .get::<PhysicsState>()
+            .unwrap()
+            .bodies
+            .is_empty());
+    }
+
+    #[test]
     fn build_collider_maps_sensor_and_collision_groups() {
         let collider = Collider {
             shape: ColliderShape::Sphere { radius: 0.5 },
@@ -304,6 +475,7 @@ mod tests {
             sensor: true,
             membership: 4,
             filter: 8,
+            offset: Vec3::ZERO,
         };
         let built = build_collider(&collider).build();
         assert!(built.is_sensor());
@@ -331,6 +503,7 @@ mod tests {
                 sensor: false,
                 membership: 2, // GROUP_2
                 filter: 2,     // only interacts with GROUP_2
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -347,6 +520,7 @@ mod tests {
                 sensor: false,
                 membership: 1, // GROUP_1 — not in ground's filter (2)
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(0.0, 3.0, 0.0)),
         ));
@@ -379,6 +553,7 @@ mod tests {
                 sensor: false,
                 membership: 2, // GROUP_2
                 filter: 1,     // interacts with GROUP_1
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -395,6 +570,7 @@ mod tests {
                 sensor: false,
                 membership: 1, // GROUP_1 — in ground's filter (1)
                 filter: 2,     // GROUP_2 — in ground's membership (2)
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(0.0, 3.0, 0.0)),
         ));
@@ -521,6 +697,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(0.0, 100.0, 0.0)),
         ));
@@ -564,6 +741,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -605,6 +783,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(0.0, 100.0, 0.0)),
         ));
@@ -660,6 +839,7 @@ mod tests {
                 sensor: false,
                 membership: 1,
                 filter: u32::MAX,
+                offset: Vec3::ZERO,
             },
             Transform::from_position(Vec3::new(0.0, 50.0, 0.0)),
         ));

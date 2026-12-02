@@ -54,7 +54,8 @@ exposure = -0.5
 # inside the camera's 300 m far plane even at the corners (P11's stopgap
 # until real terrain). uv_scale repeats forest_ground_06 (a ~2 m scan)
 # every 2 m instead of stretching one tile over the whole ground (P2,
-# ADR-0028).
+# ADR-0028). The collider is offset down by its half-height so its top is
+# the visible plane at y=0 (P7, ADR-0034).
 [[entity]]
 name = "ground"
 [entity.components.Transform]
@@ -63,6 +64,7 @@ scale = [100.0, 1.0, 100.0]
 body_type = "fixed"
 [entity.components.Collider]
 shape = { kind = "box", half_extents = [200.0, 0.1, 200.0] }
+offset = [0.0, -0.1, 0.0]
 [entity.components.MeshRef]
 mesh = "plane"
 [entity.components.Material]
@@ -73,6 +75,10 @@ normal_texture = "8b8657ce2da8ac235c6be0b63a2112a72ff8c9893b70fad4e7af722582e77c
 roughness = 1.0
 uv_scale = [200.0, 200.0]
 
+# Collider sizes below are measured from each mesh's bounds (P7,
+# ADR-0034). The scans' origins are at their base, except the fire pit's,
+# which is at its center; offsets lift each collider onto the ground.
+
 [[entity]]
 name = "fire_pit"
 [entity.components.Transform]
@@ -82,7 +88,7 @@ scale = [1, 1, 1]
 [entity.components.RigidBody]
 body_type = "fixed"
 [entity.components.Collider]
-shape = { kind = "box", half_extents = [0.7, 0.2, 0.7] }
+shape = { kind = "cylinder", half_height = 0.2, radius = 0.72 }
 [entity.components.MeshRef]
 mesh = { asset = "ee140967f5a3136ff2f5655f63bdfadb0baa9cbc7ff4bafe1905140fd996bc01" }
 tangent = "a4c56ba0e415092f40f96fd58efec72ce2d5a61476c2aa0f9f73b465fb89952a"
@@ -104,7 +110,8 @@ scale = [1, 1, 1]
 [entity.components.RigidBody]
 body_type = "fixed"
 [entity.components.Collider]
-shape = { kind = "box", half_extents = [0.6, 0.45, 0.25] }
+shape = { kind = "box", half_extents = [0.58, 0.445, 0.25] }
+offset = [0.0, 0.445, 0.0]
 [entity.components.MeshRef]
 mesh = { asset = "b8c3ae070553111231f413636368c1a0432f6d298c1d55345ff2be17564be269" }
 tangent = "0944da1bb08dc3c02ba4b6970e9e8bae1b83c9399ae66a3c875761362721703e"
@@ -126,7 +133,9 @@ scale = [1, 1, 1]
 [entity.components.RigidBody]
 body_type = "fixed"
 [entity.components.Collider]
-shape = { kind = "box", half_extents = [0.41, 0.17, 0.21] }
+# Covers all three crate parts (body, lid, latch).
+shape = { kind = "box", half_extents = [0.41, 0.175, 0.205] }
+offset = [0.0, 0.167, 0.009]
 [entity.components.MeshRef]
 mesh = { asset = "80de354ed48c9c9de4df4d4451ab848f8be801af4b2e15a5e8ab0c712af1bb3b" }
 tangent = "84558edb27ce73c73c5991c89fb8ed65399baac7a4ccdd05266cca53941f72a6"
@@ -184,7 +193,8 @@ scale = [1, 1, 1]
 [entity.components.RigidBody]
 body_type = "fixed"
 [entity.components.Collider]
-shape = { kind = "box", half_extents = [0.28, 0.9, 0.28] }
+shape = { kind = "cylinder", half_height = 0.44, radius = 0.28 }
+offset = [0.0, 0.44, 0.0]
 [entity.components.MeshRef]
 mesh = { asset = "999dc203335a1e38e7c2f1925f93901634cb7655cd9fed1d9586c8737ed8910a" }
 tangent = "85bb96a6d37f21a9a9ec0128ffe7cf1c93e1530270df9ab8a33f2876ec76b59b"
@@ -197,12 +207,20 @@ metallic_roughness_texture = "6a0f745b8f3a95ea670163d7682a89c81780f5101a05223ea5
 normal_texture = "9c2d21217f387924c9fda104dedba2c88593dd0d12c3668c8432bcdcc7195ecf"
 normal_scale = 1.000000
 
+# Colliders don't scale with Transform.scale, so the boulders' boxes are the
+# scaled mesh bounds, trimmed ~10% horizontally for the rounded sides. A box
+# is a rough fit for a rock (P18). The stones below get the same treatment.
 [[entity]]
 name = "boulder"
 [entity.components.Transform]
 position = [-3.5, 0, -3.0]
 rotation = [0, 0.5, 0, 0.8660254]
 scale = [8, 8, 8]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [0.6, 0.575, 1.15] }
+offset = [-0.028, 0.56, -0.144]
 [entity.components.MeshRef]
 mesh = { asset = "ad4a06863975eac5a6420e1e10bd667b9b7eafb7a1fb6e9132ce0d655387ae30" }
 tangent = "8e2ca74a8d8ace0fc742476c4ccb39db6c081c974494efd1baedbecfe60a482f"
@@ -221,6 +239,11 @@ name = "boulder_2"
 position = [4.5, 0, -4.5]
 rotation = [0, -0.7071068, 0, 0.7071068]
 scale = [6, 7, 6]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [0.45, 0.5, 0.86] }
+offset = [-0.021, 0.49, -0.108]
 [entity.components.MeshRef]
 mesh = { asset = "ad4a06863975eac5a6420e1e10bd667b9b7eafb7a1fb6e9132ce0d655387ae30" }
 tangent = "8e2ca74a8d8ace0fc742476c4ccb39db6c081c974494efd1baedbecfe60a482f"
@@ -239,6 +262,11 @@ name = "stone"
 position = [1.2, 0, 1.6]
 rotation = [0, 0, 0, 1]
 scale = [12, 12, 12]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [0.4, 0.198, 0.78] }
+offset = [0.0, 0.186, 0.138]
 [entity.components.MeshRef]
 mesh = { asset = "a5c1b852fdaf9772870e1811c8fc4036dbb548aa076a1a854cb242c7dfd409b0" }
 tangent = "86c95a7013b9aeb39b5eb7b7af656c25e345e54e25074574cbae5b60d95aa964"
@@ -257,6 +285,11 @@ name = "stone_2"
 position = [-1.0, 0, -1.4]
 rotation = [0, 0.9238795, 0, 0.3826834]
 scale = [9, 9, 9]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [0.3, 0.149, 0.59] }
+offset = [0.0, 0.14, 0.104]
 [entity.components.MeshRef]
 mesh = { asset = "a5c1b852fdaf9772870e1811c8fc4036dbb548aa076a1a854cb242c7dfd409b0" }
 tangent = "86c95a7013b9aeb39b5eb7b7af656c25e345e54e25074574cbae5b60d95aa964"

@@ -31,6 +31,7 @@ pub fn build(seed: u64) -> Sim {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
     ));
     sim.world.spawn((
@@ -47,6 +48,7 @@ pub fn build(seed: u64) -> Sim {
             sensor: false,
             membership: 1,
             filter: u32::MAX,
+            offset: Vec3::ZERO,
         },
     ));
     sim.scheduler_mut().add_system("physics", physics_step);

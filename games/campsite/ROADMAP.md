@@ -29,7 +29,7 @@ A milestone is done when its screenshot or behavior is reviewed, not when its co
 
 ## Milestones
 
-**Now:** M2, waiting on 2 engine items (0 of 2 done), both now in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
+**Now:** M2, waiting on 2 engine items (1 of 2 done), both now in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section. Each milestone lists exactly what has to land first, under "Unblocked when". Engine items use the same bold names as [`/ROADMAP.md`](../../ROADMAP.md), whose **Now** section is grouped by the milestone it unblocks. When an engine item lands, tick it here too.
 
 ### M0 — Scaffold ✅
 
@@ -55,7 +55,7 @@ Game-side work for M1, all done: the ground tiles every 2 m (P2), the sun `Light
 Colliders that match the meshes, no floating or sinking props, comfortable controller tuning at real scale, and ambient audio (wind, birds; audio playback already exists).
 
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M2"):
-- [ ] **Collider offsets and a cylinder shape** (P7)
+- [x] **Collider offsets and a cylinder shape** (P7)
 - [ ] **Prefabs / templates** (P6). Not strictly blocking, but M2 means re-placing every prop, and that's painful without them.
 
 ### M3 — A tiny bit of game
@@ -87,7 +87,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P4 | M0 | `engine render` / `inspect` / `test` / `run` and the MCP tools only know the engine's built-in components, so they can't load a game's own scene. The game has to hand-roll its own `render` path and argument parsing, and an agent can't drive the game through the documented CLI/MCP surface at all. | high | engine → "game-registry-aware CLI/MCP" item. **Closed**: `campsite` is now the shared engine CLI (and `campsite mcp` the MCP server) over the game's registry, and the hand-rolled render path and parser are gone ([ADR-0029](../../docs/decisions/0029-game-registry-aware-cli-mcp.md)) |
 | P5 | M0 | The imported store is about 2.5× the size of its sources (47 MB from 19 MB of JPEG/HDR), because import re-encodes JPEG as PNG. Too big to commit, so the store is gitignored and rebuilt from the manifest. | med | engine → assets backlog (texture compression item; also keep JPEG as-is). Game: gitignored store + manifest ([ADR-0027](../../docs/decisions/0027-vertical-slice-and-pain-point-loop.md)) |
 | P6 | M0 | The scene format has no prefabs. Every placement repeats the mesh, tangent, and five texture hashes, and a multi-part asset (the crate is 3 meshes) needs one entity per part, each with a duplicated `Transform`. | med | engine → new scene-format backlog item (prefabs), plus the existing hierarchy item |
-| P7 | M0 | Colliders have no offset from the entity origin, and there's no cylinder shape. Scanned props have their origin at the base, so a box collider sits half underground. The barrel and fire pit use approximating boxes. | med | engine → physics backlog |
+| P7 | M0 | Colliders have no offset from the entity origin, and there's no cylinder shape. Scanned props have their origin at the base, so a box collider sits half underground. The barrel and fire pit use approximating boxes. | med | **closed.** engine → "Collider offsets and a cylinder shape" ([ADR-0034](../../docs/decisions/0034-collider-offset-and-cylinder-shape.md)). Every prop's collider is now sized from its mesh's bounds and offset onto the ground; the barrel and fire pit are cylinders; the ground's collider top is the visible plane, so the player no longer walks 10 cm above it. The boulders and stones got colliders too (boxes, see P18). `prop_colliders_sit_on_the_ground` keeps them there |
 | P8 | M0 | Scene entity names (`SceneName`) are private to engine-scene, so Rust code and tests can't look an entity up by the name the scene gave it. Tests find entities by marker component instead. | low | engine → gameplay backlog |
 | P9 | M0 | `engine import --format json` returns only the TOML `fragment`. The hashes (`mesh_hashes`, `texture_hash`, ...) that `weft_import` returns aren't there, so a script has to regex them out of TOML. | low | engine → assets backlog |
 | P10 | M0 | Poly Haven "texture" downloads ship as a glTF preview sphere, so importing one gives a useless mesh. The fetch tool imports the three maps as separate images instead, and the scene wires them into a `Material` by hand. | low | game/tooling: handled in `tools/asset-fetch` |
@@ -98,3 +98,5 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P15 | M1 | The scanned rocks are authored glossy (roughness 0.3–0.5), and with IBL they reflect the sky everywhere, crevices and shadowed faces included, which reads as a faint bluish sheen. `Material` has no occlusion map, so nothing darkens the reflections in cavities (Poly Haven ships AO in the ARM map's R channel). | med | engine → rendering backlog "Ambient occlusion" item (occlusion map + specular occlusion first) |
 | P16 | M1 | MSAA smooths silhouettes only. The barrel's ribbed normal map and the gravel still show a little shading aliasing (specular crawl), which shows more in motion than in a still. | low | engine → rendering backlog: "Specular anti-aliasing" (Toksvig) item, and the TAA item |
 | P17 | M1 | Shadows end abruptly ~26 m from the camera target: there's one fixed orthographic shadow volume, so distant props and the far ground are never shadowed. | low | engine → rendering backlog "Cascaded shadow maps" item |
+| P18 | M2 | The rocks' colliders are boxes (scaled mesh bounds, trimmed ~10% horizontally), so the player bumps into air at their corners and can't touch the rock where it's narrower than its box. A rock wants a convex hull. | low | engine → gameplay backlog's physics item (convex-hull and compound colliders) |
+| P19 | M2 | Nothing reports a mesh's bounds, so sizing a collider to a scanned prop meant decoding the store's mesh files by hand (a throwaway script reading the bincode positions). `engine import` (or `inspect`) could report each mesh's AABB. | low | engine → assets backlog (report mesh bounds from import). Prefabs (P6) will make it a once-per-asset chore rather than once per placement |
