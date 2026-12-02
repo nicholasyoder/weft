@@ -54,7 +54,7 @@ Game-side work for M1, all done: the ground tiles every 2 m (P2), the sun `Light
 
 ### M2 — Feels right to walk ✅
 
-Signed off 2026-12-02 after the user played it: walking, the controller and the ambience all felt right. The one new issue was shadow edges jittering as the player moves, logged as P29. P18 and P24–P28 are also still open.
+Signed off 2026-12-02 after the user played it: walking, the controller and the ambience all felt right. The one new issue was shadow edges jittering as the player moves, logged as P29 and fixed the same day. P18 and P24–P28 are still open.
 
 Colliders that match the meshes, no floating or sinking props, comfortable controller tuning at real scale, and ambient audio (wind, birds; audio playback already exists).
 
@@ -122,4 +122,4 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P26 | M2 | Mixer groups are fixed: a looping `AudioSource` always goes through `[audio]`'s `music` and a one-shot through `sfx`, so the wind bed and the birdsong are in different groups and there's no "ambience" volume. | low | engine → gameplay backlog's audio item (named groups per source) |
 | P27 | M2 | Getting a seamless ambience loop was a dev-side job: the engine wraps a loop with no crossfade (a hard seam clicks or jumps in level, which every CC0 wind recording tried had), and Freesound's originals need a login, so the source is its lossy preview. `direct.py` cuts and crossfades the loop with ffmpeg + numpy, and pins the result's hash, because a different ffmpeg could decode it differently. | low | game/tooling: handled in `tools/asset-fetch/direct.py`. Accepted: loop prep is authoring, not engine work |
 | P28 | M2 | A long ambience is decoded whole at its first tick: the 135 s wind loop is ~52 MB of f32 frames in memory. Fine for one bed, not for several. | low | engine → gameplay backlog's audio item (streaming large files) |
-| P29 | M2 | Shadow edges jitter as the player moves. The shadow map's orthographic volume is re-centred on the camera target every frame without snapping to whole shadow texels (~2.5 cm), so the rasterized edges shift from frame to frame. Seen in the M2 play-test. | med | engine → rendering backlog "Stable shadow maps" |
+| P29 | M2 | Shadow edges jitter as the player moves. The shadow map's orthographic volume is re-centred on the camera target every frame without snapping to whole shadow texels (~2.5 cm), so the rasterized edges shift from frame to frame. Seen in the M2 play-test. | med | **closed.** engine → rendering backlog "Stable shadow maps": the volume now moves in whole texels, so the texel grid stays fixed in the world; `shadow_texel_grid_stays_fixed_in_the_world_as_the_target_moves` pins it |

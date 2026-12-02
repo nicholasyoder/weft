@@ -54,7 +54,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 → [docs/design/rendering.md](docs/design/rendering.md)
 
-- [ ] Stable shadow maps: snap the shadow volume's centre to whole shadow texels in light space, so edges don't shift as the camera moves. Cascades will need the same fix for each cascade. Small; the volume is built in `shadow_view_proj_for`. *campsite P29.*
+- [x] Stable shadow maps: the shadow volume's centre snaps to whole shadow texels in light space, so edges stay put as the camera moves (`shadow_view_proj_for`). Each cascade will need the same snapping. *campsite P29.*
 - [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target, so shadows stop abruptly ~26 m out). *campsite P17.*
 - [ ] Spot lights.
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.

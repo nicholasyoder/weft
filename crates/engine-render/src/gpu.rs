@@ -2343,6 +2343,13 @@ struct ExtractedScene {
 /// matrix: an orthographic frustum of fixed half-extent, centered on the
 /// main camera's look-at `target` — not scene-bounds-fitted or cascaded, a
 /// deliberate, named scoping limit (see Phase 5 / `visual-realism-plan.md`).
+///
+/// The volume's centre is snapped to whole shadow texels in light space
+/// (campsite P29). Following `target` continuously would slide the texel
+/// grid across the world by sub-texel amounts every frame, so each shadow
+/// edge would be rasterized onto different texels as the camera moved and
+/// visibly crawl. Snapped, the grid stays fixed in the world and only ever
+/// moves by whole texels, which leaves every edge where it was.
 fn shadow_view_proj_for(direction: Vec3, target: Vec3) -> Mat4 {
     let dir = direction.normalize();
     // A look-at view needs an up vector not parallel to `dir` — `Y` fails
@@ -2352,6 +2359,13 @@ fn shadow_view_proj_for(direction: Vec3, target: Vec3) -> Mat4 {
     } else {
         Vec3::Y
     };
+    // The light's rotation alone (no translation), so `target`'s light-space
+    // x/y can be rounded to the texel grid and mapped back to world space.
+    let rotation = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, dir, up);
+    let mut light_space = rotation.transform_point3(target);
+    light_space.x = (light_space.x / SHADOW_TEXEL_WORLD).round() * SHADOW_TEXEL_WORLD;
+    light_space.y = (light_space.y / SHADOW_TEXEL_WORLD).round() * SHADOW_TEXEL_WORLD;
+    let target = rotation.inverse().transform_point3(light_space);
     let eye = target - dir * (SHADOW_FAR * 0.5);
     let view = glam::camera::rh::view::look_at_mat4(eye, target, up);
     let proj = glam::camera::rh::proj::directx::orthographic(
@@ -3216,6 +3230,33 @@ fn read_back(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fixed world point must land at the same sub-texel position in the
+    /// shadow map however the camera target moves (campsite P29). If it
+    /// didn't, shadow edges would be rasterized onto different texels each
+    /// frame and crawl as the player walked.
+    #[test]
+    fn shadow_texel_grid_stays_fixed_in_the_world_as_the_target_moves() {
+        let direction = Vec3::new(-0.4, -1.0, -0.3);
+        let point = Vec3::new(1.3, 0.2, -2.7);
+        let texels = |target: Vec3| {
+            let clip = shadow_view_proj_for(direction, target).project_point3(point);
+            // NDC x/y in [-1, 1] → texel coordinates.
+            let half = SHADOW_MAP_SIZE as f32 / 2.0;
+            (clip.x * half, clip.y * half)
+        };
+        let frac = |v: f32| v - v.floor();
+        let (x0, y0) = texels(Vec3::ZERO);
+        for i in 1..200 {
+            let t = i as f32 * 0.0137;
+            let (x, y) = texels(Vec3::new(t, 0.3 * t, -0.7 * t));
+            let dx = (frac(x) - frac(x0)).abs();
+            let dy = (frac(y) - frac(y0)).abs();
+            // Allow wrap-around at the texel boundary plus f32 noise.
+            assert!(dx.min(1.0 - dx) < 1e-2, "x drifted {dx} texels at step {i}");
+            assert!(dy.min(1.0 - dy) < 1e-2, "y drifted {dy} texels at step {i}");
+        }
+    }
 
     /// Two materials sharing a base-color hash but differing
     /// metallic-roughness hashes must produce distinct `texture_cache`
