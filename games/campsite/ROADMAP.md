@@ -77,7 +77,7 @@ Gather a few pieces of firewood, then light the fire as the sun sets. The fire i
 
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M3"):
 - [x] **Emissive materials**: glowing embers, and the first thing bright enough for bloom to catch ([ADR-0037](../../docs/decisions/0037-emissive-materials.md))
-- [ ] **Bloom**: the embers, flames and fire-lit highlights glow instead of clipping to flat shapes
+- [x] **Bloom**: the embers, flames and fire-lit highlights glow instead of clipping to flat shapes ([ADR-0038](../../docs/decisions/0038-energy-conserving-bloom.md); `Camera.bloom`, try ~0.06)
 - [ ] **Particles (additive)**: the flames and sparks
 - [ ] **Environment-map crossfade**: the sky fades from the day HDRI to a CC0 dusk HDRI, its lighting with it
 

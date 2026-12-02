@@ -28,6 +28,7 @@ fn camera_at(position: Vec3) -> (Transform, Camera) {
             exposure: 0.0,
             tonemap: Default::default(),
             msaa: 4,
+            bloom: 0.0,
         },
     )
 }
@@ -521,6 +522,98 @@ fn a_non_finite_exposure_is_a_structured_error() {
             render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
         assert_eq!(err.code(), "RENDER_INVALID_EXPOSURE");
     }
+}
+
+/// A small white-hot cube in front of a camera whose `bloom` is `bloom`.
+fn bloom_world(bloom: f32) -> hecs::World {
+    let mut world = hecs::World::new();
+    let (transform, camera) = camera_at(Vec3::new(0.0, 0.0, 4.0));
+    world.spawn((transform, Camera { bloom, ..camera }));
+    let (mut transform, mesh, material) = cube_at(Vec3::ZERO);
+    transform.scale = Vec3::splat(0.4);
+    world.spawn((
+        transform,
+        mesh,
+        Material {
+            color: [0.0, 0.0, 0.0],
+            emissive: [8.0, 8.0, 8.0],
+            ..material
+        },
+    ));
+    world
+}
+
+#[test]
+fn an_invalid_bloom_is_a_structured_error() {
+    for bloom in [
+        -0.1,
+        -0.0001,
+        1.0001,
+        2.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        let assets_dir = scratch_assets_dir();
+        let err = render_scene(
+            &bloom_world(bloom),
+            16,
+            16,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_BLOOM", "bloom = {bloom}");
+    }
+    // Both ends of the range are valid.
+    for bloom in [0.0, 1.0] {
+        let assets_dir = scratch_assets_dir();
+        render_scene(
+            &bloom_world(bloom),
+            16,
+            16,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap_or_else(|e| panic!("bloom = {bloom}: {e}"));
+    }
+}
+
+/// One context (`engine play`'s path) follows `Camera.bloom` between
+/// frames, and across frame-size changes, which rebuild the bloom chain:
+/// turning it back off returns the exact original frame.
+#[test]
+fn a_reused_context_follows_camera_bloom_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let mut frame = |bloom: f32, size: u32| {
+        render_scene_with_context(
+            &mut ctx,
+            &bloom_world(bloom),
+            size,
+            size,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap()
+    };
+    let off = frame(0.0, 64);
+    let on = frame(0.1, 64);
+    // Tiny and odd sizes in between: a one-level chain, then a clamped one.
+    assert_eq!(frame(0.1, 1).dimensions(), (1, 1));
+    assert_eq!(frame(0.1, 7).dimensions(), (7, 7));
+    let off_again = frame(0.0, 64);
+    let on_again = frame(0.1, 64);
+    assert_eq!(off.as_raw(), off_again.as_raw());
+    assert_eq!(on.as_raw(), on_again.as_raw());
+    // The cube spans roughly pixels 27..37; just outside it, on the dark
+    // clear color, bloom adds a glow.
+    let beside = |image: &image::RgbaImage| image.get_pixel(32, 22).0;
+    let (dark, glow) = (beside(&off), beside(&on));
+    assert!(
+        glow[0] > dark[0].saturating_add(15),
+        "bloom should glow beside the hot cube: {dark:?} -> {glow:?}"
+    );
 }
 
 /// A cube lit only by `intensities.len()` point lights on a ring above it,

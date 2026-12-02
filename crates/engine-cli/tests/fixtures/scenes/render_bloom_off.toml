@@ -1,0 +1,101 @@
+# render_bloom.toml with bloom off: the reference its golden is reviewed against.
+# blur of the HDR frame back in before tone mapping. Left to right: a plain
+# grey cube (no emission), a hot ember sphere at emissive [8, 2, 0.3], and a
+# cube glowing a soft blue below 1. In front, a small white-hot cube at
+# [6, 6, 6]. The two hot emitters glow softly into the dark around them;
+# the dim blue cube and the lit surfaces stay crisp, since an
+# energy-conserving mix only visibly spreads what's far brighter than its
+# surroundings. render_bloom_off.toml is this scene with bloom = 0.
+
+[environment]
+sky_color = [0.02, 0.03, 0.07]
+ground_color = [0.01, 0.01, 0.01]
+intensity = 0.4
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.0, 2.2, 5.0]
+
+[entity.components.Camera]
+target = [0.0, 0.2, 0.0]
+fov_y_degrees = 45.0
+bloom = 0.0
+
+[[entity]]
+name = "moon"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.6, -0.5, -0.4]
+color = [0.6, 0.7, 1.0]
+intensity = 0.4
+casts_shadow = true
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, -0.5, 0.0]
+scale = [2.0, 1.0, 2.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.5, 0.5, 0.5]
+
+[[entity]]
+name = "plain"
+
+[entity.components.Transform]
+position = [-1.6, 0.0, -0.5]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "ember"
+
+[entity.components.Transform]
+position = [0.0, 0.0, -0.5]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.05, 0.02, 0.01]
+emissive = [8.0, 2.0, 0.3]
+
+[[entity]]
+name = "blue_glow"
+
+[entity.components.Transform]
+position = [1.6, 0.0, -0.5]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.02, 0.02, 0.02]
+emissive = [0.3, 0.6, 1.0]
+
+[[entity]]
+name = "white_hot"
+
+[entity.components.Transform]
+position = [0.0, -0.25, 1.3]
+scale = [0.4, 0.4, 0.4]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.02, 0.02, 0.02]
+emissive = [6.0, 6.0, 6.0]

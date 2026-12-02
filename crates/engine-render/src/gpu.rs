@@ -222,7 +222,9 @@ struct TonemapParams {
     exposure_scale: f32,
     curve: u32,
     encode_srgb: u32,
-    _pad: u32,
+    bloom_strength: f32,
+    bloom_scale: f32,
+    _pad: [u32; 3],
 }
 
 /// The scene camera's tone-mapping inputs, extracted from `Camera`.
@@ -231,6 +233,37 @@ struct TonemapSettings {
     /// Stops (EV); the shader multiplies radiance by `2^exposure`.
     exposure: f32,
     operator: Tonemap,
+    /// `Camera.bloom`, validated to `[0, 1]`; `0` skips the bloom passes.
+    bloom: f32,
+}
+
+/// The most levels a bloom chain has (ADR-0038). Only very large frames
+/// reach it: `bloom_level_count` stops the chain when its smallest level's
+/// short side is 4–7 texels, which takes 8 levels at 1024 px and up.
+const MAX_BLOOM_LEVELS: u32 = 8;
+
+/// How many levels the bloom chain has for a `width`x`height` frame. Level
+/// `i` is the frame halved `i + 1` times (`bloom_level_size`). The chain
+/// stops two halvings short of 1 texel on the short side, so its last level
+/// is 4–7 texels across: the glow's reach is then a fixed fraction of the
+/// frame, whatever its resolution. Never 0, so a 1x1 or 3x2 frame still
+/// gets a valid (if pointless) one-level chain rather than a panic.
+fn bloom_level_count(width: u32, height: u32) -> u32 {
+    width
+        .min(height)
+        .max(1)
+        .ilog2()
+        .saturating_sub(2)
+        .clamp(1, MAX_BLOOM_LEVELS)
+}
+
+/// The size of bloom level `level`: the frame halved `level + 1` times,
+/// rounding down, but never below 1 texel on either axis.
+fn bloom_level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
+    (
+        (width >> (level + 1)).max(1),
+        (height >> (level + 1)).max(1),
+    )
 }
 
 /// `sky_shader.wgsl`'s uniform — see that file for each field.
@@ -267,6 +300,17 @@ struct FrameTargets {
     msaa_view: Option<wgpu::TextureView>,
     hdr_view: wgpu::TextureView,
     tonemap_bind_group: wgpu::BindGroup,
+    /// One render-target view per bloom level, largest (half the frame)
+    /// first — see `bloom_level_count`. Allocated with the other targets
+    /// even when bloom is off, so the tone-map bind group always has a
+    /// level 0 to bind.
+    bloom_levels: Vec<wgpu::TextureView>,
+    /// `bloom_down[i]` samples what downsample pass `i` reads to write
+    /// level `i`: the resolved HDR frame for level 0, else level `i - 1`.
+    bloom_down: Vec<wgpu::BindGroup>,
+    /// `bloom_up[i]` samples level `i + 1`, which upsample pass `i` adds
+    /// onto level `i`. One shorter than `bloom_levels`.
+    bloom_up: Vec<wgpu::BindGroup>,
 }
 
 /// The three pipelines that draw into the main HDR pass, built for one MSAA
@@ -563,6 +607,14 @@ pub struct RenderContext {
     tonemap_pipeline_layout: wgpu::PipelineLayout,
     tonemap_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     tonemap_params_buffer: wgpu::Buffer,
+    // Bloom (ADR-0038): fullscreen passes between the main pass and the
+    // tone map, all writing `HDR_FORMAT`, so built once here. The chain's
+    // textures and bind groups are per size, in `FrameTargets`.
+    bloom_bind_group_layout: wgpu::BindGroupLayout,
+    bloom_sampler: wgpu::Sampler,
+    bloom_downsample_karis: wgpu::RenderPipeline,
+    bloom_downsample: wgpu::RenderPipeline,
+    bloom_upsample: wgpu::RenderPipeline,
     // Sky pass (ADR-0025) — a fullscreen triangle at the far plane, drawn
     // last in the main pass. Its bind group holds the environment map, so
     // it's rebuilt only when the scene's map hash changes; one slot is
@@ -1306,6 +1358,23 @@ impl RenderContext {
                         },
                         count: None,
                     },
+                    // The bloom chain's level 0, sampled bilinearly.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             });
         let tonemap_pipeline_layout =
@@ -1320,6 +1389,100 @@ impl RenderContext {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        let bloom_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-bloom-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("bloom_shader.wgsl").into()),
+        });
+        let bloom_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("weft-bloom-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let bloom_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-bloom-pipeline-layout"),
+                bind_group_layouts: &[Some(&bloom_bind_group_layout)],
+                immediate_size: 0,
+            });
+        // Bilinear and clamped, so the 13-tap and tent filters' taps
+        // between texels are hardware-averaged and the frame's edges
+        // repeat rather than wrap or darken.
+        let bloom_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-bloom-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bloom_pipeline = |label, entry_point, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&bloom_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &bloom_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &bloom_shader,
+                    entry_point: Some(entry_point),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let bloom_downsample_karis = bloom_pipeline(
+            "weft-bloom-downsample-karis-pipeline",
+            "fs_downsample_karis",
+            None,
+        );
+        let bloom_downsample =
+            bloom_pipeline("weft-bloom-downsample-pipeline", "fs_downsample", None);
+        // Additive: each upsample lands on top of the level's own
+        // downsample, which the pass loads rather than clears.
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let bloom_upsample = bloom_pipeline(
+            "weft-bloom-upsample-pipeline",
+            "fs_upsample",
+            Some(wgpu::BlendState {
+                color: additive,
+                alpha: additive,
+            }),
+        );
 
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-sky-shader"),
@@ -1426,6 +1589,11 @@ impl RenderContext {
             tonemap_pipeline_layout,
             tonemap_pipelines: HashMap::new(),
             tonemap_params_buffer,
+            bloom_bind_group_layout,
+            bloom_sampler,
+            bloom_downsample_karis,
+            bloom_downsample,
+            bloom_upsample,
             sky_bind_group_layout,
             sky_sampler,
             sky_params_buffer,
@@ -1730,6 +1898,56 @@ impl RenderContext {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 1,
             );
+            // The bloom chain: one texture, one mip per level, so each
+            // level is its own view (a render target and a sampled source).
+            let level_count = bloom_level_count(width, height);
+            let (bloom_width, bloom_height) = bloom_level_size(width, height, 0);
+            let bloom_texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("weft-bloom-chain"),
+                size: wgpu::Extent3d {
+                    width: bloom_width,
+                    height: bloom_height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: level_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let bloom_levels: Vec<_> = (0..level_count)
+                .map(|level| {
+                    bloom_texture.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("weft-bloom-level"),
+                        base_mip_level: level,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let bloom_source = |view: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("weft-bloom-bind-group"),
+                    layout: &self.bloom_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                        },
+                    ],
+                })
+            };
+            let bloom_down = std::iter::once(&hdr_view)
+                .chain(&bloom_levels[..bloom_levels.len() - 1])
+                .map(bloom_source)
+                .collect();
+            let bloom_up = bloom_levels[1..].iter().map(bloom_source).collect();
             let tonemap_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("weft-tonemap-bind-group"),
                 layout: &self.tonemap_bind_group_layout,
@@ -1742,6 +1960,14 @@ impl RenderContext {
                         binding: 1,
                         resource: self.tonemap_params_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&bloom_levels[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
                 ],
             });
             self.targets = Some(FrameTargets {
@@ -1752,6 +1978,9 @@ impl RenderContext {
                 msaa_view,
                 hdr_view,
                 tonemap_bind_group,
+                bloom_levels,
+                bloom_down,
+                bloom_up,
             });
         }
         self.targets.as_ref().unwrap()
@@ -1787,13 +2016,18 @@ impl RenderContext {
         let main_pipelines = self.main_pipelines_for(msaa);
         let ui_pipeline = self.ui_pipeline_for(color_format);
         let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
-        let (depth_view, msaa_view, hdr_view, tonemap_bind_group) = {
+        let (depth_view, msaa_view, hdr_view, tonemap_bind_group, bloom_chain) = {
             let targets = self.targets_for(width, height, msaa);
             (
                 targets.depth_view.clone(),
                 targets.msaa_view.clone(),
                 targets.hdr_view.clone(),
                 targets.tonemap_bind_group.clone(),
+                (
+                    targets.bloom_levels.clone(),
+                    targets.bloom_down.clone(),
+                    targets.bloom_up.clone(),
+                ),
             )
         };
         let asset_store = engine_assets::AssetStore::new(assets_dir);
@@ -2168,13 +2402,69 @@ impl RenderContext {
             }
         }
 
+        // Bloom (ADR-0038), only when it's on: downsample the resolved HDR
+        // frame level by level, then upsample back to level 0, each step
+        // adding onto the level's own downsample. Level 0 then holds the
+        // sum of every level, which the tone-map pass averages and mixes in.
+        let (bloom_levels, bloom_down, bloom_up) = bloom_chain;
+        if tonemap.bloom > 0.0 {
+            let mut pass = |label, target: &wgpu::TextureView, load, pipeline, source| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, source, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            for (level, (target, source)) in bloom_levels.iter().zip(&bloom_down).enumerate() {
+                let pipeline = if level == 0 {
+                    &self.bloom_downsample_karis
+                } else {
+                    &self.bloom_downsample
+                };
+                let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+                pass(
+                    "weft-bloom-downsample-pass",
+                    target,
+                    clear,
+                    pipeline,
+                    source,
+                );
+            }
+            for (target, source) in bloom_levels.iter().zip(&bloom_up).rev() {
+                let load = wgpu::LoadOp::Load;
+                pass(
+                    "weft-bloom-upsample-pass",
+                    target,
+                    load,
+                    &self.bloom_upsample,
+                    source,
+                );
+            }
+        }
+
         // Tone-map pass: HDR radiance → `color_view`'s format. Every output
         // pixel is overwritten, so the clear value never shows.
         let params = TonemapParams {
             exposure_scale: tonemap.exposure.exp2(),
             curve: tonemap.operator.shader_index(),
             encode_srgb: u32::from(!color_format.is_srgb()),
-            _pad: 0,
+            bloom_strength: tonemap.bloom,
+            bloom_scale: 1.0 / bloom_levels.len() as f32,
+            _pad: [0; 3],
         };
         self.core
             .queue
@@ -2551,6 +2841,9 @@ fn extract_scene(
         return Err(RenderError::InvalidExposure(camera.exposure));
     }
     let msaa = validate_msaa(camera.msaa)?;
+    if !(camera.bloom.is_finite() && (0.0..=1.0).contains(&camera.bloom)) {
+        return Err(RenderError::InvalidBloom(camera.bloom));
+    }
 
     let mut drawables: Vec<_> = world
         .query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>()
@@ -2742,6 +3035,7 @@ fn extract_scene(
         tonemap: TonemapSettings {
             exposure: camera.exposure,
             operator: camera.tonemap,
+            bloom: camera.bloom,
         },
         msaa,
     })
@@ -3401,6 +3695,7 @@ mod tests {
                 exposure: 0.0,
                 tonemap: Tonemap::default(),
                 msaa: crate::components::DEFAULT_MSAA,
+                bloom: 0.0,
             },
         )
     }
@@ -3452,6 +3747,36 @@ mod tests {
     /// A scene with zero `Light` entities must keep rendering under the
     /// exact pre-Phase-4 hardcoded look, not go dark — see `extract_scene`'s
     /// own doc comment.
+    #[test]
+    fn bloom_chain_stops_with_a_4_to_7_texel_short_side() {
+        for (w, h, levels) in [
+            (256, 256, 6),
+            (1280, 720, 7),
+            (1920, 1080, 8),
+            (4096, 4096, MAX_BLOOM_LEVELS),
+            (64, 64, 4),
+            (257, 131, 5),
+        ] {
+            assert_eq!(bloom_level_count(w, h), levels, "{w}x{h}");
+            let (lw, lh) = bloom_level_size(w, h, levels - 1);
+            if levels < MAX_BLOOM_LEVELS {
+                assert!(
+                    (4..8).contains(&lw.min(lh)),
+                    "{w}x{h}: last level {lw}x{lh}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bloom_chain_is_never_empty_or_zero_sized() {
+        for (w, h) in [(1, 1), (2, 1), (1, 2), (3, 2), (7, 7), (1, 300), (300, 1)] {
+            assert_eq!(bloom_level_count(w, h), 1, "{w}x{h}");
+            let (lw, lh) = bloom_level_size(w, h, 0);
+            assert!(lw >= 1 && lh >= 1, "{w}x{h}: {lw}x{lh}");
+        }
+    }
+
     #[test]
     fn msaa_must_be_a_power_of_two_from_1_to_16() {
         for ok in [1, 2, 4, 8, 16] {

@@ -167,6 +167,11 @@ impl CliError {
             engine_render::RenderError::InvalidMsaa(requested) => {
                 error.with_context(serde_json::json!({ "requested": requested }))
             }
+            // A non-finite strength serializes as `null`; the message
+            // still names it.
+            engine_render::RenderError::InvalidBloom(bloom) => {
+                error.with_context(serde_json::json!({ "bloom": bloom }))
+            }
             engine_render::RenderError::MsaaUnsupported {
                 requested,
                 supported,

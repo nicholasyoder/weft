@@ -19,6 +19,10 @@ pub enum RenderError {
     #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
     InvalidExposure(f32),
     #[error(
+        "the scene's Camera has bloom = {0} — bloom must be a finite strength from 0 (off) to 1"
+    )]
+    InvalidBloom(f32),
+    #[error(
         "the scene's Camera has msaa = {0} — it must be 1 (off), 2, 4, 8, or 16 samples per pixel"
     )]
     InvalidMsaa(u32),
@@ -67,6 +71,7 @@ impl RenderError {
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
             Self::UnsupportedShadowCaster => "RENDER_UNSUPPORTED_SHADOW_CASTER",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
+            Self::InvalidBloom(_) => "RENDER_INVALID_BLOOM",
             Self::InvalidMsaa(_) => "RENDER_INVALID_MSAA",
             Self::MsaaUnsupported { .. } => "RENDER_MSAA_UNSUPPORTED",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",

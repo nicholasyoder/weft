@@ -1,7 +1,8 @@
 // Fullscreen tone-map pass (rendering design doc, step 1): reads the HDR
 // (`Rgba16Float`) main-pass target, applies exposure and a tone-mapping
 // curve, and writes the result into the output format. Runs after the main
-// pass and before the UI overlay, so UI colors are never tone-mapped.
+// pass (and bloom, when it's on) and before the UI overlay, so UI colors are
+// never tone-mapped.
 
 struct TonemapParams {
     // `2^exposure` — precomputed on the CPU from `Camera.exposure` (stops).
@@ -12,13 +13,26 @@ struct TonemapParams {
     // sRGB transfer function itself. An `*Srgb` target encodes in hardware,
     // so it gets linear values (0).
     encode_srgb: u32,
-    _pad: u32,
+    // `Camera.bloom`, in [0, 1]: how much of the blurred image replaces the
+    // sharp one (ADR-0038). 0 skips the bloom read entirely.
+    bloom_strength: f32,
+    // 1 / the number of levels summed into the bloom chain's top level,
+    // which turns that sum back into an average.
+    bloom_scale: f32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0)
 var hdr: texture_2d<f32>;
 @group(0) @binding(1)
 var<uniform> params: TonemapParams;
+// The top (half-resolution) level of the bloom chain, after upsampling.
+@group(0) @binding(2)
+var bloom: texture_2d<f32>;
+@group(0) @binding(3)
+var bloom_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -94,9 +108,35 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3<f32>(0.0031308));
 }
 
+// The bloom chain's last upsample, to full resolution: the same 3x3 tent
+// as `bloom_shader.wgsl`'s `fs_upsample`, one bloom texel wide.
+fn bloom_at(uv: vec2<f32>) -> vec3<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(bloom, 0));
+    var c = textureSampleLevel(bloom, bloom_sampler, uv, 0.0).rgb * 4.0;
+    c += (textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(0.0, -1.0), 0.0).rgb
+        + textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(-1.0, 0.0), 0.0).rgb
+        + textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(1.0, 0.0), 0.0).rgb
+        + textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(0.0, 1.0), 0.0).rgb) * 2.0;
+    c += textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(-1.0, -1.0), 0.0).rgb
+        + textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(1.0, -1.0), 0.0).rgb
+        + textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(-1.0, 1.0), 0.0).rgb
+        + textureSampleLevel(bloom, bloom_sampler, uv + texel * vec2<f32>(1.0, 1.0), 0.0).rgb;
+    return c * (1.0 / 16.0);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let hdr_color = textureLoad(hdr, vec2<i32>(in.position.xy), 0).rgb;
+    var hdr_color = textureLoad(hdr, vec2<i32>(in.position.xy), 0).rgb;
+    // Energy-conserving: the blurred image *replaces* a fraction of the
+    // sharp one rather than adding to it, so total radiance is unchanged
+    // and only what's bright enough to stand out visibly spreads. Behind a
+    // branch so bloom off reads nothing and computes exactly what it did
+    // before bloom existed.
+    if params.bloom_strength > 0.0 {
+        let uv = in.position.xy / vec2<f32>(textureDimensions(hdr, 0));
+        let blurred = bloom_at(uv) * params.bloom_scale;
+        hdr_color = mix(hdr_color, blurred, params.bloom_strength);
+    }
     let exposed = max(hdr_color * params.exposure_scale, vec3<f32>(0.0));
     var mapped: vec3<f32>;
     switch params.curve {

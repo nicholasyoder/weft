@@ -33,6 +33,18 @@ pub struct Camera {
     /// value is `RenderError::InvalidMsaa`.
     #[serde(default = "default_msaa")]
     pub msaa: u32,
+    /// Bloom strength (ADR-0038): the fraction of the frame's HDR radiance
+    /// that's replaced by a wide, soft blur of itself before tone mapping,
+    /// so emissive surfaces and bright highlights glow into their
+    /// surroundings. Energy-conserving — a mix, not an add — so nothing
+    /// gets brighter overall; only what's much brighter than its
+    /// neighbourhood visibly spreads. `0.0` (the default) turns it off and
+    /// skips the passes entirely; around `0.04`–`0.1` reads as a lens
+    /// glow, and `1.0` is the blur alone. Must be finite and in `[0, 1]`,
+    /// or rendering fails with `RenderError::InvalidBloom`. Re-read every
+    /// frame, so a system or script can change it live.
+    #[serde(default)]
+    pub bloom: f32,
 }
 
 /// `Camera.msaa`'s default (ADR-0032).

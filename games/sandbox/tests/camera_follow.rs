@@ -47,6 +47,7 @@ fn camera_orbits_the_player_reproducing_the_original_fixed_offset() {
             exposure: 0.0,
             tonemap: Default::default(),
             msaa: 4,
+            bloom: 0.0,
         },
         default_follow(),
     ));
@@ -87,6 +88,7 @@ fn camera_moves_when_the_player_moves() {
             exposure: 0.0,
             tonemap: Default::default(),
             msaa: 4,
+            bloom: 0.0,
         },
         default_follow(),
     ));
@@ -129,6 +131,7 @@ fn yaw_orbits_the_camera_around_the_player() {
             exposure: 0.0,
             tonemap: Default::default(),
             msaa: 4,
+            bloom: 0.0,
         },
         CameraFollow {
             yaw: std::f32::consts::FRAC_PI_2,
@@ -165,6 +168,7 @@ fn no_player_control_entity_leaves_the_camera_untouched() {
             exposure: 0.0,
             tonemap: Default::default(),
             msaa: 4,
+            bloom: 0.0,
         },
         default_follow(),
     ));
