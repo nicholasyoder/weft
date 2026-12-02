@@ -79,7 +79,7 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks campsite M3"
 - [x] **Emissive materials**: glowing embers, and the first thing bright enough for bloom to catch ([ADR-0037](../../docs/decisions/0037-emissive-materials.md))
 - [x] **Bloom**: the embers, flames and fire-lit highlights glow instead of clipping to flat shapes ([ADR-0038](../../docs/decisions/0038-energy-conserving-bloom.md); `Camera.bloom`, try ~0.06)
 - [x] **Particles (additive)**: the flames and sparks ([ADR-0039](../../docs/decisions/0039-additive-particles-as-a-function-of-age.md); a `ParticleEmitter` with `emitting = false` that the fire system switches on, plus `[[system]] name = "particles"`; `crates/engine-cli/tests/fixtures/scenes/render_particles.toml` is a starting point)
-- [ ] **Environment-map crossfade**: the sky fades from the day HDRI to a CC0 dusk HDRI, its lighting with it
+- [x] **Environment-map crossfade**: the sky fades from the day HDRI to a CC0 dusk HDRI, its lighting with it ([ADR-0040](../../docs/decisions/0040-environment-map-crossfade.md); `[environment] map_b` + `map_blend`, ramped by a system writing `EnvironmentSettings`. The dusk map is `syferfontein_1d_clear_puresky` at 2K, already in `assets-src/polyhaven.toml`: `map_b = "4740687056bea3de83f31b30c26a1093fd555ed11996a4277870060d95352f25"`. Its sun is a disc on the horizon, 0.9° up at atan2(z, x) ≈ 36°, so the sun `Light` can sink in place)
 
 The sky's change to dusk was decided 2026-12-02: crossfade to a dusk HDRI (over tinting the day map, whose sun disc would stay 29° up, or a procedural sky). The two HDRIs' horizons may not match mid-blend; judge that at review.
 

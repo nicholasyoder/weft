@@ -13,6 +13,15 @@ id = "autumn_field_puresky"
 kind = "hdri"
 res = "2k"
 
+# The dusk sky the day one crossfades to (ADR-0040): the same flat,
+# sky-only horizon, a darker clear sky with an orange band, and the sun
+# a small disc right on the horizon (0.9 degrees up) at about the day
+# sun's azimuth.
+[[asset]]
+id = "syferfontein_1d_clear_puresky"
+kind = "hdri"
+res = "2k"
+
 [[asset]]
 id = "forest_ground_06"
 kind = "texture"
