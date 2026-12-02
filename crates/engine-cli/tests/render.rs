@@ -48,6 +48,9 @@ const CROSSFADE_GOLDEN: &str = "tests/fixtures/scenes/render_environment_crossfa
 const SUN_DISC_SCENE: &str = "tests/fixtures/scenes/render_sun_disc.toml";
 const SUN_DISC_GOLDEN: &str = "tests/fixtures/scenes/render_sun_disc.golden.png";
 const CROSSFADE_ASSETS_DIR: &str = "tests/fixtures/assets";
+const OCCLUSION_SCENE: &str = "tests/fixtures/scenes/render_occlusion.toml";
+const OCCLUSION_GOLDEN: &str = "tests/fixtures/scenes/render_occlusion.golden.png";
+const OCCLUSION_ASSETS_DIR: &str = "tests/fixtures/assets";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -702,6 +705,41 @@ fn render_of_the_sun_disc_matches_golden_image_within_tolerance() {
 
     let fresh = image::open(&out).unwrap().into_rgba8();
     let golden = image::open(SUN_DISC_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"
+    );
+}
+
+/// Occlusion maps (ADR-0043): three glossy cubes with one ORM texture,
+/// unoccluded, at occlusion strength 0.5 and at 1. On the sky-lit front
+/// faces the texture's grooves darken and the sky's sheen dims with the
+/// strength; the sunlit tops barely change, since direct light isn't
+/// occluded. Every pre-existing golden renders byte-identically with this
+/// change (no material in them has an occlusion map).
+#[test]
+fn render_of_occlusion_maps_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            OCCLUSION_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            OCCLUSION_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(OCCLUSION_GOLDEN).unwrap().into_rgba8();
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered image drifted from the golden reference (tolerance {MAX_CHANNEL_DIFF}/channel, {MAX_OUTLIER_FRACTION} outliers up to {MAX_OUTLIER_DIFF})"

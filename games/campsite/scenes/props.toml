@@ -5,6 +5,13 @@
 # their base, except the fire pit's, which is at its center; offsets lift
 # each collider onto the ground.
 #
+# Every material's metallic_roughness_texture is the scan's Poly Haven ARM
+# map (R ambient occlusion, G roughness, B metallic), so it's named again as
+# the occlusion_texture (ADR-0043): its AO darkens the sky's light and
+# reflection in the scan's cavities. The renderer uploads it once for both.
+# Poly Haven's glTFs don't reference it as occlusionTexture, so `engine
+# import` doesn't emit the line; it's added here by hand.
+#
 # An instance in a scene is a name, a prefab, and a Transform:
 #
 #   [[entity]]
@@ -25,6 +32,7 @@ texture = "b8bc2d7fc84f296797c97b848b66f4d6e30cc27362d92c1c00ead5fb33a18b31"
 roughness = 1.000000
 metallic = 0.000000
 metallic_roughness_texture = "305d3a735a311e8985f140ff6f7e39aea8eac9c32a652d1e47d4451ad958386c"
+occlusion_texture = "305d3a735a311e8985f140ff6f7e39aea8eac9c32a652d1e47d4451ad958386c"
 normal_texture = "bcd9b18cb0e2a44bdfa1e4769a3987d97da803a86a0451bac55d7c616bc17e5d"
 normal_scale = 1.000000
 
@@ -42,6 +50,7 @@ texture = "2e38f0e5b7a4e72c9c8bde2029dfc8aba1a21f3abf65c95180dd36708fcb6229"
 roughness = 1.000000
 metallic = 0.000000
 metallic_roughness_texture = "eb6010362ca2db89555341f4afcda71ec6953e7e8b34bc95e1fba65a37aa739f"
+occlusion_texture = "eb6010362ca2db89555341f4afcda71ec6953e7e8b34bc95e1fba65a37aa739f"
 normal_texture = "a2aa9ab852e71fb4227e386d5fceb182c1b7b0e1a6aa222fb16c087f63731cea"
 normal_scale = 1.000000
 
@@ -54,6 +63,7 @@ texture = "7c0f05d5c5ba86e0f1c05b1235e2f2f9c91fbb1ea897132413f4f2077b4b8c72"
 roughness = 1.000000
 metallic = 1.000000
 metallic_roughness_texture = "410f34e3aaa6892ccb988081ea0faa5ba1cc9053664cfdf703a2742e1f793910"
+occlusion_texture = "410f34e3aaa6892ccb988081ea0faa5ba1cc9053664cfdf703a2742e1f793910"
 normal_texture = "1d891cce0f7f65478abdcd4452b1730535b4446ba7415ea7b5d4c40d8553374a"
 normal_scale = 1.000000
 
@@ -94,6 +104,7 @@ texture = "aaf8e9ec6b3efa81ee4b1468f1965f50fcff9223e46590e5fd8e327373856218"
 roughness = 1.000000
 metallic = 1.000000
 metallic_roughness_texture = "6a0f745b8f3a95ea670163d7682a89c81780f5101a05223ea5ea614f28162b83"
+occlusion_texture = "6a0f745b8f3a95ea670163d7682a89c81780f5101a05223ea5ea614f28162b83"
 normal_texture = "9c2d21217f387924c9fda104dedba2c88593dd0d12c3668c8432bcdcc7195ecf"
 normal_scale = 1.000000
 
@@ -111,6 +122,7 @@ texture = "eb57b7d694763af7fd4e53507fca87508a89c74d1f43b63d0a711eb00cd12308"
 roughness = 1.000000
 metallic = 0.000000
 metallic_roughness_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
+occlusion_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
 normal_texture = "b7fd82b6c23576e5a25339df3a014cb65e2e1917f58b09939fd79a297f9bcf71"
 normal_scale = 1.000000
 
@@ -125,6 +137,7 @@ texture = "ae17fce78a892f5191b6ebcbb4c46b778a3bd84274c0bd6178ed931fe7a0abe4"
 roughness = 1.000000
 metallic = 0.000000
 metallic_roughness_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
+occlusion_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
 normal_texture = "ba5858e3300bf31529979dd7d5a7c4ebff9a53847a771d046be847975f87872f"
 normal_scale = 1.000000
 
@@ -154,6 +167,7 @@ texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
 roughness = 1.000000
 metallic = 0.000000
 metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
+occlusion_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
 normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
 normal_scale = 1.000000
 
@@ -175,6 +189,7 @@ texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
 roughness = 1.000000
 metallic = 0.000000
 metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
+occlusion_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
 normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
 normal_scale = 1.000000
 emissive = [0.0, 0.0, 0.0]

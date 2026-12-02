@@ -174,6 +174,8 @@ fn image_based_lighting(
     albedo: vec3<f32>,
     roughness: f32,
     metallic: f32,
+    occlusion: f32,
+    occlusion_strength: f32,
 ) -> vec3<f32> {
     let n_dot_v = clamp(dot(n, v), 1e-4, 1.0);
     let r = reflect(-v, n);
@@ -221,8 +223,29 @@ fn image_based_lighting(
     // letting the bright upper sky glint off every bump at grazing angles.
     let horizon = clamp(1.0 + 1.3 * dot(r, geometric_normal), 0.0, 1.0);
 
-    let specular = single_scatter * prefiltered * (horizon * horizon);
-    return (specular + (multi_scatter + diffuse) * diffuse_light) * intensity;
+    var specular = single_scatter * prefiltered * (horizon * horizon);
+    var scattered = (multi_scatter + diffuse) * diffuse_light;
+    // Ambient occlusion (ADR-0043), from the material's occlusion map.
+    // Behind a uniform branch, like the crossfade: without a map the
+    // effective strength is exactly 0, and the arithmetic stays the
+    // pre-occlusion path bit for bit.
+    if (occlusion_strength > 0.0) {
+        // glTF: lerp(1, ao, strength), applied to indirect light only.
+        let ao = 1.0 + occlusion_strength * (occlusion - 1.0);
+        // Diffuse and the multiple-scattering term both gather the
+        // irradiance, so the map darkens them directly.
+        scattered = scattered * ao;
+        // Specular occlusion (Lagarde & de Rousiers 2014): a cavity that
+        // hides a fraction of the sky hides more of a glossy reflection
+        // when seen face-on and less at grazing angles, where the lobe
+        // escapes the cavity. Exactly 1 at ao = 1, and ao itself for a
+        // fully rough surface.
+        let specular_occlusion = clamp(
+            pow(n_dot_v + ao, exp2(-16.0 * a - 1.0)) - 1.0 + ao, 0.0, 1.0
+        );
+        specular = specular * specular_occlusion;
+    }
+    return (specular + scattered) * intensity;
 }
 
 @fragment
@@ -287,8 +310,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 * visibility;
     }
 
+    // Occlusion map (ADR-0043): R channel. `u.material.w` is 0 without a
+    // map, which `image_based_lighting` takes as "skip occlusion".
+    let occlusion = textureSample(t_occlusion, s_color, in.uv).r;
     let ambient = image_based_lighting(
-        n, geometric_normal, v, base_color.rgb, roughness, metallic
+        n, geometric_normal, v, base_color.rgb, roughness, metallic, occlusion, u.material.w
     );
     // `radiance` is emission plus every light (seeded above).
     return vec4<f32>(ambient + radiance, 1.0);

@@ -179,6 +179,37 @@ fn importing_a_non_emissive_gltf_leaves_emissive_zero() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// ADR-0043: `occlusionTexture` is stored with its `strength`. In
+/// `box_orm.gltf` it names the same image as `metallicRoughnessTexture`
+/// (an ORM map), so both land on the same content hash.
+#[test]
+fn importing_an_orm_gltf_shares_the_occlusion_and_metallic_roughness_texture() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("box_orm.gltf"), &store).unwrap();
+    let part = &imported.parts[0];
+    assert_eq!(part.occlusion_strength, 0.5);
+    let occlusion = part
+        .occlusion_texture_hash
+        .clone()
+        .expect("expected an occlusion texture");
+    assert_eq!(Some(occlusion), part.metallic_roughness_texture_hash);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// glTF says a `metallicRoughnessTexture`'s R channel is unused, so a file
+/// that doesn't name an `occlusionTexture` gets none, even if its texture
+/// is really an ORM map (as Poly Haven's are).
+#[test]
+fn importing_a_gltf_without_an_occlusion_texture_infers_none() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("box_textured_mr.gltf"), &store).unwrap();
+    assert_eq!(imported.parts[0].occlusion_texture_hash, None);
+    assert_eq!(imported.parts[0].occlusion_strength, 1.0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn multi_primitive_gltf_imports_one_part_per_primitive() {
     // `multi_primitive.gltf` is one mesh with two primitives, reachable

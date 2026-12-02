@@ -37,6 +37,13 @@ pub struct ImportedPart {
     /// Content hash of glTF's `emissiveTexture` (sRGB), which multiplies
     /// `emissive` per-pixel.
     pub emissive_texture_hash: Option<String>,
+    /// Content hash of glTF's `occlusionTexture` (ADR-0043), whose R
+    /// channel darkens indirect light. Often the same image as the
+    /// metallic-roughness texture (an ORM map), which stores to the same
+    /// hash.
+    pub occlusion_texture_hash: Option<String>,
+    /// glTF's `occlusionTexture.strength` (1 when there's no texture).
+    pub occlusion_strength: f32,
     pub tangent_hash: Option<String>,
     /// Content hash of this part's own `engine_assets::skin::SkinData` —
     /// `Some` only for a primitive under the file's one skinned mesh node
@@ -252,6 +259,21 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 None => None,
             };
 
+            // Occlusion (ADR-0043). Only an explicit `occlusionTexture`: an
+            // ORM texture's R channel is AO by convention, but glTF says a
+            // `metallicRoughnessTexture`'s R is unused, so a file that
+            // doesn't reference it as occlusion gets none.
+            let (occlusion_texture_hash, occlusion_strength) = match material.occlusion_texture() {
+                Some(info) => {
+                    let image_data = &images[info.texture().source().index()];
+                    (
+                        Some(store_embedded_image(image_data, &label, store)?),
+                        info.strength(),
+                    )
+                }
+                None => (None, 1.0),
+            };
+
             // Tangents are only generated/stored when a normal map is
             // actually assigned — no point paying for unused data. Read the
             // glTF file's own TANGENT accessor first (already includes a
@@ -345,6 +367,8 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 normal_scale,
                 emissive,
                 emissive_texture_hash,
+                occlusion_texture_hash,
+                occlusion_strength,
                 tangent_hash,
                 skin_hash,
             });

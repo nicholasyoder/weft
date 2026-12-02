@@ -153,9 +153,13 @@ struct Uniforms {
     view_proj: [[f32; 4]; 4],
     model: [[f32; 4]; 4],
     color: [f32; 4],
-    /// `[roughness, metallic, 0.0, 0.0]` — kept as its own vec4 rather than
-    /// repurposing `color`'s unused alpha channel, so `material.x`/`.y` read
-    /// clearly in the shader as separate PBR scalars, not a smuggled alpha.
+    /// `[roughness, metallic, normal_scale, occlusion_strength]` — kept as
+    /// its own vec4 rather than repurposing `color`'s unused alpha channel,
+    /// so `material.x`/`.y` read clearly in the shader as separate PBR
+    /// scalars, not a smuggled alpha. `w` is the *effective* occlusion
+    /// strength (ADR-0043): the material's `occlusion_strength` when it has
+    /// an `occlusion_texture`, else exactly 0, which the shader takes as
+    /// "skip occlusion" so an unoccluded draw runs the pre-occlusion math.
     material: [f32; 4],
     /// World-space camera position (`.w` unused) — needed to build the view
     /// vector the Cook-Torrance specular term reads, which a flat-Lambertian
@@ -198,6 +202,12 @@ struct Drawable {
     /// Linear emissive radiance, validated by `validate_emissive` in
     /// `extract_scene`.
     emissive: [f32; 3],
+    /// Content hash of an occlusion map (ADR-0043), R channel, linear.
+    /// Often the same hash as `metallic_roughness_texture` (an ORM map).
+    occlusion_texture: Option<String>,
+    /// The strength the shader sees, from `occlusion_strength_for`: 0 when
+    /// there's no occlusion map.
+    occlusion_strength: f32,
     /// `[scale_u, scale_v, offset_u, offset_v]`, validated by
     /// `validate_uv_transform` in `extract_scene`.
     uv_transform: [f32; 4],
@@ -1048,6 +1058,19 @@ impl RenderContext {
                     // wgpu's default 4. Same shared sampler.
                     wgpu::BindGroupLayoutEntry {
                         binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    // Occlusion map (ADR-0043), R channel, linear. Often
+                    // the same texture as binding 2 (an ORM/ARM map), in
+                    // which case it's the same view, not a second upload.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -2625,7 +2648,7 @@ impl RenderContext {
                         drawable.roughness,
                         drawable.metallic,
                         drawable.normal_scale,
-                        0.0,
+                        drawable.occlusion_strength,
                     ],
                     camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 0.0],
                     uv_transform: drawable.uv_transform,
@@ -2652,6 +2675,7 @@ impl RenderContext {
                     metallic_roughness: drawable.metallic_roughness_texture.clone(),
                     normal: drawable.normal_texture.clone(),
                     emissive: drawable.emissive_texture.clone(),
+                    occlusion: drawable.occlusion_texture.clone(),
                 };
                 let texture_bind_group = match key.is_untextured() {
                     true => &self.white_bind_group,
@@ -3142,6 +3166,28 @@ fn validate_emissive(entity: hecs::Entity, material: &Material) -> Result<[f32; 
     Ok(emissive)
 }
 
+/// Checks a `Material`'s `occlusion_strength` (ADR-0043) and returns the
+/// strength the shader sees. glTF's range: finite, in `[0, 1]` (0 ignores
+/// the map, 1 applies it fully); above 1 would push occlusion past black,
+/// and below 0 would brighten the very cavities it's meant to darken.
+/// Without an `occlusion_texture` the result is 0 whatever the field says,
+/// which the shader reads as "no occlusion" and skips.
+fn occlusion_strength_for(entity: hecs::Entity, material: &Material) -> Result<f32, RenderError> {
+    let strength = material.occlusion_strength;
+    if !(strength.is_finite() && (0.0..=1.0).contains(&strength)) {
+        return Err(RenderError::InvalidMaterial {
+            entity: format!("{entity:?}"),
+            reason: format!(
+                "occlusion_strength must be a finite number from 0 to 1 (got {strength:?})"
+            ),
+        });
+    }
+    Ok(match material.occlusion_texture {
+        Some(_) => strength,
+        None => 0.0,
+    })
+}
+
 /// What image-based lighting is built from this frame (ADR-0031), plus
 /// the crossfade's second environment (ADR-0040).
 struct EnvironmentLighting {
@@ -3357,6 +3403,8 @@ fn extract_scene(
                     normal_scale: mat.normal_scale,
                     emissive_texture: mat.emissive_texture.clone(),
                     emissive: validate_emissive(e, mat)?,
+                    occlusion_texture: mat.occlusion_texture.clone(),
+                    occlusion_strength: occlusion_strength_for(e, mat)?,
                     uv_transform: validate_uv_transform(e, mat)?,
                     skin: m.skin.clone(),
                     joint_matrices: palette.map(|p| p.matrices.clone()),
@@ -3800,6 +3848,9 @@ struct MaterialTextures {
     normal: Option<String>,
     /// ADR-0037.
     emissive: Option<String>,
+    /// ADR-0043. May equal `metallic_roughness` (an ORM map), which
+    /// `load_texture_bind_group` uploads once for both slots.
+    occlusion: Option<String>,
 }
 
 impl MaterialTextures {
@@ -3808,6 +3859,7 @@ impl MaterialTextures {
             && self.metallic_roughness.is_none()
             && self.normal.is_none()
             && self.emissive.is_none()
+            && self.occlusion.is_none()
     }
 }
 
@@ -3994,6 +4046,12 @@ fn create_white_texture_bind_group(
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(white_view),
             },
+            // No occlusion (ADR-0043): white's R channel is 1, and the
+            // uniform's effective strength is 0 anyway.
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
         ],
     })
 }
@@ -4059,6 +4117,13 @@ fn load_texture_bind_group(
         mipmap::TextureKind::SrgbColor,
         white_view,
     )?;
+    // Occlusion (ADR-0043): linear, R channel. An ORM/ARM map (Poly Haven,
+    // most glTF exporters) is the metallic-roughness texture as well; reuse
+    // that view instead of decoding and uploading the same image twice.
+    let occlusion_view = match &textures.occlusion {
+        Some(hash) if textures.metallic_roughness.as_ref() == Some(hash) => mr_view.clone(),
+        hash => view(hash, mipmap::TextureKind::Linear, white_view)?,
+    };
     Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("weft-imported-texture-bind-group"),
         layout,
@@ -4082,6 +4147,10 @@ fn load_texture_bind_group(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(&emissive_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&occlusion_view),
             },
         ],
     }))
@@ -4200,6 +4269,7 @@ mod tests {
             metallic_roughness: mr.map(str::to_string),
             normal: normal.map(str::to_string),
             emissive: emissive.map(str::to_string),
+            occlusion: None,
         }
     }
 
@@ -4226,6 +4296,15 @@ mod tests {
             textures(None, None, None),
             textures(None, None, Some("emissive-a"))
         );
+        // ADR-0043: an ARM map used for roughness alone and the same map
+        // used for occlusion too are different bind groups.
+        assert_ne!(
+            textures(Some("arm"), None, None),
+            MaterialTextures {
+                occlusion: Some("arm".to_string()),
+                ..textures(Some("arm"), None, None)
+            }
+        );
     }
 
     /// Identical texture sets must key identically so the cache hits, and
@@ -4239,8 +4318,15 @@ mod tests {
             metallic_roughness: None,
             normal: None,
             emissive: Some("emissive-a".to_string()),
+            occlusion: None,
         };
         assert!(!emissive_only.is_untextured());
+        assert!(!MaterialTextures {
+            emissive: None,
+            occlusion: Some("ao".to_string()),
+            ..emissive_only.clone()
+        }
+        .is_untextured());
         assert!(MaterialTextures {
             emissive: None,
             ..emissive_only

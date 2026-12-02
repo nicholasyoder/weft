@@ -48,7 +48,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 ### Unblocks campsite M4 (ship it)
 
 - [x] **Sun disc at the directional light.** Each environment map's own sun leaves the visible sky (clamped at its lighting clamp, and a high sun's aureole scaled down to the surrounding sky), and one disc is drawn at the shadow-casting directional `Light`'s direction, carrying its irradiance and color: `[environment] sun_disc_size`/`sun_disc_intensity`. The visible sun is always where the light comes from, mid-crossfade included. *campsite P36.* → [ADR-0042](docs/decisions/0042-sun-disc-at-the-directional-light.md), [rendering](docs/design/rendering.md#sun-disc), [history](docs/history.md#phase-38--sun-disc-at-the-directional-light--done-2026-12-02)
-- [ ] **Occlusion maps + specular occlusion.** A material occlusion map (glTF `occlusionTexture`; Poly Haven packs it in the ARM map's R channel) that darkens ambient diffuse, plus specular occlusion so IBL reflections fade in cavities and shadowed faces. Takes the bluish sky sheen off the props. SSAO/GTAO stays in the backlog. *campsite P15.* → [rendering](docs/design/rendering.md)
+- [x] **Occlusion maps + specular occlusion.** `Material.occlusion_texture` (glTF `occlusionTexture`, R channel; often the ARM map that's already the metallic-roughness texture, uploaded once) and `occlusion_strength` darken image-based lighting only: diffuse by the map, reflections by Lagarde's specular occlusion. The campsite's props and ground use their ARM maps' AO. What's left on shadowed faces is mostly sky light from below the horizon (P37). SSAO/GTAO stays in the backlog. *campsite P15.* → [ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md), [rendering](docs/design/rendering.md#occlusion), [history](docs/history.md#phase-39--occlusion-maps--specular-occlusion--done-2026-12-02)
 - [ ] **Packaging.** A standalone executable plus its asset bundle, so someone else can run a game without `cargo run -p <game>` or the fetch scripts.
 
 ### Not blocking a campsite milestone
@@ -69,7 +69,8 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [ ] Shadows from more than one light; point-light (cubemap) shadows.
 - [ ] Per-object shadow-casting opt-out.
 - [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.
-- [ ] Screen-space ambient occlusion (SSAO or GTAO), after the occlusion-map item in Now (campsite M4). *campsite P15.*
+- [ ] Screen-space ambient occlusion (SSAO or GTAO), multiplied with material occlusion maps ([ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md)), with GTSO from its bent normals. *campsite P15.*
+- [ ] Ground-occluded lower hemisphere for environment maps with no ground in them (Poly Haven's "puresky"): a ground color/albedo stands in for the map below the horizon in the SH and the prefiltered cube, so shadowed and downward faces stop being lit sky-blue from below. *campsite P37.*
 - [ ] Color grading (bloom moved to Now for campsite M3).
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
 - [ ] Temporal anti-aliasing (TAA), later upscaling. Also addresses shading aliasing MSAA can't (*campsite P16*).

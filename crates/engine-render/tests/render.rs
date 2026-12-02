@@ -53,6 +53,8 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             uv_offset: [0.0, 0.0],
             emissive: [0.0, 0.0, 0.0],
             emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
         },
     )
 }
@@ -261,6 +263,8 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             uv_offset: [0.0, 0.0],
             emissive: [0.0, 0.0, 0.0],
             emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
         },
     ));
 
@@ -297,6 +301,8 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             uv_offset: [0.0, 0.0],
             emissive: [0.0, 0.0, 0.0],
             emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
         },
     ));
 
@@ -511,6 +517,164 @@ fn a_reused_context_follows_material_emissive_between_frames() {
         lit[0] > dim[0].saturating_add(30) && lit[1] >= dim[1],
         "emissive [3, 0.5, 0] should brighten the cube: {dim:?} -> {lit:?}"
     );
+}
+
+/// ADR-0043: `occlusion_strength` is glTF's `[0, 1]` blend. It's checked
+/// whether or not there's a texture, so a typo fails before an occlusion
+/// map is ever added.
+#[test]
+fn an_invalid_occlusion_strength_is_a_structured_error() {
+    for occlusion_strength in [-0.1, 1.5, f32::NAN, f32::INFINITY] {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, material) = cube_at(Vec3::ZERO);
+        world.spawn((
+            transform,
+            mesh,
+            Material {
+                occlusion_strength,
+                ..material
+            },
+        ));
+        let err = render_scene(
+            &world,
+            16,
+            16,
+            &scratch_assets_dir(),
+            EnvironmentSettings::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            "RENDER_INVALID_MATERIAL",
+            "occlusion_strength {occlusion_strength:?}: {err}"
+        );
+        assert!(err.to_string().contains("occlusion_strength"), "{err}");
+    }
+}
+
+/// A 4x4 ORM texture (R occlusion, G roughness, B metallic, as Poly Haven
+/// packs them): fully occluded, fully rough, dielectric.
+fn store_orm_texture(assets_dir: &std::path::Path) -> String {
+    let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 255, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    engine_assets::AssetStore::new(assets_dir)
+        .put(png.get_ref())
+        .unwrap()
+}
+
+/// The cube with `orm` as its metallic-roughness map, and as its occlusion
+/// map too when `occlusion_strength` is `Some`, under the default sky and
+/// a directional light of `sun` intensity.
+fn occluded_cube_world(orm: &str, occlusion_strength: Option<f32>, sun: f32) -> hecs::World {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+    let (transform, mesh, material) = cube_at(Vec3::ZERO);
+    world.spawn((
+        transform,
+        mesh,
+        Material {
+            color: [0.8, 0.8, 0.8],
+            metallic_roughness_texture: Some(orm.to_string()),
+            occlusion_texture: occlusion_strength.map(|_| orm.to_string()),
+            occlusion_strength: occlusion_strength.unwrap_or(1.0),
+            ..material
+        },
+    ));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.3, -1.0, -0.5),
+            },
+            color: [1.0, 1.0, 1.0],
+            intensity: sun,
+            casts_shadow: false,
+        },
+    ));
+    world
+}
+
+/// ADR-0043: an occlusion map darkens image-based lighting and nothing
+/// else. Under the sky alone, full occlusion blacks the cube out and half
+/// strength lands in between; under a direct light alone, occlusion
+/// changes no pixel (glTF: occlusion applies to indirect light only).
+/// The occlusion map here is the metallic-roughness texture itself, which
+/// the renderer binds to both slots from one upload.
+#[test]
+fn occlusion_darkens_image_based_light_but_not_direct_light() {
+    let assets_dir = scratch_assets_dir();
+    let orm = store_orm_texture(&assets_dir);
+    let render = |strength: Option<f32>, sun: f32, ibl: f32| {
+        let environment = EnvironmentSettings {
+            intensity: ibl,
+            ..EnvironmentSettings::default()
+        };
+        render_scene(
+            &occluded_cube_world(&orm, strength, sun),
+            48,
+            48,
+            &assets_dir,
+            environment,
+        )
+        .unwrap()
+    };
+    let center = |image: &image::RgbaImage| luma(image.get_pixel(24, 24));
+
+    let sky = center(&render(None, 0.0, 1.0));
+    let half = center(&render(Some(0.5), 0.0, 1.0));
+    let full = center(&render(Some(1.0), 0.0, 1.0));
+    assert!(sky > 60.0, "the sky-lit cube is too dark to compare: {sky}");
+    assert!(
+        full < 1.0 && half > full + 20.0 && half < sky - 20.0,
+        "occlusion should darken the sky's light: none {sky}, half {half}, full {full}"
+    );
+
+    // Strength 0 with a map is the same image as no map at all.
+    assert_eq!(
+        render(None, 0.0, 1.0).as_raw(),
+        render(Some(0.0), 0.0, 1.0).as_raw()
+    );
+    // Direct light alone: occlusion is invisible.
+    assert_eq!(
+        render(None, 3.0, 0.0).as_raw(),
+        render(Some(1.0), 3.0, 0.0).as_raw()
+    );
+    std::fs::remove_dir_all(&assets_dir).ok();
+}
+
+/// `occlusion_strength` rides in the per-draw uniforms, so a system can
+/// change it between frames of one context (`engine play`'s path), and
+/// going back reproduces the first frame exactly.
+#[test]
+fn a_reused_context_follows_occlusion_strength_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let orm = store_orm_texture(&assets_dir);
+    let mut frame = |strength: f32| {
+        render_scene_with_context(
+            &mut ctx,
+            &occluded_cube_world(&orm, Some(strength), 0.0),
+            48,
+            48,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap()
+    };
+    let open = frame(0.0);
+    let occluded = frame(1.0);
+    let open_again = frame(0.0);
+    assert_eq!(open.as_raw(), open_again.as_raw());
+    let center = |image: &image::RgbaImage| luma(image.get_pixel(24, 24));
+    assert!(
+        center(&occluded) + 40.0 < center(&open),
+        "strength 1 should darken the cube: {} -> {}",
+        center(&open),
+        center(&occluded)
+    );
+    std::fs::remove_dir_all(&assets_dir).ok();
 }
 
 #[test]

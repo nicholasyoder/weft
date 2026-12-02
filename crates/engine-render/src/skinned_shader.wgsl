@@ -28,6 +28,10 @@ var t_normal: texture_2d<f32>;
 // `s_color` too.
 @group(1) @binding(4)
 var t_emissive: texture_2d<f32>;
+// Occlusion map (ADR-0043), linear, R channel; darkens image-based
+// lighting only. Often the metallic-roughness texture itself (ORM/ARM).
+@group(1) @binding(5)
+var t_occlusion: texture_2d<f32>;
 
 @group(2) @binding(0)
 var<storage, read> joint_matrices: array<mat4x4<f32>>;

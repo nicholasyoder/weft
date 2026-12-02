@@ -1,0 +1,93 @@
+# Occlusion maps and specular occlusion (ADR-0043). Three glossy grey
+# cubes share one ORM texture (tools/asset-gen/generate_orm_tile.py: AO in
+# R falling to a dark groove along each tile's edges, roughness 0.35 in G),
+# tiled 2x2 on every face. Left to right: the texture as metallic-roughness
+# only (no occlusion, the reference), the same texture as the occlusion map
+# too at occlusion_strength 0.5, and at the default 1. The sun, behind and
+# to the right, lights the tops; the front faces are lit by the blue sky
+# alone, so the grooves and the dimmer sky reflection show most there.
+# Direct sunlight is never occluded (glTF), so the tops differ much less.
+
+[environment]
+sky_color = [0.45, 0.6, 0.9]
+ground_color = [0.2, 0.16, 0.12]
+intensity = 1.0
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.0, 2.6, 6.8]
+
+[entity.components.Camera]
+target = [0.0, 0.1, 0.0]
+fov_y_degrees = 45.0
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [-0.5, -0.8, 0.3]
+color = [1.0, 0.95, 0.88]
+intensity = 6.0
+casts_shadow = true
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0.0, -0.5, 0.0]
+scale = [3.0, 1.0, 2.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.35, 0.3, 0.25]
+
+[[entity]]
+name = "unoccluded"
+
+[entity.components.Transform]
+position = [-1.7, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+metallic_roughness_texture = "141bed939cb5908b5578c421da3f0efcc370123c3c6e339c3ec827e0373d8f1c"
+uv_scale = [2.0, 2.0]
+
+[[entity]]
+name = "half"
+
+[entity.components.Transform]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+metallic_roughness_texture = "141bed939cb5908b5578c421da3f0efcc370123c3c6e339c3ec827e0373d8f1c"
+occlusion_texture = "141bed939cb5908b5578c421da3f0efcc370123c3c6e339c3ec827e0373d8f1c"
+occlusion_strength = 0.5
+uv_scale = [2.0, 2.0]
+
+[[entity]]
+name = "occluded"
+
+[entity.components.Transform]
+position = [1.7, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+metallic_roughness_texture = "141bed939cb5908b5578c421da3f0efcc370123c3c6e339c3ec827e0373d8f1c"
+occlusion_texture = "141bed939cb5908b5578c421da3f0efcc370123c3c6e339c3ec827e0373d8f1c"
+uv_scale = [2.0, 2.0]

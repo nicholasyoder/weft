@@ -100,6 +100,17 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
         if let Some(emissive_hash) = &part.emissive_texture_hash {
             fragment.push_str(&format!("emissive_texture = \"{emissive_hash}\"\n"));
         }
+        // Likewise only a material with an occlusion map gets its lines, and
+        // the strength only when it isn't glTF's default of 1 (ADR-0043).
+        if let Some(occlusion_hash) = &part.occlusion_texture_hash {
+            fragment.push_str(&format!("occlusion_texture = \"{occlusion_hash}\"\n"));
+            if part.occlusion_strength != 1.0 {
+                fragment.push_str(&format!(
+                    "occlusion_strength = {:.6}\n",
+                    part.occlusion_strength
+                ));
+            }
+        }
         if let (true, Some(skeleton_hash), Some(clip_hash)) = (
             part.skin_hash.is_some(),
             &imported.skeleton_hash,

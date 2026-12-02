@@ -227,6 +227,11 @@ impl GlyphAtlas {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&view),
                 },
+                // Binding 5 (ADR-0043's occlusion slot), likewise unused.
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
             ],
         });
 

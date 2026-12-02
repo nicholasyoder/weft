@@ -166,6 +166,19 @@ pub struct MeshRef {
 /// texture, adds exactly nothing. Each component must be finite and
 /// non-negative, or rendering fails with `RenderError::InvalidMaterial`.
 ///
+/// `occlusion_texture` (ADR-0043) is glTF's `occlusionTexture`: its R
+/// channel (linear) is how much ambient light reaches each texel, baked
+/// from the mesh's own cavities. It darkens image-based lighting only —
+/// diffuse by the map, and the IBL reflection by a specular occlusion
+/// derived from it, roughness and the view angle — never direct light,
+/// which shadows already handle. It is often the very texture
+/// `metallic_roughness_texture` names (an ORM/"ARM" map: R occlusion,
+/// G roughness, B metallic, as Poly Haven ships them); the renderer then
+/// uploads it once. `occlusion_strength` (default `1.0`, glTF's
+/// `occlusionTexture.strength`) blends from no occlusion (0) to the full
+/// map (1), and must be finite and in `[0, 1]`, or rendering fails with
+/// `RenderError::InvalidMaterial`. Without a texture nothing is occluded.
+///
 /// Unknown keys are rejected (`deny_unknown_fields`), so a misspelled
 /// `uv_scael` is a `SCENE_COMPONENT_ERROR`, not a silently untiled floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,11 +205,15 @@ pub struct Material {
     pub emissive: [f32; 3],
     #[serde(default)]
     pub emissive_texture: Option<String>,
+    #[serde(default)]
+    pub occlusion_texture: Option<String>,
+    #[serde(default = "default_occlusion_strength")]
+    pub occlusion_strength: f32,
 }
 
 impl Default for Material {
     /// Plain white, fully rough, dielectric, untextured, untiled,
-    /// non-emissive — the same
+    /// non-emissive, unoccluded — the same
     /// values a scene file's `Material = { color = [1, 1, 1] }` gets.
     fn default() -> Self {
         Self {
@@ -211,8 +228,14 @@ impl Default for Material {
             uv_offset: [0.0, 0.0],
             emissive: [0.0, 0.0, 0.0],
             emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: default_occlusion_strength(),
         }
     }
+}
+
+fn default_occlusion_strength() -> f32 {
+    1.0
 }
 
 fn default_roughness() -> f32 {
@@ -316,6 +339,8 @@ mod tests {
         assert_eq!(material.uv_offset, [0.0, 0.0]);
         assert_eq!(material.emissive, [0.0, 0.0, 0.0]);
         assert_eq!(material.emissive_texture, None);
+        assert_eq!(material.occlusion_texture, None);
+        assert_eq!(material.occlusion_strength, 1.0);
         assert_eq!(
             material,
             Material {
@@ -354,6 +379,28 @@ mod tests {
 
         let two_component = serde_json::json!({ "color": [1.0, 1.0, 1.0], "emissive": [1.0, 1.0] });
         assert!(serde_json::from_value::<Material>(two_component).is_err());
+    }
+
+    #[test]
+    fn material_occlusion_round_trips_through_json_and_defaults_to_full_strength() {
+        let material = Material {
+            metallic_roughness_texture: Some("arm-hash".to_string()),
+            occlusion_texture: Some("arm-hash".to_string()),
+            occlusion_strength: 0.5,
+            ..Material::default()
+        };
+        let json = serde_json::to_value(&material).unwrap();
+        assert_eq!(json["occlusion_texture"], "arm-hash");
+        assert_eq!(json["occlusion_strength"], 0.5);
+        let back: Material = serde_json::from_value(json).unwrap();
+        assert_eq!(back, material);
+
+        let texture_only =
+            serde_json::json!({ "color": [1.0, 1.0, 1.0], "occlusion_texture": "ao" });
+        let parsed: Material = serde_json::from_value(texture_only).unwrap();
+        assert_eq!(parsed.occlusion_strength, 1.0);
+        let misspelled = serde_json::json!({ "color": [1.0, 1.0, 1.0], "occlusion": "ao" });
+        assert!(serde_json::from_value::<Material>(misspelled).is_err());
     }
 
     #[test]
