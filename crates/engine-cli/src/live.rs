@@ -139,10 +139,10 @@ struct App<'a> {
     window: Option<Arc<Window>>,
     renderer: Option<WindowRenderer>,
     input: Input,
-    /// Raw mouse motion accumulated since the last frame snapshot was
-    /// inserted into `Resources` — reset to zero right after each insert
-    /// (see `about_to_wait`), mirroring `input`'s "one snapshot per
-    /// rendered frame" cadence rather than per-tick.
+    /// Raw mouse motion accumulated since the last sim tick consumed it —
+    /// handed to the next tick whole, then reset (see `run_due_ticks`), so
+    /// no motion is lost on a frame that runs no tick or applied twice on a
+    /// frame that runs several.
     mouse_delta: MouseDelta,
     /// Wall-clock seconds accumulated but not yet consumed by a fixed
     /// `sim.dt`-sized `Sim::step()` — the standard fixed-timestep
@@ -209,6 +209,41 @@ fn map_key(code: WinitKeyCode) -> Option<KeyCode> {
         WinitKeyCode::AltRight => Some(KeyCode::RightAlt),
         _ => None,
     }
+}
+
+/// Whether `run_due_ticks` ran out of banked time or hit `--max-ticks`.
+#[derive(Debug, PartialEq, Eq)]
+enum DueTicks {
+    Ran,
+    ReachedMaxTicks,
+}
+
+/// Runs every whole `sim.dt` the accumulator has banked, through `step`.
+///
+/// Mouse motion is a delta, so it goes to exactly one tick: all the motion
+/// gathered since the last tick is inserted as `MouseDelta` before the
+/// next tick, and the following ticks in the same frame see zero. A frame
+/// that banks no whole tick keeps its motion for the next one. Inserting
+/// one snapshot per *frame* instead (the old behavior) dropped the motion
+/// of every frame that ran no tick (most frames, on a display faster than
+/// the 60 Hz sim) and applied it twice on a frame that ran two, so mouse
+/// look was both too slow and uneven (campsite P22).
+fn run_due_ticks(
+    sim: &mut Sim,
+    accumulator: &mut f32,
+    mouse_delta: &mut MouseDelta,
+    max_ticks: Option<u64>,
+    mut step: impl FnMut(&mut Sim) -> Result<(), CliError>,
+) -> Result<DueTicks, CliError> {
+    while *accumulator >= sim.dt {
+        sim.resources.insert(std::mem::take(mouse_delta));
+        step(sim)?;
+        *accumulator -= sim.dt;
+        if max_ticks.is_some_and(|m| sim.tick >= m) {
+            return Ok(DueTicks::ReachedMaxTicks);
+        }
+    }
+    Ok(DueTicks::Ran)
 }
 
 impl ApplicationHandler for App<'_> {
@@ -315,22 +350,24 @@ impl ApplicationHandler for App<'_> {
         self.accumulator += elapsed.min(0.25);
 
         self.sim.resources.insert(self.input.clone());
-        self.sim.resources.insert(self.mouse_delta);
-        self.mouse_delta = MouseDelta::default();
-        while self.accumulator >= self.sim.dt {
-            if let Err(e) = crate::step_and_dispatch_with_input(
-                &mut self.sim,
-                &self.dumpers,
-                self.host.as_mut(),
-                self.components,
-                &self.input,
-            ) {
-                self.error = Some(e);
+        let (dumpers, components, input) = (&self.dumpers, self.components, &self.input);
+        let host = &mut self.host;
+        match run_due_ticks(
+            &mut self.sim,
+            &mut self.accumulator,
+            &mut self.mouse_delta,
+            self.max_ticks,
+            |sim| {
+                crate::step_and_dispatch_with_input(sim, dumpers, host.as_mut(), components, input)
+            },
+        ) {
+            Ok(DueTicks::Ran) => {}
+            Ok(DueTicks::ReachedMaxTicks) => {
                 event_loop.exit();
                 return;
             }
-            self.accumulator -= self.sim.dt;
-            if self.max_ticks.is_some_and(|m| self.sim.tick >= m) {
+            Err(e) => {
+                self.error = Some(e);
                 event_loop.exit();
                 return;
             }
@@ -380,5 +417,78 @@ mod tests {
             sim.resources.get::<engine_core::AssetsDir>().map(|a| &a.0),
             Some(&PathBuf::from("assets")),
         );
+    }
+
+    fn basic_sim() -> Sim {
+        let components = crate::registry::components();
+        let systems = crate::registry::systems();
+        build(
+            Path::new("tests/fixtures/scenes/basic.toml"),
+            1,
+            Path::new("assets"),
+            &components,
+            &systems,
+        )
+        .unwrap()
+        .0
+    }
+
+    /// Regression test (campsite P22): mouse motion reaches the sim once,
+    /// whole, however frames and ticks line up. Frames that bank no tick
+    /// keep their motion; a frame that runs several ticks gives it to the
+    /// first only.
+    #[test]
+    fn mouse_motion_reaches_exactly_one_tick() {
+        let mut sim = basic_sim();
+        let dt = sim.dt;
+        let mut accumulator = 0.0;
+        let mut pending = MouseDelta::default();
+        let mut seen = Vec::new();
+        let mut frame = |sim: &mut Sim, accumulator: &mut f32, pending: &mut MouseDelta| {
+            run_due_ticks(sim, accumulator, pending, None, |sim| {
+                seen.push(*sim.resources.get::<MouseDelta>().unwrap());
+                sim.step()
+                    .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
+            })
+            .unwrap()
+        };
+
+        // Two fast frames that bank less than a tick: nothing runs, and
+        // their motion waits.
+        for dx in [3.0, 4.0] {
+            pending.dx += dx;
+            accumulator += dt * 0.4;
+            assert_eq!(
+                frame(&mut sim, &mut accumulator, &mut pending),
+                DueTicks::Ran
+            );
+        }
+        assert_eq!(sim.tick, 0);
+
+        // A slow frame that banks two ticks: the first gets all the
+        // motion so far, the second none.
+        pending.dx += 5.0;
+        pending.dy -= 1.0;
+        accumulator += dt * 1.7;
+        frame(&mut sim, &mut accumulator, &mut pending);
+        assert_eq!(sim.tick, 2);
+        assert_eq!(
+            seen,
+            [MouseDelta { dx: 12.0, dy: -1.0 }, MouseDelta::default()]
+        );
+        assert_eq!(pending, MouseDelta::default());
+    }
+
+    #[test]
+    fn run_due_ticks_stops_at_max_ticks() {
+        let mut sim = basic_sim();
+        let mut accumulator = sim.dt * 5.0;
+        let mut pending = MouseDelta::default();
+        let ran = run_due_ticks(&mut sim, &mut accumulator, &mut pending, Some(2), |sim| {
+            sim.step()
+                .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
+        });
+        assert_eq!(ran.unwrap(), DueTicks::ReachedMaxTicks);
+        assert_eq!(sim.tick, 2);
     }
 }

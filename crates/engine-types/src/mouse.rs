@@ -1,10 +1,9 @@
-/// Raw relative mouse motion accumulated since the last live-loop frame
-/// snapshot. Unlike `Input.held` (persists across frames — see its doc
-/// comment), this is a per-frame *delta*: `live::App` must reset it to
-/// zero immediately after inserting each frame's snapshot into
-/// `Resources`, or the same motion would be re-applied on every
-/// accumulator-loop tick that frame (matching `Input`'s own "one snapshot
-/// reused for however many ticks" behavior, not compounding on top of it).
+/// Raw relative mouse motion since the previous sim tick. Unlike
+/// `Input.held` (persists across frames — see its doc comment), this is a
+/// per-tick *delta*: the live loop hands all the motion gathered since the
+/// last tick to the next tick, and zero to any further ticks that frame,
+/// so motion is neither dropped on a frame that runs no tick nor applied
+/// twice on a frame that runs several (`engine_cli::live::run_due_ticks`).
 /// Never inserted by any batch command (`test`/`run`/`render`/`replay`/
 /// `mix`) — only `live::play` has a real mouse, so a consuming system
 /// must treat an absent `MouseDelta` as "no motion," exactly like
