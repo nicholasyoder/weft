@@ -111,6 +111,10 @@ normal_scale = 1.000000
 # The rocks are placed at several sizes, and colliders don't scale with
 # Transform.scale (ADR-0034), so each instance supplies its own Collider
 # (P20). The prefabs carry everything else.
+#
+# Their roughness factors scale the scans' ARM roughness (boulder ~0.3,
+# stone ~0.5), which read as wet glass under the sky's reflection (P15):
+# 2.7 takes the boulder to ~0.8 and 2.0 the stone to 1.0, dry stone.
 [prefab.boulder.components.RigidBody]
 body_type = "fixed"
 [prefab.boulder.components.MeshRef]
@@ -119,7 +123,7 @@ tangent = "8e2ca74a8d8ace0fc742476c4ccb39db6c081c974494efd1baedbecfe60a482f"
 [prefab.boulder.components.Material]
 color = [1.000000, 1.000000, 1.000000]
 texture = "eb57b7d694763af7fd4e53507fca87508a89c74d1f43b63d0a711eb00cd12308"
-roughness = 1.000000
+roughness = 2.7
 metallic = 0.000000
 metallic_roughness_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
 occlusion_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
@@ -134,7 +138,7 @@ tangent = "86c95a7013b9aeb39b5eb7b7af656c25e345e54e25074574cbae5b60d95aa964"
 [prefab.stone.components.Material]
 color = [1.000000, 1.000000, 1.000000]
 texture = "ae17fce78a892f5191b6ebcbb4c46b778a3bd84274c0bd6178ed931fe7a0abe4"
-roughness = 1.000000
+roughness = 2.0
 metallic = 0.000000
 metallic_roughness_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
 occlusion_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
