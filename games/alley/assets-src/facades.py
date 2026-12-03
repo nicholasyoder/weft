@@ -67,6 +67,11 @@ LIT = [1.6, 1.0, 0.45]
 #   ds dl do     a door: centred small / centred large / offset small
 #   dw           a door with a window over it (apartments)
 #   G  g         the factory's 6 m garage door, written "G g" (two columns)
+#
+# The factory's ground floor has no large windows: theirs reach down to
+# 0.48 m, into the 0.55 m dado band in front of them. Its plain first-floor
+# columns 0 and 7 hold the scene's wall lamps, above the sill band and
+# clear of the tall windows (alley P19).
 #   S            a door opening with no door in it, for the roller shutter
 #                the scene puts there (factory, centred small)
 #
@@ -84,8 +89,8 @@ WEST = {
 EAST = {
     "kit": FACTORY,
     "storeys": [
-        ".  G  g  .  S  wl .  ds wm .  G  g  wm .",
-        "wt wt wd wt wt wd wt wt wd wt wt wd wt wt",
+        ".  G  g  .  S  wm .  ds wm .  G  g  wm .",
+        ".  wt wd wt wt wd wt .  wd wt wt wd wt wt",
         "wt wt wd wt wt* wd wt wt wd* wt wt wd wt wt",
         "wt wt wd wt wt wd wt wt wd wt wt* wd wt wt",
     ],
@@ -96,10 +101,15 @@ EAST = {
 MODULES = {
     APARTMENTS: {
         ".": ("wall_standard_standard", None, "dado_standard_standard"),
-        "ws": ("wall_window_centered_small", "window_centered_small", "dado_standard_standard"),
-        "wl": ("wall_window_centered_large", "window_centered_large", "dado_standard_standard"),
-        "wd": ("wall_window_centered_double", "window_centered_double", "dado_standard_standard"),
-        "wo": ("wall_window_offset_small", "window_offset_small", "dado_standard_standard"),
+        # The apartments' windows have a panelled apron down to the storey's
+        # floor, which on the ground floor stands in the dado band's place:
+        # a plain dado behind it shows through its recessed panels and
+        # z-fights (alley P19). The dado cut for the door of the same width
+        # leaves a gap the apron fits.
+        "ws": ("wall_window_centered_small", "window_centered_small", "dado_door_centered_small"),
+        "wl": ("wall_window_centered_large", "window_centered_large", "dado_door_centered_large"),
+        "wd": ("wall_window_centered_double", "window_centered_double", "dado_door_window_small"),
+        "wo": ("wall_window_offset_small", "window_offset_small", "dado_door_offset_small"),
         "ds": ("wall_door_centered_small", "door_centered_small", "dado_door_centered_small"),
         "dl": ("wall_door_centered_large", "door_centered_large", "dado_door_centered_large"),
         "do": ("wall_door_offset_small", "door_offset_small", "dado_door_offset_small"),

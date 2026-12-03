@@ -169,8 +169,11 @@ name = "corner_lamp"
 prefab = "pole_lamp"
 components.Transform = { position = [2.5, 0.0, 19.8] }
 
-# Wall lamps, alternating sides about every 9 m, each on a column joint
-# so it sits between windows, the bulb ~3.6 m up.
+# Wall lamps, alternating sides about every 10 m. On the apartments each
+# sits on a column joint between small or large windows (25-45 cm clear of
+# their frames), the bulb ~3.6 m up. On the factory each is centred on a
+# plain first-floor column above the sill band at 3 m, the bulb ~4.2 m up,
+# since its tall windows leave no room at the joints (alley P19).
 [[entity]]
 name = "lamp_west"
 prefab = "wall_lamp"
@@ -179,32 +182,37 @@ components.Transform = { position = [-3.0, 2.9, 9.0], rotation = [0, 0.7071068, 
 [[entity]]
 name = "lamp_east"
 prefab = "wall_lamp"
-components.Transform = { position = [3.0, 2.9, 0.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+components.Transform = { position = [3.0, 3.5, 1.5], rotation = [0, -0.7071068, 0, 0.7071068] }
 
 [[entity]]
 name = "lamp_west_2"
 prefab = "wall_lamp"
-components.Transform = { position = [-3.0, 2.9, -9.0], rotation = [0, 0.7071068, 0, 0.7071068] }
+components.Transform = { position = [-3.0, 2.9, -15.0], rotation = [0, 0.7071068, 0, 0.7071068] }
 
 [[entity]]
 name = "lamp_east_2"
 prefab = "wall_lamp"
-components.Transform = { position = [3.0, 2.9, -18.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+components.Transform = { position = [3.0, 3.5, -19.5], rotation = [0, -0.7071068, 0, 0.7071068] }
 
 # The roller shutter in the factory's door opening (the east wall's
-# ground floor, column 4, centred at z = -7.5), stretched to the opening's
-# width, and a floodlight over it.
+# ground floor, column 4, centred at z = -7.5): the hole is 1.0 x 2.2 m,
+# so the 1.08 x 2.4 m shutter covers it and fits the dado's gap exactly.
+# The floodlight is beside it, not above it, where the shutter's roller
+# box would stand between the lamp and the ground it lights.
 [[entity]]
 name = "shutter"
 prefab = "roller_shutter"
-components.Transform = { position = [3.0, 0.0, -7.5], rotation = [0, -0.7071068, 0, 0.7071068], scale = [1.17, 1.0, 1.0] }
+components.Transform = { position = [3.0, 0.0, -7.5], rotation = [0, -0.7071068, 0, 0.7071068] }
 
 [[entity]]
 name = "floodlight"
 prefab = "security_light"
-components.Transform = { position = [3.0, 2.75, -7.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+components.Transform = { position = [3.0, 2.55, -6.2], rotation = [0, -0.7071068, 0, 0.7071068] }
 
-# Along the walls.
+# Along the walls, clear of the dado bands (4 cm proud on the apartments,
+# 10 cm on the factory) and of door and window surrounds. The aircon
+# units hang on plain wall: a ground-floor column under the storey line
+# (its windows' aprons start at 3 m), or a plain upper column.
 [[entity]]
 name = "car"
 prefab = "covered_car"
@@ -213,27 +221,27 @@ components.Transform = { position = [1.85, 0.0, 12.0] }
 [[entity]]
 name = "bin"
 prefab = "trash_can"
-components.Transform = { position = [-2.6, 0.0, 4.2], rotation = [0, 0.5, 0, 0.8660254] }
+components.Transform = { position = [-2.5, 0.0, 4.2], rotation = [0, 0.5, 0, 0.8660254] }
 
 [[entity]]
 name = "bin_2"
 prefab = "rusty_trash_can"
-components.Transform = { position = [-2.55, 0.0, 3.4], rotation = [0, -0.2588190, 0, 0.9659258] }
+components.Transform = { position = [-2.45, 0.0, 3.4], rotation = [0, -0.2588190, 0, 0.9659258] }
 
 [[entity]]
 name = "cabinet"
 prefab = "utility_box"
-components.Transform = { position = [2.78, 0.0, 4.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+components.Transform = { position = [2.68, 0.0, 7.5], rotation = [0, -0.7071068, 0, 0.7071068] }
 
 [[entity]]
 name = "aircon"
 prefab = "aircon"
-components.Transform = { position = [-3.0, 2.1, 13.5], rotation = [0, 0.7071068, 0, 0.7071068] }
+components.Transform = { position = [-3.0, 1.9, 16.5], rotation = [0, 0.7071068, 0, 0.7071068] }
 
 [[entity]]
 name = "aircon_2"
 prefab = "aircon"
-components.Transform = { position = [3.0, 6.9, -1.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+components.Transform = { position = [3.0, 1.9, -10.5], rotation = [0, -0.7071068, 0, 0.7071068] }
 
 [[entity]]
 name = "aircon_3"
@@ -248,12 +256,12 @@ components.Transform = { position = [2.35, 0.0, -19.2] }
 [[entity]]
 name = "tyre_2"
 prefab = "tyre"
-components.Transform = { position = [2.3, 0.17, -19.15], rotation = [0, 0.3826834, 0, 0.9238795] }
+components.Transform = { position = [2.3, 0.166, -19.15], rotation = [0, 0.3826834, 0, 0.9238795] }
 
 [[entity]]
 name = "manhole"
 prefab = "manhole"
-components.Transform = { position = [0.4, 0.0, 1.5] }
+components.Transform = { position = [0.4, -0.03, 1.5] }
 
 # Ambience (assets-src/audio.toml): a quiet city night, distant traffic
 # and air-conditioning hum, a 96 s loop. Its loop peaks at -6 dBFS and

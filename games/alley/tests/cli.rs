@@ -211,3 +211,102 @@ fn notes_credit_every_fetched_asset() {
         );
     }
 }
+
+/// The kit's windows have a panelled apron down to their storey's floor.
+/// On the apartments' ground floor a plain dado band behind it showed
+/// through the apron's recessed panels and z-fought (found in the M0
+/// play-test, alley P19), so a window column's dado is the kit's variant
+/// with a gap, never the plain one.
+#[test]
+fn ground_floor_windows_stand_in_a_gap_in_the_dado() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mesh = |name: &str| named(&world, name)["components"]["MeshRef"]["mesh"]["asset"].clone();
+    // Column 1 of the apartments' ground floor is plain wall.
+    let plain = mesh("west_wall/f0c01_dado_trim_01");
+    let mut windows = 0;
+    for column in 0..14 {
+        let has_window = ["ws", "wl", "wd", "wo"].iter().any(|token| {
+            entities(&world).iter().any(|e| {
+                e["components"]["SceneName"] == format!("west_wall/f0c{column:02}_{token}_objects")
+            })
+        });
+        if has_window {
+            windows += 1;
+            let dado = mesh(&format!("west_wall/f0c{column:02}_dado_trim_01"));
+            assert_ne!(
+                dado, plain,
+                "column {column}: a window in front of a plain dado"
+            );
+        }
+    }
+    assert!(windows >= 5, "{windows}");
+}
+
+/// The wall fixtures (aircon units, wall lamps, the floodlight) hang on
+/// plain wall: no window or door piece in the column and storeys they
+/// span, except a lamp on the joint between two columns. Found in the M0
+/// play-test: an aircon unit in a door's surround, a lamp in the tall
+/// windows' frames (alley P19).
+#[test]
+fn wall_fixtures_hang_on_plain_wall() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let names: Vec<&str> = entities(&world)
+        .iter()
+        .filter_map(|e| e["components"]["SceneName"].as_str())
+        .collect();
+    // (instance, the offset of its first part's Transform from the
+    // instance's in the prefab's frame (the aircon's prefab recentres its
+    // scan), and the fixture's lowest and highest point above the
+    // instance's y).
+    let fixtures = [
+        ("aircon", [0.493, 0.32, 0.216], 0.0, 0.93),
+        ("aircon_2", [0.493, 0.32, 0.216], 0.0, 0.93),
+        ("aircon_3", [0.493, 0.32, 0.216], 0.0, 0.93),
+        ("lamp_west", [0.0; 3], -0.4, 1.28),
+        ("lamp_east", [0.0; 3], -0.4, 1.28),
+        ("lamp_west_2", [0.0; 3], -0.4, 1.28),
+        ("lamp_east_2", [0.0; 3], -0.4, 1.28),
+        ("floodlight", [0.0; 3], -0.36, 0.39),
+    ];
+    for (instance, offset, below, above) in fixtures {
+        let part = entities(&world)
+            .iter()
+            .find(|e| {
+                e["components"]["SceneName"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with(&format!("{instance}/")))
+            })
+            .unwrap_or_else(|| panic!("no {instance}"));
+        let p = &part["components"]["Transform"]["position"];
+        let at = |i: usize| p[i].as_f64().unwrap();
+        // Fixtures face the alley: the west wall's turned +90 degrees about
+        // Y, the east wall's -90, so the prefab's (a, b, c) is (c, b, -a)
+        // or (-c, b, a) in the world.
+        let (x, y, z) = if at(0) < 0.0 {
+            (at(0) - offset[2], at(1) - offset[1], at(2) + offset[0])
+        } else {
+            (at(0) + offset[2], at(1) - offset[1], at(2) - offset[0])
+        };
+        let (wall, along) = if x < 0.0 {
+            ("west_wall", 21.0 - z)
+        } else {
+            ("east_wall", z + 21.0)
+        };
+        if (along / 3.0 - (along / 3.0).round()).abs() < 1e-3 {
+            continue; // on a column joint
+        }
+        let column = (along / 3.0).floor() as usize;
+        let lowest = ((y + below) / 3.0).floor() as usize;
+        let highest = ((y + above) / 3.0).floor() as usize;
+        for storey in lowest..=highest {
+            let prefix = format!("{wall}/f{storey}c{column:02}_");
+            for name in names.iter().filter(|n| n.starts_with(&prefix)) {
+                let role = name[prefix.len()..].split('_').next().unwrap();
+                assert!(
+                    ["wall", "dado", "band"].contains(&role),
+                    "{instance} hangs over {name}"
+                );
+            }
+        }
+    }
+}

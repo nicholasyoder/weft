@@ -124,10 +124,8 @@ components.Collider = { shape = { kind = "box", half_extents = [1.475, 1.46, 0.0
 
 # A pedestrian roller shutter, sprayed with graffiti (rollershutter_door's
 # second variant, recentred by its part's Transform), 1.08 m wide and 2.4 m
-# tall, centred on x = 0, its back at z = 0 and its box 0.3 m proud. The
-# scene stretches it 17% wide to fill the factory's 1.26 m door opening
-# (the collider doesn't scale, P20, so it's a little narrow). M3's errand
-# rolls it up.
+# tall, centred on x = 0, its back at z = 0 and its box 0.3 m proud. It
+# covers the factory's 1.0 x 2.2 m door hole. M3's errand rolls it up.
 [[prefab.roller_shutter.part]]
 name = "shutter"
 components.Transform = { position = [-2.0, 0.0, 0.0] }
@@ -269,8 +267,9 @@ name = "collider"
 components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "cylinder", half_height = 0.083, radius = 0.3 }, offset = [0.0, 0.083, 0.0] }
 
-# A cast-iron manhole cover in its frame (water_manhole_cover), flush with
-# the street. 4 cm proud at most, so no collider.
+# A cast-iron manhole cover in its frame (water_manhole_cover). The scan
+# stands 4 cm proud of its base, so the scene sets it 3 cm into the street,
+# nearly flush. No collider.
 
 [[prefab.manhole.part]]
 name = "frame"
