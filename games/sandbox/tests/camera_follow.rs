@@ -48,6 +48,7 @@ fn camera_orbits_the_player_reproducing_the_original_fixed_offset() {
             tonemap: Default::default(),
             msaa: 4,
             bloom: 0.0,
+            shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
         },
         default_follow(),
     ));
@@ -89,6 +90,7 @@ fn camera_moves_when_the_player_moves() {
             tonemap: Default::default(),
             msaa: 4,
             bloom: 0.0,
+            shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
         },
         default_follow(),
     ));
@@ -132,6 +134,7 @@ fn yaw_orbits_the_camera_around_the_player() {
             tonemap: Default::default(),
             msaa: 4,
             bloom: 0.0,
+            shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
         },
         CameraFollow {
             yaw: std::f32::consts::FRAC_PI_2,
@@ -169,6 +172,7 @@ fn no_player_control_entity_leaves_the_camera_untouched() {
             tonemap: Default::default(),
             msaa: 4,
             bloom: 0.0,
+            shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
         },
         default_follow(),
     ));

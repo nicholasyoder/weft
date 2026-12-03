@@ -28,6 +28,10 @@ pub enum RenderError {
     )]
     InvalidBloom(f32),
     #[error(
+        "the scene's Camera has shadow_distance = {shadow_distance} — it must be a finite distance in meters beyond the camera's near plane ({near})"
+    )]
+    InvalidShadowDistance { shadow_distance: f32, near: f32 },
+    #[error(
         "the scene's Camera has msaa = {0} — it must be 1 (off), 2, 4, 8, or 16 samples per pixel"
     )]
     InvalidMsaa(u32),
@@ -83,6 +87,7 @@ impl RenderError {
             Self::ShadowBudgetExceeded { .. } => "RENDER_SHADOW_BUDGET_EXCEEDED",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
             Self::InvalidBloom(_) => "RENDER_INVALID_BLOOM",
+            Self::InvalidShadowDistance { .. } => "RENDER_INVALID_SHADOW_DISTANCE",
             Self::InvalidMsaa(_) => "RENDER_INVALID_MSAA",
             Self::MsaaUnsupported { .. } => "RENDER_MSAA_UNSUPPORTED",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",

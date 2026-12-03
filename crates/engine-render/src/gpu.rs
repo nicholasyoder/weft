@@ -176,21 +176,27 @@ struct GroundLighting {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LightingUniforms {
-    /// The shadow caster's light-space view-projection matrix (Phase 5) —
-    /// meaningless when `shadow_caster_index < 0`.
-    shadow_view_proj: [[f32; 4]; 4],
+    /// The directional shadow caster's cascades (ADR-0052), nearest first:
+    /// each one's light-space view-projection matrix and, in `params`, x
+    /// its texel's world size, y and z the normal offset and depth bias in
+    /// those texels, w the view depth its slice ends at. Meaningless when
+    /// `shadow_caster_index < 0`.
+    cascades: [GpuShadowView; SHADOW_CASCADES],
+    /// The view depth at which each cascade starts blending into the next
+    /// (or, for the last, fading out), one per lane.
+    cascade_blend: [f32; 4],
+    /// xyz: the camera's position, from which the shader measures a
+    /// receiver's view depth to pick its cascade. w: unused.
+    shadow_camera: [f32; 4],
+    /// xyz: the camera's unit view direction. w: unused.
+    shadow_forward: [f32; 4],
     /// Number of entries in `Lights::list` (the storage buffer is larger).
     count: u32,
     /// Index into `Lights::list` of the scene's directional shadow caster,
     /// or `-1` if none. `extract_scene` guarantees at most one; a local
     /// caster's shadow is its slot in `GpuLight` instead (ADR-0051).
     shadow_caster_index: i32,
-    /// World-space width of one shadow-map texel. The shader offsets each
-    /// receiver along its normal by a multiple of it before the PCF kernel
-    /// samples, so the wider kernel doesn't reach into the receiver's own
-    /// depth on sloped surfaces (ADR-0033).
-    shadow_texel_world: f32,
-    _pad: u32,
+    _pad: [u32; 2],
     /// Image-based lighting (ADR-0031). x: environment intensity (the
     /// map's `map_intensity`, or the fallback's `intensity`). y, z:
     /// cos/sin of the map's rotation around +Y. w: the prefiltered
@@ -232,24 +238,48 @@ enum IblSource {
     Gradient { sky: [f32; 3], ground: [f32; 3] },
 }
 
-/// Fixed-resolution square shadow map — independent of the output
-/// width/height a given `draw()` call renders at, so (unlike the main depth
-/// buffer) it's built once in `RenderContext::from_core`, not per frame.
+/// The directional shadow caster's cascades (ADR-0052): this many square
+/// orthographic views, each `SHADOW_MAP_SIZE`² in one layer of the sun's
+/// depth array, covering consecutive slices of the camera's view out to
+/// `Camera.shadow_distance`.
+pub const SHADOW_CASCADES: usize = 4;
+// The shaders' `cascades` array, `cascade_blend` and the cascade search
+// in `shadow_visibility` are written for exactly four.
+const _: () = assert!(SHADOW_CASCADES == 4);
+/// Each cascade's resolution — independent of the output width/height a
+/// given `draw()` call renders at, so (unlike the main depth buffer) the
+/// array is built once in `RenderContext::from_core`, not per frame.
 const SHADOW_MAP_SIZE: u32 = 2048;
-/// Half-width/height of the shadow caster's orthographic frustum, centered
-/// on the main camera's look-at target. Not scene-bounds-fitted or
-/// cascaded — a deliberate, named scoping limit (see Phase 5). Bumped from
-/// 10.0 to cover `games/sandbox`'s enlarged ~34x34 arena (corner-to-center
-/// distance ~24) when that scene outgrew the original 20x20 fit — still a
-/// fixed constant, not adaptive; ADR-0019's "revisit when a real level's
-/// geometry outgrows this" note is about a bigger structural change
-/// (scene-bounds-fitted/cascaded volumes), not this kind of bump.
-const SHADOW_ORTHO_HALF_EXTENT: f32 = 26.0;
-/// World-space size of one shadow-map texel: the ortho volume's width over
-/// the map's resolution (52 m / 2048 ≈ 2.5 cm).
-const SHADOW_TEXEL_WORLD: f32 = 2.0 * SHADOW_ORTHO_HALF_EXTENT / SHADOW_MAP_SIZE as f32;
-const SHADOW_NEAR: f32 = 0.1;
-const SHADOW_FAR: f32 = 60.0;
+/// The cascades' split scheme (ADR-0052): each split is this blend of the
+/// logarithmic split (even texel density in screen space) and the uniform
+/// one (which keeps the far cascades from being enormous). 1 is all
+/// logarithmic. At 0.75, a 60° camera's four slices to 100 m end at 6.7,
+/// 14.9, 32.1 and 100 m.
+const SHADOW_CASCADE_LAMBDA: f32 = 0.75;
+/// The fraction of each cascade's slice, at its far end, over which it
+/// blends into the next cascade (or, for the last, fades to unshadowed),
+/// so neither the change of texel size nor the end of the shadows shows
+/// as a line. The next cascade is fitted to cover the band too.
+const SHADOW_CASCADE_BLEND: f32 = 0.1;
+/// How far toward the light, past a cascade's bounding sphere, its casters
+/// are still drawn (ADR-0052): a caster outside the sphere can still
+/// shadow a receiver inside it. A long shadow at a low sun reaches far;
+/// at a 5° sun a 10 m wall's shadow is 115 m long. Ortho depth in
+/// `Depth32Float` resolves far below a millimetre over the range.
+const SHADOW_CASTER_REACH: f32 = 200.0;
+/// Each cascade is rendered this many texels past its bounding sphere on
+/// every side, so a receiver at the sphere's edge, offset along its normal
+/// and filtered by the PCF kernel, never reads past the layer's edge
+/// (ADR-0052; the same margin as a local view's, ADR-0051).
+const SHADOW_CASCADE_GUARD_TEXELS: f32 = 5.0;
+/// The sun's normal offset (ADR-0033), in texels of the receiver's
+/// cascade, times sin θ.
+const SHADOW_NORMAL_OFFSET_TEXELS: f32 = 2.0;
+/// The sun's depth bias (ADR-0052), in texels of the receiver's cascade:
+/// the receiver moves this far toward the light, which lowers its
+/// reference depth without moving its texel. Was a fixed 0.0015 of the old
+/// volume's 60 m depth range (9 cm, 3.6 of its 2.5 cm texels).
+const SHADOW_DEPTH_BIAS_TEXELS: f32 = 2.0;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -363,10 +393,18 @@ impl Drawable {
     }
 }
 
+/// The buffer every shadow draw's `Uniforms` of a frame go in (ADR-0052)
+/// and the bind group that binds it at a dynamic offset.
+struct ShadowUniforms {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// How many draws it holds.
+    capacity: usize,
+}
+
 /// One shadow-casting drawable, ready to draw into any shadow view
 /// (ADR-0051): see `RenderContext::shadow_draws`.
 struct ShadowDraw {
-    entity: hecs::Entity,
     model: Mat4,
     alpha: f32,
     alpha_cutoff: f32,
@@ -800,9 +838,13 @@ pub struct RenderContext {
     // one entry rather than keeping two (as the pre-Phase-6 code did)
     // removes a redundant allocation, not just redundant bookkeeping.
     uniform_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
-    // Keyed by entity and shadow view (ADR-0051): 0 is the sun's, 1 + i
-    // local view i, since each view draws the entity with its own matrix.
-    shadow_uniform_pool: HashMap<(hecs::Entity, u32), (wgpu::Buffer, wgpu::BindGroup)>,
+    // Every shadow draw's `Uniforms` of a frame, one after another at
+    // `shadow_uniform_stride` (ADR-0052), bound at each draw's dynamic
+    // offset through `shadow_uniforms`' bind group. Allocated on first use
+    // and grown (to a power of two of draws), never shrunk.
+    shadow_uniform_layout: wgpu::BindGroupLayout,
+    shadow_uniform_stride: u64,
+    shadow_uniforms: Option<ShadowUniforms>,
     joint_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
     // UI/text pass — a second shader/pipeline (alpha-blended, depth-always)
     // reusing `texture_bind_group_layout` above for its glyph atlas
@@ -862,7 +904,10 @@ pub struct RenderContext {
     // they need the material textures too; every other drawable is
     // depth-only. Double-sided materials (ADR-0049) draw with no culling.
     shadow_pipelines: [[[wgpu::RenderPipeline; 2]; 2]; 2],
+    // The sun's cascades (ADR-0052): the array view the lighting group
+    // binds (binding 1) and one render target per cascade.
     shadow_map_view: wgpu::TextureView,
+    cascade_layers: Vec<wgpu::TextureView>,
     // Tone-map pass (rendering design doc, step 1) — a fullscreen triangle
     // reading `FrameTargets::hdr_view` and writing the output format, so
     // its pipeline is cached per output format like the UI pipeline's.
@@ -1216,8 +1261,21 @@ fn local_shadow_maps(
     layers: u32,
 ) -> (wgpu::TextureView, Vec<wgpu::TextureView>) {
     let size = if layers == 0 { 1 } else { LOCAL_SHADOW_SIZE };
+    shadow_map_array(device, "weft-local-shadow-maps", size, layers)
+}
+
+/// A square `Depth32Float` texture array of `layers` layers (at least one)
+/// of `size`², as the array view a shader samples and one render-target
+/// view per layer: the sun's cascades (ADR-0052) and the local lights'
+/// views (ADR-0051).
+fn shadow_map_array(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    layers: u32,
+) -> (wgpu::TextureView, Vec<wgpu::TextureView>) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("weft-local-shadow-maps"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: size,
             height: size,
@@ -1237,7 +1295,7 @@ fn local_shadow_maps(
     let targets = (0..layers)
         .map(|layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("weft-local-shadow-layer"),
+                label: Some("weft-shadow-layer"),
                 dimension: Some(wgpu::TextureViewDimension::D2),
                 base_array_layer: layer,
                 array_layer_count: Some(1),
@@ -1252,8 +1310,9 @@ fn local_shadow_maps(
 /// `queue.write_buffer` when it already exists and is the right size, or
 /// creating a fresh buffer+bind-group (mirroring the pre-Phase-6
 /// `create_buffer_init`+`create_bind_group` shape exactly) when it doesn't —
-/// the one shared mechanism `draw()`'s per-drawable `Uniforms` pools
-/// (shadow-pass and main-pass) and its skinned joint-matrix pool all use.
+/// the one shared mechanism `draw()`'s per-drawable main-pass `Uniforms`
+/// pool and its skinned joint-matrix pool use (the shadow passes' uniforms
+/// are one buffer a frame, ADR-0052).
 /// A size mismatch is never expected in practice (an entity's uniform
 /// struct size is fixed at compile time; a skinned entity's joint count is
 /// fixed by its skin, which doesn't change frame to frame) but falls back
@@ -1411,8 +1470,9 @@ impl RenderContext {
         // lands at exactly 4 bind groups with this added, wgpu's default
         // `max_bind_groups`, so new per-frame lighting resources go in here
         // as more bindings rather than as a 5th group (ADR-0030):
-        //   0  `LightingUniforms` (shadow matrix, light count, ambient)
-        //   1  shadow map            2  shadow comparison sampler
+        //   0  `LightingUniforms` (cascades, light count, ambient)
+        //   1  the sun's cascades (depth array, ADR-0052)
+        //   2  shadow comparison sampler
         //   3  light list (read-only storage, `array<GpuLight>`)
         //   4  prefiltered specular cube   5  BRDF LUT
         //   6  IBL filtering sampler (ADR-0031; irradiance is SH in 0)
@@ -1437,7 +1497,7 @@ impl RenderContext {
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: wgpu::TextureViewDimension::D2,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
                             multisampled: false,
                         },
                         count: None,
@@ -1569,10 +1629,31 @@ impl RenderContext {
                 immediate_size: 0,
             });
 
-        // Shadow map render pass (Phase 5). `shadow_pipeline_layout` reuses
-        // `bind_group_layout` as-is (group 0) — the shadow pass fills the
-        // same per-drawable `Uniforms` buffer with the light's `view_proj`
-        // instead of the camera's, needing no new bind-group-layout shape.
+        // Shadow map render pass (Phase 5). Group 0 is the same `Uniforms`
+        // as the main pass's, with the shadow view's `view_proj` in place
+        // of the camera's, but bound at a dynamic offset into one buffer
+        // that holds every shadow draw of the frame (ADR-0052): four
+        // cascades and up to 32 local views draw thousands of times a
+        // frame, and one write and one bind group beat one each per draw.
+        let shadow_uniform_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("weft-shadow-uniform-layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<Uniforms>() as u64
+                        ),
+                    },
+                    count: None,
+                }],
+            });
+        let shadow_uniform_stride = (std::mem::size_of::<Uniforms>() as u64).next_multiple_of(
+            u64::from(device.limits().min_uniform_buffer_offset_alignment),
+        );
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-shadow-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shadow_shader.wgsl").into()),
@@ -1580,26 +1661,25 @@ impl RenderContext {
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-shadow-pipeline-layout"),
-                bind_group_layouts: &[Some(&bind_group_layout)],
+                bind_group_layouts: &[Some(&shadow_uniform_layout)],
                 immediate_size: 0,
             });
         let skinned_shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-shadow-pipeline-layout"),
-                bind_group_layouts: &[Some(&bind_group_layout), Some(&joint_bind_group_layout)],
+                bind_group_layouts: &[Some(&shadow_uniform_layout), Some(&joint_bind_group_layout)],
                 immediate_size: 0,
             });
         // No rasterization-level depth bias here — deliberately. A
         // shadow-pass `DepthBiasState` shifts every occluder's *stored*
         // depth uniformly (in NDC units, translated to a comparatively huge
-        // world-space offset by this pass's wide `SHADOW_FAR`/`SHADOW_NEAR`
-        // range), which erodes genuinely-shadowed regions where a grazing
-        // light ray only clips a shallow depth of the occluder (confirmed
-        // empirically: even wgpu's small default-scale bias values washed
-        // out most of a test shadow's silhouette). `fs_main`'s own
-        // `SHADOW_BIAS` — a fixed, small comparison-depth offset applied
-        // once at the receiver, not compounded per rasterized occluder
-        // fragment — is the only bias needed against acne here.
+        // world-space offset by a shadow view's wide depth range), which
+        // erodes genuinely-shadowed regions where a grazing light ray only
+        // clips a shallow depth of the occluder (confirmed empirically: even
+        // wgpu's small default-scale bias values washed out most of a test
+        // shadow's silhouette). The receiver's own biases, in texels of its
+        // view, applied once in the fragment stage (ADR-0033, ADR-0051,
+        // ADR-0052), are the only bias needed against acne here.
         let shadow_bias = wgpu::DepthBiasState::default();
         // Cutouts (ADR-0048): their own module, with the material textures
         // as group 1 and (skinned) the joint matrices as group 2.
@@ -1610,14 +1690,17 @@ impl RenderContext {
         let shadow_cutout_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-shadow-cutout-pipeline-layout"),
-                bind_group_layouts: &[Some(&bind_group_layout), Some(&texture_bind_group_layout)],
+                bind_group_layouts: &[
+                    Some(&shadow_uniform_layout),
+                    Some(&texture_bind_group_layout),
+                ],
                 immediate_size: 0,
             });
         let skinned_shadow_cutout_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-shadow-cutout-pipeline-layout"),
                 bind_group_layouts: &[
-                    Some(&bind_group_layout),
+                    Some(&shadow_uniform_layout),
                     Some(&texture_bind_group_layout),
                     Some(&joint_bind_group_layout),
                 ],
@@ -1661,21 +1744,13 @@ impl RenderContext {
                 })
             })
         });
-        let shadow_map = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weft-shadow-map"),
-            size: wgpu::Extent3d {
-                width: SHADOW_MAP_SIZE,
-                height: SHADOW_MAP_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let shadow_map_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
+        // The sun's cascades (ADR-0052), one layer each.
+        let (shadow_map_view, cascade_layers) = shadow_map_array(
+            device,
+            "weft-shadow-cascades",
+            SHADOW_MAP_SIZE,
+            SHADOW_CASCADES as u32,
+        );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("weft-shadow-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -2153,7 +2228,9 @@ impl RenderContext {
             joint_bind_group_layout,
             skin_cache: LruCache::new(CACHE_CAPACITY),
             uniform_pool: HashMap::new(),
-            shadow_uniform_pool: HashMap::new(),
+            shadow_uniform_layout,
+            shadow_uniform_stride,
+            shadow_uniforms: None,
             joint_pool: HashMap::new(),
             ui_shader,
             ui_bind_group_layout,
@@ -2173,6 +2250,7 @@ impl RenderContext {
             shadow_views_buffer,
             shadow_pipelines,
             shadow_map_view,
+            cascade_layers,
             tonemap_shader,
             tonemap_bind_group_layout,
             tonemap_pipeline_layout,
@@ -2861,6 +2939,46 @@ impl RenderContext {
         );
     }
 
+    /// Grows the shadow draws' uniform buffer (ADR-0052) to hold `draws`
+    /// draws, if it doesn't yet (to the next power of two), and returns
+    /// the bind group that binds it.
+    fn ensure_shadow_uniform_capacity(&mut self, draws: usize) -> wgpu::BindGroup {
+        if self
+            .shadow_uniforms
+            .as_ref()
+            .is_none_or(|u| u.capacity < draws)
+        {
+            let capacity = draws.next_power_of_two();
+            let buffer = self.core.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("weft-shadow-draw-uniforms"),
+                size: capacity as u64 * self.shadow_uniform_stride,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = self
+                .core
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("weft-shadow-draw-uniforms"),
+                    layout: &self.shadow_uniform_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                        }),
+                    }],
+                });
+            self.shadow_uniforms = Some(ShadowUniforms {
+                buffer,
+                bind_group,
+                capacity,
+            });
+        }
+        self.shadow_uniforms.as_ref().unwrap().bind_group.clone()
+    }
+
     /// Everything a shadow view needs to draw each shadow-casting drawable
     /// (ADR-0051): its buffers, loaded once whatever the number of views,
     /// a cutout's material textures, a skinned mesh's joints, and its
@@ -2947,7 +3065,6 @@ impl RenderContext {
                 };
             let model = drawable.transform.to_matrix();
             draws.push(ShadowDraw {
-                entity: drawable.entity,
                 model,
                 alpha: drawable.alpha,
                 alpha_cutoff: drawable.alpha_cutoff,
@@ -3026,17 +3143,15 @@ impl RenderContext {
             None => None,
         };
 
-        // Shadow passes (Phase 5, ADR-0051) — recorded first, so the main
-        // pass below can sample them. The sun's map is always cleared (to
-        // 1.0, "unoccluded") and drawn into only when the scene has a
-        // directional caster, keeping a scene without one close to its
-        // pre-shadow GPU work. Each local light's view then gets its own
-        // layer of the local shadow maps. Every view draws only the
-        // casters whose bounds reach its frustum.
-        let sun_view_proj = (lights.uniforms.shadow_caster_index >= 0)
-            .then(|| Mat4::from_cols_array_2d(&lights.uniforms.shadow_view_proj));
+        // Shadow passes (Phase 5, ADR-0051, ADR-0052) — recorded first, so
+        // the main pass below can sample them. The sun's cascades are drawn
+        // only when the scene has a directional caster, each into its own
+        // layer; each local light's view then gets its own layer of the
+        // local shadow maps. Every view draws only the casters whose bounds
+        // reach its frustum.
+        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
         self.ensure_local_shadow_capacity(lights.shadow_views.len());
-        let shadow_draws = if sun_view_proj.is_some() || !lights.shadow_views.is_empty() {
+        let shadow_draws = if sun_casts || !lights.shadow_views.is_empty() {
             self.shadow_draws(drawables, &asset_store)?
         } else {
             Vec::new()
@@ -3048,7 +3163,26 @@ impl RenderContext {
                 bytemuck::cast_slice(&lights.shadow_views),
             );
         }
-        let mut shadow_targets = vec![(self.shadow_map_view.clone(), sun_view_proj, None)];
+        // The sun's cascades (ADR-0052), drawn only when there's a
+        // directional caster (without one the shader never reads them),
+        // then the local views (ADR-0051).
+        let mut shadow_targets: Vec<(wgpu::TextureView, Mat4, Option<SpotCone>)> = Vec::new();
+        if sun_casts {
+            shadow_targets.extend(
+                lights
+                    .uniforms
+                    .cascades
+                    .iter()
+                    .zip(&self.cascade_layers)
+                    .map(|(view, layer)| {
+                        (
+                            layer.clone(),
+                            Mat4::from_cols_array_2d(&view.view_proj),
+                            None,
+                        )
+                    }),
+            );
+        }
         shadow_targets.extend(
             lights
                 .shadow_views
@@ -3058,12 +3192,59 @@ impl RenderContext {
                 .map(|((view, cone), layer)| {
                     (
                         layer.clone(),
-                        Some(Mat4::from_cols_array_2d(&view.view_proj)),
+                        Mat4::from_cols_array_2d(&view.view_proj),
                         *cone,
                     )
                 }),
         );
-        for (view_index, (target, view_proj, cone)) in shadow_targets.iter().enumerate() {
+        // Cull every view's casters first, laying each surviving draw's
+        // uniforms out in one buffer (ADR-0052), then record the passes,
+        // each draw bound at its own offset.
+        let stride = self.shadow_uniform_stride as usize;
+        let mut uniform_bytes: Vec<u8> = Vec::new();
+        let mut view_draws: Vec<Vec<&ShadowDraw>> = Vec::with_capacity(shadow_targets.len());
+        for (_, view_proj, cone) in &shadow_targets {
+            let planes = frustum_planes(*view_proj);
+            let draws: Vec<&ShadowDraw> = shadow_draws
+                .iter()
+                .filter(|draw| {
+                    !draw.sphere.is_some_and(|sphere| {
+                        !sphere_in_frustum(&planes, sphere)
+                            || cone.is_some_and(|cone| !cone.reaches(sphere))
+                    })
+                })
+                .collect();
+            for draw in &draws {
+                // Only a cutout's shadow reads the material (its alpha
+                // factor, UV transform and cutoff, ADR-0048); the
+                // depth-only pipelines ignore all but the matrices.
+                let uniforms = Uniforms {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    model: draw.model.to_cols_array_2d(),
+                    color: [0.0, 0.0, 0.0, draw.alpha],
+                    material: [0.0; 4],
+                    camera_pos: [0.0; 4],
+                    uv_transform: draw.uv_transform,
+                    emissive: [0.0, 0.0, 0.0, draw.alpha_cutoff],
+                    uv_rotation: draw.uv_rotation,
+                };
+                let start = uniform_bytes.len();
+                uniform_bytes.extend_from_slice(bytemuck::bytes_of(&uniforms));
+                uniform_bytes.resize(start + stride, 0);
+            }
+            view_draws.push(draws);
+        }
+        let shadow_bind_group = (!uniform_bytes.is_empty()).then(|| {
+            let bind_group = self.ensure_shadow_uniform_capacity(uniform_bytes.len() / stride);
+            self.core.queue.write_buffer(
+                &self.shadow_uniforms.as_ref().unwrap().buffer,
+                0,
+                &uniform_bytes,
+            );
+            bind_group
+        });
+        let mut offset = 0u32;
+        for ((target, _, _), draws) in shadow_targets.iter().zip(&view_draws) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weft-shadow-pass"),
                 color_attachments: &[],
@@ -3079,45 +3260,13 @@ impl RenderContext {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let Some(view_proj) = view_proj else {
-                continue;
-            };
-            let planes = frustum_planes(*view_proj);
-            for draw in &shadow_draws {
-                if draw.sphere.is_some_and(|sphere| {
-                    !sphere_in_frustum(&planes, sphere)
-                        || cone.is_some_and(|cone| !cone.reaches(sphere))
-                }) {
-                    continue;
-                }
-                // Only a cutout's shadow reads the material (its alpha
-                // factor, UV transform and cutoff, ADR-0048); the
-                // depth-only pipelines ignore all but the matrices.
-                let uniforms = Uniforms {
-                    view_proj: view_proj.to_cols_array_2d(),
-                    model: draw.model.to_cols_array_2d(),
-                    color: [0.0, 0.0, 0.0, draw.alpha],
-                    material: [0.0; 4],
-                    camera_pos: [0.0; 4],
-                    uv_transform: draw.uv_transform,
-                    emissive: [0.0, 0.0, 0.0, draw.alpha_cutoff],
-                    uv_rotation: draw.uv_rotation,
-                };
-                let bind_group = write_pooled_buffer(
-                    &self.core.device,
-                    &self.core.queue,
-                    &self.bind_group_layout,
-                    &mut self.shadow_uniform_pool,
-                    (draw.entity, view_index as u32),
-                    "weft-shadow-draw-uniforms",
-                    bytemuck::bytes_of(&uniforms),
-                    wgpu::BufferUsages::UNIFORM,
-                );
+            for draw in draws {
                 let sided = &self.shadow_pipelines[draw.double_sided as usize];
                 pass.set_pipeline(
                     &sided[draw.textures.is_some() as usize][draw.joints.is_some() as usize],
                 );
-                pass.set_bind_group(0, bind_group, &[]);
+                pass.set_bind_group(0, shadow_bind_group.as_ref(), &[offset]);
+                offset += stride as u32;
                 match (&draw.textures, &draw.joints) {
                     (Some(textures), Some(joints)) => {
                         pass.set_bind_group(1, textures, &[]);
@@ -3622,21 +3771,11 @@ impl RenderContext {
 
         // Evict pool entries for entities no longer in this frame's
         // drawable set (Phase 6) — an entity despawned since the last frame
-        // shouldn't keep its GPU buffer alive forever. The shadow-uniform
-        // pool is only touched (created, written, *or* evicted) on frames
-        // that actually ran the shadow pass — when the scene has no shadow
-        // caster this frame, its entries are left alone rather than wiped,
-        // since "no caster right now" says nothing about whether one will
-        // reappear next frame.
+        // shouldn't keep its GPU buffer alive forever. (The shadow draws'
+        // uniforms are one buffer for the whole frame, ADR-0052.)
         let live_entities: std::collections::HashSet<hecs::Entity> =
             drawables.iter().map(|d| d.entity).collect();
         self.uniform_pool.retain(|e, _| live_entities.contains(e));
-        if !shadow_draws.is_empty() {
-            // View 0 is the sun's; local views are 1 to their count.
-            let views = lights.shadow_views.len() as u32;
-            self.shadow_uniform_pool
-                .retain(|(e, view), _| live_entities.contains(e) && *view <= views);
-        }
         let live_skinned: std::collections::HashSet<hecs::Entity> = drawables
             .iter()
             .filter(|d| {
@@ -3669,44 +3808,119 @@ struct ExtractedScene {
     msaa: u32,
 }
 
-/// The shadow-casting directional light's light-space view-projection
-/// matrix: an orthographic frustum of fixed half-extent, centered on the
-/// main camera's look-at `target` — not scene-bounds-fitted or cascaded, a
-/// deliberate, named scoping limit (see Phase 5 / `visual-realism-plan.md`).
+/// The camera's view as the sun's cascades are fitted to it (ADR-0052).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CascadeCamera {
+    position: Vec3,
+    /// Unit view direction.
+    forward: Vec3,
+    /// `tan` of half the vertical field of view.
+    tan_half_fov_y: f32,
+    /// Width over height.
+    aspect: f32,
+    near: f32,
+    /// Where the shadows end: `Camera.shadow_distance`, or `far` if nearer.
+    distance: f32,
+}
+
+/// The view depths the cascades split the camera's view at (ADR-0052):
+/// `near`, the three splits between cascades, then `distance`. Each split
+/// is `SHADOW_CASCADE_LAMBDA` of the logarithmic split plus the rest of
+/// the uniform one (the "practical" split scheme).
+fn cascade_splits(near: f32, distance: f32) -> [f32; SHADOW_CASCADES + 1] {
+    let mut splits = [near; SHADOW_CASCADES + 1];
+    for (i, split) in splits.iter_mut().enumerate().skip(1) {
+        let f = i as f32 / SHADOW_CASCADES as f32;
+        let log = near * (distance / near).powf(f);
+        let uniform = near + (distance - near) * f;
+        *split = SHADOW_CASCADE_LAMBDA * log + (1.0 - SHADOW_CASCADE_LAMBDA) * uniform;
+    }
+    splits[SHADOW_CASCADES] = distance;
+    splits
+}
+
+/// The sun's cascades (ADR-0052), for a light travelling along
+/// `direction`: each cascade's matrix and parameters, and the view depth
+/// at which each starts blending into the next.
 ///
-/// The volume's centre is snapped to whole shadow texels in light space
-/// (campsite P29). Following `target` continuously would slide the texel
-/// grid across the world by sub-texel amounts every frame, so each shadow
-/// edge would be rasterized onto different texels as the camera moved and
-/// visibly crawl. Snapped, the grid stays fixed in the world and only ever
-/// moves by whole texels, which leaves every edge where it was.
-fn shadow_view_proj_for(direction: Vec3, target: Vec3) -> Mat4 {
+/// Each cascade is an orthographic view down the light, fitted to the
+/// bounding sphere of its slice of the camera's frustum (from the previous
+/// cascade's blend band to its own split). A sphere's size depends only on
+/// the slice and the camera's field of view, not on where the camera looks,
+/// so a cascade's texel size never changes as the camera turns; a box
+/// fitted to the slice would grow and shrink, and every shadow edge would
+/// swim. The sphere's centre is then snapped to whole texels in light space
+/// (as the single volume's was, campsite P29), so the texel grid stays
+/// fixed in the world and moving the camera moves it only by whole
+/// texels, leaving every edge where it was. Depth is snapped too, so a
+/// camera move that crosses no texel leaves the matrix bit for bit as it
+/// was. The view reaches `SHADOW_CASTER_REACH` toward the light past the
+/// sphere, for casters outside it.
+fn cascades_for(
+    direction: Vec3,
+    camera: &CascadeCamera,
+) -> ([GpuShadowView; SHADOW_CASCADES], [f32; 4]) {
     let dir = direction.normalize();
-    // A look-at view needs an up vector not parallel to `dir` — `Y` fails
-    // for a near-straight-down/up light, so fall back to `X`.
+    // A light-space rotation needs an up vector not parallel to `dir` —
+    // `Y` fails for a near-straight-down/up light, so fall back to `X`.
     let up = if dir.dot(Vec3::Y).abs() > 0.99 {
         Vec3::X
     } else {
         Vec3::Y
     };
-    // The light's rotation alone (no translation), so `target`'s light-space
-    // x/y can be rounded to the texel grid and mapped back to world space.
+    // The light's rotation alone (no translation): light space looks down
+    // -Z along `dir`.
     let rotation = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, dir, up);
-    let mut light_space = rotation.transform_point3(target);
-    light_space.x = (light_space.x / SHADOW_TEXEL_WORLD).round() * SHADOW_TEXEL_WORLD;
-    light_space.y = (light_space.y / SHADOW_TEXEL_WORLD).round() * SHADOW_TEXEL_WORLD;
-    let target = rotation.inverse().transform_point3(light_space);
-    let eye = target - dir * (SHADOW_FAR * 0.5);
-    let view = glam::camera::rh::view::look_at_mat4(eye, target, up);
-    let proj = glam::camera::rh::proj::directx::orthographic(
-        -SHADOW_ORTHO_HALF_EXTENT,
-        SHADOW_ORTHO_HALF_EXTENT,
-        -SHADOW_ORTHO_HALF_EXTENT,
-        SHADOW_ORTHO_HALF_EXTENT,
-        SHADOW_NEAR,
-        SHADOW_FAR,
-    );
-    proj * view
+    let splits = cascade_splits(camera.near, camera.distance);
+    let k2 = camera.tan_half_fov_y.powi(2) * (1.0 + camera.aspect.powi(2));
+    let size = SHADOW_MAP_SIZE as f32;
+    let widen = size / (size - 2.0 * SHADOW_CASCADE_GUARD_TEXELS);
+    let mut views = [GpuShadowView {
+        view_proj: [[0.0; 4]; 4],
+        params: [0.0; 4],
+    }; SHADOW_CASCADES];
+    let mut blend = [0.0; 4];
+    for (i, view) in views.iter_mut().enumerate() {
+        let far = splits[i + 1];
+        let band = |i: usize| SHADOW_CASCADE_BLEND * (splits[i + 1] - splits[i]);
+        // From the previous cascade's blend band, which this one fades in
+        // over, to its own split.
+        let near = if i == 0 {
+            splits[0]
+        } else {
+            splits[i] - band(i - 1)
+        };
+        blend[i] = far - band(i);
+        // The smallest sphere through the slice's near and far corners,
+        // centred on the view axis, or around the far cap alone when that
+        // already holds the near one.
+        let center_depth = (0.5 * (far + near) * (1.0 + k2)).min(far);
+        let radius = ((far - center_depth).powi(2) + far * far * k2).sqrt();
+        let half = radius * widen;
+        let texel = 2.0 * half / size;
+        let center = rotation.transform_point3(camera.position + camera.forward * center_depth);
+        let snapped = (center / texel).round() * texel;
+        let reach = radius + SHADOW_CASTER_REACH;
+        let light_view = Mat4::from_translation(-(snapped + Vec3::Z * reach)) * rotation;
+        let proj = glam::camera::rh::proj::directx::orthographic(
+            -half,
+            half,
+            -half,
+            half,
+            0.0,
+            reach + radius,
+        );
+        *view = GpuShadowView {
+            view_proj: (proj * light_view).to_cols_array_2d(),
+            params: [
+                texel,
+                SHADOW_NORMAL_OFFSET_TEXELS,
+                SHADOW_DEPTH_BIAS_TEXELS,
+                far,
+            ],
+        };
+    }
+    (views, blend)
 }
 
 /// Packs a `Material`'s UV transform for the shader, rejecting values that
@@ -4326,6 +4540,21 @@ fn extract_scene(
     if !(camera.bloom.is_finite() && (0.0..=1.0).contains(&camera.bloom)) {
         return Err(RenderError::InvalidBloom(camera.bloom));
     }
+    if !(camera.shadow_distance.is_finite() && camera.shadow_distance > camera.near) {
+        return Err(RenderError::InvalidShadowDistance {
+            shadow_distance: camera.shadow_distance,
+            near: camera.near,
+        });
+    }
+    let aspect = width as f32 / height as f32;
+    let cascade_camera = CascadeCamera {
+        position: camera_transform.position,
+        forward: (camera.target - camera_transform.position).normalize_or_zero(),
+        tan_half_fov_y: (camera.fov_y_degrees.to_radians() * 0.5).tan(),
+        aspect,
+        near: camera.near,
+        distance: camera.shadow_distance.min(camera.far),
+    };
 
     let mut drawables: Vec<_> = world
         .query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>()
@@ -4439,7 +4668,11 @@ fn extract_scene(
     // Index into `gpu_lights` of the shadow caster, or `-1` if none — the
     // synthesized zero-light fallback below never casts a shadow.
     let mut shadow_caster_index: i32 = -1;
-    let mut shadow_view_proj = Mat4::IDENTITY.to_cols_array_2d();
+    let mut cascades = [GpuShadowView {
+        view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+        params: [0.0; 4],
+    }; SHADOW_CASCADES];
+    let mut cascade_blend = [0.0; 4];
     // The shadow caster's direction (the way its light travels) and
     // `color × intensity`, which the sky's sun disc is drawn from.
     let mut sun_light: Option<(Vec3, [f32; 3])> = None;
@@ -4515,8 +4748,7 @@ fn extract_scene(
                 if let LightKind::Directional { direction } = light.kind {
                     shadow_caster_index = i as i32;
                     let direction = light_direction(&transform, direction);
-                    shadow_view_proj =
-                        shadow_view_proj_for(direction, camera.target).to_cols_array_2d();
+                    (cascades, cascade_blend) = cascades_for(direction, &cascade_camera);
                     sun_light = Some((direction, light.color.map(|c| c * light.intensity)));
                 }
             }
@@ -4524,11 +4756,13 @@ fn extract_scene(
         count
     };
     let uniforms = LightingUniforms {
-        shadow_view_proj,
+        cascades,
+        cascade_blend,
+        shadow_camera: cascade_camera.position.extend(0.0).to_array(),
+        shadow_forward: cascade_camera.forward.extend(0.0).to_array(),
         count: light_count as u32,
         shadow_caster_index,
-        shadow_texel_world: SHADOW_TEXEL_WORLD,
-        _pad: 0,
+        _pad: [0; 2],
         ibl: environment_lighting.params,
         irradiance_sh: [[0.0; 4]; 9],
         ibl_b: environment_lighting.params_b,
@@ -4550,7 +4784,6 @@ fn extract_scene(
         ground,
     };
 
-    let aspect = width as f32 / height as f32;
     let projection = glam::camera::rh::proj::directx::perspective(
         camera.fov_y_degrees.to_radians(),
         aspect,
@@ -5367,32 +5600,182 @@ fn read_back(
 mod tests {
 
     use super::*;
+    use glam::Vec2;
 
-    /// A fixed world point must land at the same sub-texel position in the
-    /// shadow map however the camera target moves (campsite P29). If it
-    /// didn't, shadow edges would be rasterized onto different texels each
-    /// frame and crawl as the player walked.
+    /// A camera like the alley's: 60° at 16:9, near 0.1 m, shadows to
+    /// 100 m.
+    fn cascade_camera(position: Vec3, forward: Vec3) -> CascadeCamera {
+        CascadeCamera {
+            position,
+            forward: forward.normalize(),
+            tan_half_fov_y: 30f32.to_radians().tan(),
+            aspect: 16.0 / 9.0,
+            near: 0.1,
+            distance: 100.0,
+        }
+    }
+
+    /// The splits run from the near plane to the shadow distance, each
+    /// further than the last, and blend the logarithmic and uniform
+    /// schemes (ADR-0052).
     #[test]
-    fn shadow_texel_grid_stays_fixed_in_the_world_as_the_target_moves() {
+    fn cascade_splits_grow_from_near_to_the_shadow_distance() {
+        let splits = cascade_splits(0.1, 100.0);
+        assert_eq!((splits[0], splits[SHADOW_CASCADES]), (0.1, 100.0));
+        for pair in splits.windows(2) {
+            assert!(pair[0] < pair[1], "{splits:?}");
+        }
+        // λ = 0.75: 6.7, 14.9, 32.1 m.
+        for (split, expected) in splits[1..SHADOW_CASCADES].iter().zip([6.7, 14.9, 32.1]) {
+            assert!((split - expected).abs() < 0.05, "{splits:?}");
+        }
+    }
+
+    /// Every point of each cascade's slice of the view, from the previous
+    /// cascade's blend band to its own split, lands inside the cascade's
+    /// map with the guard band to spare, and inside its depth range, for
+    /// a camera looking any way the sun could come from.
+    #[test]
+    fn each_cascade_holds_its_slice_of_the_view_inside_its_guard_band() {
+        let guard = SHADOW_CASCADE_GUARD_TEXELS / SHADOW_MAP_SIZE as f32;
+        for (direction, forward) in [
+            (Vec3::new(-0.4, -1.0, -0.3), Vec3::new(0.0, -0.1, -1.0)),
+            (Vec3::new(0.45, -0.64, -0.62), Vec3::new(0.0, 0.05, -1.0)),
+            (Vec3::new(-0.705, -0.05, -0.517), Vec3::new(0.7, -0.3, 0.2)),
+            (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, -1.0, 0.01)),
+        ] {
+            let camera = cascade_camera(Vec3::new(3.0, 1.7, 12.0), forward);
+            let (views, blend) = cascades_for(direction, &camera);
+            let splits = cascade_splits(camera.near, camera.distance);
+            let right = camera.forward.cross(Vec3::Y).normalize_or(Vec3::X);
+            let up = right.cross(camera.forward);
+            for (i, view) in views.iter().enumerate() {
+                let far = view.params[3];
+                assert_eq!(far, splits[i + 1]);
+                assert!(blend[i] < far && blend[i] > splits[i], "{blend:?}");
+                let near = if i == 0 { camera.near } else { blend[i - 1] };
+                let matrix = Mat4::from_cols_array_2d(&view.view_proj);
+                for depth in [near, 0.5 * (near + far), far] {
+                    for (sx, sy) in [
+                        (-1.0, -1.0),
+                        (1.0, -1.0),
+                        (-1.0, 1.0),
+                        (1.0, 1.0),
+                        (0.0, 0.0),
+                    ] {
+                        let h = depth * camera.tan_half_fov_y;
+                        let point = camera.position
+                            + camera.forward * depth
+                            + right * (sx * h * camera.aspect)
+                            + up * (sy * h);
+                        let clip = matrix.project_point3(point);
+                        let uv = Vec2::new(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+                        assert!(
+                            uv.min_element() >= guard && uv.max_element() <= 1.0 - guard,
+                            "cascade {i}, depth {depth}: uv {uv}"
+                        );
+                        assert!(
+                            clip.z > 0.0 && clip.z < 1.0,
+                            "cascade {i}: depth {}",
+                            clip.z
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A cascade's texel size depends only on its slice and the camera's
+    /// field of view, so it stays put as the camera moves and turns (a
+    /// changing size would make every shadow edge swim), and grows from
+    /// the nearest cascade to the farthest.
+    #[test]
+    fn cascade_texels_keep_their_size_as_the_camera_turns() {
+        let direction = Vec3::new(0.45, -0.64, -0.62);
+        let texels = |position: Vec3, forward: Vec3| {
+            cascades_for(direction, &cascade_camera(position, forward))
+                .0
+                .map(|view| view.params[0])
+        };
+        let reference = texels(Vec3::ZERO, Vec3::NEG_Z);
+        for pair in reference.windows(2) {
+            assert!(pair[0] < pair[1], "{reference:?}");
+        }
+        for (position, forward) in [
+            (Vec3::new(4.0, 2.0, -9.0), Vec3::NEG_Z),
+            (Vec3::ZERO, Vec3::new(1.0, -0.4, 0.3)),
+            (Vec3::new(-20.0, 1.7, 33.0), Vec3::new(-0.2, 0.9, 0.1)),
+        ] {
+            let moved = texels(position, forward);
+            for (a, b) in reference.iter().zip(moved) {
+                assert!((a - b).abs() <= a * 1e-5, "{reference:?} vs {moved:?}");
+            }
+        }
+    }
+
+    /// A fixed world point must land at the same sub-texel position in
+    /// every cascade however the camera moves and turns (campsite P29,
+    /// ADR-0052). If it didn't, shadow edges would be rasterized onto
+    /// different texels each frame and crawl as the player walked.
+    #[test]
+    fn cascade_texel_grids_stay_fixed_in_the_world_as_the_camera_moves() {
         let direction = Vec3::new(-0.4, -1.0, -0.3);
         let point = Vec3::new(1.3, 0.2, -2.7);
-        let texels = |target: Vec3| {
-            let clip = shadow_view_proj_for(direction, target).project_point3(point);
-            // NDC x/y in [-1, 1] → texel coordinates.
-            let half = SHADOW_MAP_SIZE as f32 / 2.0;
-            (clip.x * half, clip.y * half)
+        let texels = |position: Vec3, forward: Vec3| {
+            let (views, _) = cascades_for(direction, &cascade_camera(position, forward));
+            views.map(|view| {
+                let clip = Mat4::from_cols_array_2d(&view.view_proj).project_point3(point);
+                // NDC x/y in [-1, 1] → texel coordinates.
+                let half = SHADOW_MAP_SIZE as f32 / 2.0;
+                (clip.x * half, clip.y * half)
+            })
         };
         let frac = |v: f32| v - v.floor();
-        let (x0, y0) = texels(Vec3::ZERO);
+        let reference = texels(Vec3::new(0.0, 1.7, 3.0), Vec3::NEG_Z);
         for i in 1..200 {
             let t = i as f32 * 0.0137;
-            let (x, y) = texels(Vec3::new(t, 0.3 * t, -0.7 * t));
-            let dx = (frac(x) - frac(x0)).abs();
-            let dy = (frac(y) - frac(y0)).abs();
-            // Allow wrap-around at the texel boundary plus f32 noise.
-            assert!(dx.min(1.0 - dx) < 1e-2, "x drifted {dx} texels at step {i}");
-            assert!(dy.min(1.0 - dy) < 1e-2, "y drifted {dy} texels at step {i}");
+            let moved = texels(
+                Vec3::new(t, 1.7 + 0.3 * t, 3.0 - 0.7 * t),
+                Vec3::new((t * 0.4).sin(), -0.1, -(t * 0.4).cos()),
+            );
+            for (c, ((x0, y0), (x, y))) in reference.iter().zip(moved).enumerate() {
+                let dx = (frac(x) - frac(*x0)).abs();
+                let dy = (frac(y) - frac(*y0)).abs();
+                // Allow wrap-around at the texel boundary plus f32 noise
+                // (cascade 3's centre is ~100 m out, where an f32 holds
+                // ~4 µm, against a 9 cm texel).
+                assert!(
+                    dx.min(1.0 - dx) < 1e-2,
+                    "cascade {c}: x drifted {dx} texels at step {i}"
+                );
+                assert!(
+                    dy.min(1.0 - dy) < 1e-2,
+                    "cascade {c}: y drifted {dy} texels at step {i}"
+                );
+            }
         }
+    }
+
+    /// A camera move smaller than a texel that doesn't take a cascade's
+    /// centre across a texel boundary leaves that cascade's matrix bit for
+    /// bit as it was, so its shadow map is redrawn identically.
+    #[test]
+    fn a_sub_texel_camera_move_leaves_most_cascades_bit_identical() {
+        let direction = Vec3::new(0.45, -0.64, -0.62);
+        let at = |x: f32| {
+            cascades_for(
+                direction,
+                &cascade_camera(Vec3::new(x, 1.7, 0.0), Vec3::NEG_Z),
+            )
+            .0
+        };
+        let reference = at(0.0);
+        let moved = at(0.0005);
+        let same = reference.iter().zip(&moved).filter(|(a, b)| a == b).count();
+        assert!(
+            same >= SHADOW_CASCADES - 1,
+            "only {same} cascades unchanged by a 0.5 mm move"
+        );
     }
 
     fn textures(
@@ -5494,6 +5877,7 @@ mod tests {
                 tonemap: Tonemap::default(),
                 msaa: crate::components::DEFAULT_MSAA,
                 bloom: 0.0,
+                shadow_distance: crate::components::DEFAULT_SHADOW_DISTANCE,
             },
         )
     }

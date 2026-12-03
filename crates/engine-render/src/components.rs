@@ -45,6 +45,24 @@ pub struct Camera {
     /// frame, so a system or script can change it live.
     #[serde(default)]
     pub bloom: f32,
+    /// How far from the camera, in meters along its view direction, the
+    /// shadow-casting directional light's shadows reach (ADR-0052). Its
+    /// cascaded shadow maps split this distance (or the camera's `far`,
+    /// if that's nearer) into `SHADOW_CASCADES` slices, finer near the
+    /// camera, and the last cascade fades out over its final tenth, so
+    /// shadows end softly, not at a line. Shorter means sharper shadows
+    /// close up. Must be finite and beyond `near`, or rendering fails
+    /// with `RenderError::InvalidShadowDistance`. Re-read every frame.
+    #[serde(default = "default_shadow_distance")]
+    pub shadow_distance: f32,
+}
+
+/// `Camera.shadow_distance`'s default, in meters (ADR-0052): the default
+/// `far`, so by default the sun's shadows reach as far as the camera sees.
+pub const DEFAULT_SHADOW_DISTANCE: f32 = 100.0;
+
+fn default_shadow_distance() -> f32 {
+    DEFAULT_SHADOW_DISTANCE
 }
 
 /// `Camera.msaa`'s default (ADR-0032).

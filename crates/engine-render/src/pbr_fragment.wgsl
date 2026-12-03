@@ -32,54 +32,81 @@ fn material_uv(uv: vec2<f32>) -> vec2<f32> {
         + u.uv_transform.zw;
 }
 
-// Depth bias subtracted from the comparison reference depth, to avoid
-// self-shadowing ("shadow acne") at the shadow map's finite resolution.
-// Small relative to the [0,1] NDC range spanned by `SHADOW_NEAR`..`SHADOW_FAR`
-// (`gpu.rs`) — a bias even a few times larger than this erodes genuinely
-// shadowed regions where a grazing light ray only clips a shallow depth of
-// the occluder (e.g. near a shadow's silhouette edge).
-const SHADOW_BIAS: f32 = 0.0015;
-
-// Normal-offset bias for the PCF kernel (ADR-0033), in shadow-map texels:
-// the receiver's lookup point moves this far along its geometric normal,
-// scaled by how far the surface turns away from the light (sin of the
-// angle between normal and light). The kernel's outer taps sit up to two
-// texels from the center, where a sloped receiver's own depth rises past
-// `SHADOW_BIAS`; this lifts the lookup clear of it.
-const SHADOW_NORMAL_OFFSET_TEXELS: f32 = 1.5;
-
-// Visibility of the shadow caster at `world_position` (ADR-0033): a 3×3 grid
-// of hardware 2×2 bilinear comparison taps, one texel apart, averaged with
-// equal weights. That's a fixed 4×4-texel footprint whose response to a hard
-// occluder edge is a smooth (piecewise-quadratic) ramp about 4 texels wide,
-// instead of the single tap's one-texel staircase. Fixed offsets, no
-// per-pixel rotation or noise, so every driver evaluates the same taps.
-fn shadow_visibility(world_position: vec3<f32>, geometric_normal: vec3<f32>, l: vec3<f32>) -> f32 {
+// The sun's shadow in cascade `i` at `world_position` (ADR-0033, ADR-0052):
+// a 3×3 grid of hardware 2×2 bilinear comparison taps, one texel apart,
+// averaged with equal weights. That's a fixed 4×4-texel footprint whose
+// response to a hard occluder edge is a smooth (piecewise-quadratic) ramp
+// about 4 texels wide, instead of the single tap's one-texel staircase.
+// Fixed offsets, no per-pixel rotation or noise, so every driver evaluates
+// the same taps. The biases are in the cascade's own texels: the receiver
+// moves `params.y` texels along its geometric normal times sin θ (ADR-0033)
+// and `params.z` texels toward the light, which lowers its reference depth
+// without moving its texel (an orthographic view's texel is the same size
+// at every depth, ADR-0052).
+fn cascade_visibility(
+    i: u32,
+    world_position: vec3<f32>,
+    geometric_normal: vec3<f32>,
+    l: vec3<f32>,
+) -> f32 {
+    let cascade = lighting.cascades[i];
+    let texel_world = cascade.params.x;
     let cos_theta = clamp(dot(geometric_normal, l), 0.0, 1.0);
     let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
-    let offset = geometric_normal
-        * (lighting.shadow_texel_world * SHADOW_NORMAL_OFFSET_TEXELS * sin_theta);
-    let shadow_clip = lighting.shadow_view_proj * vec4<f32>(world_position + offset, 1.0);
-    let shadow_uv = shadow_clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-    // Outside the shadow volume (the fixed ortho box around the camera
-    // target, `SHADOW_ORTHO_HALF_EXTENT` in gpu.rs) nothing was rendered to
-    // the map, so nothing there can be known to shadow it. Without this, a
-    // clamp-to-edge lookup or a reference depth past the far plane darkened
-    // ground beyond the box (seen once the campsite's ground grew to 400 m).
-    if any(shadow_uv < vec2<f32>(0.0)) || any(shadow_uv > vec2<f32>(1.0)) || shadow_clip.z > 1.0 {
+    let biased = world_position
+        + geometric_normal * (texel_world * cascade.params.y * sin_theta)
+        + l * (texel_world * cascade.params.z);
+    let clip = cascade.view_proj * vec4<f32>(biased, 1.0);
+    let uv = clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    // Each cascade holds its slice of the view with a guard band to spare
+    // (`SHADOW_CASCADE_GUARD_TEXELS` in gpu.rs), so this is only a safety
+    // net: past the map, nothing was rendered that could shadow it.
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || clip.z > 1.0 {
         return 1.0;
     }
-    let depth = shadow_clip.z - SHADOW_BIAS;
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
     var sum = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             sum += textureSampleCompareLevel(
-                shadow_map, shadow_sampler, shadow_uv + vec2<f32>(f32(x), f32(y)) * texel, depth
+                shadow_map,
+                shadow_sampler,
+                uv + vec2<f32>(f32(x), f32(y)) * texel,
+                i32(i),
+                clip.z,
             );
         }
     }
     return sum / 9.0;
+}
+
+// Visibility of the sun at `world_position` (ADR-0052): the receiver's view
+// depth picks the first cascade whose slice reaches it. Over the last tenth
+// of a slice the cascade blends linearly into the next one, which is fitted
+// to cover that band too, so the step in texel size (and penumbra width)
+// between cascades is a gradient, not a seam; the last cascade fades to
+// unshadowed instead, so the shadows end softly at `Camera.shadow_distance`.
+fn shadow_visibility(world_position: vec3<f32>, geometric_normal: vec3<f32>, l: vec3<f32>) -> f32 {
+    let depth = dot(world_position - lighting.shadow_camera.xyz, lighting.shadow_forward.xyz);
+    var i = 0u;
+    while i < 3u && depth > lighting.cascades[i].params.w {
+        i++;
+    }
+    let far = lighting.cascades[i].params.w;
+    if depth > far {
+        return 1.0;
+    }
+    let visibility = cascade_visibility(i, world_position, geometric_normal, l);
+    let start = lighting.cascade_blend[i];
+    if depth <= start {
+        return visibility;
+    }
+    let t = (depth - start) / max(far - start, 1e-6);
+    var next = 1.0;
+    if i < 3u {
+        next = cascade_visibility(i + 1u, world_position, geometric_normal, l);
+    }
+    return mix(visibility, next, t);
 }
 
 // Visibility of a local (spot or point) light at `world_position`

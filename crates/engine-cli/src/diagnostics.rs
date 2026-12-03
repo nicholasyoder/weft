@@ -288,6 +288,12 @@ impl CliError {
             engine_render::RenderError::InvalidBloom(bloom) => {
                 error.with_context(serde_json::json!({ "bloom": bloom }))
             }
+            engine_render::RenderError::InvalidShadowDistance {
+                shadow_distance,
+                near,
+            } => error.with_context(
+                serde_json::json!({ "shadow_distance": shadow_distance, "near": near }),
+            ),
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

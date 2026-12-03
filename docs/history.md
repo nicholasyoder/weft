@@ -1003,3 +1003,24 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - Under the lamps the shadows read faintly in the full views: the sky's image-based fill still lights the street (P1, P27).
 - The cutout golden first framed the grille cards too; their own hole edges under MSAA differed between radv and lavapipe by up to 150, so the camera now looks only at the shadows.
 - Not play-tested in a window here; that's the user's.
+
+## Phase 47 — Cascaded shadow maps — **done** (2026-12-03)
+
+**Goal**: the fifth item in "Unblocks alley M1" (*alley P18*, *campsite P17*): replace the sun's one fixed 26 m-radius volume with cascades, each texel-snapped. See [ADR-0052](decisions/0052-cascaded-shadow-maps.md).
+
+- **Checked first: the old volume and its bias.** A ±26 m box (±30 m deep) around the camera's look-at target, centre snapped to texels (campsite P29); a fixed NDC depth bias (9 cm) plus a 1.5-texel normal offset. In the alley the moon's high south-west angle stretched the box along the street, so it already reached the gate from the start; P18's far end was mostly shadowed. — **done**
+- Four 2048² cascades in one depth array (lighting binding 1), split at λ = 0.75 to `Camera.shadow_distance` (new, 100 m by default, `RENDER_INVALID_SHADOW_DISTANCE`), each sphere-fitted and texel-snapped (depth too), 5 guard texels, 200 m of caster reach. Selected by view depth, blended over the last 10% of each slice, the last fading out. — **done**
+- Biases in each cascade's texels: 2.0 × sin θ along the normal, 2.0 toward the light, from a sweep at 2°–80° (1.5/2.0 left 2–3 levels of acne). — **done**
+- Every shadow draw's uniforms in one dynamic-offset buffer a frame: the alley's start view 17.1 ms before, 22.5 ms with cascades and a buffer per draw, 14.9 ms with one buffer (2 493 shadow draws, from 1 340). Lavapipe 2.17 → 2.33 s. — **done**
+
+**Definition of done**:
+- New `crates/engine-cli/tests/cascaded_shadows.rs`: a pillar 60 m out shadows the ground (not with `shadow_distance = 40`); a one-pixel camera step over shadowed ground in each cascade moves the image by exactly a pixel (19 levels off with snapping removed); a shadow strip crosses every split with no jump and no darkening beside it (fails with spheres fitted too small); no acne at 2°–20° from eye height and from 30 m; `inspect` shows the setting, bad values fail with context, a mistyped one fails to load; a script changing it renders as authored.
+- `soft_shadows.rs`'s penumbra test renders at 720² (at 128² a cascade texel is under a pixel). `engine-render`: splits, guard band, constant texel size, a world-fixed grid, bit-identical matrices for a sub-texel move, and a reused context byte-identical to fresh ones as the camera moves, the distance changes and the sun stops and starts casting.
+- Twelve goldens moved, only at sun-shadow edges (sharper), each reviewed by eye and listed in the ADR; the rest are byte-identical. radv and lavapipe both pass.
+- Before/after renders: `games/alley/screenshots/2026-12-03-m1-cascades-{start,gate,long}-{before,after}.jpg` and `…-start-moon20x.jpg`; `games/campsite/screenshots/2026-12-03-cascades-{standard,distant}-{before,after}.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The cascades first made the alley a third slower: one pooled `write_buffer` per shadow draw. Batching every draw's uniforms behind a dynamic offset made it faster than before the cascades.
+- In the alley the moon still lights the street: the facades are one-sided shells and single-sided casters cull back faces in the shadow pass (ADR-0049), so the moon, seeing their backs, shines through the west wall. Logged as *alley P31*; with culling off the wall shadows the whole street.
+- Not play-tested in a window here; that's the user's.

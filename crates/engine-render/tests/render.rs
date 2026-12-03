@@ -29,6 +29,7 @@ fn camera_at(position: Vec3) -> (Transform, Camera) {
             tonemap: Default::default(),
             msaa: 4,
             bloom: 0.0,
+            shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
         },
     )
 }
@@ -1930,4 +1931,68 @@ fn a_reused_context_follows_local_shadow_casters_between_frames() {
         "the spot's shadow should show"
     );
     assert!(differing_pixels(&frames[1], &frames[2]) > 20);
+}
+
+/// ADR-0052: the sun's cascades are refitted to the camera every frame. A
+/// reused context that follows the camera as it walks and turns, has its
+/// shadow distance pulled in, and loses and regains its shadow-casting
+/// sun, draws each frame exactly as a fresh context does, and the
+/// cascades' shadows change the frame.
+#[test]
+fn a_reused_context_follows_the_sun_cascades_between_frames() {
+    let world_for = |camera: Vec3, target: Vec3, shadow_distance: f32, sun: bool| {
+        let mut world = local_shadow_world(false, false, sun);
+        for (_, (transform, cam)) in world.query_mut::<(&mut Transform, &mut Camera)>() {
+            transform.position = camera;
+            cam.target = target;
+            cam.shadow_distance = shadow_distance;
+        }
+        world
+    };
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let cases = [
+        (Vec3::new(2.0, 3.0, 3.5), Vec3::ZERO, 100.0, true),
+        (
+            Vec3::new(2.4, 2.6, 2.9),
+            Vec3::new(0.3, 0.0, -0.2),
+            100.0,
+            true,
+        ),
+        (
+            Vec3::new(2.4, 2.6, 2.9),
+            Vec3::new(0.3, 0.0, -0.2),
+            2.0,
+            true,
+        ),
+        (Vec3::new(2.0, 3.0, 3.5), Vec3::ZERO, 100.0, false),
+        (Vec3::new(2.0, 3.0, 3.5), Vec3::ZERO, 100.0, true),
+    ];
+    let mut frames = Vec::new();
+    for (camera, target, distance, sun) in cases {
+        let world = world_for(camera, target, distance, sun);
+        let reused = render_scene_with_context(
+            &mut ctx,
+            &world,
+            64,
+            64,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap();
+        let fresh =
+            render_scene(&world, 64, 64, &assets_dir, EnvironmentSettings::default()).unwrap();
+        assert_eq!(
+            reused.as_raw(),
+            fresh.as_raw(),
+            "camera {camera}, shadow distance {distance}, sun {sun}"
+        );
+        frames.push(reused);
+    }
+    assert_eq!(differing_pixels(&frames[0], &frames[4]), 0);
+    assert!(
+        differing_pixels(&frames[1], &frames[2]) > 20,
+        "a 2 m shadow distance should drop the cube's shadow"
+    );
+    assert!(differing_pixels(&frames[3], &frames[4]) > 20);
 }

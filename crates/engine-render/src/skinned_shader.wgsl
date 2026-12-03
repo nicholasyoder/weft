@@ -68,17 +68,24 @@ struct ShadowView {
 // The lighting group's fixed-size uniform (ADR-0030): everything per frame
 // except the light list itself, which is the storage buffer at binding 3.
 struct Lighting {
-    // Light-space view-projection matrix for the scene's shadow-casting
-    // light (Phase 5) — meaningless when `shadow_caster_index < 0`.
-    shadow_view_proj: mat4x4<f32>,
+    // The directional shadow caster's cascades (ADR-0052), nearest first:
+    // each one's light-space matrix, and in `params` x its texel's world
+    // size, y and z the normal offset and depth bias in those texels, w the
+    // view depth its slice ends at. Meaningless when `shadow_caster_index`
+    // is negative.
+    cascades: array<ShadowView, 4>,
+    // The view depth at which each cascade starts blending into the next
+    // (the last: fading out), one per lane.
+    cascade_blend: vec4<f32>,
+    // xyz: the camera's position, for a receiver's view depth.
+    shadow_camera: vec4<f32>,
+    // xyz: the camera's unit view direction.
+    shadow_forward: vec4<f32>,
     // Number of valid entries in `lights` (the buffer may be larger).
     count: u32,
     // Index into `lights` of the directional shadow caster, or -1 if the
     // scene has none. Local lights' shadows are their own slots (ADR-0051).
     shadow_caster_index: i32,
-    // World-space width of one shadow-map texel, for the PCF kernel's
-    // normal-offset bias (ADR-0033).
-    shadow_texel_world: f32,
     // Image-based lighting (ADR-0031). x: environment intensity. y, z:
     // cos/sin of the map's rotation around +Y. w: the specular cube's last
     // mip, which holds roughness 1.
@@ -108,7 +115,9 @@ var<uniform> lighting: Lighting;
 // which would exceed wgpu's confirmed default `max_bind_groups` limit
 // (already at 4 for this pipeline).
 @group(3) @binding(1)
-var shadow_map: texture_depth_2d;
+var shadow_map: texture_depth_2d_array;
+// One layer per cascade of the sun's shadow (ADR-0052), indexed like
+// `lighting.cascades`.
 @group(3) @binding(2)
 var shadow_sampler: sampler_comparison;
 // The scene's lights (ADR-0030): a storage buffer, so there's no 4-light

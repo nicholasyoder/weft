@@ -13,6 +13,7 @@ use std::path::Path;
 
 pub use components::{
     AlphaMode, Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap, DEFAULT_MSAA,
+    DEFAULT_SHADOW_DISTANCE,
 };
 pub use engine_core::EnvironmentSettings;
 pub use error::RenderError;
