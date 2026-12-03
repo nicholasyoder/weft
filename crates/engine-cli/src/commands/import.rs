@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use engine_assets::AlphaMode;
+
 use crate::commands::OutputFormat;
 use crate::diagnostics::CliError;
 
@@ -109,6 +111,19 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
                     "occlusion_strength = {:.6}\n",
                     part.occlusion_strength
                 ));
+            }
+        }
+        // Alpha (ADR-0048), only for a material that isn't opaque, where
+        // glTF ignores it, so opaque imports' fragments are unchanged. The
+        // factor only when it isn't 1, the cutoff only for a mask and only
+        // when it isn't glTF's default of 0.5.
+        if part.alpha_mode != AlphaMode::Opaque {
+            fragment.push_str(&format!("alpha_mode = \"{}\"\n", part.alpha_mode.as_str()));
+            if part.alpha != 1.0 {
+                fragment.push_str(&format!("alpha = {:.6}\n", part.alpha));
+            }
+            if part.alpha_mode == AlphaMode::Mask && part.alpha_cutoff != 0.5 {
+                fragment.push_str(&format!("alpha_cutoff = {:.6}\n", part.alpha_cutoff));
             }
         }
         if let (true, Some(skeleton_hash), Some(clip_hash)) = (

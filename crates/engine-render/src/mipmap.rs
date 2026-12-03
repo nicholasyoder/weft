@@ -11,6 +11,11 @@
 //!   would darken every minified texture.
 //! - Linear data (metallic/roughness) is averaged as stored.
 //! - Tangent-space normals are averaged as vectors and renormalized.
+//!
+//! A cutout's base color can also keep its alpha coverage down the chain
+//! ([`preserve_alpha_coverage`], ADR-0048): averaging alpha erodes thin
+//! opaque features (a wire, a grille's bars) until they fall under the
+//! cutoff and vanish at a distance.
 
 use std::sync::OnceLock;
 
@@ -145,6 +150,106 @@ fn srgb_lut() -> &'static SrgbLut {
             thresholds: std::array::from_fn(|k| to_linear((k as f64 + 0.5) / 255.0)),
         }
     })
+}
+
+/// Rescales each level's alpha (after the first) so that the same share of
+/// its texels passes `cutoff` as in level 0: Castaño's coverage-preserving
+/// mipmaps (*Computing Alpha Mipmaps*, 2010). A level's alpha is scaled by
+/// `k / 256` and clamped, with the integer `k` that brings its coverage
+/// closest to level 0's, found by bisection over a 256-bin histogram, so
+/// the result is integer-only and exact. Colors are untouched. A texel
+/// passes when `alpha / 255 >= cutoff`, the shader's test. Of equally close
+/// scales the one nearest 1 wins, and a level keeps some coverage (and
+/// some holes) whenever level 0 does and any scale allows it, so a thin
+/// feature thickens a little at a distance rather than vanishing. Nothing changes
+/// when every texel passes at any scale (`cutoff` 0) or none does in
+/// level 0.
+pub(crate) fn preserve_alpha_coverage(chain: &mut [RgbaImage], cutoff: f32) {
+    // The smallest byte that passes. A cutoff above 1 can't be met by any
+    // byte, which `extract_scene` rules out anyway.
+    let threshold = (cutoff.clamp(0.0, 1.0) * 255.0).ceil() as u32;
+    let Some((base, levels)) = chain.split_first_mut() else {
+        return;
+    };
+    if threshold == 0 {
+        return;
+    }
+    let base_total = u64::from(base.width()) * u64::from(base.height());
+    let base_covered = base
+        .pixels()
+        .filter(|p| u32::from(p.0[3]) >= threshold)
+        .count() as u64;
+    if base_covered == 0 {
+        return;
+    }
+    let scaled = |a: u32, k: u32| ((a * k + 128) >> 8).min(255);
+    // Up to 255×, enough to lift alpha 1 to 255.
+    const MAX_K: u32 = 255 * 256;
+    for level in levels {
+        let mut histogram = [0u64; 256];
+        for p in level.pixels() {
+            histogram[p.0[3] as usize] += 1;
+        }
+        let total = u64::from(level.width()) * u64::from(level.height());
+        let covered = |k: u32| -> u64 {
+            (0..256u32)
+                .filter(|&a| scaled(a, k) >= threshold)
+                .map(|a| histogram[a as usize])
+                .sum()
+        };
+        // How far `covered(k)` is from level 0's share, cross-multiplied so
+        // it stays an integer.
+        let error = |k: u32| (covered(k) * base_total).abs_diff(base_covered * total);
+        // Coverage only grows with `k`. The best coverage is one of the two
+        // straddling level 0's share; every `k` giving it is equally good,
+        // so take the one nearest 256 (no change), which keeps alpha as
+        // close to the plain average as the cutoff allows.
+        let first_reaching = |target: u64| -> u32 {
+            // The smallest `k` with `covered(k) >= target`, or one past the
+            // largest scale if none reaches it.
+            let (mut lo, mut hi) = (0u32, MAX_K + 1);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if covered(mid) >= target {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            lo
+        };
+        // `covered(k) >= share` with `share = base_covered * total /
+        // base_total`, rounded up so it stays an integer.
+        let share = (base_covered * total).div_ceil(base_total);
+        let above = first_reaching(share).min(MAX_K);
+        let (below_best, above_best) = (
+            if above > 0 { covered(above - 1) } else { 0 },
+            covered(above),
+        );
+        let mut best = if above > 0 && error(above - 1) < error(above) {
+            below_best
+        } else {
+            above_best
+        };
+        // Closest isn't always best: a thin feature whose texels all share
+        // one alpha can only be all in or all out, and dropping it is what
+        // coverage preservation is for. So a level keeps some coverage,
+        // and some holes, whenever level 0 has them and a partial
+        // coverage is reachable.
+        if best == 0 && above_best < total {
+            best = above_best;
+        } else if best == total && base_covered < base_total && below_best > 0 {
+            best = below_best;
+        }
+        let (from, to) = (first_reaching(best), first_reaching(best + 1) - 1);
+        let k = 256.clamp(from, to);
+        if k == 256 {
+            continue;
+        }
+        for p in level.pixels_mut() {
+            p.0[3] = scaled(u32::from(p.0[3]), k) as u8;
+        }
+    }
 }
 
 /// The complete mip chain for an `RGB9E5` environment map, level 0 first.
@@ -288,6 +393,96 @@ mod tests {
         assert_eq!(decode_rgb9e5(chain[1][0]), [256.0; 3]);
         assert_eq!(decode_rgb9e5(chain[1][1]), [1.0; 3]);
         assert_eq!(decode_rgb9e5(chain[2][0]), [128.5; 3]);
+    }
+
+    /// Share of a level's texels whose alpha passes `cutoff`.
+    fn coverage(level: &RgbaImage, cutoff: f32) -> f64 {
+        let passing = level
+            .pixels()
+            .filter(|p| f64::from(p.0[3]) / 255.0 >= f64::from(cutoff))
+            .count();
+        passing as f64 / f64::from(level.width() * level.height())
+    }
+
+    /// A soft-edged pattern repeating every `period` texels in both axes:
+    /// alpha ramps from 0 at distance `inner` from each cell's centre to
+    /// 255 at `outer` (`hole`), or the reverse (a dot).
+    fn soft_pattern(period: u32, inner: f32, outer: f32, hole: bool) -> RgbaImage {
+        RgbaImage::from_fn(128, 128, |x, y| {
+            let c = period as f32 / 2.0;
+            let (dx, dy) = ((x % period) as f32 + 0.5 - c, (y % period) as f32 + 0.5 - c);
+            let t = (((dx * dx + dy * dy).sqrt() - inner) / (outer - inner)).clamp(0.0, 1.0);
+            let a = if hole { t } else { 1.0 - t };
+            image::Rgba([90, 120, 150, (a * 255.0).round() as u8])
+        })
+    }
+
+    /// Thin features (soft dots ~5 texels across, 5% coverage) average
+    /// down below the cutoff and vanish by level 3. Preserved, they keep
+    /// level 0's coverage while the levels resolve them, and still show at
+    /// level 3, a little thicker.
+    #[test]
+    fn thin_cutout_features_keep_their_coverage_down_the_chain() {
+        let base = soft_pattern(32, 2.0, 6.0, false);
+        let plain = rgba8_chain(&base, TextureKind::SrgbColor);
+        let c0 = coverage(&plain[0], 0.5);
+        assert!((0.03..0.08).contains(&c0), "{c0}");
+        assert_eq!(coverage(&plain[3], 0.5), 0.0, "the plain chain erodes");
+        let mut preserved = plain.clone();
+        preserve_alpha_coverage(&mut preserved, 0.5);
+        assert_eq!(preserved[0], plain[0]);
+        for (i, level) in preserved.iter().enumerate().take(3) {
+            let c = coverage(level, 0.5);
+            assert!((c - c0).abs() < 0.02, "level {i}: {c} vs {c0}");
+        }
+        assert!(coverage(&preserved[3], 0.5) > 0.0);
+        // Colors never change.
+        for (a, b) in preserved.iter().zip(&plain) {
+            for (pa, pb) in a.pixels().zip(b.pixels()) {
+                assert_eq!(pa.0[..3], pb.0[..3]);
+            }
+        }
+    }
+
+    /// The opposite case: small holes in an opaque sheet (a grille) fill in
+    /// as alpha averages up past the cutoff, gone entirely by level 3.
+    /// Preserved, they stay open.
+    #[test]
+    fn small_holes_stay_open_down_the_chain() {
+        let base = soft_pattern(32, 3.0, 7.0, true);
+        let plain = rgba8_chain(&base, TextureKind::SrgbColor);
+        let c0 = coverage(&plain[0], 0.5);
+        assert_eq!(coverage(&plain[3], 0.5), 1.0, "the plain chain fills in");
+        let mut preserved = plain.clone();
+        preserve_alpha_coverage(&mut preserved, 0.5);
+        for (i, level) in preserved.iter().enumerate().take(4) {
+            let c = coverage(level, 0.5);
+            assert!(c < 1.0 && (c - c0).abs() < 0.2, "level {i}: {c} vs {c0}");
+        }
+    }
+
+    #[test]
+    fn coverage_preservation_leaves_trivial_cases_alone() {
+        let base = RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([1, 2, 3, ((x * 16 + y) % 256) as u8])
+        });
+        let plain = rgba8_chain(&base, TextureKind::Linear);
+        // A cutoff of 0 passes everything at any scale.
+        let mut chain = plain.clone();
+        preserve_alpha_coverage(&mut chain, 0.0);
+        assert_eq!(chain, plain);
+        // Nothing passes in level 0: nothing to preserve.
+        let clear = RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 10]));
+        let plain = rgba8_chain(&clear, TextureKind::Linear);
+        let mut chain = plain.clone();
+        preserve_alpha_coverage(&mut chain, 0.5);
+        assert_eq!(chain, plain);
+        // Fully opaque stays fully opaque.
+        let solid = RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]));
+        let plain = rgba8_chain(&solid, TextureKind::Linear);
+        let mut chain = plain.clone();
+        preserve_alpha_coverage(&mut chain, 0.5);
+        assert_eq!(chain, plain);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_assets::{
     animation, import_audio, import_font, import_gltf, import_texture, mesh, skeleton, skin,
-    AssetStore,
+    AlphaMode, AssetStore,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -207,6 +207,47 @@ fn importing_a_gltf_without_an_occlusion_texture_infers_none() {
     let imported = import_gltf(&fixture("box_textured_mr.gltf"), &store).unwrap();
     assert_eq!(imported.parts[0].occlusion_texture_hash, None);
     assert_eq!(imported.parts[0].occlusion_strength, 1.0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// ADR-0048: `alphaMode`, `alphaCutoff` and `baseColorFactor`'s alpha
+/// carry over, and the base color texture keeps its own alpha (stored as
+/// RGBA, untouched).
+#[test]
+fn importing_a_mask_gltf_keeps_its_mode_cutoff_and_alpha() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("box_alpha_mask.gltf"), &store).unwrap();
+    let part = &imported.parts[0];
+    assert_eq!(part.alpha_mode, AlphaMode::Mask);
+    assert_eq!(part.alpha_cutoff, 0.3);
+    assert_eq!(part.alpha, 0.75);
+    assert_eq!(part.base_color, [1.0, 0.9, 0.8]);
+    let texture = part.texture_hash.clone().expect("expected a texture");
+    let decoded = image::load_from_memory(&store.get(&texture).unwrap())
+        .unwrap()
+        .into_rgba8();
+    let alphas: Vec<u8> = (0..8).map(|x| decoded.get_pixel(x, 0).0[3]).collect();
+    assert_eq!(alphas, [0, 36, 73, 109, 146, 182, 219, 255]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// glTF's defaults: a `BLEND` material without a factor has alpha 1 and
+/// the default cutoff (unused), and a material without `alphaMode` is
+/// opaque.
+#[test]
+fn importing_blend_and_opaque_gltfs_uses_gltfs_alpha_defaults() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let blend = import_gltf(&fixture("box_alpha_blend.gltf"), &store).unwrap();
+    let part = &blend.parts[0];
+    assert_eq!(
+        (part.alpha_mode, part.alpha, part.alpha_cutoff),
+        (AlphaMode::Blend, 1.0, 0.5)
+    );
+    let opaque = import_gltf(&fixture("box_textured.gltf"), &store).unwrap();
+    assert_eq!(opaque.parts[0].alpha_mode, AlphaMode::Opaque);
+    assert_eq!(AlphaMode::Blend.as_str(), "blend");
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -51,6 +51,8 @@ const CROSSFADE_ASSETS_DIR: &str = "tests/fixtures/assets";
 const OCCLUSION_SCENE: &str = "tests/fixtures/scenes/render_occlusion.toml";
 const OCCLUSION_GOLDEN: &str = "tests/fixtures/scenes/render_occlusion.golden.png";
 const OCCLUSION_ASSETS_DIR: &str = "tests/fixtures/assets";
+const ALPHA_SCENE: &str = "tests/fixtures/scenes/render_alpha.toml";
+const ALPHA_GOLDEN: &str = "tests/fixtures/scenes/render_alpha.golden.png";
 const GROUND_SCENE: &str = "tests/fixtures/scenes/render_ground.toml";
 const GROUND_GOLDEN: &str = "tests/fixtures/scenes/render_ground.golden.png";
 
@@ -755,6 +757,38 @@ fn render_of_occlusion_maps_matches_golden_image_within_tolerance() {
 /// ground instead of blue by the mirrored sky, and the mirror sphere
 /// reflects the ground below its equator. Every pre-existing golden renders
 /// byte-identically with this change (none sets a ground).
+/// ADR-0048: a cutout grille with its holes and their shadow, and the
+/// blend stand-in's dark glass beside the same glass drawn opaque.
+#[test]
+fn render_of_alpha_modes_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            ALPHA_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            IMPORTED_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(ALPHA_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered alpha-mode image drifted from the golden reference"
+    );
+    std::fs::remove_file(&out).ok();
+}
+
 #[test]
 fn render_of_a_ground_occluded_environment_matches_golden_image_within_tolerance() {
     let out = scratch_png();

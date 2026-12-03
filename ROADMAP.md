@@ -50,7 +50,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 
 **Unblocks alley M1** (looks right at dusk and night):
 
-- [ ] **Alpha modes on import + alpha cutout.** Import glTF `alphaMode`, `alphaCutoff` and base-color alpha (factor and texture) into `Material`; draw `MASK` as cutout, in the shadow pass too. `BLEND` materials get an honest stand-in until sorted blending exists (cutout at 0.5, or opaque with the alpha kept for later), so the kits' glass stops being milky. *alley P5.* Moved from the rendering backlog's transparency item; sorted blending stays there.
+- [x] **Alpha modes on import + alpha cutout.** `Material.alpha_mode`/`alpha`/`alpha_cutoff` from glTF; `"mask"` is a cutout in both passes with MSAA coverage and coverage-preserving mips; `"blend"` is drawn opaque as the surface over black until sorted blending exists. Poly Haven's glTFs lose their alpha maps, so the fetch tool restores them. *alley P5.* → [ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md), [history](docs/history.md#phase-43--alpha-modes-on-import--alpha-cutout--done-2026-12-03)
 - [ ] **KHR_texture_transform on import.** Accept the extension (the chain-link fence requires it) and map it onto `Material.uv_scale`/`uv_offset` ([ADR-0028](docs/decisions/0028-material-uv-transform.md)) when a material's textures share one transform; a structured error otherwise. *alley P4.*
 - [ ] **Spot lights.** A `spot` `Light` kind with a direction and inner/outer cone angles, through the light list and both shaders. *alley P6.* Moved from the rendering backlog.
 - [ ] **Shadows from spot and point lights.** Shadow maps for more than one light: spot lights first (one 2D map each), then point lights (cubemaps), with a per-light `casts_shadow` budget. *alley P7.* Moved from the rendering backlog's "shadows from more than one light".
@@ -71,7 +71,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 - [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.*
 - [ ] A visibility switch for drawables (a `hidden` flag, or `Visible`), so a game can show and hide a mesh without removing its `MeshRef` and keeping a copy aside. *campsite P33.*
 - [ ] Per-object shadow-casting opt-out.
-- [ ] Sorted alpha blending (glass, smoke). Blending is hardcoded off today; alpha cutout moved to Now for alley M1.
+- [ ] Sorted alpha blending (glass, smoke). `"blend"` materials draw as an opaque stand-in, blended over black, today ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)); cutouts are done. Also two-sided cutouts (glTF's `doubleSided`).
 - [ ] Screen-space ambient occlusion (SSAO or GTAO), multiplied with material occlusion maps ([ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md)), with GTSO from its bent normals. *campsite P15*; contact darkening for *alley P1*.
 - [ ] Color grading (bloom moved to Now for campsite M3).
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*

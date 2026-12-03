@@ -248,10 +248,14 @@ name = "body"
 components.MeshRef = { mesh = { asset = "fbaab7befdb0a9c37aa78cc9a3630500e4402855a5df6560eab315fd3246fcf2" }, tangent = "705734f50084253e9f1ff64c79383b19fef901dd76cac007b5731d0b4002783c" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "7782fa83095bceedec3c55d447f50c5bd4bb54629e49069dd2045eb6afdf1c35", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "823576f4a7ab4b6becac82830bdb2251e03ae0af44174cc58db8741a5885f491", normal_texture = "b0c4f8e57992a0dd4548671c85aa1d2a1720e3c949c99f23416abea02793ce26", normal_scale = 1.0, occlusion_texture = "823576f4a7ab4b6becac82830bdb2251e03ae0af44174cc58db8741a5885f491" }
 
+# The grille is a fine wire mesh over the fan: the scan's material is
+# "blend", but its alpha is all-or-nothing, so it's a cutout here and the
+# fan shows through (ADR-0048). Its texture is the fetch's restored RGBA
+# (diffuse plus the opacity map the glTF lost, alley P5).
 [[prefab.aircon.part]]
 name = "grille"
 components.MeshRef = { mesh = { asset = "d4d5f944d7338f571dfa42e3e98bed18f70672ed642a9aec36d5fb8d75416f81" }, tangent = "4e00cbd3040e65836c589df04d5d06734445ddd8cd8ec41fd092c02fe443f234" }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "5ef741a6f319d7e2c3305b13f0bcf4c44bd2e48629e3278c8eea075a4ae9ed5a", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f63cc23f50dc108fb00cbb34dedb6cea803b0c4d17f35adca79afec567661daf", normal_texture = "592aba8ecbea2e34004af8db51e86fda2ad5057027a58e467545039e99a4bccf", normal_scale = 1.0, occlusion_texture = "f63cc23f50dc108fb00cbb34dedb6cea803b0c4d17f35adca79afec567661daf" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "5c7da0ed2edabb2623b5a88404d656902beca3b0bc1c70e4a8b633c214a70a4f", alpha_mode = "mask", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f63cc23f50dc108fb00cbb34dedb6cea803b0c4d17f35adca79afec567661daf", normal_texture = "592aba8ecbea2e34004af8db51e86fda2ad5057027a58e467545039e99a4bccf", normal_scale = 1.0, occlusion_texture = "f63cc23f50dc108fb00cbb34dedb6cea803b0c4d17f35adca79afec567661daf" }
 
 # An old tyre lying flat (old_tyre, turned onto its side), 0.6 m across
 # and 0.17 m tall.

@@ -44,6 +44,14 @@ pub struct ImportedPart {
     pub occlusion_texture_hash: Option<String>,
     /// glTF's `occlusionTexture.strength` (1 when there's no texture).
     pub occlusion_strength: f32,
+    /// glTF's `alphaMode` (ADR-0048).
+    pub alpha_mode: AlphaMode,
+    /// `baseColorFactor`'s alpha, which multiplies the base color
+    /// texture's own alpha (stored with it, RGBA).
+    pub alpha: f32,
+    /// glTF's `alphaCutoff`: 0.5 unless the file says otherwise. glTF only
+    /// defines it for `MASK`.
+    pub alpha_cutoff: f32,
     pub tangent_hash: Option<String>,
     /// Content hash of this part's own `engine_assets::skin::SkinData` —
     /// `Some` only for a primitive under the file's one skinned mesh node
@@ -51,6 +59,26 @@ pub struct ImportedPart {
     /// WEIGHTS_0 are vertex attributes), unlike `skeleton_hash`/`clip_hash`
     /// on `ImportedAsset`, which are shared by every skinned part.
     pub skin_hash: Option<String>,
+}
+
+/// glTF's `alphaMode` (ADR-0048), as `engine import` passes it on to a
+/// `Material`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlphaMode {
+    Opaque,
+    Mask,
+    Blend,
+}
+
+impl AlphaMode {
+    /// The scene format's spelling: `Material.alpha_mode`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Mask => "mask",
+            Self::Blend => "blend",
+        }
+    }
 }
 
 /// The result of importing a glTF file: one `ImportedPart` per mesh
@@ -216,6 +244,16 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 base_color_factor[2],
             ];
 
+            // Alpha (ADR-0048): the mode, the factor's alpha, and the
+            // cutoff. The texture's alpha travels in its RGBA image.
+            let alpha_mode = match material.alpha_mode() {
+                gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+                gltf::material::AlphaMode::Mask => AlphaMode::Mask,
+                gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+            };
+            let alpha = base_color_factor[3];
+            let alpha_cutoff = material.alpha_cutoff().unwrap_or(0.5);
+
             let texture_hash = match pbr.base_color_texture() {
                 Some(info) => {
                     let image_data = &images[info.texture().source().index()];
@@ -369,6 +407,9 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 emissive_texture_hash,
                 occlusion_texture_hash,
                 occlusion_strength,
+                alpha_mode,
+                alpha,
+                alpha_cutoff,
                 tangent_hash,
                 skin_hash,
             });

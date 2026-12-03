@@ -179,6 +179,20 @@ pub struct MeshRef {
 /// map (1), and must be finite and in `[0, 1]`, or rendering fails with
 /// `RenderError::InvalidMaterial`. Without a texture nothing is occluded.
 ///
+/// `alpha_mode`, `alpha` and `alpha_cutoff` (ADR-0048) are glTF's
+/// `alphaMode`, `baseColorFactor`'s alpha and `alphaCutoff`. A texel's
+/// alpha is the base color texture's alpha times `alpha`. `"opaque"` (the
+/// default) ignores it, as glTF says. `"mask"` is a cutout: the surface is
+/// there where alpha is at least `alpha_cutoff` and absent elsewhere, in
+/// the shadow map too, with edges antialiased by MSAA. `"blend"` is drawn
+/// opaque, as the surface would look blended over black (its whole shaded
+/// color, reflections and emission included, times alpha), since the
+/// engine has no sorted blending yet: glass reads as dark glass rather
+/// than as a pale sheet. It casts shadows like an opaque surface.
+/// `alpha` and `alpha_cutoff` must be finite and in `[0, 1]`, or
+/// rendering fails with `RenderError::InvalidMaterial`; an unknown mode is
+/// a `SCENE_COMPONENT_ERROR` at load.
+///
 /// Unknown keys are rejected (`deny_unknown_fields`), so a misspelled
 /// `uv_scael` is a `SCENE_COMPONENT_ERROR`, not a silently untiled floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -209,11 +223,32 @@ pub struct Material {
     pub occlusion_texture: Option<String>,
     #[serde(default = "default_occlusion_strength")]
     pub occlusion_strength: f32,
+    #[serde(default)]
+    pub alpha_mode: AlphaMode,
+    #[serde(default = "default_alpha")]
+    pub alpha: f32,
+    #[serde(default = "default_alpha_cutoff")]
+    pub alpha_cutoff: f32,
+}
+
+/// How a `Material` uses its alpha (ADR-0048): glTF's `alphaMode`, written
+/// in lower case in a scene file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlphaMode {
+    /// Alpha is ignored; the surface is fully opaque.
+    #[default]
+    Opaque,
+    /// A cutout at `Material.alpha_cutoff`.
+    Mask,
+    /// Translucent. Drawn as an opaque stand-in, blended over black, until
+    /// the engine sorts and blends transparent surfaces.
+    Blend,
 }
 
 impl Default for Material {
     /// Plain white, fully rough, dielectric, untextured, untiled,
-    /// non-emissive, unoccluded — the same
+    /// non-emissive, unoccluded, opaque — the same
     /// values a scene file's `Material = { color = [1, 1, 1] }` gets.
     fn default() -> Self {
         Self {
@@ -230,8 +265,20 @@ impl Default for Material {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: default_occlusion_strength(),
+            alpha_mode: AlphaMode::Opaque,
+            alpha: default_alpha(),
+            alpha_cutoff: default_alpha_cutoff(),
         }
     }
+}
+
+fn default_alpha() -> f32 {
+    1.0
+}
+
+/// glTF's default `alphaCutoff`.
+fn default_alpha_cutoff() -> f32 {
+    0.5
 }
 
 fn default_occlusion_strength() -> f32 {
@@ -341,6 +388,9 @@ mod tests {
         assert_eq!(material.emissive_texture, None);
         assert_eq!(material.occlusion_texture, None);
         assert_eq!(material.occlusion_strength, 1.0);
+        assert_eq!(material.alpha_mode, AlphaMode::Opaque);
+        assert_eq!(material.alpha, 1.0);
+        assert_eq!(material.alpha_cutoff, 0.5);
         assert_eq!(
             material,
             Material {
@@ -401,6 +451,34 @@ mod tests {
         assert_eq!(parsed.occlusion_strength, 1.0);
         let misspelled = serde_json::json!({ "color": [1.0, 1.0, 1.0], "occlusion": "ao" });
         assert!(serde_json::from_value::<Material>(misspelled).is_err());
+    }
+
+    #[test]
+    fn material_alpha_round_trips_through_json_with_lower_case_modes() {
+        for (mode, name) in [
+            (AlphaMode::Opaque, "opaque"),
+            (AlphaMode::Mask, "mask"),
+            (AlphaMode::Blend, "blend"),
+        ] {
+            let material = Material {
+                alpha_mode: mode,
+                alpha: 0.25,
+                alpha_cutoff: 0.3,
+                ..Material::default()
+            };
+            let json = serde_json::to_value(&material).unwrap();
+            assert_eq!(json["alpha_mode"], name);
+            assert_eq!(json["alpha"], 0.25);
+            let back: Material = serde_json::from_value(json).unwrap();
+            assert_eq!(back, material);
+        }
+        let mask_only = serde_json::json!({ "color": [1.0, 1.0, 1.0], "alpha_mode": "mask" });
+        let parsed: Material = serde_json::from_value(mask_only).unwrap();
+        assert_eq!((parsed.alpha, parsed.alpha_cutoff), (1.0, 0.5));
+        for bad in ["MASK", "cutout", "transparent"] {
+            let json = serde_json::json!({ "color": [1.0, 1.0, 1.0], "alpha_mode": bad });
+            assert!(serde_json::from_value::<Material>(json).is_err(), "{bad}");
+        }
     }
 
     #[test]

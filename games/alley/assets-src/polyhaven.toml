@@ -64,7 +64,8 @@ kind = "model"
 # What closes off the alley's mouth behind the player: concrete road
 # barriers. A chain-link fence (modular_chainlink_fence) was meant to be
 # here too, but its glTF requires KHR_texture_transform, which import
-# rejects (P4), and its wire needs alpha cutout anyway: both M1.
+# rejects (P4, M1). Its wire's lost alpha map is restored by the fetch
+# (P21), and it'll be a cutout (ADR-0048).
 [[asset]]
 id = "concrete_road_barrier_02"
 kind = "model"

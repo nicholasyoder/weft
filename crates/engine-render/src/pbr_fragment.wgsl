@@ -294,9 +294,11 @@ fn image_based_lighting(
     return (specular + scattered) * intensity;
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let base_color = textureSample(t_color, s_color, in.uv) * u.color;
+// The lit color of the surface at `in` with base color `base_color`:
+// every light, image-based lighting and emission. Shared by the three
+// fragment entry points below, which differ only in what they do with the
+// base color's alpha (ADR-0048).
+fn shade(in: VertexOutput, base_color: vec4<f32>) -> vec3<f32> {
     let mr = textureSample(t_mr, s_color, in.uv);
     let roughness = clamp(u.material.x * mr.g, 0.045, 1.0);
     let metallic = clamp(u.material.y * mr.b, 0.0, 1.0);
@@ -363,5 +365,66 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         n, geometric_normal, v, base_color.rgb, roughness, metallic, occlusion, u.material.w
     );
     // `radiance` is emission plus every light (seeded above).
-    return vec4<f32>(ambient + radiance, 1.0);
+    return ambient + radiance;
+}
+
+// The base color: the texture times `u.color`, whose alpha is the
+// material's `alpha` factor (ADR-0048).
+fn base_color_at(uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(t_color, s_color, uv) * u.color;
+}
+
+// `alpha_mode = "opaque"`: alpha is ignored (glTF).
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(in, base_color_at(in.uv)), 1.0);
+}
+
+struct CutoutOutput {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+};
+
+// How many of a pixel's `samples` a cutout covers (ADR-0048): alpha
+// against the cutoff, sharpened by its screen-space rate of change so the
+// edge ramps over about one pixel (Castaño's alpha-to-coverage), then
+// rounded to whole samples. With one sample, or where alpha doesn't vary
+// across the pixel, it's exactly glTF's test, alpha >= cutoff. Computed
+// here, not by the hardware's alpha-to-coverage, whose dither patterns
+// differ between drivers.
+fn cutout_samples(alpha: f32, cutoff: f32, samples: u32) -> u32 {
+    let rate = fwidth(alpha);
+    if (samples == 1u || rate < 1e-5) {
+        return select(0u, samples, alpha >= cutoff);
+    }
+    let ramp = (alpha - cutoff) / rate + 0.5;
+    return u32(floor(clamp(ramp, 0.0, 1.0) * f32(samples) + 0.5));
+}
+
+// `alpha_mode = "mask"`: a cutout at `u.emissive.w`, the material's
+// `alpha_cutoff`, covering whole MSAA samples (`u.camera_pos.w` is the
+// pass's sample count). Uncovered samples keep what's behind, depth
+// included, so the sky, other geometry and particles show through.
+@fragment
+fn fs_main_mask(in: VertexOutput) -> CutoutOutput {
+    let base_color = base_color_at(in.uv);
+    let covered = cutout_samples(base_color.a, u.emissive.w, u32(u.camera_pos.w));
+    var out: CutoutOutput;
+    out.color = vec4<f32>(shade(in, base_color), 1.0);
+    // The lowest `covered` bits. A pass has at most 16 samples.
+    out.mask = (1u << covered) - 1u;
+    if (covered == 0u) {
+        discard;
+    }
+    return out;
+}
+
+// `alpha_mode = "blend"`, until the engine sorts and blends transparent
+// surfaces: drawn opaque, as the surface blended over black, so all of
+// its light (reflections and emission too) is scaled by alpha. A glass
+// pane is its dark reflections, not a pale sheet.
+@fragment
+fn fs_main_blend(in: VertexOutput) -> @location(0) vec4<f32> {
+    let base_color = base_color_at(in.uv);
+    return vec4<f32>(shade(in, base_color) * base_color.a, 1.0);
 }

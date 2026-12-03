@@ -310,3 +310,38 @@ fn wall_fixtures_hang_on_plain_wall() {
         }
     }
 }
+
+/// Alley P5 (ADR-0048): the kits' window glass is translucent, drawn as
+/// dark glass rather than an opaque pale sheet, and unlit panes are
+/// darkened further while lit ones glow; the aircon grilles are cutouts,
+/// so the fan shows through. Fails on the M0 scene, whose glass was opaque
+/// and whose grille was solid.
+#[test]
+fn window_glass_is_translucent_and_grilles_are_cutouts() {
+    let world = stdout_json(&["inspect", "--format", "json"]);
+    let materials = |pick: &dyn Fn(&str) -> bool| -> Vec<Value> {
+        entities(&world)
+            .iter()
+            .filter(|e| pick(e["components"]["SceneName"].as_str().unwrap_or("")))
+            .map(|e| e["components"]["Material"].clone())
+            .collect()
+    };
+    let glass = materials(&|name| name.contains("_wall/") && name.ends_with("glass"));
+    assert!(glass.len() > 50, "{} facade panes", glass.len());
+    let (mut lit, mut unlit) = (0, 0);
+    for material in &glass {
+        assert_eq!(material["alpha_mode"], "blend", "{material}");
+        if material["emissive"] == json!([0.0, 0.0, 0.0]) {
+            unlit += 1;
+            assert!(material["color"][0].as_f64().unwrap() < 0.5, "{material}");
+        } else {
+            lit += 1;
+        }
+    }
+    assert!(lit >= 8 && unlit > lit, "{lit} lit, {unlit} unlit");
+    let grilles = materials(&|name| name.ends_with("/grille"));
+    assert_eq!(grilles.len(), 3);
+    for material in grilles {
+        assert_eq!(material["alpha_mode"], "mask", "{material}");
+    }
+}

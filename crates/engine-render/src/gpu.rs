@@ -6,7 +6,9 @@ use glam::{Mat4, Vec3};
 use lru::LruCache;
 use wgpu::util::DeviceExt;
 
-use crate::components::{Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap};
+use crate::components::{
+    AlphaMode, Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap,
+};
 use crate::error::RenderError;
 use crate::ibl;
 use crate::mesh::{self, SkinnedVertex, Vertex};
@@ -181,6 +183,8 @@ const SHADOW_FAR: f32 = 60.0;
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     model: [[f32; 4]; 4],
+    /// `[r, g, b, alpha]`: the base color factor, its alpha the material's
+    /// `alpha` (ADR-0048), which only the mask and blend entry points read.
     color: [f32; 4],
     /// `[roughness, metallic, normal_scale, occlusion_strength]` — kept as
     /// its own vec4 rather than repurposing `color`'s unused alpha channel,
@@ -190,16 +194,18 @@ struct Uniforms {
     /// an `occlusion_texture`, else exactly 0, which the shader takes as
     /// "skip occlusion" so an unoccluded draw runs the pre-occlusion math.
     material: [f32; 4],
-    /// World-space camera position (`.w` unused) — needed to build the view
-    /// vector the Cook-Torrance specular term reads, which a flat-Lambertian
-    /// shader never needed.
+    /// World-space camera position — needed to build the view vector the
+    /// Cook-Torrance specular term reads, which a flat-Lambertian shader
+    /// never needed. `.w` is the main pass's MSAA sample count, which a
+    /// cutout's coverage is rounded to (ADR-0048).
     camera_pos: [f32; 4],
     /// `[scale_u, scale_v, offset_u, offset_v]` — the material's UV
     /// transform (ADR-0028), applied in the vertex shader.
     uv_transform: [f32; 4],
-    /// `[r, g, b, 0.0]` — the material's emissive radiance (ADR-0037),
-    /// added after lighting. Rides here with the other material factors so
-    /// a system can animate it per tick without touching a bind group.
+    /// `[r, g, b, alpha_cutoff]` — the material's emissive radiance
+    /// (ADR-0037), added after lighting, and its cutout threshold
+    /// (ADR-0048). Rides here with the other material factors so a system
+    /// can animate either per tick without touching a bind group.
     emissive: [f32; 4],
 }
 
@@ -240,6 +246,11 @@ struct Drawable {
     /// `[scale_u, scale_v, offset_u, offset_v]`, validated by
     /// `validate_uv_transform` in `extract_scene`.
     uv_transform: [f32; 4],
+    /// How the base color's alpha is used (ADR-0048), and the material's
+    /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
+    alpha_mode: AlphaMode,
+    alpha: f32,
+    alpha_cutoff: f32,
     /// A content hash into the `SkinData` asset store, plus the same
     /// entity's `JointPalette` matrices (if any) — both must be present to
     /// actually draw skinned; see `draw()`'s `use_skinned` check for why a
@@ -419,6 +430,12 @@ struct FrameTargets {
 struct MainPipelines {
     static_mesh: wgpu::RenderPipeline,
     skinned: wgpu::RenderPipeline,
+    /// The same two, for `alpha_mode = "mask"` and `"blend"` materials
+    /// (ADR-0048): only the fragment entry point differs.
+    static_mask: wgpu::RenderPipeline,
+    skinned_mask: wgpu::RenderPipeline,
+    static_blend: wgpu::RenderPipeline,
+    skinned_blend: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     particles: wgpu::RenderPipeline,
@@ -695,6 +712,11 @@ pub struct RenderContext {
     // pipeline lazily, so once built there's no further use for them.
     shadow_pipeline: wgpu::RenderPipeline,
     skinned_shadow_pipeline: wgpu::RenderPipeline,
+    // Cutouts in the shadow pass (ADR-0048): a fragment stage that drops
+    // texels under the material's cutoff, so they need the material
+    // textures too. Every other drawable keeps the depth-only pipelines.
+    shadow_cutout_pipeline: wgpu::RenderPipeline,
+    skinned_shadow_cutout_pipeline: wgpu::RenderPipeline,
     // Not a struct field: unlike `shadow_map_view` (read every frame in
     // `draw()`), the sampler is only needed once, up front, to build
     // `lights_bind_group` — wgpu's bind group holds its own internal
@@ -856,7 +878,8 @@ fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// a depth attachment, `None` for one without (the UI pass, which runs
 /// after tone mapping against the output target alone). `sample_count` is
 /// the main pass's MSAA count for the 3D pipelines and 1 for the UI pass
-/// (ADR-0032). Everything else (entry points, `compilation_options`,
+/// (ADR-0032). `fragment_entry_point` picks the alpha mode's entry point
+/// for the 3D pipelines (ADR-0048). Everything else (the vertex entry point, `compilation_options`,
 /// `write_mask`, `topology`/`front_face`, `depth_stencil.format`,
 /// `stencil`/`bias` defaults, `multiview_mask`/`cache`) is the same across
 /// all three call sites.
@@ -866,6 +889,7 @@ fn build_pipeline(
     label: &str,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    fragment_entry_point: &str,
     vertex_buffer_layout: wgpu::VertexBufferLayout,
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
@@ -884,7 +908,7 @@ fn build_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment_entry_point),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend,
@@ -919,12 +943,18 @@ fn build_pipeline(
 /// pass with no color attachments), so it can't share `build_pipeline`
 /// itself without several dead parameters (format/blend/cull_mode all stop
 /// applying to a shadow pass).
+///
+/// `fragment_entry_point` is `None` for every drawable but a cutout, whose
+/// shadow pipeline has a fragment stage that discards texels under the
+/// material's cutoff (ADR-0048).
+#[allow(clippy::too_many_arguments)]
 fn build_shadow_pipeline(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     entry_point: &str,
+    fragment_entry_point: Option<&str>,
     vertex_buffer_layout: wgpu::VertexBufferLayout,
     bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
@@ -937,7 +967,12 @@ fn build_shadow_pipeline(
             buffers: &[Some(vertex_buffer_layout)],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
-        fragment: None,
+        fragment: fragment_entry_point.map(|entry_point| wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry_point),
+            targets: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
@@ -1292,6 +1327,7 @@ impl RenderContext {
             &shadow_pipeline_layout,
             &shadow_shader,
             "vs_main",
+            None,
             vertex_layout(),
             shadow_bias,
         );
@@ -1301,6 +1337,49 @@ impl RenderContext {
             &skinned_shadow_pipeline_layout,
             &shadow_shader,
             "vs_main_skinned",
+            None,
+            skinned_vertex_layout(),
+            shadow_bias,
+        );
+        // Cutouts (ADR-0048): their own module, with the material textures
+        // as group 1 and (skinned) the joint matrices as group 2.
+        let shadow_cutout_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-shadow-cutout-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shadow_cutout_shader.wgsl").into()),
+        });
+        let shadow_cutout_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-shadow-cutout-pipeline-layout"),
+                bind_group_layouts: &[Some(&bind_group_layout), Some(&texture_bind_group_layout)],
+                immediate_size: 0,
+            });
+        let skinned_shadow_cutout_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-skinned-shadow-cutout-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&bind_group_layout),
+                    Some(&texture_bind_group_layout),
+                    Some(&joint_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
+        let shadow_cutout_pipeline = build_shadow_pipeline(
+            device,
+            "weft-shadow-cutout-pipeline",
+            &shadow_cutout_pipeline_layout,
+            &shadow_cutout_shader,
+            "vs_main",
+            Some("fs_cutout"),
+            vertex_layout(),
+            shadow_bias,
+        );
+        let skinned_shadow_cutout_pipeline = build_shadow_pipeline(
+            device,
+            "weft-skinned-shadow-cutout-pipeline",
+            &skinned_shadow_cutout_pipeline_layout,
+            &shadow_cutout_shader,
+            "vs_main_skinned",
+            Some("fs_cutout"),
             skinned_vertex_layout(),
             shadow_bias,
         );
@@ -1830,6 +1909,8 @@ impl RenderContext {
             lights_bind_group,
             shadow_pipeline,
             skinned_shadow_pipeline,
+            shadow_cutout_pipeline,
+            skinned_shadow_cutout_pipeline,
             shadow_map_view,
             tonemap_shader,
             tonemap_bind_group_layout,
@@ -1897,6 +1978,7 @@ impl RenderContext {
                     "weft-ui-pipeline",
                     pipeline_layout,
                     shader,
+                    "fs_main",
                     text::ui_vertex_layout(),
                     format,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -1915,33 +1997,43 @@ impl RenderContext {
         if let Some(pipelines) = self.main_pipelines.get(&samples) {
             return pipelines.clone();
         }
-        let static_mesh = build_pipeline(
-            device,
-            "weft-pipeline",
-            &self.pipeline_layout,
-            &self.shader,
-            vertex_layout(),
-            HDR_FORMAT,
-            None,
-            Some(wgpu::Face::Back),
-            Some((true, wgpu::CompareFunction::Less)),
-            samples,
-        );
-        // Same opaque/depth-tested shape as `static_mesh`, just a different
-        // shader, vertex layout, and a third (joint-matrix storage buffer)
-        // bind group — see `skinned_shader.wgsl`.
-        let skinned = build_pipeline(
-            device,
-            "weft-skinned-pipeline",
-            &self.skinned_pipeline_layout,
-            &self.skinned_shader,
-            skinned_vertex_layout(),
-            HDR_FORMAT,
-            None,
-            Some(wgpu::Face::Back),
-            Some((true, wgpu::CompareFunction::Less)),
-            samples,
-        );
+        // One opaque, depth-tested static and skinned pipeline per alpha
+        // mode (ADR-0048), differing only in the fragment entry point: the
+        // skinned ones use their own shader, vertex layout, and a third
+        // (joint-matrix storage buffer) bind group — see
+        // `skinned_shader.wgsl`. A mask's uncovered samples write nothing
+        // (its sample mask), and the blend stand-in is opaque, so none of
+        // them blends.
+        let mesh_pipeline = |label, skinned: bool, entry_point| {
+            let (layout, shader, vertex_layout) = if skinned {
+                (
+                    &self.skinned_pipeline_layout,
+                    &self.skinned_shader,
+                    skinned_vertex_layout(),
+                )
+            } else {
+                (&self.pipeline_layout, &self.shader, vertex_layout())
+            };
+            build_pipeline(
+                device,
+                label,
+                layout,
+                shader,
+                entry_point,
+                vertex_layout,
+                HDR_FORMAT,
+                None,
+                Some(wgpu::Face::Back),
+                Some((true, wgpu::CompareFunction::Less)),
+                samples,
+            )
+        };
+        let static_mesh = mesh_pipeline("weft-pipeline", false, "fs_main");
+        let skinned = mesh_pipeline("weft-skinned-pipeline", true, "fs_main");
+        let static_mask = mesh_pipeline("weft-mask-pipeline", false, "fs_main_mask");
+        let skinned_mask = mesh_pipeline("weft-skinned-mask-pipeline", true, "fs_main_mask");
+        let static_blend = mesh_pipeline("weft-blend-pipeline", false, "fs_main_blend");
+        let skinned_blend = mesh_pipeline("weft-skinned-blend-pipeline", true, "fs_main_blend");
         let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("weft-sky-pipeline"),
             layout: Some(&self.sky_pipeline_layout),
@@ -1999,6 +2091,7 @@ impl RenderContext {
             "weft-particle-pipeline",
             &self.particle_pipeline_layout,
             &self.particle_shader,
+            "fs_main",
             particle_instance_layout(),
             HDR_FORMAT,
             Some(wgpu::BlendState {
@@ -2012,6 +2105,10 @@ impl RenderContext {
         let pipelines = MainPipelines {
             static_mesh,
             skinned,
+            static_mask,
+            skinned_mask,
+            static_blend,
+            skinned_blend,
             sky,
             particles,
         };
@@ -2083,6 +2180,7 @@ impl RenderContext {
                         &self.core.queue,
                         store,
                         mipmap::TextureKind::SrgbColor,
+                        None,
                     )?,
                     None => self.white_view.clone(),
                 };
@@ -2502,14 +2600,33 @@ impl RenderContext {
 
             if lights.uniforms.shadow_caster_index >= 0 {
                 for drawable in drawables {
+                    // Only a cutout's shadow reads the material (its alpha
+                    // factor, UV transform and cutoff, ADR-0048); the
+                    // depth-only pipelines ignore all but the matrices.
+                    let cutout = drawable.alpha_mode == AlphaMode::Mask;
                     let uniforms = Uniforms {
                         view_proj: lights.uniforms.shadow_view_proj,
                         model: drawable.transform.to_matrix().to_cols_array_2d(),
-                        color: [0.0; 4],
+                        color: [0.0, 0.0, 0.0, drawable.alpha],
                         material: [0.0; 4],
                         camera_pos: [0.0; 4],
-                        uv_transform: [0.0; 4],
-                        emissive: [0.0; 4],
+                        uv_transform: drawable.uv_transform,
+                        emissive: [0.0, 0.0, 0.0, drawable.alpha_cutoff],
+                    };
+                    let texture_bind_group = match cutout {
+                        true => Some(material_bind_group(
+                            drawable,
+                            &mut self.texture_cache,
+                            &self.core.device,
+                            &self.core.queue,
+                            &asset_store,
+                            &self.texture_bind_group_layout,
+                            &self.sampler,
+                            &self.white_view,
+                            &self.flat_normal_view,
+                            &self.white_bind_group,
+                        )?),
+                        false => None,
                     };
                     let bind_group = write_pooled_buffer(
                         &self.core.device,
@@ -2563,9 +2680,19 @@ impl RenderContext {
                             wgpu::BufferUsages::STORAGE,
                         );
 
-                        pass.set_pipeline(&self.skinned_shadow_pipeline);
-                        pass.set_bind_group(0, bind_group, &[]);
-                        pass.set_bind_group(1, joint_bind_group, &[]);
+                        match &texture_bind_group {
+                            Some(textures) => {
+                                pass.set_pipeline(&self.skinned_shadow_cutout_pipeline);
+                                pass.set_bind_group(0, bind_group, &[]);
+                                pass.set_bind_group(1, textures, &[]);
+                                pass.set_bind_group(2, joint_bind_group, &[]);
+                            }
+                            None => {
+                                pass.set_pipeline(&self.skinned_shadow_pipeline);
+                                pass.set_bind_group(0, bind_group, &[]);
+                                pass.set_bind_group(1, joint_bind_group, &[]);
+                            }
+                        }
                         pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                         pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..*index_count, 0, 0..1);
@@ -2604,7 +2731,13 @@ impl RenderContext {
                         }
                     };
 
-                    pass.set_pipeline(&self.shadow_pipeline);
+                    match &texture_bind_group {
+                        Some(textures) => {
+                            pass.set_pipeline(&self.shadow_cutout_pipeline);
+                            pass.set_bind_group(1, textures, &[]);
+                        }
+                        None => pass.set_pipeline(&self.shadow_pipeline),
+                    }
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                     pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -2697,20 +2830,25 @@ impl RenderContext {
                 let uniforms = Uniforms {
                     view_proj: view_proj.to_cols_array_2d(),
                     model: drawable.transform.to_matrix().to_cols_array_2d(),
-                    color: [drawable.color[0], drawable.color[1], drawable.color[2], 1.0],
+                    color: [
+                        drawable.color[0],
+                        drawable.color[1],
+                        drawable.color[2],
+                        drawable.alpha,
+                    ],
                     material: [
                         drawable.roughness,
                         drawable.metallic,
                         drawable.normal_scale,
                         drawable.occlusion_strength,
                     ],
-                    camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 0.0],
+                    camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, msaa as f32],
                     uv_transform: drawable.uv_transform,
                     emissive: [
                         drawable.emissive[0],
                         drawable.emissive[1],
                         drawable.emissive[2],
-                        0.0,
+                        drawable.alpha_cutoff,
                     ],
                 };
                 let bind_group = write_pooled_buffer(
@@ -2724,30 +2862,25 @@ impl RenderContext {
                     wgpu::BufferUsages::UNIFORM,
                 );
 
-                let key = MaterialTextures {
-                    base_color: drawable.texture.clone(),
-                    metallic_roughness: drawable.metallic_roughness_texture.clone(),
-                    normal: drawable.normal_texture.clone(),
-                    emissive: drawable.emissive_texture.clone(),
-                    occlusion: drawable.occlusion_texture.clone(),
-                };
-                let texture_bind_group = match key.is_untextured() {
-                    true => &self.white_bind_group,
-                    false => {
-                        if !self.texture_cache.contains(&key) {
-                            let bind_group = load_texture_bind_group(
-                                &key,
-                                &self.core.device,
-                                &self.core.queue,
-                                &asset_store,
-                                &self.texture_bind_group_layout,
-                                &self.sampler,
-                                &self.white_view,
-                                &self.flat_normal_view,
-                            )?;
-                            self.texture_cache.put(key.clone(), bind_group);
-                        }
-                        self.texture_cache.get(&key).unwrap()
+                let texture_bind_group = material_bind_group(
+                    drawable,
+                    &mut self.texture_cache,
+                    &self.core.device,
+                    &self.core.queue,
+                    &asset_store,
+                    &self.texture_bind_group_layout,
+                    &self.sampler,
+                    &self.white_view,
+                    &self.flat_normal_view,
+                    &self.white_bind_group,
+                )?;
+                let texture_bind_group = &texture_bind_group;
+                // The alpha mode's pipelines (ADR-0048).
+                let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
+                    AlphaMode::Opaque => (&main_pipelines.static_mesh, &main_pipelines.skinned),
+                    AlphaMode::Mask => (&main_pipelines.static_mask, &main_pipelines.skinned_mask),
+                    AlphaMode::Blend => {
+                        (&main_pipelines.static_blend, &main_pipelines.skinned_blend)
                     }
                 };
 
@@ -2797,7 +2930,7 @@ impl RenderContext {
                         wgpu::BufferUsages::STORAGE,
                     );
 
-                    pass.set_pipeline(&main_pipelines.skinned);
+                    pass.set_pipeline(skinned_pipeline);
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_bind_group(1, texture_bind_group, &[]);
                     pass.set_bind_group(2, joint_bind_group, &[]);
@@ -2840,7 +2973,7 @@ impl RenderContext {
                     }
                 };
 
-                pass.set_pipeline(&main_pipelines.static_mesh);
+                pass.set_pipeline(static_pipeline);
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_bind_group(1, texture_bind_group, &[]);
                 pass.set_bind_group(2, &self.lights_bind_group, &[]);
@@ -3220,6 +3353,19 @@ fn validate_emissive(entity: hecs::Entity, material: &Material) -> Result<[f32; 
     Ok(emissive)
 }
 
+/// Checks a `Material`'s `alpha` or `alpha_cutoff` (ADR-0048), named by
+/// `field`: finite and in `[0, 1]`, glTF's range. Checked in every alpha
+/// mode, so a typo fails before the mode that reads it is set.
+fn validate_alpha(entity: hecs::Entity, field: &str, value: f32) -> Result<f32, RenderError> {
+    if !(value.is_finite() && (0.0..=1.0).contains(&value)) {
+        return Err(RenderError::InvalidMaterial {
+            entity: format!("{entity:?}"),
+            reason: format!("{field} must be a finite number from 0 to 1 (got {value:?})"),
+        });
+    }
+    Ok(value)
+}
+
 /// Checks a `Material`'s `occlusion_strength` (ADR-0043) and returns the
 /// strength the shader sees. glTF's range: finite, in `[0, 1]` (0 ignores
 /// the map, 1 applies it fully); above 1 would push occlusion past black,
@@ -3535,6 +3681,9 @@ fn extract_scene(
                     occlusion_texture: mat.occlusion_texture.clone(),
                     occlusion_strength: occlusion_strength_for(e, mat)?,
                     uv_transform: validate_uv_transform(e, mat)?,
+                    alpha_mode: mat.alpha_mode,
+                    alpha: validate_alpha(e, "alpha", mat.alpha)?,
+                    alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
                     skin: m.skin.clone(),
                     joint_matrices: palette.map(|p| p.matrices.clone()),
                     tangent: m.tangent.clone(),
@@ -3989,6 +4138,11 @@ struct MaterialTextures {
     /// ADR-0043. May equal `metallic_roughness` (an ORM map), which
     /// `load_texture_bind_group` uploads once for both slots.
     occlusion: Option<String>,
+    /// A cutout's `alpha_cutoff` as `f32` bits (ADR-0048), when it has a
+    /// base color texture: its mips then keep their alpha coverage at that
+    /// cutoff, so the same image under a different cutoff, or not as a
+    /// cutout, is a different upload. `None` otherwise.
+    coverage_cutoff: Option<u32>,
 }
 
 impl MaterialTextures {
@@ -4007,11 +4161,16 @@ impl MaterialTextures {
 /// light), while the metallic-roughness and normal textures hold raw
 /// linear data per the glTF spec — sampling those through an sRGB view
 /// would silently skew every roughness/metallic value or normal.
+///
+/// `coverage_cutoff` (ADR-0048) rescales each mip's alpha to keep level 0's
+/// coverage at that cutoff (`mipmap::preserve_alpha_coverage`), for a
+/// cutout's base color.
 fn upload_rgba_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     rgba: &image::RgbaImage,
     kind: mipmap::TextureKind,
+    coverage_cutoff: Option<f32>,
 ) -> wgpu::TextureView {
     let format = match kind {
         mipmap::TextureKind::SrgbColor => wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -4019,7 +4178,10 @@ fn upload_rgba_texture(
             wgpu::TextureFormat::Rgba8Unorm
         }
     };
-    let chain = mipmap::rgba8_chain(rgba, kind);
+    let mut chain = mipmap::rgba8_chain(rgba, kind);
+    if let Some(cutoff) = coverage_cutoff {
+        mipmap::preserve_alpha_coverage(&mut chain, cutoff);
+    }
     let levels: Vec<(u32, u32, &[u8])> = chain
         .iter()
         .map(|level| (level.width(), level.height(), level.as_raw().as_slice()))
@@ -4140,7 +4302,7 @@ fn upload_brdf_lut(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureV
 /// bind group.
 fn upload_white_texture_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let white = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]));
-    upload_rgba_texture(device, queue, &white, mipmap::TextureKind::SrgbColor)
+    upload_rgba_texture(device, queue, &white, mipmap::TextureKind::SrgbColor, None)
 }
 
 /// A 1x1 flat tangent-space-normal view `(128,128,255)` — decodes to
@@ -4150,7 +4312,7 @@ fn upload_white_texture_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu
 /// call below.
 fn upload_flat_normal_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let flat = image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 128, 255, 255]));
-    upload_rgba_texture(device, queue, &flat, mipmap::TextureKind::Normal)
+    upload_rgba_texture(device, queue, &flat, mipmap::TextureKind::Normal, None)
 }
 
 fn create_white_texture_bind_group(
@@ -4202,6 +4364,7 @@ fn load_rgba_view(
     queue: &wgpu::Queue,
     store: &engine_assets::AssetStore,
     kind: mipmap::TextureKind,
+    coverage_cutoff: Option<f32>,
 ) -> Result<wgpu::TextureView, RenderError> {
     let bytes = store.get(hash)?;
     let decoded = image::load_from_memory(&bytes).map_err(|source| {
@@ -4215,6 +4378,7 @@ fn load_rgba_view(
         queue,
         &decoded.to_rgba8(),
         kind,
+        coverage_cutoff,
     ))
 }
 
@@ -4230,14 +4394,22 @@ fn load_texture_bind_group(
     flat_normal_view: &wgpu::TextureView,
 ) -> Result<wgpu::BindGroup, RenderError> {
     let view = |hash: &Option<String>, kind, fallback: &wgpu::TextureView| match hash {
-        Some(hash) => load_rgba_view(hash, device, queue, store, kind),
+        Some(hash) => load_rgba_view(hash, device, queue, store, kind, None),
         None => Ok(fallback.clone()),
     };
-    let color_view = view(
-        &textures.base_color,
-        mipmap::TextureKind::SrgbColor,
-        white_view,
-    )?;
+    // A cutout's base color keeps its alpha coverage down the mip chain
+    // (ADR-0048).
+    let color_view = match &textures.base_color {
+        Some(hash) => load_rgba_view(
+            hash,
+            device,
+            queue,
+            store,
+            mipmap::TextureKind::SrgbColor,
+            textures.coverage_cutoff.map(f32::from_bits),
+        )?,
+        None => white_view.clone(),
+    };
     let mr_view = view(
         &textures.metallic_roughness,
         mipmap::TextureKind::Linear,
@@ -4292,6 +4464,53 @@ fn load_texture_bind_group(
             },
         ],
     }))
+}
+
+/// `drawable`'s material bind group (group 1), from `cache` or loaded and
+/// cached: the shared white one for an untextured material. Shared by the
+/// main pass and the shadow pass's cutouts (ADR-0048).
+#[allow(clippy::too_many_arguments)]
+fn material_bind_group(
+    drawable: &Drawable,
+    cache: &mut LruCache<MaterialTextures, wgpu::BindGroup>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    store: &engine_assets::AssetStore,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    white_view: &wgpu::TextureView,
+    flat_normal_view: &wgpu::TextureView,
+    white_bind_group: &wgpu::BindGroup,
+) -> Result<wgpu::BindGroup, RenderError> {
+    let key = MaterialTextures {
+        base_color: drawable.texture.clone(),
+        metallic_roughness: drawable.metallic_roughness_texture.clone(),
+        normal: drawable.normal_texture.clone(),
+        emissive: drawable.emissive_texture.clone(),
+        occlusion: drawable.occlusion_texture.clone(),
+        coverage_cutoff: match (drawable.alpha_mode, &drawable.texture) {
+            (AlphaMode::Mask, Some(_)) => Some(drawable.alpha_cutoff.to_bits()),
+            _ => None,
+        },
+    };
+    if key.is_untextured() {
+        return Ok(white_bind_group.clone());
+    }
+    if let Some(bind_group) = cache.get(&key) {
+        return Ok(bind_group.clone());
+    }
+    let bind_group = load_texture_bind_group(
+        &key,
+        device,
+        queue,
+        store,
+        layout,
+        sampler,
+        white_view,
+        flat_normal_view,
+    )?;
+    cache.put(key, bind_group.clone());
+    Ok(bind_group)
 }
 
 fn read_back(
@@ -4408,6 +4627,7 @@ mod tests {
             normal: normal.map(str::to_string),
             emissive: emissive.map(str::to_string),
             occlusion: None,
+            coverage_cutoff: None,
         }
     }
 
@@ -4443,6 +4663,16 @@ mod tests {
                 ..textures(Some("arm"), None, None)
             }
         );
+        // ADR-0048: a cutout's base color has coverage-preserving mips, so
+        // the same image as a cutout, or under another cutoff, is another
+        // upload.
+        let cutout = |cutoff: f32| MaterialTextures {
+            coverage_cutoff: Some(cutoff.to_bits()),
+            ..textures(None, None, None)
+        };
+        assert_ne!(textures(None, None, None), cutout(0.5));
+        assert_ne!(cutout(0.5), cutout(0.25));
+        assert_eq!(cutout(0.5), cutout(0.5));
     }
 
     /// Identical texture sets must key identically so the cache hits, and
@@ -4457,6 +4687,7 @@ mod tests {
             normal: None,
             emissive: Some("emissive-a".to_string()),
             occlusion: None,
+            coverage_cutoff: None,
         };
         assert!(!emissive_only.is_untextured());
         assert!(!MaterialTextures {

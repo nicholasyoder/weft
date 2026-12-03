@@ -7,6 +7,10 @@ tooling (ADR-0009), run after the fetch:
         --assets-dir games/alley/assets
     python3 games/alley/assets-src/facades.py
 
+It reads the kits' `<kit>.alpha.gltf`, the copies the fetch writes with
+their glass's alpha restored, so the glass imports as `alpha_mode =
+"blend"`.
+
 Why a generator (alley P2, P3): each kit's glTF is a catalogue of 3 m
 modules (walls with window and door holes, the windows and doors that
 fill them, trims), laid out side by side and stacked a metre apart for
@@ -53,7 +57,8 @@ FACTORY = "modular_factory_facade"
 STOREY = 3.0
 
 # Lit windows glow with this linear radiance (warm tungsten, ~2700 K),
-# times nothing: the glass's own texture isn't an emissive mask.
+# times the glass's alpha (~0.5-0.6, the blend stand-in scales emission
+# too, ADR-0048): the glass's own texture isn't an emissive mask.
 LIT = [1.6, 1.0, 0.45]
 
 # ---------------------------------------------------------------------------
@@ -137,7 +142,14 @@ TOP = {
 # A band between storeys (the factory's thin sill-course), or none.
 BAND = {APARTMENTS: None, FACTORY: "cornice03_standard_standard"}
 
-# Glass materials: lit windows glow; the rest keep the import.
+# Unlit windows' glass is darker than the scan's: its base color, a dusty
+# grey film (albedo ~0.3), reads as a pale sheet even blended over a dark
+# room. This factor darkens the film's diffuse only; the glass's
+# reflections stay as they are. A look value, for the M1 play-test.
+UNLIT_GLASS = [0.4, 0.4, 0.4]
+
+# Glass materials (alpha_mode = "blend" from the import, drawn as the glass
+# over a dark room, ADR-0048): lit windows glow, unlit ones are darkened.
 GLASS = ("glass", "windows_glass")
 
 
@@ -145,7 +157,9 @@ GLASS = ("glass", "windows_glass")
 
 
 def import_kit(kit):
-    path = os.path.join(CACHE, kit, "1k", f"{kit}.gltf")
+    # The fetch's repaired copy, with the glass's alpha map merged back in
+    # (tools/asset-fetch/polyhaven.py's restore_alpha, alley P5).
+    path = os.path.join(CACHE, kit, "1k", f"{kit}.alpha.gltf")
     r = subprocess.run(
         [ENGINE, "import", path, "--assets-dir", ASSETS, "--format", "json"],
         capture_output=True,
@@ -229,8 +243,11 @@ class Prefab:
             material = dict(components["Material"])
             if "metallic_roughness_texture" in material:
                 material["occlusion_texture"] = material["metallic_roughness_texture"]
-            if lit and suffix in GLASS:
-                material["emissive"] = LIT
+            if suffix in GLASS:
+                if lit:
+                    material["emissive"] = LIT
+                else:
+                    material["color"] = UNLIT_GLASS
             transform = {"position": [round(p, 4) for p in position]}
             if scale != (1.0, 1.0, 1.0):
                 transform["scale"] = list(scale)

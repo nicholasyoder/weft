@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::Transform;
 use engine_render::{
-    render_scene, render_scene_with_context, Camera, EnvironmentSettings, Light, LightKind,
-    Material, MeshKind, MeshRef, ParticleEmitter, RenderContext, Text, Tonemap,
+    render_scene, render_scene_with_context, AlphaMode, Camera, EnvironmentSettings, Light,
+    LightKind, Material, MeshKind, MeshRef, ParticleEmitter, RenderContext, Text, Tonemap,
 };
 use glam::Vec3;
 
@@ -55,6 +55,7 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: 1.0,
+            ..Material::default()
         },
     )
 }
@@ -265,6 +266,7 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: 1.0,
+            ..Material::default()
         },
     ));
 
@@ -303,6 +305,7 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: 1.0,
+            ..Material::default()
         },
     ));
 
@@ -674,6 +677,236 @@ fn a_reused_context_follows_occlusion_strength_between_frames() {
         center(&open),
         center(&occluded)
     );
+    std::fs::remove_dir_all(&assets_dir).ok();
+}
+
+/// ADR-0048: `alpha` and `alpha_cutoff` are glTF's `[0, 1]` values,
+/// checked in every alpha mode so a typo fails before the mode that reads
+/// it is set.
+#[test]
+fn an_invalid_alpha_or_alpha_cutoff_is_a_structured_error() {
+    for (field, value) in [
+        ("alpha", -0.1),
+        ("alpha", 1.5),
+        ("alpha", f32::NAN),
+        ("alpha_cutoff", -0.01),
+        ("alpha_cutoff", 2.0),
+        ("alpha_cutoff", f32::INFINITY),
+    ] {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, material) = cube_at(Vec3::ZERO);
+        let material = match field {
+            "alpha" => Material {
+                alpha: value,
+                ..material
+            },
+            _ => Material {
+                alpha_cutoff: value,
+                ..material
+            },
+        };
+        world.spawn((transform, mesh, material));
+        let err = render_scene(
+            &world,
+            16,
+            16,
+            &scratch_assets_dir(),
+            EnvironmentSettings::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            "RENDER_INVALID_MATERIAL",
+            "{field} {value}: {err}"
+        );
+        assert!(err.to_string().contains(field), "{err}");
+    }
+}
+
+/// A shadow-casting sun over a ground plane, plus, when `cube` is `Some`,
+/// a cube above the ground with that material: its alpha decides whether
+/// it shows, and whether its shadow does.
+fn alpha_cube_world(cube: Option<Material>) -> hecs::World {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(2.5, 3.0, 4.5)));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.3, -1.0, -0.4),
+            },
+            color: [1.0, 1.0, 1.0],
+            intensity: 3.0,
+            casts_shadow: true,
+        },
+    ));
+    let (_, _, plain) = cube_at(Vec3::ZERO);
+    world.spawn((
+        Transform {
+            position: Vec3::new(0.0, -1.0, 0.0),
+            scale: Vec3::new(2.0, 1.0, 2.0),
+            ..Transform::default()
+        },
+        MeshRef {
+            mesh: MeshKind::Plane,
+            skin: None,
+            tangent: None,
+        },
+        Material {
+            color: [0.7, 0.7, 0.7],
+            ..plain
+        },
+    ));
+    if let Some(material) = cube {
+        let (transform, mesh, _) = cube_at(Vec3::new(0.0, 0.2, 0.0));
+        world.spawn((transform, mesh, material));
+    }
+    world
+}
+
+/// How many pixels differ between two same-sized frames.
+fn differing_pixels(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+    a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count()
+}
+
+fn render_alpha_cube(cube: Option<Material>) -> image::RgbaImage {
+    render_scene(
+        &alpha_cube_world(cube),
+        64,
+        64,
+        &scratch_assets_dir(),
+        EnvironmentSettings::default(),
+    )
+    .unwrap()
+}
+
+/// ADR-0048: a cutout under its cutoff everywhere is simply absent, from
+/// the frame and from the shadow map: the image is byte-for-byte the
+/// scene without it. At or above the cutoff it draws like an opaque
+/// surface, shadow included. Opaque ignores alpha entirely (glTF).
+#[test]
+fn a_cutout_below_its_cutoff_leaves_no_trace_not_even_a_shadow() {
+    let (_, _, red) = cube_at(Vec3::ZERO);
+    let with = |alpha_mode, alpha| {
+        render_alpha_cube(Some(Material {
+            alpha_mode,
+            alpha,
+            ..red.clone()
+        }))
+    };
+    let without = render_alpha_cube(None);
+    let opaque = with(AlphaMode::Opaque, 1.0);
+    assert!(differing_pixels(&opaque, &without) > 100);
+    assert_eq!(differing_pixels(&with(AlphaMode::Mask, 0.49), &without), 0);
+    assert_eq!(differing_pixels(&with(AlphaMode::Mask, 0.5), &opaque), 0);
+    assert_eq!(differing_pixels(&with(AlphaMode::Opaque, 0.0), &opaque), 0);
+}
+
+/// ADR-0048's blend stand-in: the surface over black. At alpha 1 that's
+/// the opaque image exactly; at 0 the cube is a black silhouette that still
+/// hides what's behind it and still casts its shadow; in between it's
+/// darker than opaque and brighter than black.
+#[test]
+fn the_blend_stand_in_is_the_surface_over_black() {
+    let (_, _, red) = cube_at(Vec3::ZERO);
+    let blend = |alpha| {
+        render_alpha_cube(Some(Material {
+            alpha_mode: AlphaMode::Blend,
+            alpha,
+            ..red.clone()
+        }))
+    };
+    let opaque = render_alpha_cube(Some(red.clone()));
+    assert_eq!(differing_pixels(&blend(1.0), &opaque), 0);
+    let (black, half) = (blend(0.0), blend(0.5));
+    let center = |image: &image::RgbaImage| *image.get_pixel(32, 32);
+    assert_eq!(center(&black).0[..3], [0, 0, 0]);
+    let (h, o) = (luma(&center(&half)), luma(&center(&opaque)));
+    assert!(h > 5.0 && h < o - 5.0, "half {h}, opaque {o}");
+    // Same silhouette, shadow included: every pixel is black (the cube),
+    // the opaque frame's (everything else, its shadow too), or an MSAA
+    // silhouette edge next to a black one.
+    let is_black = |x: u32, y: u32| black.get_pixel(x, y).0[..3] == [0, 0, 0];
+    let mut edges = 0;
+    for (x, y, p) in black.enumerate_pixels() {
+        if is_black(x, y) || p == opaque.get_pixel(x, y) {
+            continue;
+        }
+        edges += 1;
+        let near_black = (x.saturating_sub(1)..=(x + 1).min(63))
+            .any(|nx| (y.saturating_sub(1)..=(y + 1).min(63)).any(|ny| is_black(nx, ny)));
+        assert!(
+            near_black,
+            "({x}, {y}) is neither the cube nor the opaque frame"
+        );
+    }
+    assert!(edges > 0, "the silhouette should be antialiased");
+}
+
+/// A 16x16 RGBA texture whose alpha ramps from 0 at its left edge to 255
+/// at its right, on mid grey.
+fn store_alpha_ramp(assets_dir: &std::path::Path) -> String {
+    let image =
+        image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba([160, 160, 160, (x * 17) as u8]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    engine_assets::AssetStore::new(assets_dir)
+        .put(png.get_ref())
+        .unwrap()
+}
+
+/// The alpha fields ride in the per-draw uniforms and the texture cache's
+/// key (a cutout's base color has its own mips, ADR-0048), so a system can
+/// change any of them between frames of one context (`engine play`'s
+/// path): each frame is byte-identical to a fresh context's.
+#[test]
+fn a_reused_context_follows_alpha_changes_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let ramp = store_alpha_ramp(&assets_dir);
+    let (_, _, plain) = cube_at(Vec3::ZERO);
+    let material = |alpha_mode, alpha_cutoff| Material {
+        texture: Some(ramp.clone()),
+        alpha_mode,
+        alpha_cutoff,
+        ..plain.clone()
+    };
+    let steps = [
+        material(AlphaMode::Opaque, 0.5),
+        material(AlphaMode::Mask, 0.5),
+        material(AlphaMode::Mask, 0.8),
+        material(AlphaMode::Blend, 0.5),
+        material(AlphaMode::Opaque, 0.5),
+    ];
+    let mut frames = Vec::new();
+    for step in &steps {
+        let world = alpha_cube_world(Some(step.clone()));
+        let reused = render_scene_with_context(
+            &mut ctx,
+            &world,
+            48,
+            48,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap();
+        let fresh =
+            render_scene(&world, 48, 48, &assets_dir, EnvironmentSettings::default()).unwrap();
+        assert_eq!(
+            differing_pixels(&reused, &fresh),
+            0,
+            "{:?}",
+            step.alpha_mode
+        );
+        frames.push(reused);
+    }
+    for (i, a) in frames.iter().enumerate().take(4) {
+        for b in &frames[i + 1..4] {
+            assert!(differing_pixels(a, b) > 0, "every step changes the frame");
+        }
+    }
+    assert_eq!(differing_pixels(&frames[0], &frames[4]), 0);
     std::fs::remove_dir_all(&assets_dir).ok();
 }
 
