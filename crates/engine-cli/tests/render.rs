@@ -55,6 +55,8 @@ const ALPHA_SCENE: &str = "tests/fixtures/scenes/render_alpha.toml";
 const ALPHA_GOLDEN: &str = "tests/fixtures/scenes/render_alpha.golden.png";
 const TWO_SIDED_SCENE: &str = "tests/fixtures/scenes/render_two_sided.toml";
 const TWO_SIDED_GOLDEN: &str = "tests/fixtures/scenes/render_two_sided.golden.png";
+const SPOT_LIGHT_SCENE: &str = "tests/fixtures/scenes/render_spot_light.toml";
+const SPOT_LIGHT_GOLDEN: &str = "tests/fixtures/scenes/render_spot_light.golden.png";
 const GROUND_SCENE: &str = "tests/fixtures/scenes/render_ground.toml";
 const GROUND_GOLDEN: &str = "tests/fixtures/scenes/render_ground.golden.png";
 
@@ -1099,6 +1101,37 @@ fn render_of_rotated_uvs_and_double_sided_cutouts_matches_golden_image_within_to
     assert!(
         images_match_within_tolerance(&fresh, &golden),
         "rendered two-sided image drifted from the golden reference"
+    );
+    std::fs::remove_file(&out).ok();
+}
+
+/// Spot lights (ADR-0050): a soft cone (inner 0°, outer 30°) and a hard-
+/// edged one (inner 22°, outer 26°), each landing on a floor and climbing
+/// the wall behind it, with the wall above the lights unlit.
+#[test]
+fn render_of_spot_lights_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            SPOT_LIGHT_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(SPOT_LIGHT_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered spot-light image drifted from the golden reference"
     );
     std::fs::remove_file(&out).ok();
 }

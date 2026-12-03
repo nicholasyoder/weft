@@ -951,3 +951,28 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The barriers and the corner lamp already leave no gap a 0.3 m-radius capsule fits through, so no walk test reaches the fence's collider; the alley test pins it through `inspect` instead.
 - From the far end of the alley (~19 m), the wire is a faint haze between the posts and rails: a wire about a texel wide at 4× tiling keeps its coverage through the mips but little contrast. A look call for the play-test (alley P24).
 - Not play-tested in a window here; that's the user's.
+
+## Phase 45 — Spot lights — **done** (2026-12-03)
+
+**Goal**: the third item in "Unblocks alley M1" (*alley P6*): a `spot` `Light` kind with a direction and inner and outer cone angles, through the light list ([ADR-0030](decisions/0030-storage-buffer-light-list.md)) and the shaders, so the alley's floodlight throws a cone and its lamps stop lighting the wall above them. See [ADR-0050](decisions/0050-spot-lights.md).
+
+- **Checked first: what lights meshes.** One fragment stage, `pbr_fragment.wgsl`, shared by the static and skinned shaders (each declares `GpuLight`). Particles and the sky are unlit. The point light's falloff is already glTF's, with intensity as candela. — **done**
+- `LightKind::Spot { direction, range, inner_cone_degrees, outer_cone_degrees }` (`type = "spot"`, half-angles in degrees, defaults 0 and 45). glTF's cone: `clamp(cos θ · scale + offset, 0, 1)²` times the point falloff, scale and offset precomputed in `f64`; intensity on the axis, unnormalized. — **done**
+- A light's `direction` is in its entity's frame: spot and directional directions are turned by `Transform.rotation` (skipped for the identity, so hand-placed lights are untouched), and a prefab's light turns with its instance. — **done**
+- `GpuLight` is four `vec4`s (64 bytes; 64 KiB at the cap), with `spot_dir` and two reserved floats for the next item's shadow slot. The spot branch nests inside the point branch, so the other kinds' arithmetic is unchanged. Spots are left out of the ground's direct light. — **done**
+- `RENDER_INVALID_LIGHT` (`context.entity`) for every light: non-finite or negative color or intensity, a non-positive range, a zero or non-finite direction, and a spot's `0 < outer ≤ 90`, `0 ≤ inner ≤ outer`. `Light` loads through a flat struct with `deny_unknown_fields`: a misspelled key, another kind's key, a missing one or a `null` (TOML `nan`) is `SCENE_COMPONENT_ERROR`. A spot shadow caster is `RENDER_UNSUPPORTED_SHADOW_CASTER`. — **done**
+- `KHR_lights_punctual` import: not done, logged in the assets backlog (no asset has it, and light units aren't physical, *alley P13*). — **logged**
+- The alley: the floodlight is a spot aimed 40° below the horizontal out of its wall (60° cone, full out to 30°, intensity 45); the wall and pole lamps are spots straight down with an 85° cone (full out to 55°) under the lanterns' caps, no extra point light. — **done**
+
+**Definition of done**:
+- New golden `render_spot_light.toml`/`.golden.png` (256²): a soft warm spot (0°/30°) and a hard-edged cool one (22°/26°), each landing on a floor and climbing the wall behind, the wall above them dark. Reviewed at 512². radv and lavapipe differ by at most 1 level.
+- All 21 existing golden scenes render byte-identically to the previous binary at 64² and 256², and so do the campsite's `render` and the alley's start view with its M0 lights.
+- New `crates/engine-cli/tests/spot_lights.rs`: seen from above, a spot matches a point light of the same intensity within 1 level inside its inner cone, is byte-identical to the unlit frame past its outer cone, and falls monotonically between; a spot on a wall aimed down and out leaves the wall above it byte-identical to unlit, where a point light lights it (P6); a spot that's a prefab part matches a hand-placed spot with the turned direction within 1 level; `inspect` shows the cone and its defaults; a Lua script widens a cone, and widening it past 90° fails the render with `RENDER_INVALID_LIGHT`; eleven bad tables fail with their codes.
+- `engine-render`: spot packing, the cone's ramp (1 at inner, 0 at outer, finite for equal angles), rotated directions, every invalid value, and strict loading (unknown, misplaced, missing and `null` keys).
+- The alley: `tests/cli.rs` checks every lamp's light is a spot aimed down and the floodlight's direction is in its prefab's frame. Before/after renders `games/alley/screenshots/2026-12-03-m1-spot-{start,flood,lamp}-{before,after}.jpg` (before: the previous binary and scene).
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The pools read faintly: the sky's image-based fill still lights the street (P1), so the floodlight's intensity went up from 30 to 45 and the start view is a little darker overall. A look call for the play-test (alley P27).
+- The work was paused once mid-way (a usage limit) and resumed from the uncommitted tree.
+- Not play-tested in a window here; that's the user's.

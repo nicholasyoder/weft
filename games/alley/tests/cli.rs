@@ -93,7 +93,7 @@ fn everything_but_the_street_is_a_prefab_instance() {
     assert!(per_prefab["west_facade"] > 100 && per_prefab["east_facade"] > 200);
 }
 
-/// The lamps carry their lights as prefab parts: one warm point light per
+/// The lamps carry their lights as prefab parts: one warm spot light per
 /// street lamp, a cold one at the floodlight, and the moon the only
 /// shadow caster.
 #[test]
@@ -122,9 +122,30 @@ fn every_lamp_has_its_light_and_only_the_moon_casts_shadows() {
     for (name, light) in &lights {
         assert_eq!(light["casts_shadow"], *name == "moon", "{name}");
         if *name != "moon" {
-            assert_eq!(light["type"], "point", "{name}");
+            // Spot lights (ADR-0050, P6): the lamps throw down under their
+            // caps, the floodlight down and out from its wall.
+            assert_eq!(light["type"], "spot", "{name}");
+            let direction = &light["direction"];
+            assert!(direction[1].as_f64().unwrap() < 0.0, "{name}: {direction}");
         }
     }
+    // The floodlight's direction is in its prefab's frame (+Z, out of the
+    // wall), and its instance turns it to face the alley (-X).
+    let flood = named(&world, "floodlight/light");
+    let direction = &flood["components"]["Light"]["direction"];
+    assert_eq!(
+        (direction[0].as_f64(), direction[1].as_f64()),
+        (Some(0.0), Some(-1.0))
+    );
+    assert!(
+        (direction[2].as_f64().unwrap() - 1.2).abs() < 1e-6,
+        "{direction}"
+    );
+    let rotation = &flood["components"]["Transform"]["rotation"];
+    assert!(
+        (rotation[1].as_f64().unwrap() + std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-3,
+        "{rotation}"
+    );
     // A wall lamp's light hangs at its bulb, ~3.6 m up and 0.6 m off the wall.
     let lamp = named(&world, "lamp_west/light");
     let p = &lamp["components"]["Transform"]["position"];

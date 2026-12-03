@@ -14,7 +14,7 @@ pub enum RenderError {
     )]
     MultipleShadowCasters(usize),
     #[error(
-        "the scene's shadow-casting Light must be a directional light — point-light shadows aren't supported"
+        "the scene's shadow-casting Light must be a directional light — point- and spot-light shadows aren't supported yet"
     )]
     UnsupportedShadowCaster,
     #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
@@ -33,6 +33,8 @@ pub enum RenderError {
     InvalidEnvironment(String),
     #[error("entity {entity} has an invalid Material: {reason}")]
     InvalidMaterial { entity: String, reason: String },
+    #[error("entity {entity} has an invalid Light: {reason}")]
+    InvalidLight { entity: String, reason: String },
     #[error("entity {entity} has an invalid ParticleEmitter: {reason}")]
     InvalidParticleEmitter { entity: String, reason: String },
     #[error("the scene's ParticleEmitters can have up to {0} particles alive at once — at most {MAX_PARTICLES} are supported per scene (each emitter counts floor(rate * lifetime) + 1)")]
@@ -81,6 +83,7 @@ impl RenderError {
             Self::MsaaUnsupported { .. } => "RENDER_MSAA_UNSUPPORTED",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
+            Self::InvalidLight { .. } => "RENDER_INVALID_LIGHT",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
             Self::TooManyParticles(_) => "RENDER_TOO_MANY_PARTICLES",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",

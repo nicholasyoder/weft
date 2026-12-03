@@ -39,14 +39,18 @@ var t_occlusion: texture_2d<f32>;
 @group(2) @binding(0)
 var<storage, read> joint_matrices: array<mat4x4<f32>>;
 
-// One light, GPU-side (Phase 4). `pos_or_dir.w`: 0.0 = directional (xyz is
-// the direction the light travels), 1.0 = point (xyz is world position).
-// `color_intensity.w` is an intensity multiplier. `range.x` is a point
-// light's falloff range (unused for directional).
+// One light, GPU-side (Phase 4, ADR-0050). `pos_or_dir.w`: 0.0 =
+// directional (xyz is the direction the light travels), 1.0 = point, 2.0 =
+// spot (xyz is world position). `color_intensity.w` is an intensity
+// multiplier. `range.x` is a point or spot light's falloff range (unused
+// for directional); `range.yz` a spot's cone as glTF's angle scale and
+// offset. `spot_dir.xyz` is the unit direction a spot's light travels.
+// `range.w` and `spot_dir.w` are reserved (zero).
 struct GpuLight {
     pos_or_dir: vec4<f32>,
     color_intensity: vec4<f32>,
     range: vec4<f32>,
+    spot_dir: vec4<f32>,
 };
 
 // The lighting group's fixed-size uniform (ADR-0030): everything per frame

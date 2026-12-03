@@ -384,6 +384,15 @@ fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
             let range = max(light.range.x, 1e-4);
             let falloff = clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0);
             attenuation = (falloff * falloff) / (dist * dist);
+            if light.pos_or_dir.w > 1.5 {
+                // Spot (ADR-0050): KHR_lights_punctual's cone. `range.yz`
+                // is 1 / (cos inner - cos outer) and -cos outer times it,
+                // so the ramp runs from 0 at the outer cone to 1 at the
+                // inner, and is squared for a smooth shoulder.
+                let cd = dot(light.spot_dir.xyz, -l);
+                let cone = clamp(cd * light.range.y + light.range.z, 0.0, 1.0);
+                attenuation = attenuation * (cone * cone);
+            }
         }
         var visibility = 1.0;
         if i32(i) == lighting.shadow_caster_index {

@@ -18,7 +18,10 @@
 # against the wall, facing +Z, and it hangs 0.81 m out. Its light is a part
 # at the bulb, a warm old-fashioned lamp; the glass and bulb glow
 # (emissive) so bloom catches them. Mount it with the plate on a wall and
-# y about 2.9, which puts the bulb ~3.6 m up.
+# y about 2.9, which puts the bulb ~3.6 m up. The lantern's cap shades
+# above it, so its light is a spot straight down with a cone almost a
+# hemisphere wide (outer 85 degrees, full strength out to 55): the street
+# and the wall below are lit, the wall above it isn't (alley P6).
 
 [[prefab.wall_lamp.part]]
 name = "body"
@@ -38,10 +41,11 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "e9abe3a51ca40bbc8647
 [[prefab.wall_lamp.part]]
 name = "light"
 components.Transform = { position = [0.0, 0.674, 0.614] }
-components.Light = { type = "point", color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0 }
+components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0 }
 
 # A street lamp on a 3.9 m pole (street_lamp_01), its base at the origin.
-# The light is a part at the bulb, 3.26 m up.
+# The light is a part at the bulb, 3.26 m up: a spot straight down under
+# the lantern's cap, as the wall lamp's.
 
 [[prefab.pole_lamp.part]]
 name = "body"
@@ -61,7 +65,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "8f148fd56852594764a5
 [[prefab.pole_lamp.part]]
 name = "light"
 components.Transform = { position = [0.0, 3.26, 0.0] }
-components.Light = { type = "point", color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0 }
+components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0 }
 
 [[prefab.pole_lamp.part]]
 name = "collider"
@@ -69,9 +73,10 @@ components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "cylinder", half_height = 1.0, radius = 0.12 }, offset = [0.0, 1.0, 0.0] }
 
 # A floodlight (security_light): its plate at z = 0 against a wall, facing
-# +Z, the lamp pointing down and out. A cold LED. It should be a spot light
-# aimed at the ground in front of it; the engine has only point lights
-# (alley P6), so this one lights everything around it.
+# +Z, the lamp pointing down and out. A cold LED, a spot light (ADR-0050)
+# aimed 40 degrees below the horizontal, out from the wall (+Z here, turned
+# with the instance): a 60-degree cone onto the street and the shutter
+# beside it, and nothing on the wall above (alley P6).
 
 [[prefab.security_light.part]]
 name = "body"
@@ -91,7 +96,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "b2ed6b7ffcdaae852924
 [[prefab.security_light.part]]
 name = "light"
 components.Transform = { position = [0.0, -0.3, 0.3] }
-components.Light = { type = "point", color = [0.85, 0.92, 1.0], intensity = 30.0, range = 14.0 }
+components.Light = { type = "spot", direction = [0.0, -1.0, 1.2], inner_cone_degrees = 30.0, outer_cone_degrees = 60.0, color = [0.85, 0.92, 1.0], intensity = 45.0, range = 14.0 }
 
 # The gate at the alley's end (large_iron_gate): two 1.43 m leaves and a
 # bar, 2.95 m wide and 2.92 m tall, centred on x = 0 in the z = 0 plane.

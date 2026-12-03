@@ -50,30 +50,41 @@ const LIGHT_DIR: Vec3 = Vec3::new(-0.4, -1.0, -0.3);
 
 /// Up to this many `Light` entities may exist in one scene (ADR-0030). The
 /// light list is a storage buffer allocated once at this capacity: 1024 ×
-/// 48 bytes = 48 KiB, far inside even downlevel adapters' 128 MiB
+/// 64 bytes = 64 KiB (48 bytes a light until spot lights, ADR-0050), far inside even downlevel adapters' 128 MiB
 /// `max_storage_buffer_binding_size`. The cap is about shading cost, not
 /// GPU limits: until clustered culling lands, every fragment loops over
 /// every light, so a scene anywhere near this many is already unusably
 /// slow. Exceeding it is `RenderError::TooManyLights`, never truncation.
 pub(crate) const MAX_LIGHTS: usize = 1024;
 
-/// One light's GPU-side representation, laid out as three `vec4<f32>`s —
-/// a 48-byte stride that matches WGSL's `array<GpuLight>` layout with no
-/// manual padding.
+/// One light's GPU-side representation, laid out as four `vec4<f32>`s —
+/// a 64-byte stride that matches WGSL's `array<GpuLight>` layout with no
+/// manual padding. The fourth vec4 came with spot lights (ADR-0050).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuLight {
     /// xyz: direction the light travels (directional) or world-space
-    /// position (point). w: 0.0 = directional, 1.0 = point — the shader
-    /// reads this tag to pick which falloff to apply.
+    /// position (point, spot). w: the kind, `LIGHT_DIRECTIONAL`,
+    /// `LIGHT_POINT` or `LIGHT_SPOT` — the shader reads this tag to pick
+    /// which falloff to apply.
     pos_or_dir: [f32; 4],
     /// rgb: light color. w: intensity multiplier.
     color_intensity: [f32; 4],
-    /// x: point-light range (unused for directional). yzw: padding, kept
-    /// explicit so every field of this struct is a whole 16-byte-aligned
-    /// vec4.
+    /// x: point or spot range (unused for directional). y, z: a spot's
+    /// cone as glTF's `lightAngleScale` and `lightAngleOffset` (see
+    /// `spot_cone`); zero otherwise. w: reserved, zero — the seam for a
+    /// per-light shadow slot when local lights cast shadows.
     range: [f32; 4],
+    /// xyz: the unit direction a spot's light travels, in world space
+    /// (zero for other kinds). w: reserved, zero.
+    spot_dir: [f32; 4],
 }
+
+/// `GpuLight::pos_or_dir.w` for each kind (ADR-0050). The shader tests
+/// `< 0.5` for directional and `> 1.5` for spot.
+const LIGHT_DIRECTIONAL: f32 = 0.0;
+const LIGHT_POINT: f32 = 1.0;
+const LIGHT_SPOT: f32 = 2.0;
 
 /// One frame's lights: the fixed-size uniform plus the variable-length
 /// list that goes in the storage buffer (ADR-0030).
@@ -1513,7 +1524,7 @@ impl RenderContext {
         // `LightingUniforms` struct up front and filled via
         // `queue.write_buffer` every frame from here on, same as every other
         // per-frame GPU resource this phase pools. The light list is sized
-        // for `MAX_LIGHTS` (48 KiB) so it never has to grow and force a
+        // for `MAX_LIGHTS` (64 KiB) so it never has to grow and force a
         // bind-group rebuild (ADR-0030).
         let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("weft-lights-uniforms"),
@@ -3727,6 +3738,105 @@ fn ground_direct_irradiance(lights: &[GpuLight]) -> [f32; 3] {
     sum.map(|s| s / std::f32::consts::PI)
 }
 
+/// A directional or spot light's `direction` in world space (ADR-0050):
+/// the authored vector, which is in the entity's own frame, turned by its
+/// `Transform.rotation`. A hand-placed light's rotation is the identity,
+/// and then the vector is used exactly as written (no rotation is applied
+/// at all, so it isn't even rounded); a light that's a prefab part turns
+/// with its instance.
+fn light_direction(transform: &Transform, direction: Vec3) -> Vec3 {
+    if transform.rotation == glam::Quat::IDENTITY {
+        direction
+    } else {
+        transform.rotation * direction
+    }
+}
+
+/// A spot light's cone (ADR-0050) as `KHR_lights_punctual`'s reference
+/// implementation precomputes it: `[scale, offset]` with
+/// `scale = 1 / max(0.001, cos inner - cos outer)` and
+/// `offset = -cos outer * scale`. The shader's
+/// `clamp(cos θ * scale + offset, 0, 1)²` is then 0 at the outer cone, 1
+/// at the inner, and a smooth ramp between; equal angles give a hard edge
+/// a thousandth of a cosine wide. Cosines are taken in `f64` and rounded
+/// once, so every platform's libm agrees to that rounding.
+fn spot_cone(inner_degrees: f32, outer_degrees: f32) -> [f32; 2] {
+    let cos_inner = f64::from(inner_degrees).to_radians().cos();
+    let cos_outer = f64::from(outer_degrees).to_radians().cos();
+    let scale = 1.0 / (cos_inner - cos_outer).max(0.001);
+    [scale as f32, (-cos_outer * scale) as f32]
+}
+
+/// Checks a `Light`'s values (ADR-0050): color and intensity finite and
+/// non-negative, a point or spot range finite and positive, a directional
+/// or spot direction finite and non-zero, and a spot's cone with
+/// `0 <= inner <= outer` and `0 < outer <= 90` degrees. Every kind is
+/// checked, so a NaN written by a script fails loudly instead of
+/// blackening the frame.
+fn validate_light(entity: hecs::Entity, light: &Light) -> Result<(), RenderError> {
+    let invalid = |reason: String| RenderError::InvalidLight {
+        entity: format!("{entity:?}"),
+        reason,
+    };
+    if !light.color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+        return Err(invalid(format!(
+            "color must be three finite, non-negative numbers (got {:?})",
+            light.color
+        )));
+    }
+    if !(light.intensity.is_finite() && light.intensity >= 0.0) {
+        return Err(invalid(format!(
+            "intensity must be a finite, non-negative number (got {:?})",
+            light.intensity
+        )));
+    }
+    let check_direction = |direction: Vec3| {
+        if direction.is_finite() && direction != Vec3::ZERO {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "direction must be three finite numbers, not all zero (got {:?})",
+                direction.to_array()
+            )))
+        }
+    };
+    let check_range = |range: f32| {
+        if range.is_finite() && range > 0.0 {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "range must be a finite, positive distance (got {range:?})"
+            )))
+        }
+    };
+    match light.kind {
+        LightKind::Directional { direction } => check_direction(direction),
+        LightKind::Point { range } => check_range(range),
+        LightKind::Spot {
+            direction,
+            range,
+            inner_cone_degrees: inner,
+            outer_cone_degrees: outer,
+        } => {
+            check_direction(direction)?;
+            check_range(range)?;
+            if !(outer.is_finite() && outer > 0.0 && outer <= 90.0) {
+                return Err(invalid(format!(
+                    "outer_cone_degrees must be a finite angle above 0 and at most 90 \
+                     (got {outer:?})"
+                )));
+            }
+            if !(inner.is_finite() && inner >= 0.0 && inner <= outer) {
+                return Err(invalid(format!(
+                    "inner_cone_degrees must be a finite angle from 0 to \
+                     outer_cone_degrees ({outer:?}) (got {inner:?})"
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// The sky's sun disc (ADR-0042), as `sky_shader.wgsl`'s `sun` and
 /// `sun_radiance`: the unit direction toward the shadow caster (where its
 /// light comes from) with the disc's angular radius in radians, and the
@@ -3844,9 +3954,13 @@ fn extract_scene(
         return Err(RenderError::TooManyLights(scene_lights.len()));
     }
 
+    for (entity, _, light) in &scene_lights {
+        validate_light(*entity, light)?;
+    }
+
     // Shadow caster validation (Phase 5) — at most one `Light` may set
-    // `casts_shadow`, and it must be `Directional` (point-light shadows are
-    // out of scope, see `Light`'s doc comment).
+    // `casts_shadow`, and it must be `Directional` (point- and spot-light
+    // shadows are the roadmap's next item, see `Light`'s doc comment).
     let shadow_caster_count = scene_lights
         .iter()
         .filter(|(_, _, l)| l.casts_shadow)
@@ -3875,44 +3989,58 @@ fn extract_scene(
         // directional light matching the pre-Phase-4 hardcoded look exactly,
         // so no existing scene file needs a `Light` added to keep rendering.
         gpu_lights.push(GpuLight {
-            pos_or_dir: [LIGHT_DIR.x, LIGHT_DIR.y, LIGHT_DIR.z, 0.0],
+            pos_or_dir: [LIGHT_DIR.x, LIGHT_DIR.y, LIGHT_DIR.z, LIGHT_DIRECTIONAL],
             color_intensity: [1.0, 1.0, 1.0, 0.85],
             range: [0.0; 4],
+            spot_dir: [0.0; 4],
         });
         1
     } else {
         let count = scene_lights.len();
         for (i, (_, transform, light)) in scene_lights.into_iter().enumerate() {
+            let color_intensity = [
+                light.color[0],
+                light.color[1],
+                light.color[2],
+                light.intensity,
+            ];
+            let position = transform.position;
             gpu_lights.push(match light.kind {
-                LightKind::Directional { direction } => GpuLight {
-                    pos_or_dir: [direction.x, direction.y, direction.z, 0.0],
-                    color_intensity: [
-                        light.color[0],
-                        light.color[1],
-                        light.color[2],
-                        light.intensity,
-                    ],
-                    range: [0.0; 4],
-                },
+                LightKind::Directional { direction } => {
+                    let direction = light_direction(&transform, direction);
+                    GpuLight {
+                        pos_or_dir: [direction.x, direction.y, direction.z, LIGHT_DIRECTIONAL],
+                        color_intensity,
+                        range: [0.0; 4],
+                        spot_dir: [0.0; 4],
+                    }
+                }
                 LightKind::Point { range } => GpuLight {
-                    pos_or_dir: [
-                        transform.position.x,
-                        transform.position.y,
-                        transform.position.z,
-                        1.0,
-                    ],
-                    color_intensity: [
-                        light.color[0],
-                        light.color[1],
-                        light.color[2],
-                        light.intensity,
-                    ],
+                    pos_or_dir: [position.x, position.y, position.z, LIGHT_POINT],
+                    color_intensity,
                     range: [range, 0.0, 0.0, 0.0],
+                    spot_dir: [0.0; 4],
                 },
+                LightKind::Spot {
+                    direction,
+                    range,
+                    inner_cone_degrees,
+                    outer_cone_degrees,
+                } => {
+                    let direction = light_direction(&transform, direction).normalize();
+                    let [scale, offset] = spot_cone(inner_cone_degrees, outer_cone_degrees);
+                    GpuLight {
+                        pos_or_dir: [position.x, position.y, position.z, LIGHT_SPOT],
+                        color_intensity,
+                        range: [range, scale, offset, 0.0],
+                        spot_dir: [direction.x, direction.y, direction.z, 0.0],
+                    }
+                }
             });
             if light.casts_shadow {
                 shadow_caster_index = i as i32;
                 if let LightKind::Directional { direction } = light.kind {
+                    let direction = light_direction(&transform, direction);
                     shadow_view_proj =
                         shadow_view_proj_for(direction, camera.target).to_cols_array_2d();
                     sun_light = Some((direction, light.color.map(|c| c * light.intensity)));
@@ -4855,6 +4983,7 @@ mod tests {
             pos_or_dir,
             color_intensity: [color[0], color[1], color[2], intensity],
             range: [0.0; 4],
+            spot_dir: [0.0; 4],
         };
         let pi = std::f32::consts::PI;
         let straight_down = light([0.0, -2.0, 0.0, 0.0], [1.0, 0.5, 0.25], pi);
@@ -5120,12 +5249,206 @@ mod tests {
         );
     }
 
+    fn spot(direction: Vec3, inner: f32, outer: f32) -> Light {
+        Light {
+            kind: LightKind::Spot {
+                direction,
+                range: 10.0,
+                inner_cone_degrees: inner,
+                outer_cone_degrees: outer,
+            },
+            color: [1.0, 0.5, 0.25],
+            intensity: 7.0,
+            casts_shadow: false,
+        }
+    }
+
+    /// A spot light (ADR-0050) reaches the GPU list tagged 2, at its
+    /// position, with its unit direction and glTF's precomputed cone.
+    #[test]
+    fn a_spot_light_is_packed_with_its_position_direction_and_cone() {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+        world.spawn((
+            Transform::from_position(Vec3::new(1.0, 3.0, -2.0)),
+            spot(Vec3::new(0.0, -2.0, 0.0), 20.0, 30.0),
+        ));
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
+        let light = lights.list[0];
+        assert_eq!(light.pos_or_dir, [1.0, 3.0, -2.0, LIGHT_SPOT]);
+        assert_eq!(light.color_intensity, [1.0, 0.5, 0.25, 7.0]);
+        assert_eq!(light.spot_dir, [0.0, -1.0, 0.0, 0.0]);
+        let [scale, offset] = spot_cone(20.0, 30.0);
+        assert_eq!(light.range, [10.0, scale, offset, 0.0]);
+        // Spots are local, like points: no share of the ground's light.
+        assert_eq!(ground_direct_irradiance(&lights.list), [0.0; 3]);
+    }
+
+    /// The cone is 1 on the inner cone and 0 on the outer, as the shader
+    /// evaluates `clamp(cos θ · scale + offset, 0, 1)`; equal angles stay
+    /// finite.
+    #[test]
+    fn the_spot_cone_ramps_from_the_outer_to_the_inner_angle() {
+        let ramp = |inner: f32, outer: f32, angle: f32| {
+            let [scale, offset] = spot_cone(inner, outer);
+            (angle.to_radians().cos() * scale + offset).clamp(0.0, 1.0)
+        };
+        assert!((ramp(20.0, 30.0, 20.0) - 1.0).abs() < 1e-4);
+        assert!(ramp(20.0, 30.0, 30.0).abs() < 1e-4);
+        assert!(ramp(20.0, 30.0, 35.0) == 0.0);
+        assert!(ramp(20.0, 30.0, 0.0) == 1.0);
+        let middle = ramp(20.0, 30.0, 25.0);
+        assert!(middle > 0.3 && middle < 0.7, "{middle}");
+        let [scale, offset] = spot_cone(30.0, 30.0);
+        assert!(scale.is_finite() && offset.is_finite());
+        assert_eq!(ramp(30.0, 30.0, 29.0), 1.0);
+        assert_eq!(ramp(30.0, 30.0, 31.0), 0.0);
+    }
+
+    /// A light's direction is in its entity's frame (ADR-0050): a rotated
+    /// spot or directional light is turned, an unrotated one is untouched.
+    #[test]
+    fn light_directions_turn_with_the_entitys_rotation() {
+        let quarter_turn_about_x = Transform {
+            rotation: glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ..Transform::default()
+        };
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+        world.spawn((
+            quarter_turn_about_x,
+            spot(Vec3::new(0.0, 0.0, 1.0), 0.0, 45.0),
+        ));
+        world.spawn((
+            quarter_turn_about_x,
+            Light {
+                kind: LightKind::Directional {
+                    direction: Vec3::new(0.0, 0.0, 1.0),
+                },
+                ..point_light(1.0, false)
+            },
+        ));
+        world.spawn((
+            Transform::default(),
+            spot(Vec3::new(0.3, -0.7, 0.2), 0.0, 45.0),
+        ));
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
+        let close = |a: &[f32], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(close(&lights.list[0].spot_dir[..3], [0.0, -1.0, 0.0]));
+        assert!(close(&lights.list[1].pos_or_dir[..3], [0.0, -1.0, 0.0]));
+        let unrotated = Vec3::new(0.3, -0.7, 0.2).normalize();
+        assert_eq!(lights.list[2].spot_dir[..3], unrotated.to_array());
+    }
+
+    /// Bad light values are `RENDER_INVALID_LIGHT`, naming the entity and
+    /// the field.
+    #[test]
+    fn invalid_light_values_are_structured_errors() {
+        let down = Vec3::NEG_Y;
+        let cases: Vec<(Light, &str)> = vec![
+            (spot(down, 0.0, 0.0), "outer_cone_degrees"),
+            (spot(down, 0.0, 91.0), "outer_cone_degrees"),
+            (spot(down, 0.0, f32::NAN), "outer_cone_degrees"),
+            (spot(down, 31.0, 30.0), "inner_cone_degrees"),
+            (spot(down, -1.0, 30.0), "inner_cone_degrees"),
+            (spot(Vec3::ZERO, 0.0, 30.0), "direction"),
+            (
+                spot(Vec3::new(0.0, f32::INFINITY, 0.0), 0.0, 30.0),
+                "direction",
+            ),
+            (
+                Light {
+                    kind: LightKind::Spot {
+                        direction: down,
+                        range: 0.0,
+                        inner_cone_degrees: 0.0,
+                        outer_cone_degrees: 30.0,
+                    },
+                    ..spot(down, 0.0, 30.0)
+                },
+                "range",
+            ),
+            (
+                Light {
+                    intensity: -1.0,
+                    ..spot(down, 0.0, 30.0)
+                },
+                "intensity",
+            ),
+            (
+                Light {
+                    color: [1.0, f32::NAN, 1.0],
+                    ..point_light(1.0, false)
+                },
+                "color",
+            ),
+            (
+                Light {
+                    kind: LightKind::Point { range: -2.0 },
+                    ..point_light(1.0, false)
+                },
+                "range",
+            ),
+            (
+                Light {
+                    kind: LightKind::Directional {
+                        direction: Vec3::ZERO,
+                    },
+                    ..point_light(1.0, false)
+                },
+                "direction",
+            ),
+        ];
+        for (light, field) in cases {
+            let mut world = hecs::World::new();
+            world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+            world.spawn((Transform::default(), light));
+            let err = match extract_scene(&world, 16, 16, EnvironmentSettings::default()) {
+                Err(e) => e,
+                Ok(_) => panic!("{light:?} should be invalid"),
+            };
+            assert_eq!(err.code(), "RENDER_INVALID_LIGHT", "{light:?}");
+            assert!(err.to_string().contains(field), "{light:?}: {err}");
+        }
+        // The edges of the valid range are fine: a hard-edged spot, and a
+        // full hemisphere.
+        for light in [spot(down, 30.0, 30.0), spot(down, 0.0, 90.0)] {
+            let mut world = hecs::World::new();
+            world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+            world.spawn((Transform::default(), light));
+            assert!(extract_scene(&world, 16, 16, EnvironmentSettings::default()).is_ok());
+        }
+    }
+
+    /// A spot light can't cast shadows yet: that's the next roadmap item.
+    #[test]
+    fn a_spot_shadow_caster_is_unsupported() {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+        world.spawn((
+            Transform::default(),
+            Light {
+                casts_shadow: true,
+                ..spot(Vec3::NEG_Y, 0.0, 30.0)
+            },
+        ));
+        let err = match extract_scene(&world, 16, 16, EnvironmentSettings::default()) {
+            Err(e) => e,
+            Ok(_) => panic!("expected RENDER_UNSUPPORTED_SHADOW_CASTER"),
+        };
+        assert_eq!(err.code(), "RENDER_UNSUPPORTED_SHADOW_CASTER");
+    }
+
     /// The light list's fixed allocation must fit the storage-binding limit
     /// of the weakest adapters wgpu supports, not just the default limits.
     #[test]
     fn light_list_capacity_fits_downlevel_storage_binding_limit() {
         let bytes = (MAX_LIGHTS * std::mem::size_of::<GpuLight>()) as u64;
-        assert_eq!(std::mem::size_of::<GpuLight>(), 48);
+        assert_eq!(std::mem::size_of::<GpuLight>(), 64);
         assert!(bytes <= wgpu::Limits::downlevel_defaults().max_storage_buffer_binding_size);
     }
 

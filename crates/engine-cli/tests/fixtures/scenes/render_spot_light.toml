@@ -1,0 +1,77 @@
+# Spot lights (ADR-0050). Two spots hang 2.6 m over a floor in front of a
+# wall, both aimed down and back at the floor 0.7 m before the wall, so
+# each cone lands on the floor and climbs the wall. Left, a warm soft spot:
+# inner 0, outer 30 degrees, so the light falls off from the axis all the
+# way to the cone's edge. Right, a cool hard-edged one: inner 22, outer 26,
+# flat inside and a narrow ramp at the rim. No directional light and a dim
+# environment, so outside the cones it's dark, and the wall above and
+# behind each spot gets nothing (as a point light, it would be lit).
+
+[environment]
+intensity = 0.04
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.0, 1.7, 4.4]
+
+[entity.components.Camera]
+target = [0.0, 0.9, -0.5]
+fov_y_degrees = 50.0
+
+[[entity]]
+name = "floor"
+
+[entity.components.Transform]
+scale = [3.0, 1.0, 3.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "wall"
+
+[entity.components.Transform]
+position = [0.0, 1.5, -1.5]
+rotation = [0.7071068, 0.0, 0.0, 0.7071068]
+scale = [3.0, 1.0, 1.5]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "soft_spot"
+
+[entity.components.Transform]
+position = [-1.1, 2.6, 0.6]
+
+[entity.components.Light]
+type = "spot"
+direction = [0.0, -2.6, -1.4]
+range = 10.0
+inner_cone_degrees = 0.0
+outer_cone_degrees = 30.0
+color = [1.0, 0.8, 0.55]
+intensity = 12.0
+
+[[entity]]
+name = "hard_spot"
+
+[entity.components.Transform]
+position = [1.1, 2.6, 0.6]
+
+[entity.components.Light]
+type = "spot"
+direction = [0.0, -2.6, -1.4]
+range = 10.0
+inner_cone_degrees = 22.0
+outer_cone_degrees = 26.0
+color = [0.65, 0.8, 1.0]
+intensity = 12.0

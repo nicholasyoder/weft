@@ -318,20 +318,48 @@ fn default_uv_scale() -> [f32; 2] {
     [1.0, 1.0]
 }
 
-/// A light's shape. Directional lights carry an explicit `direction`
-/// rather than deriving one from `Transform.rotation` — mirrors
-/// `Camera.target`'s existing "explicit is easier to hand-author than a
-/// quaternion" reasoning; `Transform.rotation` stays unused on a
-/// directional light entity exactly as it already is on a camera. Point
-/// lights read their position from `Transform.position` instead. Spot
-/// lights are out of scope (see `visual-realism-plan.md` Phase 4 / ADR-0019)
-/// — no concrete consumer needs one yet.
+/// A light's shape. Directional and spot lights carry an explicit
+/// `direction` (the way their light travels) rather than deriving one from
+/// a rotation quaternion alone — mirrors `Camera.target`'s "explicit is
+/// easier to hand-author than a quaternion" reasoning. The direction is in
+/// the entity's own frame: the renderer turns it by `Transform.rotation`
+/// (ADR-0050), which is the identity on a hand-placed light, so there it's
+/// simply world space. A light that's a prefab part then turns with its
+/// prefab, as a lamp's throw turns with the lamp. Point and spot lights
+/// read their position from `Transform.position`.
+///
+/// A spot light (ADR-0050) is a point light whose light is confined to a
+/// cone around `direction`, as glTF's `KHR_lights_punctual` defines it:
+/// full strength within `inner_cone_degrees` of the axis, nothing beyond
+/// `outer_cone_degrees`, and a smooth falloff between. Both are half-
+/// angles from the axis, in degrees: `0 <= inner <= outer`, and
+/// `0 < outer <= 90`. `intensity` is the strength on the axis, in the same
+/// units as a point light's (glTF's candela), so turning a point light
+/// into a spot keeps its brightness where the cone points; narrowing the
+/// cone doesn't concentrate it. `range` windows the distance falloff
+/// exactly as a point light's does. Bad values are
+/// `RenderError::InvalidLight`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum LightKind {
-    Directional { direction: Vec3 },
-    Point { range: f32 },
+    Directional {
+        direction: Vec3,
+    },
+    Point {
+        range: f32,
+    },
+    Spot {
+        direction: Vec3,
+        range: f32,
+        inner_cone_degrees: f32,
+        outer_cone_degrees: f32,
+    },
 }
+
+/// A spot's `outer_cone_degrees` when a scene leaves it out: glTF's
+/// default `outerConeAngle`, π/4. (`inner_cone_degrees` defaults to 0, as
+/// glTF's `innerConeAngle` does.)
+pub const DEFAULT_OUTER_CONE_DEGREES: f32 = 45.0;
 
 /// A scene-authorable light (see `visual-realism-plan.md` Phase 4 /
 /// ADR-0019). Up to 1024 may exist in a scene at once, the capacity of the
@@ -344,10 +372,18 @@ pub enum LightKind {
 /// `casts_shadow` (Phase 5) opts one light into casting shadows via a
 /// depth-only shadow-map pass. At most one light may set it —  a second is
 /// `RenderError::MultipleShadowCasters` — and it must be a `Directional`
-/// light — a `Point` shadow caster is `RenderError::UnsupportedShadowCaster`
-/// (point-light shadows need a 6-pass cubemap, no concrete consumer yet).
+/// light — a `Point` or `Spot` shadow caster is
+/// `RenderError::UnsupportedShadowCaster` until shadows from local lights
+/// land (the roadmap's next item after spot lights).
 /// Defaults to `false` so no pre-existing scene file needs updating.
+///
+/// A `Light` table's keys are checked (ADR-0050): an unknown key, or one
+/// that belongs to another kind (`range` on a directional light, a cone
+/// angle on a point light), is a load error naming it, not a silently
+/// ignored typo. (`#[serde(flatten)]` can't be combined with
+/// `deny_unknown_fields`, so loading goes through `LightFields`.)
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "LightFields")]
 pub struct Light {
     #[serde(flatten)]
     pub kind: LightKind,
@@ -355,6 +391,93 @@ pub struct Light {
     pub intensity: f32,
     #[serde(default)]
     pub casts_shadow: bool,
+}
+
+/// Which `LightKind` a `Light` table names in `type`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LightType {
+    Directional,
+    Point,
+    Spot,
+}
+
+/// Every key any `Light` may have, flat, with unknown keys rejected;
+/// `TryFrom` then checks that the kind's own keys are there and no other
+/// kind's are.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LightFields {
+    #[serde(rename = "type")]
+    kind: LightType,
+    #[serde(default, deserialize_with = "present")]
+    direction: Option<Vec3>,
+    #[serde(default, deserialize_with = "present")]
+    range: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    inner_cone_degrees: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    outer_cone_degrees: Option<f32>,
+    color: [f32; 3],
+    intensity: f32,
+    #[serde(default)]
+    casts_shadow: bool,
+}
+
+/// A key that's there must hold a value: `None` only when it's missing.
+/// A plain `Option` would read `null` as missing, and TOML's `nan`
+/// reaches serde as `null`, so `outer_cone_degrees = nan` would silently
+/// become the default cone.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<LightFields> for Light {
+    type Error = String;
+
+    fn try_from(f: LightFields) -> Result<Self, Self::Error> {
+        let (name, needs_direction, needs_range, cone) = match f.kind {
+            LightType::Directional => ("directional", true, false, false),
+            LightType::Point => ("point", false, true, false),
+            LightType::Spot => ("spot", true, true, true),
+        };
+        let present = [
+            ("direction", f.direction.is_some(), needs_direction),
+            ("range", f.range.is_some(), needs_range),
+            ("inner_cone_degrees", f.inner_cone_degrees.is_some(), cone),
+            ("outer_cone_degrees", f.outer_cone_degrees.is_some(), cone),
+        ];
+        for (key, is_present, belongs) in present {
+            if is_present && !belongs {
+                return Err(format!("`{key}` doesn't apply to a {name} light"));
+            }
+        }
+        let missing = |key: &str| format!("a {name} light needs `{key}`");
+        let kind = match f.kind {
+            LightType::Directional => LightKind::Directional {
+                direction: f.direction.ok_or_else(|| missing("direction"))?,
+            },
+            LightType::Point => LightKind::Point {
+                range: f.range.ok_or_else(|| missing("range"))?,
+            },
+            LightType::Spot => LightKind::Spot {
+                direction: f.direction.ok_or_else(|| missing("direction"))?,
+                range: f.range.ok_or_else(|| missing("range"))?,
+                inner_cone_degrees: f.inner_cone_degrees.unwrap_or(0.0),
+                outer_cone_degrees: f.outer_cone_degrees.unwrap_or(DEFAULT_OUTER_CONE_DEGREES),
+            },
+        };
+        Ok(Self {
+            kind,
+            color: f.color,
+            intensity: f.intensity,
+            casts_shadow: f.casts_shadow,
+        })
+    }
 }
 
 /// Screen-space HUD text — no `Transform`, since this is 2D UI, not a 3D
@@ -538,6 +661,95 @@ mod tests {
         let json = serde_json::to_value(point).unwrap();
         let back: Light = serde_json::from_value(json).unwrap();
         assert_eq!(back, point);
+    }
+
+    /// A spot light (ADR-0050) round-trips, and its cone angles default to
+    /// glTF's: inner 0, outer 45 degrees.
+    #[test]
+    fn spot_light_round_trips_through_json_with_gltf_cone_defaults() {
+        let spot = Light {
+            kind: LightKind::Spot {
+                direction: Vec3::new(0.0, -1.0, 0.5),
+                range: 12.0,
+                inner_cone_degrees: 20.0,
+                outer_cone_degrees: 35.0,
+            },
+            color: [0.9, 0.95, 1.0],
+            intensity: 30.0,
+            casts_shadow: false,
+        };
+        let json = serde_json::to_value(spot).unwrap();
+        assert_eq!(json["type"], "spot");
+        assert_eq!(json["inner_cone_degrees"], 20.0);
+        let back: Light = serde_json::from_value(json).unwrap();
+        assert_eq!(back, spot);
+
+        let minimal = serde_json::json!({
+            "type": "spot",
+            "direction": [0.0, -1.0, 0.0],
+            "range": 8.0,
+            "color": [1.0, 1.0, 1.0],
+            "intensity": 5.0,
+        });
+        let light: Light = serde_json::from_value(minimal).unwrap();
+        assert_eq!(
+            light.kind,
+            LightKind::Spot {
+                direction: Vec3::NEG_Y,
+                range: 8.0,
+                inner_cone_degrees: 0.0,
+                outer_cone_degrees: DEFAULT_OUTER_CONE_DEGREES,
+            }
+        );
+        let no_direction = serde_json::json!({
+            "type": "spot", "range": 8.0, "color": [1.0, 1.0, 1.0], "intensity": 5.0,
+        });
+        assert!(serde_json::from_value::<Light>(no_direction).is_err());
+    }
+
+    /// A misspelled key, or one that belongs to another kind, fails to
+    /// load (ADR-0050), and so does a kind missing its own key.
+    #[test]
+    fn light_rejects_unknown_misplaced_and_missing_keys() {
+        let base = |extra: serde_json::Value| {
+            let mut json = serde_json::json!({ "color": [1.0, 1.0, 1.0], "intensity": 1.0 });
+            json.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Light>(json)
+        };
+        let cases = [
+            (
+                serde_json::json!({ "type": "spot", "direction": [0.0, -1.0, 0.0], "range": 5.0, "outer_cone_degree": 30.0 }),
+                "outer_cone_degree",
+            ),
+            (
+                serde_json::json!({ "type": "point", "range": 5.0, "inner_cone_degrees": 10.0 }),
+                "inner_cone_degrees",
+            ),
+            (
+                serde_json::json!({ "type": "directional", "direction": [0.0, -1.0, 0.0], "range": 5.0 }),
+                "range",
+            ),
+            (
+                serde_json::json!({ "type": "point", "range": 5.0, "direction": [0.0, -1.0, 0.0] }),
+                "direction",
+            ),
+            (
+                serde_json::json!({ "type": "spot", "direction": [0.0, -1.0, 0.0] }),
+                "range",
+            ),
+            (serde_json::json!({ "type": "directional" }), "direction"),
+            (
+                serde_json::json!({ "type": "spot", "direction": [0.0, -1.0, 0.0], "range": 5.0, "outer_cone_degrees": null }),
+                "null",
+            ),
+            (serde_json::json!({ "type": "area", "range": 5.0 }), "area"),
+        ];
+        for (extra, key) in cases {
+            let err = base(extra.clone()).unwrap_err().to_string();
+            assert!(err.contains(key), "{extra}: {err}");
+        }
     }
 
     /// A pre-Phase-5 scene file's `Light` table has no `casts_shadow` key —
