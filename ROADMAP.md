@@ -8,7 +8,7 @@ The plan for Weft, as a checklist. Each item is one line plus a link to wherever
 
 **Goal: realistic, high-fidelity 3D games, built and operated by AI agents.** Phases 0–19 built the foundations: a deterministic ECS core, a text scene format, a headless-first `wgpu` renderer with basic PBR and shadows, asset import, Lua scripting, physics, animation, audio, and a CLI/MCP surface over all of it. The next stretch is driven by two things:
 
-1. **A realistic vertical slice.** This is a small, playable, photoreal-looking environment built from real scanned assets, living in `games/`. It's the concrete consumer that decides what the engine needs next. It's [`games/campsite`](games/campsite/ROADMAP.md). It keeps its own milestones and a pain-point log there, and pain points that need engine work become checklist items here, tagged with their ID (e.g. *campsite P2*).
+1. **Realistic vertical slices.** Each is a small, playable, photoreal-looking environment built from real scanned assets, living in `games/`: the concrete consumer that decides what the engine needs next. The first, [`games/campsite`](games/campsite/ROADMAP.md) (a sunlit clearing), is finished and kept as a regression scene. The second, [`games/alley`](games/alley/ROADMAP.md), is a back alley at dusk going into night: many lights, an enclosed space, modular architecture ([ADR-0047](docs/decisions/0047-the-alley-as-the-second-vertical-slice.md)). Each keeps its own milestones and pain-point log, and pain points that need engine work become checklist items here, tagged with their ID (e.g. *campsite P2*, *alley P1*). The loop is in [`games/README.md`](games/README.md).
 2. **A renderer able to reach that bar.** This means HDR, image-based lighting, many lights, soft shadows, and anti-aliasing. The architecture is clustered forward ([ADR-0022](docs/decisions/0022-clustered-forward-rendering.md), [design](docs/design/rendering.md)). Large-world scalability is a separate track ([design](docs/design/large-worlds.md)).
 
 Assets can come from anywhere a developer likes: their own work, free CC0 libraries, marketplaces, procedural generation. The engine only cares that the files are in standard formats ([ADR-0023](docs/decisions/0023-asset-sourcing.md), [design](docs/design/assets.md)).
@@ -25,7 +25,7 @@ Assets can come from anywhere a developer likes: their own work, free CC0 librar
 
 - Take the top unchecked item in **Now**, unless something more urgent has come up. Pull from the backlog sections when the vertical slice (or anything else concrete) needs it.
 - Before starting, ask whether the item still makes sense, given what's been learned since it was written.
-- Vertical-slice pain points go into the game's own log first ([`games/campsite/ROADMAP.md`](games/campsite/ROADMAP.md)), then get triaged. If one needs engine work, add or reorder an item here, tagged with its ID. A game milestone that's blocked on engine items says so in the game roadmap.
+- Vertical-slice pain points go into the game's own log first (`games/<game>/ROADMAP.md`, see [`games/README.md`](games/README.md)), then get triaged. If one needs engine work, add or reorder an item here, tagged with its ID. A game milestone that's blocked on engine items says so in the game roadmap.
 - When it's done: check it off here, add a numbered phase entry to [`docs/history.md`](docs/history.md), and write an ADR for any decision worth remembering *why*. When a section's items are all done, trim them to a one-line summary so this file stays short.
 - A design doc in `docs/design/` describes the *current* plan for an area and gets edited freely. ADRs and `history.md` are records and don't get rewritten in hindsight.
 
@@ -33,7 +33,7 @@ Assets can come from anywhere a developer likes: their own work, free CC0 librar
 
 ## Now
 
-In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milestone they unblock, so it's always clear which engine work the game is waiting on. When a group is done, that milestone is unblocked. Pull the next milestone's blockers into Now at that point.
+In order. Items are grouped by the game milestone they unblock ([campsite](games/campsite/ROADMAP.md), then [alley](games/alley/ROADMAP.md)), so it's always clear which engine work a game is waiting on. When a group is done, that milestone is unblocked. Pull the next milestone's blockers into Now at that point.
 
 - [x] **HDR render target + tone mapping.** The main pass renders into `Rgba16Float`, then a tone-map pass (AgX by default) writes the output format. Exposure and curve are set per `Camera`. → [ADR-0024](docs/decisions/0024-hdr-target-and-tone-mapping.md), [history](docs/history.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01)
 - [x] **HDR environment maps + skybox.** `.hdr`/`.exr` import as `RGB9E5`, and `[environment] map` draws an equirect sky. → [ADR-0025](docs/decisions/0025-hdr-environment-maps-and-skybox.md), [history](docs/history.md#phase-21--hdr-environment-maps--skybox--done-2026-12-01)
@@ -46,29 +46,38 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 - [x] **Campsite M3 blockers** (a tiny bit of game; M3 signed off 2026-12-02): emissive materials, bloom, additive particles, environment-map crossfade, scene settings in the world dump. → [ADR-0037](docs/decisions/0037-emissive-materials.md), [ADR-0038](docs/decisions/0038-energy-conserving-bloom.md), [ADR-0039](docs/decisions/0039-additive-particles-as-a-function-of-age.md), [ADR-0040](docs/decisions/0040-environment-map-crossfade.md), [ADR-0041](docs/decisions/0041-scene-settings-in-the-world-dump.md), [history](docs/history.md#phase-33--emissive-materials--done-2026-12-02) (phases 33–37)
 - [x] **Campsite M4 blockers** (ship it; M4 signed off 2026-12-02): sun disc at the directional light, occlusion maps with specular occlusion, ground-occluded lower hemisphere, packaging. → [ADR-0042](docs/decisions/0042-sun-disc-at-the-directional-light.md), [ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md), [ADR-0044](docs/decisions/0044-self-packaging-game-binaries.md), [ADR-0045](docs/decisions/0045-ground-occluded-lower-hemisphere.md), [history](docs/history.md#phase-38--sun-disc-at-the-directional-light--done-2026-12-02) (phases 38–41)
 
-### Not blocking a campsite milestone
+- [x] **Second vertical slice scaffold.** `games/alley`: a 42 m back alley at dusk from Poly Haven's CC0 "hidden_alley" collection, its walls assembled from modular facade kits by a generator, lamps and lit windows, a city-night loop, walked with the first-person controller, now an engine built-in (`engine-controller`). Its own roadmap, an 18-item pain-point log and four baseline screenshots. → [ADR-0046](docs/decisions/0046-shared-first-person-controller.md), [ADR-0047](docs/decisions/0047-the-alley-as-the-second-vertical-slice.md), [game roadmap](games/alley/ROADMAP.md), [history](docs/history.md#phase-42--second-vertical-slice-scaffold-the-alley--done-2026-12-02)
+
+**Unblocks alley M1** (looks right at dusk and night):
+
+- [ ] **Alpha modes on import + alpha cutout.** Import glTF `alphaMode`, `alphaCutoff` and base-color alpha (factor and texture) into `Material`; draw `MASK` as cutout, in the shadow pass too. `BLEND` materials get an honest stand-in until sorted blending exists (cutout at 0.5, or opaque with the alpha kept for later), so the kits' glass stops being milky. *alley P5.* Moved from the rendering backlog's transparency item; sorted blending stays there.
+- [ ] **KHR_texture_transform on import.** Accept the extension (the chain-link fence requires it) and map it onto `Material.uv_scale`/`uv_offset` ([ADR-0028](docs/decisions/0028-material-uv-transform.md)) when a material's textures share one transform; a structured error otherwise. *alley P4.*
+- [ ] **Spot lights.** A `spot` `Light` kind with a direction and inner/outer cone angles, through the light list and both shaders. *alley P6.* Moved from the rendering backlog.
+- [ ] **Shadows from spot and point lights.** Shadow maps for more than one light: spot lights first (one 2D map each), then point lights (cubemaps), with a per-light `casts_shadow` budget. *alley P7.* Moved from the rendering backlog's "shadows from more than one light".
+- [ ] **Cascaded shadow maps.** Replace the one fixed 26 m-radius volume with cascades, each texel-snapped. *alley P18, campsite P17.* Moved from the rendering and large-worlds backlogs.
+- [ ] **Local light probes.** Image-based lighting captured inside the scene: irradiance and prefiltered reflection probes rendered from the scene's own geometry and sky, placed in the scene and blended by position, so a street between walls sees the walls and a strip of sky rather than the open sky. *alley P1.* Moved from the rendering backlog's "reflection probes"; SSAO stays there for contact shadows.
+
+### Not blocking a game milestone
 
 - [x] **Game-registry-aware CLI/MCP.** `engine_cli::Game` parameterizes every operation, the clap CLI (`cli::main`), and the MCP server (`WeftServer::for_game`) by a game's own registry and defaults. `campsite` is now the full CLI plus `campsite mcp`. *campsite P4.* → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md), [AGENTS.md](AGENTS.md#driving-a-game-not-just-the-engine), [history](docs/history.md#phase-25--game-registry-aware-climcp--done-2026-12-01)
 - [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
-- [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today. → [large worlds](docs/design/large-worlds.md)
+- [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today; the alley has 475 at M0. *alley P12* (alley M2). → [large worlds](docs/design/large-worlds.md)
 
 ## Rendering backlog
 
 → [docs/design/rendering.md](docs/design/rendering.md)
 
 - [x] Stable shadow maps: the shadow volume's centre snaps to whole shadow texels in light space, so edges stay put as the camera moves (`shadow_view_proj_for`). Each cascade will need the same snapping. *campsite P29.*
-- [ ] Cascaded shadow maps (today: one fixed 26-unit-radius orthographic volume around the camera target, so shadows stop abruptly ~26 m out). *campsite P17.*
-- [ ] Spot lights.
 - [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.*
 - [ ] A visibility switch for drawables (a `hidden` flag, or `Visible`), so a game can show and hide a mesh without removing its `MeshRef` and keeping a copy aside. *campsite P33.*
-- [ ] Shadows from more than one light; point-light (cubemap) shadows.
 - [ ] Per-object shadow-casting opt-out.
-- [ ] Transparency: alpha-cutout (foliage, fences) first, then sorted alpha blending (glass, smoke). Blending is hardcoded off today.
-- [ ] Screen-space ambient occlusion (SSAO or GTAO), multiplied with material occlusion maps ([ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md)), with GTSO from its bent normals. *campsite P15.*
+- [ ] Sorted alpha blending (glass, smoke). Blending is hardcoded off today; alpha cutout moved to Now for alley M1.
+- [ ] Screen-space ambient occlusion (SSAO or GTAO), multiplied with material occlusion maps ([ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md)), with GTSO from its bent normals. *campsite P15*; contact darkening for *alley P1*.
 - [ ] Color grading (bloom moved to Now for campsite M3).
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
 - [ ] Temporal anti-aliasing (TAA), later upscaling. Also addresses shading aliasing MSAA can't (*campsite P16*).
-- [ ] Screen-space reflections, or reflection probes.
+- [ ] Screen-space reflections (reflection probes moved to Now as local light probes, for alley M1).
+- [ ] An option to draw `ground_albedo`'s ground below the horizon in the visible sky, not only in the lighting ([ADR-0045](docs/decisions/0045-ground-occluded-lower-hemisphere.md)), for pure skies seen past a scene's edge. *alley P9.*
 - [ ] Particles beyond additive emitters ([ADR-0039](docs/decisions/0039-additive-particles-as-a-function-of-age.md)): sorted alpha-blended smoke, lit particles, soft-particle depth fade, world interaction (collisions, wind), GPU evaluation for large counts.
 - [ ] Decals.
 - [ ] Volumetric fog / light shafts.
@@ -82,7 +91,7 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 
 - [ ] Mesh LOD (distance-based swap), then impostors for very distant objects.
 - [ ] Occlusion culling.
-- [ ] Cascaded shadows (shared with the rendering backlog above). *campsite P17.*
+- [ ] Cascaded shadows: in Now for alley M1. *campsite P17, alley P18.*
 - [ ] Camera-relative rendering / origin rebasing. `Transform.position` is `f32`, which jitters at kilometer scale.
 - [ ] Heightmap terrain. *campsite P11* (the ground is a finite plane with a visible edge).
 - [ ] World streaming (chunked load/unload of entities and assets).
@@ -93,28 +102,29 @@ In order. Items are grouped by the [campsite](games/campsite/ROADMAP.md) milesto
 → [docs/design/assets.md](docs/design/assets.md)
 
 - [ ] GPU-compressed textures (KTX2 / BC7). Needed once scenes carry many high-resolution texture sets.
-- [ ] FBX/OBJ → glTF conversion helper (headless Blender, dev-side).
+- [ ] FBX/OBJ → glTF conversion helper (headless Blender, dev-side). *alley P16*: Poly Haven's "rigged" rat has its rig only in the `.blend`/FBX.
 - [ ] glTF instancing: a mesh referenced by several nodes. This is a structured error today.
-- [ ] Parent/child transform hierarchy. Multi-part assets import as flat siblings today.
+- [ ] Parent/child transform hierarchy. Multi-part assets import as flat siblings today, each node's placement baked into its mesh. *alley P2.*
+- [ ] Import names each part after its glTF node (and material), not `imported_<n>`, so a kit's modules can be found without walking the glTF by hand. *alley P2.*
 - [ ] Multi-part skinned characters: more than one skinned mesh per file, kept in animation lockstep.
 - [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
-- [ ] Store JPEG sources as JPEG rather than re-encoding to PNG. The store is ~2.5× its sources today (*campsite P5*). Texture compression above is the fuller fix.
-- [ ] `engine import` (and `weft_import`) should report each imported mesh's bounds (AABB), so colliders can be sized without decoding the store by hand. *campsite P19.*
+- [ ] Store JPEG sources as JPEG rather than re-encoding to PNG. The store is ~2.5× its sources today (*campsite P5, alley P15*). Texture compression above is the fuller fix.
+- [ ] `engine import` (and `weft_import`) should report each imported mesh's bounds (AABB), so colliders can be sized without decoding the store by hand. *campsite P19, alley P8.*
 - [ ] `engine import` (and `weft_import`) could emit a multi-part file as one `[prefab.<name>]` with parts, ready for a prefab library, instead of one `[[entity]]` per part. *campsite P21.*
 - [ ] `engine import --format json` should return the structured hashes `weft_import` already returns (`mesh_hashes`, `texture_hash`, ...), not just the TOML fragment. *campsite P9.*
-- [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import, and `tools/asset-fetch/direct.py` URL-pinned files (the campsite's CC0 Freesound audio) with an optional seamless-loop cut. → [sources](docs/design/assets.md#sources)
+- [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import, and `tools/asset-fetch/direct.py` URL-pinned files (the slices' CC0 Freesound audio) with an optional seamless-loop cut. → [sources](docs/design/assets.md#sources)
 
 ## Scene format backlog
 
 - [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.*
-- [ ] Nested prefabs (kits) and libraries that include libraries; removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). Nothing needs them yet.
+- [ ] Nested prefabs (kits) and libraries that include libraries; removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). *alley P3* (alley M2): the alley's walls are assembled from kit modules by a generator, every part repeating its module's hashes.
 
 ## Gameplay & engine backlog
 
 - [ ] Animation blending and state machines; multiple simultaneous clips, root motion, IK ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md)).
-- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; an engine-owned, scene-authorable character controller (tuning is per call today, [ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md)); a step-up that holds at box corners, since rapier's autostep lifts a capsule sliding past one (*campsite P24*); a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); an opt-in collider that scales with `Transform.scale`, so one prefab's collider fits every placement size (*campsite P20*); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
+- [ ] Physics: velocity-based kinematic bodies; Lua shape-casts; character settings stored on the body rather than per call ([ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md); the first-person controller itself is now built in, [ADR-0046](docs/decisions/0046-shared-first-person-controller.md)); a step-up that holds at box corners, since rapier's autostep lifts a capsule sliding past one (*campsite P24*); a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18*, [ADR-0034](docs/decisions/0034-collider-offset-and-cylinder-shape.md)); an opt-in collider that scales with `Transform.scale`, so one prefab's collider fits every placement size (*campsite P20, alley P11*); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
-- [ ] Audio: spatial/3D audio (*campsite P25*: the birds can't be placed), named mixer groups per source rather than loops→music and one-shots→sfx (*campsite P26*), pause/resume, real-time fades, music layering, streaming large files (*campsite P28*: a 135 s bed is ~52 MB decoded) ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
+- [ ] Audio: spatial/3D audio (*campsite P25*: the birds can't be placed; alley M3's city and aircon hum), named mixer groups per source rather than loops→music and one-shots→sfx (*campsite P26*), pause/resume, real-time fades, music layering, streaming large files (*campsite P28*: a 135 s bed is ~52 MB decoded) ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
 - [ ] UI beyond screen-space text: panels, buttons, world-space text; text alignment/anchoring (centred and right-aligned, relative to the window) and glyphs beyond printable ASCII (*campsite P30*) ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md)).
 - [ ] Mouse buttons and scroll. Cursor delta and grab already exist (`MouseDelta`); nothing needs clicks yet (*campsite P13*).

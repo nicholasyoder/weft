@@ -1,0 +1,95 @@
+# Every Poly Haven asset in this game, all CC0 (https://polyhaven.com,
+# license: https://polyhaven.com/license). Most are from Poly Haven's
+# "hidden_alley" collection. Rebuild the store with:
+#
+#   cargo build -p engine-cli --bin engine
+#   python3 tools/asset-fetch/polyhaven.py games/alley/assets-src/polyhaven.toml \
+#       --assets-dir games/alley/assets
+#
+# The store (games/alley/assets/) is gitignored, as the campsite's is
+# (ADR-0027): import re-encodes JPEG as PNG, so it's a few times the size
+# of these sources. Everything is at 1K (2K for the sky): ~78 MB of
+# downloads, a ~190 MB store. The collection's fire escape and gutters are kits laid out
+# the same way, left for later (alley P3).
+
+# The sky and its light: a clear dusk, the sun just set, a pink-orange
+# band low on one side under a lilac sky. A "pure sky" with no ground, so
+# the scene sets [environment] ground_albedo (ADR-0045).
+[[asset]]
+id = "qwantani_dusk_2_puresky"
+kind = "hdri"
+res = "2k"
+
+# The street: cracked grey asphalt, a ~3 m scan.
+[[asset]]
+id = "asphalt_02"
+kind = "texture"
+
+# The two walls of the alley. Each is a modular kit, laid out in its glTF
+# as a catalogue of 3 m modules (walls with and without windows and
+# doors, corners, trims), not as one assembled building.
+# assets-src/facades.py assembles walls from them into scenes/facades.toml.
+[[asset]]
+id = "modular_urban_apartments_facade"
+kind = "model"
+
+[[asset]]
+id = "modular_factory_facade"
+kind = "model"
+
+# Lights: a pole street lamp, a wall lamp on a bracket, and a floodlight
+# over the shutter.
+[[asset]]
+id = "street_lamp_01"
+kind = "model"
+
+[[asset]]
+id = "street_lamp_02"
+kind = "model"
+
+[[asset]]
+id = "security_light"
+kind = "model"
+
+# The errand's doors (M3): the gate at the alley's end, and a roller
+# shutter in the factory wall.
+[[asset]]
+id = "large_iron_gate"
+kind = "model"
+
+[[asset]]
+id = "rollershutter_door"
+kind = "model"
+
+# What closes off the alley's mouth behind the player: concrete road
+# barriers. A chain-link fence (modular_chainlink_fence) was meant to be
+# here too, but its glTF requires KHR_texture_transform, which import
+# rejects (P4), and its wire needs alpha cutout anyway: both M1.
+[[asset]]
+id = "concrete_road_barrier_02"
+kind = "model"
+
+# Clutter along the walls.
+[[asset]]
+id = "metal_trash_can"
+kind = "model"
+
+[[asset]]
+id = "utility_box_01"
+kind = "model"
+
+[[asset]]
+id = "exterior_aircon_unit"
+kind = "model"
+
+[[asset]]
+id = "old_tyre"
+kind = "model"
+
+[[asset]]
+id = "water_manhole_cover"
+kind = "model"
+
+[[asset]]
+id = "covered_car"
+kind = "model"

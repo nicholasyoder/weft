@@ -1,0 +1,20 @@
+# Games
+
+The games in this directory are the engine's concrete consumers. The vertical slices decide what the engine builds next ([ADR-0027](../docs/decisions/0027-vertical-slice-and-pain-point-loop.md), [ADR-0047](../docs/decisions/0047-the-alley-as-the-second-vertical-slice.md)):
+
+- [`sandbox`](sandbox): the first test game, a physics playground (third person, pickups, a lever and a gate).
+- [`campsite`](campsite/ROADMAP.md): the first vertical slice, a sunlit clearing walked in first person. Finished (M4 signed off 2026-12-02); kept as a regression scene.
+- [`alley`](alley/ROADMAP.md): the second vertical slice, a back alley at dusk going into night.
+
+Each game is a crate whose binary is the engine's shared CLI and MCP server over its own registry (`engine_cli::Game`, [ADR-0029](../docs/decisions/0029-game-registry-aware-cli-mcp.md)), so `cargo run -p <game> -- render|inspect|test|mcp|package ...` works the same for all of them. The first-person controller is the engine's (`engine-controller`, [ADR-0046](../docs/decisions/0046-shared-first-person-controller.md)).
+
+## The vertical-slice loop
+
+Every slice works the same way.
+
+- **Two lists.** The game's `ROADMAP.md` holds its milestones and a numbered **pain-point log**: anything hard, impossible, ugly or slow while building it. [`/ROADMAP.md`](../ROADMAP.md) stays the only plan for engine work; engine work is never tracked in a game's file.
+- **Triage.** Each pain point is **engine** (an item is added or moved in `/ROADMAP.md`, tagged `<game> P<n>`, and listed under "Unblocked when" for the milestone it blocks), **game** (fixed in the crate), or **accepted** (with a reason). It closes when the game is re-run and the problem is gone.
+- **Milestones** are judged by a reviewed screenshot or behavior, never by code compiling. Screenshots are 1280×720 JPEGs in `screenshots/`, named `<date>-<milestone or step>[-<view>].jpg`, from `cargo run -p <game> -- render` or a scratch copy of the scene for other views.
+- **Assets** come from manifests in `assets-src/` (`polyhaven.toml` for `tools/asset-fetch/polyhaven.py`, `audio.toml` for `tools/asset-fetch/direct.py`). The store `assets/` and the download cache `assets-src/.cache/` are gitignored and rebuilt from the manifests; import is deterministic and content-addressed, so the scene's hashes are reproducible.
+- **Credits** for every fetched asset go in the game's `NOTES.md`, which `<game> package` ships; a test keeps it in step with the manifests.
+- **Tests** load the real scene with the game's registry and need no GPU or store (scene load doesn't read assets), so CI runs them without fetching anything. Rendering a slice is a dev-loop step, not a CI golden.

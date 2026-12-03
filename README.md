@@ -16,9 +16,9 @@ Phases 0–19 are done:
 - **Assets:** content-addressed glTF/image/font/audio import (`engine-assets`).
 - **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), and audio with deterministic offline mixdown (`engine-audio`).
 - **Interfaces:** all of it is exposed through a CLI and an MCP server (`engine-cli`, `engine-mcp`).
-- **Test game:** `games/sandbox` is a small physics playground built on all of the above.
+- **Games:** `games/sandbox` is a small physics playground built on all of the above. `games/campsite`, the first vertical slice (a sunlit clearing), is finished; `games/alley`, the second (a back alley at dusk), is under way. See [`games/README.md`](games/README.md).
 
-**What's next:** a renderer able to reach realistic, high-fidelity graphics (HDR, image-based lighting, clustered lighting for many lights, soft and cascaded shadows, anti-aliasing), driven by a realistic vertical-slice game built from real scanned assets. See [ROADMAP.md](ROADMAP.md).
+**What's next:** a renderer able to reach realistic, high-fidelity graphics at night (local light probes, transparency, spot lights and their shadows, cascaded shadows), driven by the alley vertical slice built from real scanned assets. See [ROADMAP.md](ROADMAP.md).
 
 Language, scope, and build-vs-wrap decisions are locked: Rust, 3D from day one, built from scratch on focused libraries ([ADR-0001](docs/decisions/0001-rust-3d-from-scratch.md)).
 
@@ -61,6 +61,11 @@ cargo build -p engine-cli --bin engine
 python3 tools/asset-fetch/polyhaven.py games/campsite/assets-src/polyhaven.toml --assets-dir games/campsite/assets
 python3 tools/asset-fetch/direct.py games/campsite/assets-src/audio.toml --assets-dir games/campsite/assets
 cargo run -p campsite
+
+# Walk the second vertical slice, a back alley at dusk (same controls, no E yet)
+python3 tools/asset-fetch/polyhaven.py games/alley/assets-src/polyhaven.toml --assets-dir games/alley/assets
+python3 tools/asset-fetch/direct.py games/alley/assets-src/audio.toml --assets-dir games/alley/assets
+cargo run -p alley
 
 # Package it as a standalone directory someone else can run (Linux; see AGENTS.md)
 cargo run --release -p campsite -- package --out dist/campsite
@@ -105,10 +110,14 @@ crates/
   engine-script/   mlua-backed Lua scripting and hot-reload
   engine-cli/      the `engine` binary: run/test/inspect/replay/render/mix/import/play
   engine-mcp/      MCP server wrapping engine-cli's operations as typed tools
+  engine-controller/ the built-in first-person controller and camera rig
 games/
   sandbox/         first test game: physics playground, character controller, pickups, HUD
+  campsite/        first vertical slice: a sunlit clearing, finished; a regression scene
+  alley/           second vertical slice: a back alley at dusk going into night
 tools/
   asset-gen/       headless-Blender asset generation scripts (outside the Cargo workspace)
+  asset-fetch/     manifest-driven CC0 fetch + import (Poly Haven, pinned URLs)
 docs/
   design/          living approach docs per area
   decisions/       ADRs

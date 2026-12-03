@@ -1,0 +1,41 @@
+# Alley
+
+A back alley at dusk between an apartment block and an old brick factory, walked in first person. The street lamps are coming on, a few windows are lit, and the iron gate at the far end is shut. There's nothing to do yet: this is the slice's first build, for looking around.
+
+## Controls
+
+| Key | Action |
+|---|---|
+| Mouse, or the arrow keys | Look |
+| W A S D | Walk |
+| Shift | Jog |
+| Space | Jump |
+| Esc | Quit |
+
+## Credits
+
+Built with the Weft engine. Every asset is CC0 (public domain); no attribution is required, but here's where each one came from.
+
+### Models, textures and sky: [Poly Haven](https://polyhaven.com) ([license](https://polyhaven.com/license), CC0)
+
+Most are from Poly Haven's "Hidden Alley" collection.
+
+- Sky: [Qwantani Dusk 2 (Pure Sky)](https://polyhaven.com/a/qwantani_dusk_2_puresky) by Greg Zaal and Jarod Guest
+- Street: [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel
+- The walls: [Modular Urban Apartments Facade](https://polyhaven.com/a/modular_urban_apartments_facade) and [Modular Factory Facade](https://polyhaven.com/a/modular_factory_facade) by James Ray Cock
+- Lamps: [Street Lamp 01](https://polyhaven.com/a/street_lamp_01) and [Street Lamp 02](https://polyhaven.com/a/street_lamp_02) by Josh Dean, [Security Light](https://polyhaven.com/a/security_light) by Maximilian Schuster
+- [Large Iron Gate](https://polyhaven.com/a/large_iron_gate) by Josh Dean
+- [Rollershutter Door](https://polyhaven.com/a/rollershutter_door) by MP
+- [Concrete Road Barrier 02](https://polyhaven.com/a/concrete_road_barrier_02) by Amal Kumar
+- [Metal Trash Can](https://polyhaven.com/a/metal_trash_can) by GurJas Studios
+- [Utility Box 01](https://polyhaven.com/a/utility_box_01) by James Ray Cock
+- [Exterior Aircon Unit](https://polyhaven.com/a/exterior_aircon_unit) by Monsta3D
+- [Old Tyre](https://polyhaven.com/a/old_tyre) by MP
+- [Water Manhole Cover](https://polyhaven.com/a/water_manhole_cover) by Raunox
+- [Covered Car](https://polyhaven.com/a/covered_car) by MP
+
+### Sound: [Freesound](https://freesound.org) (CC0)
+
+- City at night: [AMB-Night,Quiet,DistantTraffic,Lisbon,Portugal](https://freesound.org/people/soundandmelodies/sounds/776263/) by soundandmelodies
+
+The sound is Freesound's public preview encoding, cut into a seamless loop and levelled; the models are re-encoded into the engine's asset store, and the facade kits' modules are reassembled into walls. None of that changes their licence.

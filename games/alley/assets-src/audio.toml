@@ -1,0 +1,30 @@
+# The alley's sound, CC0 from Freesound (https://freesound.org), the
+# license checked on its page. Freesound's original files need a login,
+# so this is its public "HQ preview" encoding (Ogg Vorbis), pinned by
+# sha256. Rebuild the store with:
+#
+#   cargo build -p engine-cli --bin engine
+#   python3 tools/asset-fetch/direct.py games/alley/assets-src/audio.toml \
+#       --assets-dir games/alley/assets
+#
+# Levels are set in the scene (scenes/alley.toml), not here.
+
+# The ambient bed: a quiet night in a city, distant traffic and the hum of
+# air-conditioning units on the walls around (recorded in Lisbon). Mono.
+# The tool crossfades the recording's last 4 s into its first, so the
+# 96 s loop wraps without a click, and lifts its very quiet recording
+# (peak -38 dBFS) to a -6 dBFS peak.
+[[asset]]
+id = "city_night"
+url = "https://cdn.freesound.org/previews/776/776263_10924423-hq.ogg"
+sha256 = "652a55243fa3c2dca270a0626818513350214622b80d7d517da57a4fecac41ef"
+license = "CC0-1.0"
+source = "https://freesound.org/people/soundandmelodies/sounds/776263/"
+author = "soundandmelodies"
+title = "AMB-Night,Quiet,DistantTraffic,Lisbon,Portugal"
+[asset.loop]
+start = 0.0
+length = 96.0
+crossfade = 4.0
+peak_db = -6.0
+sha256 = "5022f43453b7b056f9679979a1c61816cca5b28e61cdc4c952d17e38b135fb17"

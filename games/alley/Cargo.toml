@@ -1,0 +1,29 @@
+[package]
+name = "alley"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "alley"
+path = "src/lib.rs"
+
+[[bin]]
+name = "alley"
+path = "src/main.rs"
+
+[dependencies]
+engine-scene = { path = "../../crates/engine-scene" }
+engine-cli = { path = "../../crates/engine-cli" }
+engine-mcp = { path = "../../crates/engine-mcp" }
+
+[dev-dependencies]
+engine-core = { path = "../../crates/engine-core" }
+engine-physics = { path = "../../crates/engine-physics" }
+engine-render = { path = "../../crates/engine-render" }
+engine-controller = { path = "../../crates/engine-controller" }
+glam.workspace = true
+hecs.workspace = true
+assert_cmd.workspace = true
+serde_json.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process"] }

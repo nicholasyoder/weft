@@ -15,6 +15,7 @@ members = [
     "crates/engine-controller",
     "games/sandbox",
     "games/campsite",
+    "games/alley",
 ]
 
 [workspace.package]

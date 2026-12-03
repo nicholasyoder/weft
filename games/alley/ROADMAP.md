@@ -1,0 +1,100 @@
+# Alley — vertical slice roadmap
+
+A back alley at dusk going into night, between a three-storey apartment block and a four-storey brick factory, built from Poly Haven's CC0 "hidden_alley" collection and walked in first person. Street lamps, a floodlight and lit windows light it; an iron gate closes the far end. The second vertical slice ([ADR-0047](../../docs/decisions/0047-the-alley-as-the-second-vertical-slice.md)): where the [campsite](../campsite/ROADMAP.md) was one sunlit clearing, the alley is night-time, many lights, an enclosed space, and a scene assembled from modular kits, which is the engine work it exists to drive.
+
+```
+cargo build -p engine-cli --bin engine
+python3 tools/asset-fetch/polyhaven.py games/alley/assets-src/polyhaven.toml --assets-dir games/alley/assets
+python3 tools/asset-fetch/direct.py games/alley/assets-src/audio.toml --assets-dir games/alley/assets   # needs ffmpeg + numpy
+python3 games/alley/assets-src/facades.py              # only after editing its layout tables: regenerates scenes/facades.toml
+cargo run -p alley                                     # play: mouse or arrows look, WASD walks, Shift jogs, Space jumps, Esc quits
+cargo run -p alley -- render --to shot.png             # one headless frame, 1280x720
+cargo run -p alley -- mix --to amb.wav --ticks 3600    # one minute of the ambience, headless
+cargo run -p alley -- inspect --format json            # any `engine` subcommand, over the game's registry
+cargo run -p alley -- mcp                              # the MCP tools over stdio, same registry
+cargo run --release -p alley -- package --out dist/alley   # a standalone build
+```
+
+## How this roadmap relates to the engine's
+
+The same loop as the campsite's ([`games/README.md`](../README.md), [ADR-0027](../../docs/decisions/0027-vertical-slice-and-pain-point-loop.md)): this file holds the game's milestones and a pain-point log; [`/ROADMAP.md`](../../ROADMAP.md) is the only plan for engine work. A pain point that needs engine work becomes an item there tagged *alley P\<n\>*, and the milestone it blocks lists it under "Unblocked when". A milestone is done when its screenshot or behavior is reviewed, not when its code compiles.
+
+## Milestones
+
+**Now:** M0 is done (2026-12-02). M1's engine blockers are in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section, under "Unblocks alley M1", in the order below. Engine items use the same bold names there; tick them here too when they land.
+
+### M0 — Scaffold ✅
+
+The crate (`alley`, the shared CLI and MCP server over its registry), the engine's shared first-person controller ([ADR-0046](../../docs/decisions/0046-shared-first-person-controller.md), lifted out of the campsite for this game: P14 of the campsite's log), manifest-driven CC0 assets, the scene with prefabs, colliders and lamps, ambient audio, a baseline screenshot set, and the first pain-point pass.
+
+- **Layout**: a straight alley 6 m wide and 42 m long, north–south (the player starts near the south end, z = 17, facing north). The west wall is the apartments kit, 14 modules of 3 m by 3 storeys (9 m, plus its cornice and crown); the east wall is the factory kit, 14 modules by 4 storeys (12 m), with two 6 m garage doors and a door opening holding the graffitied roller shutter. At the north end a 3 m brick wall crosses the alley with the iron gate in its middle; at the south end, the mouth, three concrete barriers and a pole lamp (and an invisible box across the gaps) keep the player in. Along the walls: a covered car, two bins, a utility cabinet, three air-conditioning units, two stacked tyres and a manhole cover. The asphalt street is a 100 m plane, so it carries on past both ends.
+- **Walls**: [`assets-src/facades.py`](assets-src/facades.py) generates [`scenes/facades.toml`](scenes/facades.toml) (three prefabs, `west_facade`, `east_facade` and `end_wall`, 424 parts) from the kits and the layout tables at its top, one token per 3 m column per storey (`ws` a small window, `ds` a door, `G g` a garage door, `*` a lit window). The kits' glTFs are catalogues, not buildings (P2, P3). The scene places each wall with one Transform. Each wall's collider is one box behind its face.
+- **Lighting**: dusk from `qwantani_dusk_2_puresky` (the sunset's band turned to the north, over the gate) at `map_intensity = 0.15`, `ground_albedo` for its missing ground, a faint cool moon (the only shadow caster), four wall lamps and a pole lamp (warm point lights, intensity 25, range 16, glowing glass and bulbs), a cold floodlight over the shutter, eight lit windows (emissive glass), bloom 0.06, exposure +0.5. Each lamp's light is a part of its prefab, at the bulb.
+- **Audio**: a 96 s seamless loop of a quiet city night (distant traffic, air-conditioning hum; CC0, Freesound) at volume 0.35.
+- **Assets**: 16 Poly Haven assets (14 models, a texture and the 2K sky) and one Freesound sound, ~80 MB downloaded; the rebuilt store is ~190 MB, gitignored like the campsite's ([ADR-0027](../../docs/decisions/0027-vertical-slice-and-pain-point-loop.md)). Credits in [`NOTES.md`](NOTES.md).
+- **Tests** (no GPU or store needed): `tests/cli.rs` (inspect, the prefab instances, the lamps' lights, `run`/`test` determinism, errors, `alley mcp`, every fetched asset credited) and `tests/walk.rs` (the start, a jog from the start to the shut gate, both walls at both ends and the middle, the closed mouth, the car).
+- **Screenshots** (1280×720, at tick 60): [`baseline`](screenshots/2026-12-02-baseline.jpg) (`alley render`, the start, looking north), [`baseline-gate`](screenshots/2026-12-02-baseline-gate.jpg) (halfway, toward the gate, the shutter and floodlight on the right), [`baseline-lamp`](screenshots/2026-12-02-baseline-lamp.jpg) (up at the first wall lamp), [`baseline-mouth`](screenshots/2026-12-02-baseline-mouth.jpg) (back toward the mouth).
+
+What's wrong in them, logged below: the alley is lit as evenly as an open square, because image-based lighting sees the whole sky from the bottom of a 6 m canyon, so the sky had to be dimmed to let the lamps show (P1); the window glass is opaque and milky (P5); the lamps are omnidirectional and cast no shadows, so the floodlight lights the wall above itself and nothing shadows the lamplight (P6, P7); the moon's shadows stop ~26 m out (P18); the sky's hazy lower half shows past the barriers (P9).
+
+### M1 — Looks right at dusk and night
+
+The alley reads as an enclosed street lit by its lamps, not an evenly lit square: dark where the sky can't reach, pools of light under the lamps, the floodlight a cone, lamp shadows, glass that reads as glass, and a chain-link fence. Then the sky goes from dusk to night (a second HDRI and the campsite's crossfade, [ADR-0040](../../docs/decisions/0040-environment-map-crossfade.md)). Judge a new screenshot set side by side with M0's.
+
+Unblocked when (engine, in `/ROADMAP.md` Now order, under "Unblocks alley M1"):
+- [ ] **Alpha modes on import + alpha cutout** (P5): glass that isn't milky, the fence's wire and the aircon grille's holes
+- [ ] **KHR_texture_transform on import** (P4): the chain-link fence imports at all
+- [ ] **Spot lights** (P6): the floodlight, and the lamps' downward throw
+- [ ] **Shadows from spot and point lights** (P7)
+- [ ] **Cascaded shadow maps** (P18, campsite P17): the moon's shadows down the whole alley
+- [ ] **Local light probes** (P1): image-based lighting that knows the alley's walls are there. Last, so the probes are judged with the lamps, glass and shadows in place
+
+Game-side for M1: add the chain-link fence at the mouth (replacing the invisible box), dark glass on the unlit windows, the lamps as spot lights, a night HDRI and the dusk-to-night fade, and re-tune the sky's intensity and exposure once P1 lets the sky be bright again.
+
+### M2 — Walkable and scaled
+
+Colliders that fit the shapes (doors and sills, not one box per wall), the collection's other kits (the fire escape, gutters and downpipes, electricity poles; P3), the alley's mouth opening onto a street with something across it rather than a haze (P9), and comfortable performance at this draw count (475 drawables at M0, one draw each, no culling). Comfortable controller tuning at real scale is already the campsite's.
+
+Unblocked when (engine, to be pulled into Now when M1 is done):
+- [ ] **Frustum culling + instanced drawing** (P12)
+- [ ] **Nested prefabs (kits)** (P3), and import keeping glTF node names (P2), so a kit is a prefab library and not a generator script
+- [ ] Physics: compound or mesh colliders (campsite P18), if per-module boxes aren't enough
+
+### M3 — The errand and ambient life
+
+A small errand (find a key, then open the roller shutter or the iron gate), the rat scurrying along the wall, maybe a car passing the mouth, and sound placed in the space (the city through the gate, the aircon units' hum where they are, the lamps' buzz).
+
+Unblocked when (engine, provisional):
+- [ ] Moving doors: the shutter rolling up and the gate's leaves swinging, with their colliders (kinematic bodies that move with their Transform, and a visibility switch, campsite P33)
+- [ ] An animated rat (P16): the 1K glTF has no rig or clip; a rigged and animated source, or the FBX converted with an animation
+- [ ] **Spatial audio** (campsite P25)
+- [ ] Mouse buttons (campsite P13), if picking up the key wants a click
+
+### M4 — Ship it
+
+A standalone build someone else can run, free of the slice's most visible flaws by then. Packaging exists ([ADR-0044](../../docs/decisions/0044-self-packaging-game-binaries.md)); the M4 list is decided when M3 is done.
+
+## Pain-point log
+
+Severity: **high** blocks a milestone or badly hurts the look; **med** is real friction with a workaround; **low** is a papercut.
+
+| ID | Found | Pain point | Sev | Triage |
+|---|---|---|---|---|
+| P1 | M0 | The alley is lit like an open square. Image-based lighting sees the whole sky from every point, so the street and the bottom of the walls, which in a 6 m canyon under 9–12 m walls see a narrow strip of sky, get the full dusk sky's light. At `map_intensity = 1` the street and walls read as overcast day at any exposure and the lamps barely show. Dimmed to 0.15, the lamps' pools show, but the visible sky is dimmed with it, and the shading is still flat. | high | engine → "Local light probes" (Now, alley M1). SSAO (rendering backlog) would add contact darkening, not the canyon's missing sky |
+| P2 | M0 | The facade kits import as anonymous parts: `engine import` names them `imported_0`... and bakes each glTF node's catalogue position into its mesh. Placing one module meant walking the glTF's nodes in the importer's order to find which part is which, and cancelling its position with the part's Transform. | med | engine → assets backlog (import names parts after their glTF nodes; parent/child hierarchy). Game: `assets-src/facades.py` does the mapping |
+| P3 | M0 | No nested prefabs, so a wall can't be built from module prefabs: each part repeats its module's mesh and material hashes, and the walls are a 2,578-line generated `facades.toml`. The collection's fire escape and gutters are kits too, and were left out for now. | med | engine → scene format backlog's nested prefabs item (M2). Game: the generator |
+| P4 | M0 | `modular_chainlink_fence` doesn't import: its glTF requires `KHR_texture_transform`, which the glTF loader rejects (`ASSET_GLTF_PARSE_ERROR`). The fence was dropped from the manifest. | med | engine → "KHR_texture_transform on import" (Now, alley M1; maps onto `Material.uv_scale`/`uv_offset`, ADR-0028) |
+| P5 | M0 | glTF alpha modes are ignored on import: the kits' window glass (`BLEND`) renders opaque with the atlas's pale glass texels, so every unlit window is a milky pane; the aircon grille's `BLEND` + opacity map is solid. The fence's wire would be a sheet. | high | engine → "Alpha modes on import + alpha cutout" (Now, alley M1) |
+| P6 | M0 | No spot lights. The floodlight should throw a cone onto the shutter and the street; as a point light it lights the wall above itself as brightly as the ground. The wall lamps light their wall above them too. | high | engine → "Spot lights" (Now, alley M1) |
+| P7 | M0 | Only the directional light casts shadows. At night the lamps are the key lights, and their light reaches through the car, the bins and the barriers. | high | engine → "Shadows from spot and point lights" (Now, alley M1) |
+| P8 | M0 | Nothing reports a mesh's bounds (campsite P19 again): the props' colliders and placements came from a throwaway script reading the glTFs' accessor bounds through their node transforms. | low | engine → assets backlog (campsite P19's item) |
+| P9 | M0 | Past the alley's open ends (over the barriers at the mouth, through the gate's bars) the sky's lower half shows: the pure sky has no ground, so below the horizon it's a lilac haze. `ground_albedo` replaces it only in the lighting. | low | engine → rendering backlog (draw the ground below the horizon in the visible sky). Game (M2): close the mouth with a street and a building across it |
+| P10 | M0 | Several scans hold two variants side by side in one file (a clean and a rusty bin, a clean and a rusted aircon unit, a plain and a graffitied shutter), baked at their offsets. Each prefab recentres the variant it uses with a Transform. | low | accepted: a prefab per variant is a fine authoring pattern |
+| P11 | M0 | Colliders don't scale (campsite P20): the shutter is stretched 17% to fill its door opening, and its collider can't follow. | low | engine → existing physics item (campsite P20) |
+| P12 | M0 | 475 drawables, one draw call each with no culling, already at M0 with two walls and a dozen props; the collection's other kits would add hundreds more. Not measured in a window yet. | med | engine → "Frustum culling + instanced drawing" (M2). To measure at the play-test |
+| P13 | M0 | Lights have no physical units, so the lamps' intensity (25), the floodlight's (30) and the windows' glow were set by eye against the sky's dimmed intensity, and will all move when P1 lets the sky come back up. | low | accepted for now: tune again at M1 |
+| P14 | M0 | Freesound's HQ previews are now MP3 for most sounds; the Ogg the campsite used still exists at the same path for this one. The recording is very quiet (−38 dBFS peak), so the −6 dBFS loop lifts its hiss too. | low | accepted (tooling handles both; the engine imports WAV/Ogg, and `direct.py` decodes the loop with ffmpeg) |
+| P15 | M0 | The store is ~2.3× its sources (campsite P5): ~190 MB from ~80 MB of downloads, most of it the kits' textures re-encoded as PNG. | low | engine → assets backlog (keep JPEG; texture compression) |
+| P16 | M0 | `street_rat` is "rigged" on Poly Haven, but its glTF has no skin and no animation: the rig is only in the `.blend` (and maybe the FBX), and there's no clip either way. | med | engine/tooling → assets backlog (FBX/OBJ → glTF helper); an animated rat is M3's |
+| P17 | M0 | Lit windows glow evenly across the pane (`emissive` with no mask), like a lightbox rather than a room behind glass. | low | accepted for now; revisit with P5's glass |
+| P18 | M0 | The moon's shadows stop ~26 m from the camera's target (campsite P17): looking down the 42 m alley, the far end is unshadowed. | med | engine → "Cascaded shadow maps" (Now, alley M1) |

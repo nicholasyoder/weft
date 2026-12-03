@@ -46,7 +46,7 @@ Two deliberate differences, not omissions:
 
 ## Driving a game, not just the engine
 
-`engine` and `engine-mcp` know only the engine's built-in components. A scene that uses a game's own components (the campsite's `FirstPerson`, say) fails on them with `SCENE_UNKNOWN_COMPONENT`, and `context.component` names the missing one. Drive that scene through **the game's own binary** instead. It has the same subcommands, flags, output shapes, and error contract, plus an `mcp` subcommand that serves the same seven tools over stdio:
+`engine` and `engine-mcp` know only the engine's built-in components. A scene that uses a game's own components (the campsite's `Gatherer`, say) fails on them with `SCENE_UNKNOWN_COMPONENT`, and `context.component` names the missing one. Drive that scene through **the game's own binary** instead. It has the same subcommands, flags, output shapes, and error contract, plus an `mcp` subcommand that serves the same seven tools over stdio:
 
 ```
 cargo run -p campsite -- inspect --format json          # the game's default scene
@@ -54,6 +54,8 @@ cargo run -p campsite -- render --to shot.png           # 1280x720, the game's a
 cargo run -p campsite -- mcp                            # MCP server over the game's registry
 cargo run -p campsite                                   # no subcommand: play
 ```
+
+The first-person controller is not a game component: `FirstPerson` (on a kinematic capsule) and `FirstPersonCamera` (on the `Camera`), with the systems `first_person` (before `physics`) and `first_person_camera` (after it), are engine built-ins ([ADR-0046](docs/decisions/0046-shared-first-person-controller.md)), so `engine` loads a scene that only uses them. The games in `games/` (`campsite`, `alley`) are listed in [`games/README.md`](games/README.md).
 
 A game binary's defaults can differ from `engine`'s. With a default scene, the positional `scene` is optional, `test`/`inspect` fall back to that scene instead of the `basic` scenario, and a bare invocation means `play`. `--assets-dir` and the `render`/`play` size can also have their own defaults. `<game> --help` shows them, and the MCP server's instructions name the default scene and assets dir.
 

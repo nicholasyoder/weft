@@ -13,7 +13,7 @@ Anything source-specific (downloading, converting, generating) is **developer-si
 | Source | Use it for | Tooling |
 |---|---|---|
 | **Developer-made or self-obtained**: Blender, Substance, scans, marketplace purchases (Fab/Quixel, TurboSquid, CGTrader, Sketchfab) | Anything; hero assets especially | Export glTF (or convert, see below), then `engine import`. License terms are the developer's responsibility. |
-| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | `tools/asset-fetch/polyhaven.py`: manifest-driven Poly Haven fetch + `engine import` (used by `games/campsite`). Planned: search, ambientCG. |
+| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | `tools/asset-fetch/polyhaven.py`: manifest-driven Poly Haven fetch + `engine import` (used by `games/campsite` and `games/alley`). A modular kit (a facade laid out as a catalogue of modules) needs a game-side step to become placeable: `games/alley/assets-src/facades.py`. Planned: search, ambientCG. |
 | **CC0 sound libraries**: [Freesound](https://freesound.org) (filter to Creative Commons 0) | Ambience beds, one-shots | `tools/asset-fetch/direct.py`: URL + sha256 manifest (license and source recorded per entry), optional seamless-loop cut, then `engine import` (the campsite's `assets-src/audio.toml`). Freesound's originals need a login, so it fetches the public HQ previews. |
 | **Procedural**: headless Blender (`tools/asset-gen`) | Modular structure, prop variants, tiling materials, later terrain | Exists: `generate_crate.py`, `generate_humanoid.py` |
 | **AI-generated** (text/image-to-3D tools) | Background clutter, quick placeholders | Developer-side only. Quality isn't photoreal yet: expect messy topology and baked-in lighting. |
@@ -36,10 +36,10 @@ What exists, and what realistic content will need:
 1. ~~HDR image import → unblocks skies and IBL.~~ Done ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)).
 2. ~~Mipmaps~~ (done, [ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)) → unblocks detailed textures that don't shimmer.
 3. ~~CC0 fetch tool → unblocks the vertical slice's content.~~ Poly Haven done (`tools/asset-fetch/polyhaven.py`); search and ambientCG later.
-4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences.
+4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences, and `KHR_texture_transform` (the alley's chain-link fence requires it). Both in Now for alley M1.
 5. Texture compression → memory once scenes grow.
 6. Mesh LODs (generated at import, or authored) → dense scanned meshes at a distance. See [large worlds](large-worlds.md).
-7. glTF instancing + hierarchy → composite props, vegetation scatter.
+7. glTF instancing + hierarchy, and part names from glTF nodes → composite props, vegetation scatter, modular kits (alley P2).
 
 ## Packaging
 

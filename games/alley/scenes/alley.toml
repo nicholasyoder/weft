@@ -1,0 +1,275 @@
+# The second vertical slice (games/alley/ROADMAP.md): a back alley at dusk
+# built from Poly Haven's CC0 "hidden_alley" collection
+# (assets-src/polyhaven.toml), walked in first person. Mouse (or the arrow
+# keys) looks, WASD walks, Shift jogs, Space jumps, Esc quits.
+#
+# Layout, seen from above (north is -Z, the way the player faces at the
+# start):
+#
+#              z = -21   brick end wall, the iron gate in its middle
+#        +-------[ gate ]-------+
+#        |                      |
+#   west | apartments  factory  | east     the alley is 6 m wide (x -3..3)
+#   wall | (3 storeys) (4)      | wall     and 42 m long, each wall 14
+#        |                      |          kit modules of 3 m
+#        |   * player, z = 17   |
+#        +==barriers===( lamp )=+
+#              z = +21   the alley's mouth
+#
+# The walls are three prefabs generated from the facade kits
+# (facades.toml, assets-src/facades.py); the props are prefabs from
+# props.toml, each placed with a Transform. A lamp's light is one of its
+# prefab's parts.
+#
+# System order: "first_person" stages the character move that "physics"
+# consumes; "first_person_camera" reads the post-physics position. Both
+# are the engine's shared controller (engine-controller, ADR-0046).
+
+prefab_files = ["props.toml", "facades.toml"]
+
+# Dusk: the sun has just set, leaving a pink-orange band low in the sky
+# under a lilac one. The band's brightest stretch is at atan2(z, x) = 45
+# degrees in the map; map_rotation turns it to the north, so it glows
+# over the end wall, behind the gate.
+#
+# map_intensity is 0.15, far below the map's own brightness: image-based
+# lighting sees the whole sky from the bottom of the alley, so at 1 the
+# street and walls read as overcast day at any exposure and the lamps
+# barely show (P1). Dimming the sky lets the lamps carry the scene, and
+# darkens the visible sky with it. Raise it once local light probes land
+# (alley M1).
+#
+# The map is a "pure sky" with no ground, so ground_albedo stands a lit
+# ground in for its lower half in the lighting (ADR-0045): asphalt_02's
+# mean linear albedo (measured from its texture, 0.11/0.11/0.10). The
+# visible sky below the horizon is still the map's haze (P9).
+[environment]
+map = "0199bd47862a4e803033faf3b4610c38340479b34dcbd5973abab9cb270ac6a9"
+map_rotation = 135.0
+map_intensity = 0.15
+ground_albedo = [0.11, 0.11, 0.10]
+
+# Moonlight: faint and cool, high in the south-west, so the factory's
+# upper storeys catch it and the west wall and the street are mostly in
+# shadow. The only shadow-casting light; the lamps cast none (P7).
+[[entity]]
+name = "moon"
+[entity.components.Transform]
+[entity.components.Light]
+type = "directional"
+direction = [0.45, -0.64, -0.62]
+color = [0.7, 0.8, 1.0]
+intensity = 0.15
+casts_shadow = true
+
+[[entity]]
+name = "player"
+[entity.components.Transform]
+position = [0.0, 1.0, 17.0]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.FirstPerson]
+yaw = 0.0
+pitch = 0.05
+
+# Exposure +0.5 against the dimmed sky (P1) and bloom 0.06, the
+# campsite's, so the lamps' glass and bulbs and the lit windows glow.
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+position = [0.0, 1.665, 17.0]
+[entity.components.Camera]
+target = [0.0, 1.7, 16.0]
+fov_y_degrees = 60.0
+far = 300.0
+exposure = 0.5
+bloom = 0.06
+[entity.components.FirstPersonCamera]
+
+# The street: the built-in 4x4 m plane scaled to 100 m, so it carries on
+# past the gate and the alley's mouth, with asphalt_02 (a ~3 m scan)
+# repeating every 3 m (ADR-0028). Its collider is a half-space at y = 0
+# (ADR-0036).
+[[entity]]
+name = "street"
+[entity.components.Transform]
+scale = [25.0, 1.0, 25.0]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "half_space" }
+[entity.components.MeshRef]
+mesh = "plane"
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+texture = "7dbb4008e89e77787b4afbb4513cde131eb1468139c28e5d305cdab1eef24312"
+metallic_roughness_texture = "3cf7a3d593e96db45efa5e4e98ad07dd32a473622ebb294436d6dcc2a9c6d6b7"
+occlusion_texture = "3cf7a3d593e96db45efa5e4e98ad07dd32a473622ebb294436d6dcc2a9c6d6b7"
+normal_texture = "572a4980f0d5b275bf2f2971cc5cb99f724e6555a688367ef836fb28e262a3be"
+roughness = 1.0
+uv_scale = [33.333, 33.333]
+
+# The walls. Each prefab's front faces +Z and runs along +X from its
+# origin, so the west wall turns +90 degrees to face the alley (+X) and
+# runs from z = 21 to -21, and the east wall turns -90 to face -X and
+# runs from z = -21 to 21.
+[[entity]]
+name = "west_wall"
+prefab = "west_facade"
+components.Transform = { position = [-3.0, 0.0, 21.0], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "east_wall"
+prefab = "east_facade"
+components.Transform = { position = [3.0, 0.0, -21.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "end_wall"
+prefab = "end_wall"
+components.Transform = { position = [-3.0, 0.0, -21.0] }
+
+[[entity]]
+name = "gate"
+prefab = "iron_gate"
+components.Transform = { position = [0.0, 0.0, -20.95] }
+
+# The alley's mouth, behind the player at the start: three concrete
+# barriers across it and a street lamp at its corner. An invisible box
+# across the whole mouth keeps the player in where the barriers leave
+# gaps.
+[[entity]]
+name = "barrier"
+prefab = "barrier"
+components.Transform = { position = [-2.1, 0.0, 20.4] }
+
+[[entity]]
+name = "barrier_2"
+prefab = "barrier"
+components.Transform = { position = [-0.45, 0.0, 20.55], rotation = [0, 0.0436194, 0, 0.9990482] }
+
+[[entity]]
+name = "barrier_3"
+prefab = "barrier"
+components.Transform = { position = [1.2, 0.0, 20.4] }
+
+[[entity]]
+name = "mouth"
+[entity.components.Transform]
+position = [0.0, 0.0, 20.6]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [3.0, 1.5, 0.3] }
+offset = [0.0, 1.5, 0.0]
+
+[[entity]]
+name = "corner_lamp"
+prefab = "pole_lamp"
+components.Transform = { position = [2.5, 0.0, 19.8] }
+
+# Wall lamps, alternating sides about every 9 m, each on a column joint
+# so it sits between windows, the bulb ~3.6 m up.
+[[entity]]
+name = "lamp_west"
+prefab = "wall_lamp"
+components.Transform = { position = [-3.0, 2.9, 9.0], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "lamp_east"
+prefab = "wall_lamp"
+components.Transform = { position = [3.0, 2.9, 0.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "lamp_west_2"
+prefab = "wall_lamp"
+components.Transform = { position = [-3.0, 2.9, -9.0], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "lamp_east_2"
+prefab = "wall_lamp"
+components.Transform = { position = [3.0, 2.9, -18.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+# The roller shutter in the factory's door opening (the east wall's
+# ground floor, column 4, centred at z = -7.5), stretched to the opening's
+# width, and a floodlight over it.
+[[entity]]
+name = "shutter"
+prefab = "roller_shutter"
+components.Transform = { position = [3.0, 0.0, -7.5], rotation = [0, -0.7071068, 0, 0.7071068], scale = [1.17, 1.0, 1.0] }
+
+[[entity]]
+name = "floodlight"
+prefab = "security_light"
+components.Transform = { position = [3.0, 2.75, -7.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+# Along the walls.
+[[entity]]
+name = "car"
+prefab = "covered_car"
+components.Transform = { position = [1.85, 0.0, 12.0] }
+
+[[entity]]
+name = "bin"
+prefab = "trash_can"
+components.Transform = { position = [-2.6, 0.0, 4.2], rotation = [0, 0.5, 0, 0.8660254] }
+
+[[entity]]
+name = "bin_2"
+prefab = "rusty_trash_can"
+components.Transform = { position = [-2.55, 0.0, 3.4], rotation = [0, -0.2588190, 0, 0.9659258] }
+
+[[entity]]
+name = "cabinet"
+prefab = "utility_box"
+components.Transform = { position = [2.78, 0.0, 4.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "aircon"
+prefab = "aircon"
+components.Transform = { position = [-3.0, 2.1, 13.5], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "aircon_2"
+prefab = "aircon"
+components.Transform = { position = [3.0, 6.9, -1.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "aircon_3"
+prefab = "aircon"
+components.Transform = { position = [-3.0, 5.1, -4.5], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "tyre"
+prefab = "tyre"
+components.Transform = { position = [2.35, 0.0, -19.2] }
+
+[[entity]]
+name = "tyre_2"
+prefab = "tyre"
+components.Transform = { position = [2.3, 0.17, -19.15], rotation = [0, 0.3826834, 0, 0.9238795] }
+
+[[entity]]
+name = "manhole"
+prefab = "manhole"
+components.Transform = { position = [0.4, 0.0, 1.5] }
+
+# Ambience (assets-src/audio.toml): a quiet city night, distant traffic
+# and air-conditioning hum, a 96 s loop. Its loop peaks at -6 dBFS and
+# sits around -23 dBFS (RMS), the recording's hiss lifted with it, so it
+# plays well down. A loop, so it goes through [audio] music (campsite P26).
+[[entity]]
+name = "city"
+[entity.components.AudioSource]
+clip = "5022f43453b7b056f9679979a1c61816cca5b28e61cdc4c952d17e38b135fb17"
+volume = 0.35
+
+[[system]]
+name = "first_person"
+[[system]]
+name = "physics"
+[[system]]
+name = "first_person_camera"
+[[system]]
+name = "audio"
