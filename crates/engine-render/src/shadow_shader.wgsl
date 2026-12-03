@@ -13,6 +13,9 @@ struct Uniforms {
     uv_transform: vec4<f32>,
     // rgb: emissive radiance, added after lighting (ADR-0037). w unused.
     emissive: vec4<f32>,
+    // [cos, sin] of the material's uv_rotation, exactly (1, 0) when
+    // unrotated; z: 1 for a double-sided material (ADR-0049). w unused.
+    uv_rotation: vec4<f32>,
 };
 
 @group(0) @binding(0)

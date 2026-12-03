@@ -16,6 +16,16 @@ pub enum AssetError {
     },
     #[error("glTF file '{path}' is not supported: {reason}")]
     GltfUnsupported { path: String, reason: String },
+    /// A material's `KHR_texture_transform`s can't become its one UV
+    /// transform (ADR-0049). `textures` is each texture slot's transform,
+    /// for `context()`.
+    #[error("glTF file '{path}': {material}: {reason}")]
+    GltfTextureTransform {
+        path: String,
+        material: String,
+        reason: String,
+        textures: Vec<(String, serde_json::Value)>,
+    },
     #[error("failed to decode image '{path}': {source}")]
     ImageDecodeFailed {
         path: String,
@@ -62,6 +72,7 @@ impl AssetError {
             Self::NotFound(_) => "ASSET_NOT_FOUND",
             Self::GltfParseFailed { .. } => "ASSET_GLTF_PARSE_ERROR",
             Self::GltfUnsupported { .. } => "ASSET_GLTF_UNSUPPORTED",
+            Self::GltfTextureTransform { .. } => "ASSET_GLTF_TEXTURE_TRANSFORM",
             Self::ImageDecodeFailed { .. } => "ASSET_IMAGE_ERROR",
             Self::EnvironmentMapTooLarge { .. } | Self::EnvironmentMapDecodeFailed(_) => {
                 "ASSET_ENVIRONMENT_MAP_ERROR"
@@ -71,6 +82,27 @@ impl AssetError {
             Self::SkeletonEncodeFailed(_) | Self::SkeletonDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::TangentEncodeFailed(_) | Self::TangentDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::AnimationEncodeFailed(_) | Self::AnimationDecodeFailed(_) => "ASSET_ENCODE_ERROR",
+        }
+    }
+
+    /// Structured detail for the error envelope's `context`, where there's
+    /// more than the message says.
+    pub fn context(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::GltfTextureTransform {
+                path,
+                material,
+                textures,
+                ..
+            } => Some(serde_json::json!({
+                "path": path,
+                "material": material,
+                "textures": textures
+                    .iter()
+                    .map(|(slot, t)| (slot.clone(), t.clone()))
+                    .collect::<serde_json::Map<_, _>>(),
+            })),
+            _ => None,
         }
     }
 }

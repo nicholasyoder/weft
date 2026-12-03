@@ -193,6 +193,21 @@ pub struct MeshRef {
 /// rendering fails with `RenderError::InvalidMaterial`; an unknown mode is
 /// a `SCENE_COMPONENT_ERROR` at load.
 ///
+/// `uv_rotation` (ADR-0049) turns the UVs between the scale and the
+/// offset, `rotate(uv * uv_scale, uv_rotation) + uv_offset`: radians,
+/// counter-clockwise in UV space, which is `KHR_texture_transform`'s
+/// `rotation`, so an imported glTF transform maps onto the three fields
+/// one to one. The normal map's tangent frame turns with it. `0` (the
+/// default) is an exact no-op. It must be finite, or rendering fails with
+/// `RenderError::InvalidMaterial`.
+///
+/// `double_sided` (ADR-0049) is glTF's `doubleSided`: back faces are drawn
+/// too, in the shadow map as well, and lit as the other side of the same
+/// thin surface, with the shading normal (the normal map's included)
+/// reversed. A cutout card, a fence's wire or a leaf is then seen, and
+/// casts its shadow, from either side. `false` (the default) culls back
+/// faces, which is right for closed meshes and halves their rasterization.
+///
 /// Unknown keys are rejected (`deny_unknown_fields`), so a misspelled
 /// `uv_scael` is a `SCENE_COMPONENT_ERROR`, not a silently untiled floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,6 +231,8 @@ pub struct Material {
     #[serde(default)]
     pub uv_offset: [f32; 2],
     #[serde(default)]
+    pub uv_rotation: f32,
+    #[serde(default)]
     pub emissive: [f32; 3],
     #[serde(default)]
     pub emissive_texture: Option<String>,
@@ -229,6 +246,8 @@ pub struct Material {
     pub alpha: f32,
     #[serde(default = "default_alpha_cutoff")]
     pub alpha_cutoff: f32,
+    #[serde(default)]
+    pub double_sided: bool,
 }
 
 /// How a `Material` uses its alpha (ADR-0048): glTF's `alphaMode`, written
@@ -248,7 +267,7 @@ pub enum AlphaMode {
 
 impl Default for Material {
     /// Plain white, fully rough, dielectric, untextured, untiled,
-    /// non-emissive, unoccluded, opaque — the same
+    /// non-emissive, unoccluded, opaque, single-sided — the same
     /// values a scene file's `Material = { color = [1, 1, 1] }` gets.
     fn default() -> Self {
         Self {
@@ -261,6 +280,7 @@ impl Default for Material {
             normal_scale: default_normal_scale(),
             uv_scale: default_uv_scale(),
             uv_offset: [0.0, 0.0],
+            uv_rotation: 0.0,
             emissive: [0.0, 0.0, 0.0],
             emissive_texture: None,
             occlusion_texture: None,
@@ -268,6 +288,7 @@ impl Default for Material {
             alpha_mode: AlphaMode::Opaque,
             alpha: default_alpha(),
             alpha_cutoff: default_alpha_cutoff(),
+            double_sided: false,
         }
     }
 }

@@ -52,6 +52,13 @@ pub struct ImportedPart {
     /// glTF's `alphaCutoff`: 0.5 unless the file says otherwise. glTF only
     /// defines it for `MASK`.
     pub alpha_cutoff: f32,
+    /// The material's one UV transform (ADR-0049), from
+    /// `KHR_texture_transform`: every texture it uses carries the same
+    /// one, or none. The identity without the extension.
+    pub uv_transform: UvTransform,
+    /// glTF's `doubleSided` (ADR-0049): no back-face culling, and back
+    /// faces lit with their normal reversed.
+    pub double_sided: bool,
     pub tangent_hash: Option<String>,
     /// Content hash of this part's own `engine_assets::skin::SkinData` —
     /// `Some` only for a primitive under the file's one skinned mesh node
@@ -78,6 +85,40 @@ impl AlphaMode {
             Self::Mask => "mask",
             Self::Blend => "blend",
         }
+    }
+}
+
+/// glTF's `KHR_texture_transform` (ADR-0049), as `engine import` passes
+/// it on to `Material.uv_scale`/`uv_rotation`/`uv_offset`: a texture is
+/// sampled at `rotate(uv * scale, rotation) + offset`, the rotation
+/// counter-clockwise in UV space, in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UvTransform {
+    pub scale: [f32; 2],
+    pub rotation: f32,
+    pub offset: [f32; 2],
+}
+
+impl UvTransform {
+    /// No transform: what a texture without the extension gets.
+    pub const IDENTITY: Self = Self {
+        scale: [1.0, 1.0],
+        rotation: 0.0,
+        offset: [0.0, 0.0],
+    };
+
+    fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "scale": self.scale,
+            "rotation": self.rotation,
+            "offset": self.offset,
+        })
+    }
+}
+
+impl Default for UvTransform {
+    fn default() -> Self {
+        Self::IDENTITY
     }
 }
 
@@ -254,6 +295,11 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
             let alpha = base_color_factor[3];
             let alpha_cutoff = material.alpha_cutoff().unwrap_or(0.5);
 
+            // One UV transform for the whole material (ADR-0049), or a
+            // structured error naming the textures that disagree.
+            let uv_transform = material_uv_transform(&material, &label)?;
+            let double_sided = material.double_sided();
+
             let texture_hash = match pbr.base_color_texture() {
                 Some(info) => {
                     let image_data = &images[info.texture().source().index()];
@@ -410,6 +456,8 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 alpha_mode,
                 alpha,
                 alpha_cutoff,
+                uv_transform,
+                double_sided,
                 tangent_hash,
                 skin_hash,
             });
@@ -763,6 +811,182 @@ fn store_embedded_image(
         source,
     })?;
     store.put(&png_bytes)
+}
+
+/// One texture slot's UV set and `KHR_texture_transform`, as read from
+/// the file: `(slot, texCoord, transform)`.
+type SlotTransform = (&'static str, u32, UvTransform);
+
+/// The textures `material` uses, each with the UV set it reads (the
+/// extension's `texCoord` override, else the texture info's own) and its
+/// transform (the identity without the extension).
+fn texture_slots(material: &gltf::Material, label: &str) -> Result<Vec<SlotTransform>, AssetError> {
+    // The typed accessor covers `textureInfo`s; normal and occlusion
+    // textures have their own info types, whose extensions the gltf crate
+    // leaves as raw JSON.
+    fn typed(slot: &'static str, info: gltf::texture::Info) -> SlotTransform {
+        match info.texture_transform() {
+            Some(t) => (
+                slot,
+                t.tex_coord().unwrap_or(info.tex_coord()),
+                UvTransform {
+                    scale: t.scale(),
+                    rotation: t.rotation(),
+                    offset: t.offset(),
+                },
+            ),
+            None => (slot, info.tex_coord(), UvTransform::IDENTITY),
+        }
+    }
+    let raw = |slot: &'static str,
+               tex_coord: u32,
+               value: Option<&serde_json::Value>|
+     -> Result<SlotTransform, AssetError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(default)]
+            offset: [f32; 2],
+            #[serde(default)]
+            rotation: f32,
+            #[serde(default = "unit_scale")]
+            scale: [f32; 2],
+            tex_coord: Option<u32>,
+        }
+        fn unit_scale() -> [f32; 2] {
+            [1.0, 1.0]
+        }
+        let Some(value) = value else {
+            return Ok((slot, tex_coord, UvTransform::IDENTITY));
+        };
+        let t: Raw = serde_json::from_value(value.clone()).map_err(|e| {
+            texture_transform_error(
+                label,
+                material,
+                format!("{slot} texture's KHR_texture_transform is malformed: {e}"),
+                &[],
+            )
+        })?;
+        Ok((
+            slot,
+            t.tex_coord.unwrap_or(tex_coord),
+            UvTransform {
+                scale: t.scale,
+                rotation: t.rotation,
+                offset: t.offset,
+            },
+        ))
+    };
+    const EXT: &str = "KHR_texture_transform";
+
+    let pbr = material.pbr_metallic_roughness();
+    let mut slots = Vec::new();
+    if let Some(info) = pbr.base_color_texture() {
+        slots.push(typed("base_color", info));
+    }
+    if let Some(info) = pbr.metallic_roughness_texture() {
+        slots.push(typed("metallic_roughness", info));
+    }
+    if let Some(info) = material.normal_texture() {
+        slots.push(raw("normal", info.tex_coord(), info.extension_value(EXT))?);
+    }
+    if let Some(info) = material.occlusion_texture() {
+        slots.push(raw(
+            "occlusion",
+            info.tex_coord(),
+            info.extension_value(EXT),
+        )?);
+    }
+    if let Some(info) = material.emissive_texture() {
+        slots.push(typed("emissive", info));
+    }
+    Ok(slots)
+}
+
+/// The one UV transform `material`'s textures share (ADR-0049). The
+/// engine has one transform per material (ADR-0028), so textures with
+/// different transforms are a structured `ASSET_GLTF_TEXTURE_TRANSFORM`
+/// error, as is a transform `Material` can't hold (a scale that isn't
+/// positive, which mirrors or collapses the texture, or a value that isn't
+/// finite). A texture reading a UV set other than `TEXCOORD_0` is
+/// `ASSET_GLTF_UNSUPPORTED`: import keeps only the first set.
+fn material_uv_transform(
+    material: &gltf::Material,
+    label: &str,
+) -> Result<UvTransform, AssetError> {
+    let slots = texture_slots(material, label)?;
+    if let Some((slot, set, _)) = slots.iter().find(|(_, set, _)| *set != 0) {
+        return Err(unsupported(
+            label,
+            &format!(
+                "{} {slot} texture reads TEXCOORD_{set} — only TEXCOORD_0 is imported",
+                material_label(material)
+            ),
+        ));
+    }
+    let Some(&(_, _, shared)) = slots.first() else {
+        return Ok(UvTransform::IDENTITY);
+    };
+    if slots.iter().any(|(_, _, t)| *t != shared) {
+        return Err(texture_transform_error(
+            label,
+            material,
+            "textures have different KHR_texture_transforms — a material has one UV transform"
+                .to_string(),
+            &slots,
+        ));
+    }
+    let UvTransform {
+        scale: [su, sv],
+        rotation,
+        offset: [ou, ov],
+    } = shared;
+    if !(su.is_finite() && sv.is_finite() && su > 0.0 && sv > 0.0) {
+        return Err(texture_transform_error(
+            label,
+            material,
+            format!(
+                "KHR_texture_transform scale must be two finite, positive numbers (got {:?})",
+                shared.scale
+            ),
+            &slots,
+        ));
+    }
+    if !(rotation.is_finite() && ou.is_finite() && ov.is_finite()) {
+        return Err(texture_transform_error(
+            label,
+            material,
+            "KHR_texture_transform rotation and offset must be finite".to_string(),
+            &slots,
+        ));
+    }
+    Ok(shared)
+}
+
+/// `material 'name' (index i)`, for messages.
+fn material_label(material: &gltf::Material) -> String {
+    match (material.name(), material.index()) {
+        (Some(name), Some(i)) => format!("material '{name}' (index {i})"),
+        (None, Some(i)) => format!("material {i}"),
+        (_, None) => "the default material".to_string(),
+    }
+}
+
+fn texture_transform_error(
+    path: &str,
+    material: &gltf::Material,
+    reason: String,
+    slots: &[SlotTransform],
+) -> AssetError {
+    AssetError::GltfTextureTransform {
+        path: path.to_string(),
+        material: material_label(material),
+        reason,
+        textures: slots
+            .iter()
+            .map(|(slot, _, t)| (slot.to_string(), t.to_json()))
+            .collect(),
+    }
 }
 
 fn unsupported(path: &str, reason: &str) -> AssetError {

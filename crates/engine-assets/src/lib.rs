@@ -15,6 +15,6 @@ pub use audio_import::import_audio;
 pub use environment_map::import_environment_map;
 pub use error::AssetError;
 pub use font_import::import_font;
-pub use gltf_import::{import_gltf, AlphaMode, ImportedAsset, ImportedPart};
+pub use gltf_import::{import_gltf, AlphaMode, ImportedAsset, ImportedPart, UvTransform};
 pub use store::AssetStore;
 pub use texture_import::import_texture;

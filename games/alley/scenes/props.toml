@@ -137,6 +137,86 @@ name = "collider"
 components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "box", half_extents = [0.54, 1.2, 0.15] }, offset = [0.0, 1.2, 0.15] }
 
+# The chain-link fence across the alley's mouth (modular_chainlink_fence,
+# alley P4), replacing M0's invisible box. Its origin is the middle of the
+# fence line on the street; it runs along X from x = -2.955 to 2.895, the
+# outer faces of its end posts, just clear of both walls' dados (the
+# factory's stands 10 cm proud). The kit's 2 m double panel is squeezed 5%
+# to fit three between posts 1.9 m apart (the wire's diamonds don't show
+# it). Each part cancels its catalogue
+# position (import bakes it into the mesh), as the wall kits' do.
+# The wire imports as "blend" with KHR_texture_transform's quarter turn and
+# 4x tiling (ADR-0049); its alpha is all-or-nothing, so it's a cutout
+# (P22). Every part is double-sided, as the glTF says: the fence is seen,
+# and shadows, from both sides. The panels' tubes and the posts are closed
+# meshes, which culling would have drawn the same.
+
+[[prefab.chainlink_fence.part]]
+name = "post_west"
+components.Transform = { position = [-2.88, 0.0, 1.0] }
+components.MeshRef = { mesh = { asset = "3d32e9b73773434dfea0ff4de788e5846ce90fc2fea592c41c937ec0c5aebf82" }, tangent = "f0a4d440e0bd1fb4f749a98b39c8de73cc7b57bd7e8f7a09dd489896882ae65f" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "post_east"
+components.Transform = { position = [2.82, 0.0, -1.0], rotation = [0.0, 1.0, 0.0, 0.0] }
+components.MeshRef = { mesh = { asset = "3d32e9b73773434dfea0ff4de788e5846ce90fc2fea592c41c937ec0c5aebf82" }, tangent = "f0a4d440e0bd1fb4f749a98b39c8de73cc7b57bd7e8f7a09dd489896882ae65f" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "post_middle_west"
+components.Transform = { position = [-1.979996, 0.0, 1.0] }
+components.MeshRef = { mesh = { asset = "f134a34dde698cd97ec337a6ae2ef4d1785a7f86c364fd359b59ad932d66bccd" }, tangent = "46c8ebb0ff9af050af9e2af597e74115eece9589b4eeec15cf10b377cd830d3f" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "post_middle_east"
+components.Transform = { position = [-0.079996, 0.0, 1.0] }
+components.MeshRef = { mesh = { asset = "f134a34dde698cd97ec337a6ae2ef4d1785a7f86c364fd359b59ad932d66bccd" }, tangent = "46c8ebb0ff9af050af9e2af597e74115eece9589b4eeec15cf10b377cd830d3f" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "panel_west"
+components.Transform = { position = [-0.98475, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "dbd18fbb39e4f4398cd1373e1e37acedba9597cbc7295a289acfd53fc3b29972" }, tangent = "40b278108e3bdbf2cb2ccf3284085b416ba98213e361cf0fa3b7f252eb2c34a9" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "wire_west"
+components.Transform = { position = [-0.98475, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "bddabd46a1c7eddecd206b8069b5e7e50059ac6ad17069a01d836c728949caca" }, tangent = "a17d578581ec182dfa4760ffe0a7fb8307d3e8dc56c2d9ec385c98f148f532ed" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e6fbb1a9487a564640575e8b9e0f3a3da31781c71fe408370a73b8ec8193e4c3", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "02c8871aca534856e5d8d5c3fc60d89ac66bc8f00525a2ef06a82d88dfa125b6", normal_texture = "efa133e1e544d37eb3d6052844fbbbdfc29c344efd6d7974525dded3ee351ed2", normal_scale = 1.0, uv_scale = [4.0, 4.0], uv_rotation = 1.570796, uv_offset = [-4.0, 1.0], alpha_mode = "mask", double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "panel_middle"
+components.Transform = { position = [0.91525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "dbd18fbb39e4f4398cd1373e1e37acedba9597cbc7295a289acfd53fc3b29972" }, tangent = "40b278108e3bdbf2cb2ccf3284085b416ba98213e361cf0fa3b7f252eb2c34a9" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "wire_middle"
+components.Transform = { position = [0.91525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "bddabd46a1c7eddecd206b8069b5e7e50059ac6ad17069a01d836c728949caca" }, tangent = "a17d578581ec182dfa4760ffe0a7fb8307d3e8dc56c2d9ec385c98f148f532ed" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e6fbb1a9487a564640575e8b9e0f3a3da31781c71fe408370a73b8ec8193e4c3", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "02c8871aca534856e5d8d5c3fc60d89ac66bc8f00525a2ef06a82d88dfa125b6", normal_texture = "efa133e1e544d37eb3d6052844fbbbdfc29c344efd6d7974525dded3ee351ed2", normal_scale = 1.0, uv_scale = [4.0, 4.0], uv_rotation = 1.570796, uv_offset = [-4.0, 1.0], alpha_mode = "mask", double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "panel_east"
+components.Transform = { position = [2.81525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "dbd18fbb39e4f4398cd1373e1e37acedba9597cbc7295a289acfd53fc3b29972" }, tangent = "40b278108e3bdbf2cb2ccf3284085b416ba98213e361cf0fa3b7f252eb2c34a9" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e28541fbd275726bc02e1098172a9215bcad127c4eddfb63e3356e34bd762105", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "22a6805bebbeca7a735f49c65d400036be3ec803f7fc832141f31bf986876748", normal_texture = "5fe9e9d337b034d4226e5071554a5e844f17f73f8b99ae6200ea3eee8f69b5bd", normal_scale = 1.0, double_sided = true }
+
+[[prefab.chainlink_fence.part]]
+name = "wire_east"
+components.Transform = { position = [2.81525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "bddabd46a1c7eddecd206b8069b5e7e50059ac6ad17069a01d836c728949caca" }, tangent = "a17d578581ec182dfa4760ffe0a7fb8307d3e8dc56c2d9ec385c98f148f532ed" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "e6fbb1a9487a564640575e8b9e0f3a3da31781c71fe408370a73b8ec8193e4c3", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "02c8871aca534856e5d8d5c3fc60d89ac66bc8f00525a2ef06a82d88dfa125b6", normal_texture = "efa133e1e544d37eb3d6052844fbbbdfc29c344efd6d7974525dded3ee351ed2", normal_scale = 1.0, uv_scale = [4.0, 4.0], uv_rotation = 1.570796, uv_offset = [-4.0, 1.0], alpha_mode = "mask", double_sided = true }
+
+# Impassable, like the box it replaces: 3 m tall, so it can't be jumped.
+[[prefab.chainlink_fence.part]]
+name = "collider"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [2.95, 1.5, 0.1] }, offset = [0.0, 1.5, 0.0] }
+
 # A concrete road barrier (concrete_road_barrier_02), 1.57 m long, 1.11 m
 # tall, 0.44 m thick, its base at the origin.
 [prefab.barrier.components.RigidBody]

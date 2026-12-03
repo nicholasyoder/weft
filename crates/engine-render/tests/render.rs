@@ -1737,3 +1737,85 @@ fn an_invalid_environment_crossfade_is_a_structured_error() {
         render_scene(&world, 16, 16, &assets_dir, both(blend)).unwrap();
     }
 }
+
+/// ADR-0049: `uv_rotation` must be finite. Scene files can't spell NaN or
+/// infinity, so this guards worlds built in Rust or written by scripts.
+#[test]
+fn an_invalid_uv_rotation_is_a_structured_error() {
+    for uv_rotation in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, material) = cube_at(Vec3::ZERO);
+        world.spawn((
+            transform,
+            mesh,
+            Material {
+                uv_rotation,
+                ..material
+            },
+        ));
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_MATERIAL", "{uv_rotation}");
+        assert!(err.to_string().contains("uv_rotation"), "{err}");
+    }
+}
+
+/// ADR-0049: one context (`engine play`'s path) follows `double_sided`
+/// and `uv_rotation` between frames, building the unculled pipelines on
+/// first use: each frame is byte-identical to a fresh context's, and
+/// switching both back returns the first frame exactly. A closed cube
+/// looks the same double-sided (its back faces are hidden by depth), so
+/// the steps use a cutout whose holes show the cube's inside.
+#[test]
+fn a_reused_context_follows_double_sided_and_uv_rotation_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let ramp = store_alpha_ramp(&assets_dir);
+    let (_, _, plain) = cube_at(Vec3::ZERO);
+    let material = |double_sided, uv_rotation| Material {
+        texture: Some(ramp.clone()),
+        alpha_mode: AlphaMode::Mask,
+        double_sided,
+        uv_rotation,
+        ..plain.clone()
+    };
+    let steps = [
+        material(false, 0.0),
+        material(true, 0.0),
+        material(true, 0.7),
+        material(false, 0.7),
+        material(false, 0.0),
+    ];
+    let mut frames = Vec::new();
+    for step in &steps {
+        let world = alpha_cube_world(Some(step.clone()));
+        let reused = render_scene_with_context(
+            &mut ctx,
+            &world,
+            48,
+            48,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap();
+        let fresh =
+            render_scene(&world, 48, 48, &assets_dir, EnvironmentSettings::default()).unwrap();
+        assert_eq!(
+            differing_pixels(&reused, &fresh),
+            0,
+            "double_sided {}, uv_rotation {}",
+            step.double_sided,
+            step.uv_rotation
+        );
+        frames.push(reused);
+    }
+    for (i, a) in frames.iter().enumerate().take(4) {
+        for b in &frames[i + 1..4] {
+            assert!(differing_pixels(a, b) > 0, "every step changes the frame");
+        }
+    }
+    assert_eq!(differing_pixels(&frames[0], &frames[4]), 0);
+    std::fs::remove_dir_all(&assets_dir).ok();
+}

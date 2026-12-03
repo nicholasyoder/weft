@@ -113,6 +113,25 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
                 ));
             }
         }
+        // The material's UV transform (ADR-0049), from KHR_texture_transform,
+        // each field only when it isn't the identity's, so imports without
+        // the extension keep their fragments.
+        let uv = part.uv_transform;
+        if uv.scale != [1.0, 1.0] {
+            fragment.push_str(&format!(
+                "uv_scale = [{:.6}, {:.6}]\n",
+                uv.scale[0], uv.scale[1]
+            ));
+        }
+        if uv.rotation != 0.0 {
+            fragment.push_str(&format!("uv_rotation = {:.6}\n", uv.rotation));
+        }
+        if uv.offset != [0.0, 0.0] {
+            fragment.push_str(&format!(
+                "uv_offset = [{:.6}, {:.6}]\n",
+                uv.offset[0], uv.offset[1]
+            ));
+        }
         // Alpha (ADR-0048), only for a material that isn't opaque, where
         // glTF ignores it, so opaque imports' fragments are unchanged. The
         // factor only when it isn't 1, the cutoff only for a mask and only
@@ -125,6 +144,10 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
             if part.alpha_mode == AlphaMode::Mask && part.alpha_cutoff != 0.5 {
                 fragment.push_str(&format!("alpha_cutoff = {:.6}\n", part.alpha_cutoff));
             }
+        }
+        // glTF's doubleSided (ADR-0049), only when set.
+        if part.double_sided {
+            fragment.push_str("double_sided = true\n");
         }
         if let (true, Some(skeleton_hash), Some(clip_hash)) = (
             part.skin_hash.is_some(),

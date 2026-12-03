@@ -1,0 +1,103 @@
+# KHR_texture_transform's rotation and double-sided materials (ADR-0049).
+# Left, a single-sided panel facing the camera with the uv_tile texture
+# (one red cycle across u, one green across v, a dark dot near the tile's
+# top-left; tools/asset-gen/generate_uv_tile.py) scaled 2x1, turned 0.6
+# rad counter-clockwise in UV space and offset a quarter tile, so its
+# tiles run diagonally. Right, two copies of render_alpha's grille cutout
+# (round holes, tiled 4x3), both double-sided: the near one faces the
+# camera and the sun, the far one is turned around, so the camera and the
+# sun see its back. It is lit like the front (its normal reversed) and
+# its shadow carries the holes like the near one's. Single-sided, the far
+# card would be invisible and cast no shadow.
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.4, 2.1, 4.6]
+
+[entity.components.Camera]
+target = [0.3, 0.6, 0.0]
+fov_y_degrees = 50.0
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [0.45, -0.6, -0.65]
+color = [1.0, 0.96, 0.9]
+intensity = 3.0
+casts_shadow = true
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+scale = [1.5, 1.0, 1.5]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.55, 0.55, 0.52]
+
+[[entity]]
+name = "rotated_panel"
+
+[entity.components.Transform]
+position = [-0.85, 0.75, 0.2]
+rotation = [0.7071068, 0.0, 0.0, 0.7071068]
+scale = [0.3, 1.0, 0.3]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+texture = "8d1c5d957f692c50e6eec05e23a61b114ba9426d415242843c56d3bbb0f7299a"
+uv_scale = [2.0, 1.0]
+uv_rotation = 0.6
+uv_offset = [0.25, 0.0]
+
+[[entity]]
+name = "grille_front"
+
+[entity.components.Transform]
+position = [0.45, 0.65, 0.5]
+rotation = [0.7071068, 0.0, 0.0, 0.7071068]
+scale = [0.25, 1.0, 0.2]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.85, 0.75, 0.6]
+texture = "e05bab312ef47d9c3a2b9bf3a517dabc007c411e86a84a06b7010cdc3feab4e2"
+roughness = 0.5
+metallic = 0.0
+uv_scale = [4.0, 3.0]
+alpha_mode = "mask"
+double_sided = true
+
+[[entity]]
+name = "grille_back"
+
+[entity.components.Transform]
+position = [1.6, 0.65, -0.3]
+rotation = [-0.7071068, 0.0, 0.0, 0.7071068]
+scale = [0.25, 1.0, 0.2]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.85, 0.75, 0.6]
+texture = "e05bab312ef47d9c3a2b9bf3a517dabc007c411e86a84a06b7010cdc3feab4e2"
+roughness = 0.5
+metallic = 0.0
+uv_scale = [4.0, 3.0]
+alpha_mode = "mask"
+double_sided = true

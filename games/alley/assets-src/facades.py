@@ -241,6 +241,10 @@ class Prefab:
         for suffix, t, components in self.kit[module]:
             position = [at[i] - scale[i] * t[i] for i in range(3)]
             material = dict(components["Material"])
+            # The kits' glTFs say doubleSided (Blender's default), which
+            # import passes on (ADR-0049). The walls are only ever seen
+            # from the alley, so they keep back-face culling.
+            material.pop("double_sided", None)
             if "metallic_roughness_texture" in material:
                 material["occlusion_texture"] = material["metallic_roughness_texture"]
             if suffix in GLASS:

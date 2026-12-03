@@ -13,7 +13,7 @@
 #   wall | (3 storeys) (4)      | wall     and 42 m long, each wall 14
 #        |                      |          kit modules of 3 m
 #        |   * player, z = 17   |
-#        +==barriers===( lamp )=+
+#        +=barriers=fence=(lamp)+
 #              z = +21   the alley's mouth
 #
 # The walls are three prefabs generated from the facade kits
@@ -135,10 +135,10 @@ name = "gate"
 prefab = "iron_gate"
 components.Transform = { position = [0.0, 0.0, -20.95] }
 
-# The alley's mouth, behind the player at the start: three concrete
-# barriers across it and a street lamp at its corner. An invisible box
-# across the whole mouth keeps the player in where the barriers leave
-# gaps.
+# The alley's mouth, behind the player at the start: a chain-link fence
+# across it between the walls' ends (impassable; it replaced M0's
+# invisible box), three concrete barriers in front of it and a street lamp
+# at its corner.
 [[entity]]
 name = "barrier"
 prefab = "barrier"
@@ -155,14 +155,9 @@ prefab = "barrier"
 components.Transform = { position = [1.2, 0.0, 20.4] }
 
 [[entity]]
-name = "mouth"
-[entity.components.Transform]
-position = [0.0, 0.0, 20.6]
-[entity.components.RigidBody]
-body_type = "fixed"
-[entity.components.Collider]
-shape = { kind = "box", half_extents = [3.0, 1.5, 0.3] }
-offset = [0.0, 1.5, 0.0]
+name = "fence"
+prefab = "chainlink_fence"
+components.Transform = { position = [0.0, 0.0, 21.0] }
 
 [[entity]]
 name = "corner_lamp"

@@ -305,7 +305,11 @@ impl CliError {
     }
 
     pub fn from_asset_error(source: &engine_assets::AssetError) -> Self {
-        Self::new(source.code(), source.to_string())
+        let error = Self::new(source.code(), source.to_string());
+        match source.context() {
+            Some(context) => error.with_context(context),
+            None => error,
+        }
     }
 
     pub fn from_script_error(source: &engine_script::ScriptError) -> Self {

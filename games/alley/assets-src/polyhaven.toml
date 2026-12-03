@@ -61,11 +61,14 @@ kind = "model"
 id = "rollershutter_door"
 kind = "model"
 
-# What closes off the alley's mouth behind the player: concrete road
-# barriers. A chain-link fence (modular_chainlink_fence) was meant to be
-# here too, but its glTF requires KHR_texture_transform, which import
-# rejects (P4, M1). Its wire's lost alpha map is restored by the fetch
-# (P21), and it'll be a cutout (ADR-0048).
+# What closes off the alley's mouth behind the player: a chain-link fence
+# (a kit of posts and panels; its glTF requires KHR_texture_transform,
+# imported since ADR-0049, alley P4, and its wire's lost alpha map is
+# restored by the fetch, P21) and concrete road barriers in front of it.
+[[asset]]
+id = "modular_chainlink_fence"
+kind = "model"
+
 [[asset]]
 id = "concrete_road_barrier_02"
 kind = "model"

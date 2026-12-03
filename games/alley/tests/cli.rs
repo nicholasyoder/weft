@@ -345,3 +345,66 @@ fn window_glass_is_translucent_and_grilles_are_cutouts() {
         assert_eq!(material["alpha_mode"], "mask", "{material}");
     }
 }
+
+/// The chain-link fence closes the mouth (M1, alley P4): its wire is the
+/// imported KHR_texture_transform (a quarter turn, 4x tiling) as a cutout,
+/// every part double-sided, and its collider spans the mouth where M0's
+/// invisible box was.
+#[test]
+fn the_mouth_is_fenced_with_a_double_sided_chain_link_cutout() {
+    let world = stdout_json(&["inspect", "--format", "json"]);
+    let fence: Vec<&Value> = entities(&world)
+        .iter()
+        .filter(|e| {
+            e["components"]["SceneName"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("fence/"))
+        })
+        .collect();
+    let wires: Vec<_> = fence
+        .iter()
+        .filter(|e| {
+            e["components"]["SceneName"]
+                .as_str()
+                .unwrap()
+                .contains("/wire_")
+        })
+        .collect();
+    assert_eq!(wires.len(), 3);
+    for wire in &wires {
+        let material = &wire["components"]["Material"];
+        assert_eq!(material["alpha_mode"], "mask", "{material}");
+        assert_eq!(material["uv_scale"], json!([4.0, 4.0]), "{material}");
+        let rotation = material["uv_rotation"].as_f64().unwrap();
+        assert!(
+            (rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-5,
+            "{material}"
+        );
+    }
+    let meshed: Vec<_> = fence
+        .iter()
+        .filter(|e| e["components"].get("Material").is_some())
+        .collect();
+    assert_eq!(meshed.len(), 10, "4 posts, 3 frames, 3 wires");
+    for part in meshed {
+        assert_eq!(
+            part["components"]["Material"]["double_sided"], true,
+            "{part}"
+        );
+    }
+    let collider = fence
+        .iter()
+        .find_map(|e| e["components"].get("Collider"))
+        .expect("the fence's collider");
+    let half = &collider["shape"]["half_extents"];
+    assert!(
+        half[0].as_f64().unwrap() > 2.9 && half[1].as_f64().unwrap() >= 1.5,
+        "{collider}"
+    );
+    assert!(
+        !entities(&world)
+            .iter()
+            .any(|e| e["components"]["SceneName"] == "mouth"),
+        "the invisible box is gone"
+    );
+}

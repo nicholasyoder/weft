@@ -17,6 +17,21 @@ struct VertexOutput {
     @location(3) world_tangent: vec4<f32>,
 };
 
+// The material's UV transform (ADR-0028, ADR-0049), used by both vertex
+// stages: scale, then rotate counter-clockwise by `uv_rotation`, then
+// offset, which is KHR_texture_transform's order. Unrotated
+// (`u.uv_rotation.xy` exactly (1, 0)) it's the plain scale-and-offset of
+// ADR-0028, the same arithmetic as before rotation existed.
+fn material_uv(uv: vec2<f32>) -> vec2<f32> {
+    let r = u.uv_rotation.xy;
+    if (r.x == 1.0 && r.y == 0.0) {
+        return uv * u.uv_transform.xy + u.uv_transform.zw;
+    }
+    let scaled = uv * u.uv_transform.xy;
+    return vec2<f32>(r.x * scaled.x + r.y * scaled.y, r.x * scaled.y - r.y * scaled.x)
+        + u.uv_transform.zw;
+}
+
 // Depth bias subtracted from the comparison reference depth, to avoid
 // self-shadowing ("shadow acne") at the shadow map's finite resolution.
 // Small relative to the [0,1] NDC range spanned by `SHADOW_NEAR`..`SHADOW_FAR`
@@ -298,26 +313,49 @@ fn image_based_lighting(
 // every light, image-based lighting and emission. Shared by the three
 // fragment entry points below, which differ only in what they do with the
 // base color's alpha (ADR-0048).
-fn shade(in: VertexOutput, base_color: vec4<f32>) -> vec3<f32> {
+//
+// `front` is the rasterizer's facing. A double-sided material's back face
+// (ADR-0049) is the other side of the same thin surface, so its normals,
+// the normal map's included, are reversed before lighting, as glTF says.
+fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
     let mr = textureSample(t_mr, s_color, in.uv);
     let roughness = clamp(u.material.x * mr.g, 0.045, 1.0);
     let metallic = clamp(u.material.y * mr.b, 0.0, 1.0);
 
-    let geometric_normal = normalize(in.world_normal);
+    var geometric_normal = normalize(in.world_normal);
     // Re-orthogonalize after interpolation (interpolating across a
     // triangle's 3 corners doesn't preserve exact perpendicularity), then
     // build the TBN basis and perturb the normal by the tangent-space
     // normal map. The flat-normal default `(0,0,1)` reproduces
     // `geometric_normal` exactly regardless of `tangent`/`bitangent`'s
     // validity (their coefficients are zero in that case).
-    let tangent = normalize(
+    var tangent = normalize(
         in.world_tangent.xyz - geometric_normal * dot(geometric_normal, in.world_tangent.xyz)
     );
-    let bitangent = cross(geometric_normal, tangent) * in.world_tangent.w;
+    var bitangent = cross(geometric_normal, tangent) * in.world_tangent.w;
+    // A rotated UV transform (ADR-0049) turns the map's axes on the
+    // surface: for uv' = R(s * uv) + o, the directions of increasing u'
+    // and v' are [T B] * diag(1/s) * transpose(R). Unrotated, T and B
+    // stand, as they always have under a positive scale.
+    let r = u.uv_rotation.xy;
+    if (!(r.x == 1.0 && r.y == 0.0)) {
+        let t_s = tangent / u.uv_transform.x;
+        let b_s = bitangent / u.uv_transform.y;
+        tangent = normalize(r.x * t_s + r.y * b_s);
+        bitangent = normalize(r.x * b_s - r.y * t_s);
+    }
     let tbn = mat3x3<f32>(tangent, bitangent, geometric_normal);
     let sampled_normal = textureSample(t_normal, s_color, in.uv).rgb * 2.0 - vec3<f32>(1.0);
     let scaled_normal = normalize(vec3<f32>(sampled_normal.xy * u.material.z, sampled_normal.z));
-    let n = normalize(tbn * scaled_normal);
+    var n = normalize(tbn * scaled_normal);
+    // The back of a double-sided surface: everything that faced out of the
+    // front faces out of the back. A single-sided material's back faces
+    // are culled and never get here, and its flag is 0 regardless, so a
+    // mirrored (negatively scaled) mesh keeps its normals.
+    if (u.uv_rotation.z > 0.5 && !front) {
+        n = -n;
+        geometric_normal = -geometric_normal;
+    }
 
     let v = normalize(u.camera_pos.xyz - in.world_position);
 
@@ -376,8 +414,8 @@ fn base_color_at(uv: vec2<f32>) -> vec4<f32> {
 
 // `alpha_mode = "opaque"`: alpha is ignored (glTF).
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(shade(in, base_color_at(in.uv)), 1.0);
+fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(in, base_color_at(in.uv), front), 1.0);
 }
 
 struct CutoutOutput {
@@ -406,11 +444,11 @@ fn cutout_samples(alpha: f32, cutoff: f32, samples: u32) -> u32 {
 // pass's sample count). Uncovered samples keep what's behind, depth
 // included, so the sky, other geometry and particles show through.
 @fragment
-fn fs_main_mask(in: VertexOutput) -> CutoutOutput {
+fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
     let base_color = base_color_at(in.uv);
     let covered = cutout_samples(base_color.a, u.emissive.w, u32(u.camera_pos.w));
     var out: CutoutOutput;
-    out.color = vec4<f32>(shade(in, base_color), 1.0);
+    out.color = vec4<f32>(shade(in, base_color, front), 1.0);
     // The lowest `covered` bits. A pass has at most 16 samples.
     out.mask = (1u << covered) - 1u;
     if (covered == 0u) {
@@ -424,7 +462,7 @@ fn fs_main_mask(in: VertexOutput) -> CutoutOutput {
 // its light (reflections and emission too) is scaled by alpha. A glass
 // pane is its dark reflections, not a pale sheet.
 @fragment
-fn fs_main_blend(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let base_color = base_color_at(in.uv);
-    return vec4<f32>(shade(in, base_color) * base_color.a, 1.0);
+    return vec4<f32>(shade(in, base_color, front) * base_color.a, 1.0);
 }

@@ -27,6 +27,7 @@ Most are from Poly Haven's "Hidden Alley" collection.
 - [Large Iron Gate](https://polyhaven.com/a/large_iron_gate) by Josh Dean
 - [Rollershutter Door](https://polyhaven.com/a/rollershutter_door) by MP
 - [Concrete Road Barrier 02](https://polyhaven.com/a/concrete_road_barrier_02) by Amal Kumar
+- [Modular Chainlink Fence](https://polyhaven.com/a/modular_chainlink_fence) by James Ray Cock (its wire's material by Amal Kumar)
 - [Metal Trash Can](https://polyhaven.com/a/metal_trash_can) by GurJas Studios
 - [Utility Box 01](https://polyhaven.com/a/utility_box_01) by James Ray Cock
 - [Exterior Aircon Unit](https://polyhaven.com/a/exterior_aircon_unit) by Monsta3D

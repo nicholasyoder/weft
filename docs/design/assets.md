@@ -24,7 +24,8 @@ The vertical slice should prove the CC0 path end to end first, since it needs no
 
 What exists, and what realistic content will need:
 
-- **glTF 2.0 / GLB**: exists. Multi-mesh, PBR metallic-roughness, normal maps, one skin + clips per file.
+- **glTF 2.0 / GLB**: exists. Multi-mesh, PBR metallic-roughness, normal, emissive and occlusion maps, alpha modes, `doubleSided`, `KHR_materials_emissive_strength`, and `KHR_texture_transform` when a material's textures share one transform ([ADR-0049](../decisions/0049-texture-transform-rotation-and-double-sided-materials.md)), one skin + clips per file.
+  - Only TEXCOORD_0 is imported; a texture reading another set is `ASSET_GLTF_UNSUPPORTED`. Blender exports `doubleSided` by default, so most scanned props import double-sided; drop the flag where culling is wanted.
   - Gaps: instancing (one mesh referenced by several nodes, a structured error today), a node hierarchy (flattened today), and several skinned meshes per file.
 - **HDR images (`.hdr`, `.exr`)**: exist, as environment maps. Stored as a raw `RGB9E5` blob rather than through PNG ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)), up to 8192 in either dimension. HDR *material* textures (emissive, say) aren't supported yet.
 - **GPU-compressed textures (KTX2 with BC7/BC5/BC6H)**: needed once scenes carry many 2K–4K texture sets. Uncompressed RGBA8 4K textures are ~64 MB each with mips. Encode at import time (deterministic), store the encoded result, and upload directly.
@@ -36,7 +37,7 @@ What exists, and what realistic content will need:
 1. ~~HDR image import → unblocks skies and IBL.~~ Done ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)).
 2. ~~Mipmaps~~ (done, [ADR-0026](../decisions/0026-cpu-mip-chains-and-anisotropic-sampling.md)) → unblocks detailed textures that don't shimmer.
 3. ~~CC0 fetch tool → unblocks the vertical slice's content.~~ Poly Haven done (`tools/asset-fetch/polyhaven.py`); search and ambientCG later.
-4. Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences, and `KHR_texture_transform` (the alley's chain-link fence requires it). Both in Now for alley M1.
+4. ~~Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences, and `KHR_texture_transform` (the alley's chain-link fence requires it).~~ Done ([ADR-0048](../decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md), [ADR-0049](../decisions/0049-texture-transform-rotation-and-double-sided-materials.md)), with two-sided materials.
 5. Texture compression → memory once scenes grow.
 6. Mesh LODs (generated at import, or authored) → dense scanned meshes at a distance. See [large worlds](large-worlds.md).
 7. glTF instancing + hierarchy, and part names from glTF nodes → composite props, vegetation scatter, modular kits (alley P2).

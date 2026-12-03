@@ -53,6 +53,8 @@ const OCCLUSION_GOLDEN: &str = "tests/fixtures/scenes/render_occlusion.golden.pn
 const OCCLUSION_ASSETS_DIR: &str = "tests/fixtures/assets";
 const ALPHA_SCENE: &str = "tests/fixtures/scenes/render_alpha.toml";
 const ALPHA_GOLDEN: &str = "tests/fixtures/scenes/render_alpha.golden.png";
+const TWO_SIDED_SCENE: &str = "tests/fixtures/scenes/render_two_sided.toml";
+const TWO_SIDED_GOLDEN: &str = "tests/fixtures/scenes/render_two_sided.golden.png";
 const GROUND_SCENE: &str = "tests/fixtures/scenes/render_ground.toml";
 const GROUND_GOLDEN: &str = "tests/fixtures/scenes/render_ground.golden.png";
 
@@ -1067,4 +1069,36 @@ fn render_runs_the_scenes_scripts_every_tick() {
         "the script should have turned the cube red: {scripted:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// ADR-0049: a rotated UV transform, and double-sided cutouts seen and
+/// shadowing from the front and from behind.
+#[test]
+fn render_of_rotated_uvs_and_double_sided_cutouts_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            TWO_SIDED_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            IMPORTED_ASSETS_DIR,
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(TWO_SIDED_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered two-sided image drifted from the golden reference"
+    );
+    std::fs::remove_file(&out).ok();
 }

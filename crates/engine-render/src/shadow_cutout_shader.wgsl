@@ -20,6 +20,9 @@ struct Uniforms {
     uv_transform: vec4<f32>,
     // w: the material's `alpha_cutoff` (ADR-0048).
     emissive: vec4<f32>,
+    // [cos, sin] of the material's uv_rotation, exactly (1, 0) when
+    // unrotated; z: 1 for a double-sided material (ADR-0049). w unused.
+    uv_rotation: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -33,6 +36,17 @@ var s_color: sampler;
 @group(2) @binding(0)
 var<storage, read> joint_matrices: array<mat4x4<f32>>;
 
+// The material's UV transform, as pbr_fragment.wgsl's `material_uv`.
+fn material_uv(uv: vec2<f32>) -> vec2<f32> {
+    let r = u.uv_rotation.xy;
+    if (r.x == 1.0 && r.y == 0.0) {
+        return uv * u.uv_transform.xy + u.uv_transform.zw;
+    }
+    let scaled = uv * u.uv_transform.xy;
+    return vec2<f32>(r.x * scaled.x + r.y * scaled.y, r.x * scaled.y - r.y * scaled.x)
+        + u.uv_transform.zw;
+}
+
 struct CutoutVertex {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -42,7 +56,7 @@ struct CutoutVertex {
 fn vs_main(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>) -> CutoutVertex {
     var out: CutoutVertex;
     out.clip_position = u.view_proj * u.model * vec4<f32>(position, 1.0);
-    out.uv = uv * u.uv_transform.xy + u.uv_transform.zw;
+    out.uv = material_uv(uv);
     return out;
 }
 
@@ -61,7 +75,7 @@ fn vs_main_skinned(in: SkinnedCutoutInput) -> CutoutVertex {
         + joint_matrices[in.joints.w] * in.weights.w;
     var out: CutoutVertex;
     out.clip_position = u.view_proj * u.model * (skin * vec4<f32>(in.position, 1.0));
-    out.uv = in.uv * u.uv_transform.xy + u.uv_transform.zw;
+    out.uv = material_uv(in.uv);
     return out;
 }
 

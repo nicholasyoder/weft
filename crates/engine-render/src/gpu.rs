@@ -207,6 +207,11 @@ struct Uniforms {
     /// (ADR-0048). Rides here with the other material factors so a system
     /// can animate either per tick without touching a bind group.
     emissive: [f32; 4],
+    /// `[cos, sin, double_sided, 0]` (ADR-0049): the cosine and sine of the
+    /// material's `uv_rotation` (exactly `[1, 0]` unrotated, which the
+    /// shaders take as "skip the rotation"), and 1 for a double-sided
+    /// material, whose back faces are lit with the normal reversed.
+    uv_rotation: [f32; 4],
 }
 
 struct Drawable {
@@ -246,6 +251,12 @@ struct Drawable {
     /// `[scale_u, scale_v, offset_u, offset_v]`, validated by
     /// `validate_uv_transform` in `extract_scene`.
     uv_transform: [f32; 4],
+    /// `[cos, sin]` of the material's `uv_rotation` (ADR-0049), validated
+    /// by `validate_uv_rotation`.
+    uv_rotation: [f32; 2],
+    /// glTF's `doubleSided` (ADR-0049): drawn with no culling in both
+    /// passes, back faces lit with the normal reversed.
+    double_sided: bool,
     /// How the base color's alpha is used (ADR-0048), and the material's
     /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
     alpha_mode: AlphaMode,
@@ -262,6 +273,18 @@ struct Drawable {
     /// mesh with no normal map assigned (see `MeshRef.tangent`'s doc
     /// comment).
     tangent: Option<String>,
+}
+
+impl Drawable {
+    /// `Uniforms::uv_rotation` for this drawable (ADR-0049).
+    fn uv_rotation_uniform(&self) -> [f32; 4] {
+        [
+            self.uv_rotation[0],
+            self.uv_rotation[1],
+            if self.double_sided { 1.0 } else { 0.0 },
+            0.0,
+        ]
+    }
 }
 
 struct TextDrawable {
@@ -436,6 +459,10 @@ struct MainPipelines {
     skinned_mask: wgpu::RenderPipeline,
     static_blend: wgpu::RenderPipeline,
     skinned_blend: wgpu::RenderPipeline,
+    /// Double-sided materials' pipelines (ADR-0049), keyed by alpha mode
+    /// and skinning: the same as the six above with no culling. Built on
+    /// first use, since most scenes have no double-sided material.
+    two_sided: HashMap<(AlphaMode, bool), wgpu::RenderPipeline>,
     sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     particles: wgpu::RenderPipeline,
@@ -710,13 +737,12 @@ pub struct RenderContext {
     // the way the main depth buffer does). The shader/pipeline-layouts that
     // build these pipelines aren't kept — nothing rebuilds a shadow
     // pipeline lazily, so once built there's no further use for them.
-    shadow_pipeline: wgpu::RenderPipeline,
-    skinned_shadow_pipeline: wgpu::RenderPipeline,
-    // Cutouts in the shadow pass (ADR-0048): a fragment stage that drops
-    // texels under the material's cutoff, so they need the material
-    // textures too. Every other drawable keeps the depth-only pipelines.
-    shadow_cutout_pipeline: wgpu::RenderPipeline,
-    skinned_shadow_cutout_pipeline: wgpu::RenderPipeline,
+    //
+    // Indexed `[double_sided][cutout][skinned]`. Cutouts (ADR-0048) have a
+    // fragment stage that drops texels under the material's cutoff, so
+    // they need the material textures too; every other drawable is
+    // depth-only. Double-sided materials (ADR-0049) draw with no culling.
+    shadow_pipelines: [[[wgpu::RenderPipeline; 2]; 2]; 2],
     // Not a struct field: unlike `shadow_map_view` (read every frame in
     // `draw()`), the sampler is only needed once, up front, to build
     // `lights_bind_group` — wgpu's bind group holds its own internal
@@ -957,6 +983,7 @@ fn build_shadow_pipeline(
     fragment_entry_point: Option<&str>,
     vertex_buffer_layout: wgpu::VertexBufferLayout,
     bias: wgpu::DepthBiasState,
+    cull_mode: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -976,7 +1003,7 @@ fn build_shadow_pipeline(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -1321,26 +1348,6 @@ impl RenderContext {
         // once at the receiver, not compounded per rasterized occluder
         // fragment — is the only bias needed against acne here.
         let shadow_bias = wgpu::DepthBiasState::default();
-        let shadow_pipeline = build_shadow_pipeline(
-            device,
-            "weft-shadow-pipeline",
-            &shadow_pipeline_layout,
-            &shadow_shader,
-            "vs_main",
-            None,
-            vertex_layout(),
-            shadow_bias,
-        );
-        let skinned_shadow_pipeline = build_shadow_pipeline(
-            device,
-            "weft-skinned-shadow-pipeline",
-            &skinned_shadow_pipeline_layout,
-            &shadow_shader,
-            "vs_main_skinned",
-            None,
-            skinned_vertex_layout(),
-            shadow_bias,
-        );
         // Cutouts (ADR-0048): their own module, with the material textures
         // as group 1 and (skinned) the joint matrices as group 2.
         let shadow_cutout_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1363,26 +1370,44 @@ impl RenderContext {
                 ],
                 immediate_size: 0,
             });
-        let shadow_cutout_pipeline = build_shadow_pipeline(
-            device,
-            "weft-shadow-cutout-pipeline",
-            &shadow_cutout_pipeline_layout,
-            &shadow_cutout_shader,
-            "vs_main",
-            Some("fs_cutout"),
-            vertex_layout(),
-            shadow_bias,
-        );
-        let skinned_shadow_cutout_pipeline = build_shadow_pipeline(
-            device,
-            "weft-skinned-shadow-cutout-pipeline",
-            &skinned_shadow_cutout_pipeline_layout,
-            &shadow_cutout_shader,
-            "vs_main_skinned",
-            Some("fs_cutout"),
-            skinned_vertex_layout(),
-            shadow_bias,
-        );
+        // Every combination of sidedness, cutout and skinning, indexed
+        // `[double_sided][cutout][skinned]`: a single-sided drawable culls
+        // back faces, as before ADR-0049, a double-sided one nothing.
+        let shadow_pipelines = [false, true].map(|double_sided| {
+            [false, true].map(|cutout| {
+                [false, true].map(|skinned| {
+                    let (layout, shader, fragment) = match (cutout, skinned) {
+                        (false, false) => (&shadow_pipeline_layout, &shadow_shader, None),
+                        (false, true) => (&skinned_shadow_pipeline_layout, &shadow_shader, None),
+                        (true, false) => (
+                            &shadow_cutout_pipeline_layout,
+                            &shadow_cutout_shader,
+                            Some("fs_cutout"),
+                        ),
+                        (true, true) => (
+                            &skinned_shadow_cutout_pipeline_layout,
+                            &shadow_cutout_shader,
+                            Some("fs_cutout"),
+                        ),
+                    };
+                    let (entry_point, vertex_layout) = match skinned {
+                        false => ("vs_main", vertex_layout()),
+                        true => ("vs_main_skinned", skinned_vertex_layout()),
+                    };
+                    build_shadow_pipeline(
+                        device,
+                        "weft-shadow-pipeline",
+                        layout,
+                        shader,
+                        entry_point,
+                        fragment,
+                        vertex_layout,
+                        shadow_bias,
+                        (!double_sided).then_some(wgpu::Face::Back),
+                    )
+                })
+            })
+        });
         let shadow_map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("weft-shadow-map"),
             size: wgpu::Extent3d {
@@ -1907,10 +1932,7 @@ impl RenderContext {
             lights_buffer,
             light_list_buffer,
             lights_bind_group,
-            shadow_pipeline,
-            skinned_shadow_pipeline,
-            shadow_cutout_pipeline,
-            skinned_shadow_cutout_pipeline,
+            shadow_pipelines,
             shadow_map_view,
             tonemap_shader,
             tonemap_bind_group_layout,
@@ -1990,6 +2012,81 @@ impl RenderContext {
             .clone()
     }
 
+    /// One main-pass mesh pipeline (ADR-0048): static or skinned, with the
+    /// alpha mode's fragment entry point and the material's culling.
+    fn build_mesh_pipeline(
+        &self,
+        label: &str,
+        skinned: bool,
+        entry_point: &str,
+        cull_mode: Option<wgpu::Face>,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        let (layout, shader, vertex_layout) = if skinned {
+            (
+                &self.skinned_pipeline_layout,
+                &self.skinned_shader,
+                skinned_vertex_layout(),
+            )
+        } else {
+            (&self.pipeline_layout, &self.shader, vertex_layout())
+        };
+        build_pipeline(
+            &self.core.device,
+            label,
+            layout,
+            shader,
+            entry_point,
+            vertex_layout,
+            HDR_FORMAT,
+            None,
+            cull_mode,
+            Some((true, wgpu::CompareFunction::Less)),
+            samples,
+        )
+    }
+
+    /// The main pass's pipelines for `samples` samples per pixel, with a
+    /// double-sided pipeline (ADR-0049) for every alpha mode and skinning
+    /// `drawables` need. Each is built on first use and kept.
+    fn main_pipelines_for_drawables(
+        &mut self,
+        samples: u32,
+        drawables: &[Drawable],
+    ) -> MainPipelines {
+        let mut pipelines = self.main_pipelines_for(samples);
+        let mut built = false;
+        for drawable in drawables.iter().filter(|d| d.double_sided) {
+            // Skinned exactly when the draw below takes the skinned path.
+            let skinned = matches!(
+                (&drawable.mesh, &drawable.skin, &drawable.joint_matrices),
+                (MeshKind::Asset(_), Some(_), Some(_))
+            );
+            let key = (drawable.alpha_mode, skinned);
+            if pipelines.two_sided.contains_key(&key) {
+                continue;
+            }
+            let entry_point = match drawable.alpha_mode {
+                AlphaMode::Opaque => "fs_main",
+                AlphaMode::Mask => "fs_main_mask",
+                AlphaMode::Blend => "fs_main_blend",
+            };
+            let pipeline = self.build_mesh_pipeline(
+                "weft-two-sided-pipeline",
+                skinned,
+                entry_point,
+                None,
+                samples,
+            );
+            pipelines.two_sided.insert(key, pipeline);
+            built = true;
+        }
+        if built {
+            self.main_pipelines.insert(samples, pipelines.clone());
+        }
+        pipelines
+    }
+
     /// The static, skinned, and sky pipelines for a main pass with
     /// `samples` samples per pixel, built on first use (ADR-0032).
     fn main_pipelines_for(&mut self, samples: u32) -> MainPipelines {
@@ -2005,28 +2102,7 @@ impl RenderContext {
         // (its sample mask), and the blend stand-in is opaque, so none of
         // them blends.
         let mesh_pipeline = |label, skinned: bool, entry_point| {
-            let (layout, shader, vertex_layout) = if skinned {
-                (
-                    &self.skinned_pipeline_layout,
-                    &self.skinned_shader,
-                    skinned_vertex_layout(),
-                )
-            } else {
-                (&self.pipeline_layout, &self.shader, vertex_layout())
-            };
-            build_pipeline(
-                device,
-                label,
-                layout,
-                shader,
-                entry_point,
-                vertex_layout,
-                HDR_FORMAT,
-                None,
-                Some(wgpu::Face::Back),
-                Some((true, wgpu::CompareFunction::Less)),
-                samples,
-            )
+            self.build_mesh_pipeline(label, skinned, entry_point, Some(wgpu::Face::Back), samples)
         };
         let static_mesh = mesh_pipeline("weft-pipeline", false, "fs_main");
         let skinned = mesh_pipeline("weft-skinned-pipeline", true, "fs_main");
@@ -2109,6 +2185,7 @@ impl RenderContext {
             skinned_mask,
             static_blend,
             skinned_blend,
+            two_sided: HashMap::new(),
             sky,
             particles,
         };
@@ -2544,7 +2621,7 @@ impl RenderContext {
         assets_dir: &Path,
     ) -> Result<(), RenderError> {
         check_msaa_supported(msaa, &self.msaa_supported)?;
-        let main_pipelines = self.main_pipelines_for(msaa);
+        let main_pipelines = self.main_pipelines_for_drawables(msaa, drawables);
         let ui_pipeline = self.ui_pipeline_for(color_format);
         let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
         let (depth_view, msaa_view, hdr_view, tonemap_bind_group, bloom_chain) = {
@@ -2612,6 +2689,7 @@ impl RenderContext {
                         camera_pos: [0.0; 4],
                         uv_transform: drawable.uv_transform,
                         emissive: [0.0, 0.0, 0.0, drawable.alpha_cutoff],
+                        uv_rotation: drawable.uv_rotation_uniform(),
                     };
                     let texture_bind_group = match cutout {
                         true => Some(material_bind_group(
@@ -2680,15 +2758,16 @@ impl RenderContext {
                             wgpu::BufferUsages::STORAGE,
                         );
 
+                        let sided = &self.shadow_pipelines[drawable.double_sided as usize];
                         match &texture_bind_group {
                             Some(textures) => {
-                                pass.set_pipeline(&self.skinned_shadow_cutout_pipeline);
+                                pass.set_pipeline(&sided[1][1]);
                                 pass.set_bind_group(0, bind_group, &[]);
                                 pass.set_bind_group(1, textures, &[]);
                                 pass.set_bind_group(2, joint_bind_group, &[]);
                             }
                             None => {
-                                pass.set_pipeline(&self.skinned_shadow_pipeline);
+                                pass.set_pipeline(&sided[0][1]);
                                 pass.set_bind_group(0, bind_group, &[]);
                                 pass.set_bind_group(1, joint_bind_group, &[]);
                             }
@@ -2731,12 +2810,13 @@ impl RenderContext {
                         }
                     };
 
+                    let sided = &self.shadow_pipelines[drawable.double_sided as usize];
                     match &texture_bind_group {
                         Some(textures) => {
-                            pass.set_pipeline(&self.shadow_cutout_pipeline);
+                            pass.set_pipeline(&sided[1][0]);
                             pass.set_bind_group(1, textures, &[]);
                         }
-                        None => pass.set_pipeline(&self.shadow_pipeline),
+                        None => pass.set_pipeline(&sided[0][0]),
                     }
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_vertex_buffer(0, vertex_buffer.slice(..));
@@ -2850,6 +2930,7 @@ impl RenderContext {
                         drawable.emissive[2],
                         drawable.alpha_cutoff,
                     ],
+                    uv_rotation: drawable.uv_rotation_uniform(),
                 };
                 let bind_group = write_pooled_buffer(
                     &self.core.device,
@@ -2875,13 +2956,29 @@ impl RenderContext {
                     &self.white_bind_group,
                 )?;
                 let texture_bind_group = &texture_bind_group;
-                // The alpha mode's pipelines (ADR-0048).
+                // The alpha mode's pipelines (ADR-0048), unculled for a
+                // double-sided material (ADR-0049).
                 let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
                     AlphaMode::Opaque => (&main_pipelines.static_mesh, &main_pipelines.skinned),
                     AlphaMode::Mask => (&main_pipelines.static_mask, &main_pipelines.skinned_mask),
                     AlphaMode::Blend => {
                         (&main_pipelines.static_blend, &main_pipelines.skinned_blend)
                     }
+                };
+                // `main_pipelines_for_drawables` built the one this draw's
+                // path (static or skinned) uses; the other may be missing.
+                let (static_pipeline, skinned_pipeline) = match drawable.double_sided {
+                    false => (static_pipeline, skinned_pipeline),
+                    true => (
+                        main_pipelines
+                            .two_sided
+                            .get(&(drawable.alpha_mode, false))
+                            .unwrap_or(static_pipeline),
+                        main_pipelines
+                            .two_sided
+                            .get(&(drawable.alpha_mode, true))
+                            .unwrap_or(skinned_pipeline),
+                    ),
                 };
 
                 // A skinned draw needs both a `skin` hash (per-vertex
@@ -3336,6 +3433,29 @@ fn validate_uv_transform(
     Ok([su, sv, ou, ov])
 }
 
+/// The cosine and sine of a `Material`'s `uv_rotation` (ADR-0049), which
+/// must be finite. No rotation is exactly `[1, 0]`, which the shaders read
+/// as "unrotated" and skip, so unrotated materials draw as they did before
+/// the field existed. Computed in `f64` and rounded once, so the pair is
+/// the same on every platform's libm to within that rounding.
+fn validate_uv_rotation(
+    entity: hecs::Entity,
+    material: &Material,
+) -> Result<[f32; 2], RenderError> {
+    let rotation = material.uv_rotation;
+    if !rotation.is_finite() {
+        return Err(RenderError::InvalidMaterial {
+            entity: format!("{entity:?}"),
+            reason: format!("uv_rotation must be a finite number of radians (got {rotation:?})"),
+        });
+    }
+    if rotation == 0.0 {
+        return Ok([1.0, 0.0]);
+    }
+    let (sin, cos) = f64::from(rotation).sin_cos();
+    Ok([cos as f32, sin as f32])
+}
+
 /// Checks a `Material`'s emissive radiance (ADR-0037): each component
 /// finite and non-negative. Above 1 is fine — emissive is HDR radiance,
 /// not a reflectance — but negative light would subtract from the lit
@@ -3681,6 +3801,8 @@ fn extract_scene(
                     occlusion_texture: mat.occlusion_texture.clone(),
                     occlusion_strength: occlusion_strength_for(e, mat)?,
                     uv_transform: validate_uv_transform(e, mat)?,
+                    uv_rotation: validate_uv_rotation(e, mat)?,
+                    double_sided: mat.double_sided,
                     alpha_mode: mat.alpha_mode,
                     alpha: validate_alpha(e, "alpha", mat.alpha)?,
                     alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_assets::{
     animation, import_audio, import_font, import_gltf, import_texture, mesh, skeleton, skin,
-    AlphaMode, AssetStore,
+    AlphaMode, AssetStore, UvTransform,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -457,5 +457,134 @@ fn importing_an_audio_file_stores_its_bytes_verbatim() {
         stored, original,
         "audio import shouldn't transform the bytes at all — that's engine-audio's job, at play/mix time"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `box_texture_transform.gltf` with its material changed by `edit`,
+/// written beside copies of the files it references.
+fn transform_variant(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    for file in [
+        "BoxTextured0.bin",
+        "CesiumLogoFlat.png",
+        "mr_checker.png",
+        "normal_checker.png",
+    ] {
+        std::fs::copy(fixture(file), dir.join(file)).unwrap();
+    }
+    let mut gltf: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture("box_texture_transform.gltf")).unwrap(),
+    )
+    .unwrap();
+    edit(&mut gltf["materials"][0]);
+    let path = dir.join("variant.gltf");
+    std::fs::write(&path, serde_json::to_string(&gltf).unwrap()).unwrap();
+    path
+}
+
+/// KHR_texture_transform (ADR-0049): a file that requires the extension
+/// imports, and its one shared transform and `doubleSided` reach the part.
+#[test]
+fn importing_a_texture_transform_gltf_keeps_the_shared_transform_and_double_sided() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let imported = import_gltf(&fixture("box_texture_transform.gltf"), &store).unwrap();
+    let part = &imported.parts[0];
+    assert_eq!(
+        part.uv_transform,
+        UvTransform {
+            scale: [2.0, 3.0],
+            rotation: 0.5,
+            offset: [0.25, -0.5],
+        }
+    );
+    assert!(part.double_sided);
+    assert!(part.texture_hash.is_some() && part.normal_texture_hash.is_some());
+
+    // Without either, the identity and single-sided.
+    let plain = import_gltf(&fixture("box_textured.gltf"), &store).unwrap();
+    assert_eq!(plain.parts[0].uv_transform, UvTransform::IDENTITY);
+    assert!(!plain.parts[0].double_sided);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// One material, one UV transform (ADR-0028): textures that disagree,
+/// including one with no transform beside ones with, are a structured
+/// error whose context lists every texture's transform.
+#[test]
+fn textures_with_different_transforms_are_a_structured_error() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let differs = transform_variant(&dir.join("differs"), |m| {
+        m["normalTexture"]["extensions"]["KHR_texture_transform"]["rotation"] = 0.25.into();
+    });
+    let err = import_gltf(&differs, &store).unwrap_err();
+    assert_eq!(err.code(), "ASSET_GLTF_TEXTURE_TRANSFORM");
+    assert!(err.to_string().contains("'Transformed'"), "{err}");
+    let context = err.context().expect("a context");
+    assert_eq!(context["textures"]["normal"]["rotation"], 0.25);
+    assert_eq!(context["textures"]["base_color"]["rotation"], 0.5);
+    assert_eq!(
+        context["textures"]["metallic_roughness"]["scale"],
+        serde_json::json!([2.0, 3.0])
+    );
+
+    let missing = transform_variant(&dir.join("missing"), |m| {
+        m["pbrMetallicRoughness"]["metallicRoughnessTexture"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extensions");
+    });
+    let err = import_gltf(&missing, &store).unwrap_err();
+    assert_eq!(err.code(), "ASSET_GLTF_TEXTURE_TRANSFORM");
+    assert_eq!(
+        err.context().unwrap()["textures"]["metallic_roughness"]["scale"],
+        serde_json::json!([1.0, 1.0])
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A transform `Material` can't hold fails at import, naming it: a
+/// mirroring or zero scale.
+#[test]
+fn a_texture_transform_scale_that_isnt_positive_is_a_structured_error() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    for (n, scale) in [[-1.0, 1.0], [2.0, 0.0]].into_iter().enumerate() {
+        let path = transform_variant(&dir.join(format!("scale{n}")), |m| {
+            for texture in [
+                "/pbrMetallicRoughness/baseColorTexture",
+                "/pbrMetallicRoughness/metallicRoughnessTexture",
+                "/normalTexture",
+            ] {
+                m.pointer_mut(texture).unwrap()["extensions"]["KHR_texture_transform"]["scale"] =
+                    serde_json::json!(scale);
+            }
+        });
+        let err = import_gltf(&path, &store).unwrap_err();
+        assert_eq!(err.code(), "ASSET_GLTF_TEXTURE_TRANSFORM", "{scale:?}");
+        assert!(err.to_string().contains("scale"), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Import keeps only TEXCOORD_0, so a texture reading another set, through
+/// the extension's override or its own `texCoord`, is unsupported rather
+/// than silently sampled with the wrong UVs.
+#[test]
+fn a_texture_reading_another_uv_set_is_unsupported() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let override_set = transform_variant(&dir.join("override"), |m| {
+        m["normalTexture"]["extensions"]["KHR_texture_transform"]["texCoord"] = 1.into();
+    });
+    let own_set = transform_variant(&dir.join("own"), |m| {
+        m["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] = 1.into();
+    });
+    for path in [override_set, own_set] {
+        let err = import_gltf(&path, &store).unwrap_err();
+        assert_eq!(err.code(), "ASSET_GLTF_UNSUPPORTED");
+        assert!(err.to_string().contains("TEXCOORD_1"), "{err}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
