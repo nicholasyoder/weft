@@ -1024,3 +1024,31 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The cascades first made the alley a third slower: one pooled `write_buffer` per shadow draw. Batching every draw's uniforms behind a dynamic offset made it faster than before the cascades.
 - In the alley the moon still lights the street: the facades are one-sided shells and single-sided casters cull back faces in the shadow pass (ADR-0049), so the moon, seeing their backs, shines through the west wall. Logged as *alley P31*; with culling off the wall shadows the whole street.
 - Not play-tested in a window here; that's the user's.
+
+## Phase 48 — Two-sided shadows from one-sided meshes — **done** (2026-12-03)
+
+**Goal**: pulled into "Unblocks alley M1" ahead of local light probes (*alley P31*), so the probes are judged with the west wall's shadow in place. The alley's facades are one-sided shells, and single-sided meshes cull back faces in the shadow pass (ADR-0049), so the moon, behind the west wall, shone through it onto the street in window-shaped patches. The fix is a per-mesh option to cast from both sides, as Unity's "Two Sided" and Unreal's "Shadow Two Sided" do. See [ADR-0053](decisions/0053-two-sided-shadows-from-one-sided-meshes.md).
+
+- **Checked first: what culls.** The shadow pass's eight pipelines, `[sidedness][cutout][skinned]`, already had no-culling variants for double-sided materials, used by every view (cascades and local views alike). P31's scratch build with culling off shadowed the whole street. — **done**
+- `MeshRef.two_sided_shadow` (default `false`) beside `casts_shadow`: a shadow draw is two-sided if its material is double-sided or its mesh sets the flag. Main pass unchanged. No extra bias (a lit surface's back faces are never nearer the light than its front faces). — **done**
+- The alley: `facades.py` emits `two_sided_shadow = true` on all 418 parts of the three wall prefabs; `facades.toml` regenerated. No prop needs it. — **done**
+
+**Definition of done**:
+- New golden (256², reviewed at 512² and 1024²): `render_one_sided_shadow`. It shows two one-sided walls lit from behind by a low sun and a spot: the flagged wall shadows the ground beyond it, the other lets both lights through. radv and lavapipe agree within 2 levels.
+- All 25 existing golden scenes render byte-identically to the previous binary at 64² and 256², and so do the campsite's `render` and the alley's start view with its previous `facades.toml`.
+- New `crates/engine-cli/tests/two_sided_shadows.rs`:
+  - A one-sided wall with its back to the light shadows the ground beyond it from the sun near the camera, from the sun 40 m out (a far cascade), from a spot and from a point light, as dark as the same wall turned to face the light. Without the flag the light shines through.
+  - Lit from the front, a wall and a closed cube render byte-identically with and without the flag: the sun at 5°, 30° and 70°, and a spot (no acne).
+  - A double-sided material is unchanged by the flag. A cutout under its cutoff casts nothing through the two-sided pipeline, and an opaque one casts.
+  - A script switching the flag renders as the authored scene.
+  - `inspect` shows it, and a typo or a non-boolean fails to load.
+  - With the flag ignored in the renderer, three of the five tests fail.
+- `engine-render`: `MeshRef`'s default, round trip and bad value. The alley: `tests/cli.rs`'s `the_walls_cast_shadows_from_both_sides`.
+- Before/after renders: `games/alley/screenshots/2026-12-03-m1-twosided-shadow-{start,gate,long}-{before,after}.jpg`, and the same at 20× moon, `…-{start,gate,long}-moon20x-{before,after}.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- Frame time is unchanged within noise. On radv, the alley's start view went from 14.08 to 14.14 ms, the gate view from 13.85 to 13.87 ms, and the long view from 13.73 to 13.78 ms. On lavapipe it went from 2.26 to 2.29 s.
+- Besides the street and the car, the west facade's own south-facing reveals and its plaster's normal-mapped glints went dark too. The moon had reached them only through the wall.
+- A zero-thickness caster leaks a one-texel line of light at its base, through the receiver's depth bias. The same plane facing the light shows the identical line, so the flag doesn't add it. It isn't visible in the alley.
+- Not play-tested in a window here; that's the user's.

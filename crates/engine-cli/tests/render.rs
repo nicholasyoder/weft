@@ -66,6 +66,8 @@ const POINT_SHADOW_GOLDEN: &str = "tests/fixtures/scenes/render_point_shadow.gol
 const CUTOUT_LOCAL_SHADOW_SCENE: &str = "tests/fixtures/scenes/render_cutout_local_shadow.toml";
 const CUTOUT_LOCAL_SHADOW_GOLDEN: &str =
     "tests/fixtures/scenes/render_cutout_local_shadow.golden.png";
+const ONE_SIDED_SHADOW_SCENE: &str = "tests/fixtures/scenes/render_one_sided_shadow.toml";
+const ONE_SIDED_SHADOW_GOLDEN: &str = "tests/fixtures/scenes/render_one_sided_shadow.golden.png";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -1214,4 +1216,12 @@ fn render_of_point_light_shadows_matches_golden_image_within_tolerance() {
 #[test]
 fn render_of_cutouts_in_local_light_shadows_matches_golden_image_within_tolerance() {
     assert_matches_golden_256(CUTOUT_LOCAL_SHADOW_SCENE, CUTOUT_LOCAL_SHADOW_GOLDEN);
+}
+
+/// Two-sided shadows from one-sided meshes (ADR-0053): two one-sided walls
+/// lit from behind by the sun and a spot; the one with `two_sided_shadow`
+/// shadows the ground beyond it, the other lets both lights through.
+#[test]
+fn render_of_two_sided_shadows_from_one_sided_walls_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(ONE_SIDED_SHADOW_SCENE, ONE_SIDED_SHADOW_GOLDEN);
 }

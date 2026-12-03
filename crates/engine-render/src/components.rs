@@ -155,6 +155,15 @@ pub struct MeshRef {
     /// shadow everything it lights.
     #[serde(default = "default_casts_shadow")]
     pub casts_shadow: bool,
+    /// Whether this mesh casts shadows from both sides of its triangles
+    /// (ADR-0053), as a double-sided material's does, while it's still
+    /// drawn and lit one-sided. `false` by default: a single-sided mesh
+    /// casts only from the faces that face the light. A one-sided shell
+    /// (a facade with no back, a room's inward-facing walls) sets it so a
+    /// light behind it, which sees only its back faces, is still blocked.
+    /// Only matters while `casts_shadow` is `true`.
+    #[serde(default)]
+    pub two_sided_shadow: bool,
 }
 
 fn default_casts_shadow() -> bool {
@@ -816,5 +825,25 @@ mod tests {
         assert_eq!(back["casts_shadow"], false);
         let typo = serde_json::json!({ "mesh": "cube", "cast_shadow": false });
         assert!(serde_json::from_value::<MeshRef>(typo).is_err());
+    }
+
+    /// `MeshRef.two_sided_shadow` (ADR-0053) defaults to `false`, so every
+    /// existing scene's meshes keep casting from their front faces only;
+    /// it round-trips, and a value that isn't a bool fails.
+    #[test]
+    fn mesh_ref_two_sided_shadow_defaults_to_false() {
+        let mesh: MeshRef = serde_json::from_value(serde_json::json!({ "mesh": "cube" })).unwrap();
+        assert!(!mesh.two_sided_shadow);
+        let shell: MeshRef = serde_json::from_value(
+            serde_json::json!({ "mesh": "plane", "two_sided_shadow": true }),
+        )
+        .unwrap();
+        assert!(shell.two_sided_shadow && shell.casts_shadow);
+        assert_eq!(
+            serde_json::to_value(&shell).unwrap()["two_sided_shadow"],
+            true
+        );
+        let bad = serde_json::json!({ "mesh": "plane", "two_sided_shadow": "yes" });
+        assert!(serde_json::from_value::<MeshRef>(bad).is_err());
     }
 }

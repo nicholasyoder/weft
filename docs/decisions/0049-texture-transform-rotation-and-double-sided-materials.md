@@ -33,6 +33,8 @@ Constraints, as for every `Material` field: authorable in the scene format, visi
 
 - **`Material.double_sided`** (default false) is glTF's `doubleSided`. Import passes it on faithfully: the fragment gains `double_sided = true` whenever the glTF says so.
 - **No culling in either pass.** A double-sided drawable uses main-pass pipelines with `cull_mode: None`, one per alpha mode and skinning, built the first time a frame needs one (most scenes need none). It also uses shadow pipelines with no culling: the depth-only and cutout ones, static and skinned, all built up front, since they're cheap.
+
+  > **Note (2026-12-03):** single-sided meshes still cull back faces in the shadow pass by default, but [ADR-0053](0053-two-sided-shadows-from-one-sided-meshes.md) adds `MeshRef.two_sided_shadow`, which draws a one-sided mesh through these no-culling shadow pipelines, so a shell with no back (the alley's facades, *alley P31*) blocks a light behind it while staying one-sided where it's seen.
 - **Back faces are lit as the other side of a thin surface.** The fragment entry points take `@builtin(front_facing)`. For a double-sided material's back face, `shade()` reverses both the final shading normal (normal map included) and the geometric normal that the shadow lookup's normal offset and the horizon fade use. That's glTF's rule ("the back-face MUST have its normals reversed"), and it's what a bent thin sheet does: a bump toward the front is a dent from behind. The flip is gated on the material's flag (`uv_rotation.z`), so a single-sided mesh under a mirroring Transform keeps its normals.
 
 ## Alternatives considered

@@ -363,6 +363,9 @@ struct Drawable {
     /// `MeshRef.casts_shadow` (ADR-0051): drawn into every shadow view, or
     /// into none.
     casts_shadow: bool,
+    /// `MeshRef.two_sided_shadow` (ADR-0053): drawn into the shadow views
+    /// with no culling, as a double-sided material is.
+    two_sided_shadow: bool,
     /// How the base color's alpha is used (ADR-0048), and the material's
     /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
     alpha_mode: AlphaMode,
@@ -410,7 +413,9 @@ struct ShadowDraw {
     alpha_cutoff: f32,
     uv_transform: [f32; 4],
     uv_rotation: [f32; 4],
-    double_sided: bool,
+    /// Drawn with no culling: a double-sided material (ADR-0049) or a
+    /// mesh with `two_sided_shadow` (ADR-0053).
+    two_sided: bool,
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
     count: u32,
@@ -899,10 +904,11 @@ pub struct RenderContext {
     // build these pipelines aren't kept — nothing rebuilds a shadow
     // pipeline lazily, so once built there's no further use for them.
     //
-    // Indexed `[double_sided][cutout][skinned]`. Cutouts (ADR-0048) have a
+    // Indexed `[two_sided][cutout][skinned]`. Cutouts (ADR-0048) have a
     // fragment stage that drops texels under the material's cutoff, so
     // they need the material textures too; every other drawable is
-    // depth-only. Double-sided materials (ADR-0049) draw with no culling.
+    // depth-only. Double-sided materials (ADR-0049) and meshes with
+    // `MeshRef.two_sided_shadow` (ADR-0053) draw with no culling.
     shadow_pipelines: [[[wgpu::RenderPipeline; 2]; 2]; 2],
     // The sun's cascades (ADR-0052): the array view the lighting group
     // binds (binding 1) and one render target per cascade.
@@ -1707,9 +1713,10 @@ impl RenderContext {
                 immediate_size: 0,
             });
         // Every combination of sidedness, cutout and skinning, indexed
-        // `[double_sided][cutout][skinned]`: a single-sided drawable culls
-        // back faces, as before ADR-0049, a double-sided one nothing.
-        let shadow_pipelines = [false, true].map(|double_sided| {
+        // `[two_sided][cutout][skinned]`: a single-sided drawable culls
+        // back faces, as before ADR-0049, a double-sided one (ADR-0049) or
+        // one with `MeshRef.two_sided_shadow` (ADR-0053) nothing.
+        let shadow_pipelines = [false, true].map(|two_sided| {
             [false, true].map(|cutout| {
                 [false, true].map(|skinned| {
                     let (layout, shader, fragment) = match (cutout, skinned) {
@@ -1739,7 +1746,7 @@ impl RenderContext {
                         fragment,
                         vertex_layout,
                         shadow_bias,
-                        (!double_sided).then_some(wgpu::Face::Back),
+                        (!two_sided).then_some(wgpu::Face::Back),
                     )
                 })
             })
@@ -3070,7 +3077,7 @@ impl RenderContext {
                 alpha_cutoff: drawable.alpha_cutoff,
                 uv_transform: drawable.uv_transform,
                 uv_rotation: drawable.uv_rotation_uniform(),
-                double_sided: drawable.double_sided,
+                two_sided: drawable.double_sided || drawable.two_sided_shadow,
                 vertex,
                 index,
                 count,
@@ -3261,7 +3268,7 @@ impl RenderContext {
                 multiview_mask: None,
             });
             for draw in draws {
-                let sided = &self.shadow_pipelines[draw.double_sided as usize];
+                let sided = &self.shadow_pipelines[draw.two_sided as usize];
                 pass.set_pipeline(
                     &sided[draw.textures.is_some() as usize][draw.joints.is_some() as usize],
                 );
@@ -4581,6 +4588,7 @@ fn extract_scene(
                     uv_rotation: validate_uv_rotation(e, mat)?,
                     double_sided: mat.double_sided,
                     casts_shadow: m.casts_shadow,
+                    two_sided_shadow: m.two_sided_shadow,
                     alpha_mode: mat.alpha_mode,
                     alpha: validate_alpha(e, "alpha", mat.alpha)?,
                     alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,

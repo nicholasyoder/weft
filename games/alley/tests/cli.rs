@@ -194,6 +194,34 @@ fn the_lamps_shadows_fit_the_budget_and_their_lanterns_cast_none() {
     );
 }
 
+/// The walls are one-sided shells facing into the alley, and the moon, in
+/// the south-west, sees the west wall's back (alley P31). Every piece of
+/// every wall casts shadows from both sides (`two_sided_shadow`,
+/// ADR-0053), while staying one-sided where it's seen and lit; nothing
+/// else needs it.
+#[test]
+fn the_walls_cast_shadows_from_both_sides() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mut wall_parts = 0;
+    for e in entities(&world) {
+        let c = &e["components"];
+        let Some(mesh) = c.get("MeshRef") else {
+            continue;
+        };
+        let name = c["SceneName"].as_str().unwrap_or_default();
+        let wall = ["west_wall/", "east_wall/", "end_wall/"]
+            .iter()
+            .any(|p| name.starts_with(p));
+        assert_eq!(mesh["two_sided_shadow"], wall, "{name}");
+        if wall {
+            wall_parts += 1;
+            assert_eq!(mesh["casts_shadow"], true, "{name}");
+            assert_ne!(c["Material"]["double_sided"], true, "{name}");
+        }
+    }
+    assert_eq!(wall_parts, 418);
+}
+
 #[test]
 fn run_and_test_use_the_game_registry() {
     let run = stdout_json(&["run", SCENE, "--ticks", "5", "--format", "json"]);

@@ -252,6 +252,12 @@ class Prefab:
                     material["emissive"] = LIT
                 else:
                     material["color"] = UNLIT_GLASS
+            # The walls are one-sided shells facing into the alley, with no
+            # backs. The moon (from the south-west) sees the west wall's
+            # back, so every piece casts from both sides (ADR-0053, alley
+            # P31); seen and lit, it stays one-sided.
+            mesh_ref = dict(components["MeshRef"])
+            mesh_ref["two_sided_shadow"] = True
             transform = {"position": [round(p, 4) for p in position]}
             if scale != (1.0, 1.0, 1.0):
                 transform["scale"] = list(scale)
@@ -260,7 +266,7 @@ class Prefab:
                 f"[[prefab.{self.name}.part]]",
                 f'name = "{label}_{suffix}"',
                 f"components.Transform = {fmt(transform)}",
-                f"components.MeshRef = {fmt(components['MeshRef'])}",
+                f"components.MeshRef = {fmt(mesh_ref)}",
                 f"components.Material = {fmt(material)}",
             ]
             self.count += 1
@@ -357,7 +363,9 @@ def main():
 #
 # Each wall's front faces +Z and runs along +X from x = 0, ground at
 # y = 0; place it with one Transform. Lit windows' glass is emissive.
-# Every material's ARM map is its occlusion map too (ADR-0043).
+# Every material's ARM map is its occlusion map too (ADR-0043). The walls
+# have no backs, so every piece casts shadows from both sides
+# (`two_sided_shadow`, ADR-0053): the moon behind the west wall is blocked.
 """
     body = "\n".join(west.lines + east.lines + end.lines)
     with open(OUT, "w") as f:

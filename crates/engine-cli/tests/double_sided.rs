@@ -188,7 +188,8 @@ fn materials(dir: &Path, assets: &Path) -> Vec<(&'static str, String)> {
 
 /// Single-sided, as before ADR-0049: from behind the card isn't drawn,
 /// and with its back to the sun it casts no shadow. Byte-identical to no
-/// card at all.
+/// card at all. (A one-sided mesh can opt into casting from its back with
+/// `MeshRef.two_sided_shadow`, ADR-0053; off by default, as here.)
 #[test]
 fn a_single_sided_card_is_invisible_from_behind_and_casts_no_shadow() {
     let dir = scratch_dir();
