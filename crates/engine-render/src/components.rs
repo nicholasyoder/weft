@@ -108,7 +108,11 @@ pub enum MeshKind {
     Asset(String),
 }
 
+///
+/// Unknown keys are rejected (`deny_unknown_fields`, ADR-0051), so a
+/// misspelled `casts_shadow` fails to load instead of being ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MeshRef {
     pub mesh: MeshKind,
     /// Content hash of an `engine_assets::skin::SkinData` asset (see
@@ -127,6 +131,16 @@ pub struct MeshRef {
     /// `skin`'s own default behavior exactly).
     #[serde(default)]
     pub tangent: Option<String>,
+    /// Whether this mesh casts shadows, from every shadow-casting light
+    /// (ADR-0051). `true` by default. A lamp's glass and bulb set it to
+    /// `false`, since they surround their own light, which would otherwise
+    /// shadow everything it lights.
+    #[serde(default = "default_casts_shadow")]
+    pub casts_shadow: bool,
+}
+
+fn default_casts_shadow() -> bool {
+    true
 }
 
 /// Base color (optionally tinting a base color texture, referenced by
@@ -369,13 +383,16 @@ pub const DEFAULT_OUTER_CONE_DEGREES: f32 = 45.0;
 /// engine's old hardcoded look, so no pre-existing scene file needs
 /// updating.
 ///
-/// `casts_shadow` (Phase 5) opts one light into casting shadows via a
-/// depth-only shadow-map pass. At most one light may set it —  a second is
-/// `RenderError::MultipleShadowCasters` — and it must be a `Directional`
-/// light — a `Point` or `Spot` shadow caster is
-/// `RenderError::UnsupportedShadowCaster` until shadows from local lights
-/// land (the roadmap's next item after spot lights).
-/// Defaults to `false` so no pre-existing scene file needs updating.
+/// `casts_shadow` (Phase 5) opts a light into casting shadows via a
+/// depth-only shadow-map pass. At most one directional light may set it (a
+/// second is `RenderError::MultipleShadowCasters`). Spot and point lights
+/// may too (ADR-0051), each rendering perspective shadow views into a
+/// shared pool: a spot with `outer_cone_degrees` up to
+/// `MAX_SINGLE_VIEW_CONE_DEGREES` (60) takes one view, a wider spot one per
+/// cube face its cone reaches (up to 6), a point light six. The scene's
+/// local casters may take `MAX_LOCAL_SHADOW_VIEWS` (32) views in all; more
+/// is `RenderError::ShadowBudgetExceeded`. Defaults to `false` so no
+/// pre-existing scene file needs updating.
 ///
 /// A `Light` table's keys are checked (ADR-0050): an unknown key, or one
 /// that belongs to another kind (`range` on a directional light, a cone
@@ -764,5 +781,22 @@ mod tests {
         });
         let light: Light = serde_json::from_value(json).unwrap();
         assert!(!light.casts_shadow);
+    }
+
+    /// `MeshRef.casts_shadow` (ADR-0051) defaults to `true`, so every
+    /// existing scene's meshes keep casting; unknown keys (a misspelled
+    /// opt-out) are rejected rather than ignored.
+    #[test]
+    fn mesh_ref_casts_shadow_defaults_to_true_and_unknown_keys_fail() {
+        let mesh: MeshRef = serde_json::from_value(serde_json::json!({ "mesh": "cube" })).unwrap();
+        assert!(mesh.casts_shadow);
+        let opted_out: MeshRef =
+            serde_json::from_value(serde_json::json!({ "mesh": "cube", "casts_shadow": false }))
+                .unwrap();
+        assert!(!opted_out.casts_shadow);
+        let back = serde_json::to_value(&opted_out).unwrap();
+        assert_eq!(back["casts_shadow"], false);
+        let typo = serde_json::json!({ "mesh": "cube", "cast_shadow": false });
+        assert!(serde_json::from_value::<MeshRef>(typo).is_err());
     }
 }

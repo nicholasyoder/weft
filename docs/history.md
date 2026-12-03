@@ -976,3 +976,30 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The pools read faintly: the sky's image-based fill still lights the street (P1), so the floodlight's intensity went up from 30 to 45 and the start view is a little darker overall. A look call for the play-test (alley P27).
 - The work was paused once mid-way (a usage limit) and resumed from the uncommitted tree.
 - Not play-tested in a window here; that's the user's.
+
+## Phase 46 — Shadows from spot and point lights — **done** (2026-12-03)
+
+**Goal**: the fourth item in "Unblocks alley M1" (*alley P7*): the lamps and the floodlight cast shadows, so lamplight no longer passes through the car and the bins. Shadow maps for more than one light, spot lights first, then point lights, within a budget. See [ADR-0051](decisions/0051-shadows-from-spot-and-point-lights.md).
+
+- **Checked first: the directional path and the seam.** One caster, directional only; ADR-0050's two reserved `GpuLight` floats; eight shadow pipelines (sidedness × cutout × skinning) with a pooled per-entity uniform; no culling (the alley draws 479 shadow casters); the lighting group the only place for new bindings. The alley's lights all sit inside their lanterns' glass. — **done**
+- One `Depth32Float` 2D array, a 512² layer per view (lighting binding 8), the views' matrices and biases in a storage buffer (binding 9). A spot up to 60° takes one perspective view; a wider spot the cube faces its cone reaches; a point light six, as layers, picked in the shader by the receiver's major axis and a face mask. `GpuLight.range.w` is the slot, `spot_dir.w` the mask. The array grows on demand and rebuilds the lighting bind group. — **done**
+- Biases in texels at the receiver's depth: a 2.5-texel normal offset × sin θ and 1.5 texels toward the light along the receiver's ray, chosen by a sweep over floors and walls at grazing angles (1.5/1.5 left 3-level acne). The sun's PCF kernel, each view 5 texels wider than it's used for the seams. — **done**
+- Budget: 32 local views (`RENDER_SHADOW_BUDGET_EXCEEDED`, `context.views`/`budget`/`casters[{entity, type, views}]`); still one directional caster (`RENDER_MULTIPLE_SHADOW_CASTERS`, now with `context.casters`/`max`). `RENDER_UNSUPPORTED_SHADOW_CASTER` is gone. — **done**
+- Culling in every shadow view, the sun's included: bounding spheres from each mesh's AABB against the view's frustum and a spot's cone. The alley: 12 474 → 1 340 shadow draws, 78 → 17.0 ms a frame (11.6 ms before shadows). — **done**
+- `MeshRef.casts_shadow` (default true; the backlog's per-object opt-out), in every shadow view; `MeshRef` rejects unknown keys. — **done**
+- The alley: every lamp and the floodlight cast shadows (26 of 32 views); the lanterns' frames, glass and bulbs and the floodlight's glass and bulb opt out. — **done**
+
+**Definition of done**:
+- New goldens (256²), each reviewed at 512²: `render_spot_shadow` (a narrow spot's one view, a wide spot's five faces), `render_point_shadow` (a point light in a closed room, a cube along each axis, four shadows in view), `render_cutout_local_shadow` (grille holes as pools of light from a spot and, through a double-sided grille from behind, a point light). radv and lavapipe agree within 6, 6 and 10 levels.
+- All 23 existing golden scenes render byte-identically to the previous binary at 64² and 256², and so do the campsite's `render` and the alley's start view with its M0 scene.
+- New `crates/engine-cli/tests/local_shadows.rs`: a point light's shadow lands in each of six directions (each from its own face); a shadow across a cube-face seam has no gap at five points across it; a shadow-casting point light, grazing spot or wide wall spot with nothing in the way changes no pixel on a floor or a wall (fails at the old bias); an opted-out mesh casts nothing from a spot or the sun; a cutout under its cutoff casts no local shadow; a Lua script switching `casts_shadow` renders as the authored scene; `inspect` shows both flags, and a misspelled or mistyped opt-out fails to load; 33 views fail with the budget's context, 32 render. `render.rs`: the budget fixture's error, the three goldens.
+- `engine-render`: views, slots and masks in light order; each view holds its cone or face inside the guard band; the budget's boundary; frustum, cone and bounding-sphere culling; `MeshRef`'s default and strict keys; a reused context going from no local shadows to a spot's, a spot's and a point's, and back, byte-identical to a fresh context each frame.
+- The alley: `tests/cli.rs`'s `every_lamp_has_its_light_and_every_light_casts_shadows` and `the_lamps_shadows_fit_the_budget_and_their_lanterns_cast_none`. Before/after renders `games/alley/screenshots/2026-12-03-m1-localshadow-{start,flood,lamp,car,bins}-{before,after}.jpg` (before: the previous binary and scene).
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The first version left `shadow_caster_index` set for any caster, so a scene's last local caster was shaded through the sun's (identity) matrix and showed no shadow; with a second local caster after it the first worked, which made it look like a texture-layer bug for a while. Only a directional caster sets it now, and the unit test checks it stays −1 for local casters.
+- With the lanterns' frames casting, each lamp threw hard, metre-long wedges across the street: a point light a few centimetres from a bar. The frames opt out until a source can have a size (*alley P28*).
+- Under the lamps the shadows read faintly in the full views: the sky's image-based fill still lights the street (P1, P27).
+- The cutout golden first framed the grille cards too; their own hole edges under MSAA differed between radv and lavapipe by up to 150, so the camera now looks only at the shadows.
+- Not play-tested in a window here; that's the user's.

@@ -1,0 +1,190 @@
+# Shadows from a point light (ADR-0051), in every direction. A closed room
+# 4 m square and 3 m tall (six inward-facing planes) with a shadow-casting
+# point light at its centre, 1.5 m up, and a small cube 0.7 m from it along
+# each of the six axes, so each cube's shadow lands in the middle of a
+# different surface: the floor, the ceiling and the four walls, each drawn
+# from a different cube face of the light's shadow. The camera stands in a
+# corner and sees the floor, the ceiling and two walls; the regression tests
+# in point_shadows.rs look at the other two. No other light, a dim
+# environment.
+
+[environment]
+intensity = 0.04
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [1.8, 1.4, 1.8]
+
+[entity.components.Camera]
+target = [-1.0, 1.5, -1.0]
+fov_y_degrees = 90.0
+
+[[entity]]
+name = "light"
+
+[entity.components.Transform]
+position = [0.0, 1.5, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 8.0
+color = [1.0, 0.9, 0.75]
+intensity = 4.0
+casts_shadow = true
+
+[[entity]]
+name = "floor"
+
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "ceiling"
+
+[entity.components.Transform]
+position = [0.0, 3.0, 0.0]
+rotation = [1.0, 0.0, 0.0, 0.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "wall_west"
+
+[entity.components.Transform]
+position = [-2.0, 1.5, 0.0]
+rotation = [0.0, 0.0, -0.7071068, 0.7071068]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "wall_east"
+
+[entity.components.Transform]
+position = [2.0, 1.5, 0.0]
+rotation = [0.0, 0.0, 0.7071068, 0.7071068]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "wall_north"
+
+[entity.components.Transform]
+position = [0.0, 1.5, -2.0]
+rotation = [0.7071068, 0.0, 0.0, 0.7071068]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "wall_south"
+
+[entity.components.Transform]
+position = [0.0, 1.5, 2.0]
+rotation = [-0.7071068, 0.0, 0.0, 0.7071068]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "cube_east"
+
+[entity.components.Transform]
+position = [0.7, 1.5, 0.0]
+scale = [0.3, 0.3, 0.3]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.8, 0.3, 0.2]
+
+[[entity]]
+name = "cube_west"
+
+[entity.components.Transform]
+position = [-0.7, 1.5, 0.0]
+scale = [0.3, 0.3, 0.3]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.3, 0.7, 0.3]
+
+[[entity]]
+name = "cube_up"
+
+[entity.components.Transform]
+position = [0.0, 2.2, 0.0]
+scale = [0.3, 0.3, 0.3]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.8, 0.8, 0.3]
+
+[[entity]]
+name = "cube_down"
+
+[entity.components.Transform]
+position = [0.0, 0.8, 0.0]
+scale = [0.3, 0.3, 0.3]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.3, 0.7, 0.8]
+
+[[entity]]
+name = "cube_south"
+
+[entity.components.Transform]
+position = [0.0, 1.5, 0.7]
+scale = [0.3, 0.3, 0.3]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.8, 0.4, 0.8]
+
+[[entity]]
+name = "cube_north"
+
+[entity.components.Transform]
+position = [0.0, 1.5, -0.7]
+scale = [0.3, 0.3, 0.3]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.9, 0.6, 0.3]

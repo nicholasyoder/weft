@@ -82,6 +82,84 @@ fn shadow_visibility(world_position: vec3<f32>, geometric_normal: vec3<f32>, l: 
     return sum / 9.0;
 }
 
+// Visibility of a local (spot or point) light at `world_position`
+// (ADR-0051), for a light whose `range.w` names a shadow slot. A spot with
+// a face mask of 0 has one perspective view down its axis. Otherwise the
+// light has cube faces: the receiver's face is its direction's major
+// axis, and its view is the slot plus the faces before it in the mask. A
+// face the mask leaves out is one the light's cone never reaches, so the
+// receiver gets no light from it anyway. The same 3×3 PCF kernel as the
+// sun's, inside the view's own layer; each view is rendered a few texels
+// wider than it's used (`LOCAL_SHADOW_GUARD_TEXELS` in gpu.rs), so the
+// offset kernel never reads past a cube face's edge.
+fn local_shadow_visibility(
+    light: GpuLight,
+    world_position: vec3<f32>,
+    geometric_normal: vec3<f32>,
+    l: vec3<f32>,
+) -> f32 {
+    var view = u32(light.range.w) - 1u;
+    let mask = u32(light.spot_dir.w);
+    let to_receiver = world_position - light.pos_or_dir.xyz;
+    var depth: f32;
+    if mask == 0u {
+        depth = dot(to_receiver, light.spot_dir.xyz);
+    } else {
+        let a = abs(to_receiver);
+        var face: u32;
+        if a.x >= a.y && a.x >= a.z {
+            face = select(1u, 0u, to_receiver.x > 0.0);
+            depth = a.x;
+        } else if a.y >= a.z {
+            face = select(3u, 2u, to_receiver.y > 0.0);
+            depth = a.y;
+        } else {
+            face = select(5u, 4u, to_receiver.z > 0.0);
+            depth = a.z;
+        }
+        if (mask & (1u << face)) == 0u {
+            return 1.0;
+        }
+        view += countOneBits(mask & ((1u << face) - 1u));
+    }
+    let shadow_view = shadow_views[view];
+    let texel_world = max(depth, 0.0) * shadow_view.params.x;
+    let cos_theta = clamp(dot(geometric_normal, l), 0.0, 1.0);
+    let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
+    // The biases (`params.yz`, in texels at this depth, ADR-0051): the
+    // normal offset as the sun's (ADR-0033), times sin θ, and a depth bias
+    // along the receiver's own ray toward the light, which leaves its
+    // texel where it was and only lowers its reference depth.
+    let biased = world_position
+        + geometric_normal * (texel_world * shadow_view.params.y * sin_theta)
+        + l * (texel_world * shadow_view.params.z);
+    let clip = shadow_view.view_proj * vec4<f32>(biased, 1.0);
+    if clip.w <= 0.0 {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    // Outside the view (past a spot's cone, beyond the range) nothing was
+    // rendered that could shadow it.
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0 {
+        return 1.0;
+    }
+    let texel = 1.0 / vec2<f32>(textureDimensions(local_shadow_maps));
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            sum += textureSampleCompareLevel(
+                local_shadow_maps,
+                shadow_sampler,
+                uv + vec2<f32>(f32(x), f32(y)) * texel,
+                i32(view),
+                ndc.z,
+            );
+        }
+    }
+    return sum / 9.0;
+}
+
 const PI: f32 = 3.14159265359;
 
 // GGX/Trowbridge-Reitz normal distribution.
@@ -397,6 +475,9 @@ fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
         var visibility = 1.0;
         if i32(i) == lighting.shadow_caster_index {
             visibility = shadow_visibility(in.world_position, geometric_normal, l);
+        } else if light.range.w > 0.5 {
+            // A local light's shadow slot (ADR-0051); 0 is none.
+            visibility = local_shadow_visibility(light, in.world_position, geometric_normal, l);
         }
 
         let contribution = shade_light(n, v, l, base_color.rgb, roughness, metallic);

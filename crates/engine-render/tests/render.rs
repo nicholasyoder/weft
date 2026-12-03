@@ -40,6 +40,7 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             mesh: MeshKind::Cube,
             skin: None,
             tangent: None,
+            casts_shadow: true,
         },
         Material {
             color: [0.8, 0.2, 0.2],
@@ -251,6 +252,7 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             mesh: MeshKind::Asset(part.mesh_hash),
             skin: None,
             tangent: None,
+            casts_shadow: true,
         },
         Material {
             color: part.base_color,
@@ -290,6 +292,7 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             mesh: MeshKind::Asset("does-not-exist".to_string()),
             skin: None,
             tangent: None,
+            casts_shadow: true,
         },
         Material {
             color: [1.0, 1.0, 1.0],
@@ -752,6 +755,7 @@ fn alpha_cube_world(cube: Option<Material>) -> hecs::World {
             mesh: MeshKind::Plane,
             skin: None,
             tangent: None,
+            casts_shadow: true,
         },
         Material {
             color: [0.7, 0.7, 0.7],
@@ -1201,6 +1205,7 @@ fn environment_lit_sphere(
             mesh: MeshKind::Sphere,
             skin: None,
             tangent: None,
+            casts_shadow: true,
         },
         Material {
             color,
@@ -1384,6 +1389,7 @@ fn crossfade_world() -> hecs::World {
             mesh: MeshKind::Sphere,
             skin: None,
             tangent: None,
+            casts_shadow: true,
         },
         Material {
             color: [0.95, 0.95, 0.95],
@@ -1818,4 +1824,110 @@ fn a_reused_context_follows_double_sided_and_uv_rotation_between_frames() {
     }
     assert_eq!(differing_pixels(&frames[0], &frames[4]), 0);
     std::fs::remove_dir_all(&assets_dir).ok();
+}
+
+/// A cube over a floor, lit by a spot (and, with `sun`, a shadow-casting
+/// sun too); `spot_shadow` switches the spot's `casts_shadow`, and
+/// `point_shadow` adds a shadow-casting point light (six more views).
+fn local_shadow_world(spot_shadow: bool, point_shadow: bool, sun: bool) -> hecs::World {
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(2.0, 3.0, 3.5)));
+    let (_, _, plain) = cube_at(Vec3::ZERO);
+    world.spawn((
+        Transform {
+            position: Vec3::new(0.0, -0.5, 0.0),
+            scale: Vec3::new(1.5, 1.0, 1.5),
+            ..Transform::default()
+        },
+        MeshRef {
+            mesh: MeshKind::Plane,
+            skin: None,
+            tangent: None,
+            casts_shadow: true,
+        },
+        Material {
+            color: [0.7, 0.7, 0.7],
+            ..plain
+        },
+    ));
+    world.spawn(cube_at(Vec3::ZERO));
+    world.spawn((
+        Transform::from_position(Vec3::new(-0.8, 1.5, 0.6)),
+        Light {
+            kind: LightKind::Spot {
+                direction: Vec3::new(0.8, -1.5, -0.6),
+                range: 8.0,
+                inner_cone_degrees: 20.0,
+                outer_cone_degrees: 40.0,
+            },
+            color: [1.0, 0.9, 0.8],
+            intensity: 6.0,
+            casts_shadow: spot_shadow,
+        },
+    ));
+    world.spawn((
+        Transform::from_position(Vec3::new(1.2, 1.2, -1.0)),
+        Light {
+            kind: LightKind::Point { range: 6.0 },
+            color: [0.6, 0.7, 1.0],
+            intensity: 2.0,
+            casts_shadow: point_shadow,
+        },
+    ));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(0.3, -1.0, 0.2),
+            },
+            color: [1.0, 1.0, 1.0],
+            intensity: if sun { 0.5 } else { 0.0 },
+            casts_shadow: sun,
+        },
+    ));
+    world
+}
+
+/// ADR-0051: the local shadow maps are allocated on first use and grown
+/// when a frame needs more views, which rebuilds the lighting bind group.
+/// A reused context that goes from no local shadows to one spot's, to a
+/// spot's and a point light's, and back, draws each frame exactly as a
+/// fresh context does, and the shadows change the frame.
+#[test]
+fn a_reused_context_follows_local_shadow_casters_between_frames() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let assets_dir = scratch_assets_dir();
+    let cases = [
+        (false, false, true),
+        (true, false, true),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+    ];
+    let mut frames = Vec::new();
+    for (spot, point, sun) in cases {
+        let world = local_shadow_world(spot, point, sun);
+        let reused = render_scene_with_context(
+            &mut ctx,
+            &world,
+            64,
+            64,
+            &assets_dir,
+            EnvironmentSettings::default(),
+        )
+        .unwrap();
+        let fresh =
+            render_scene(&world, 64, 64, &assets_dir, EnvironmentSettings::default()).unwrap();
+        assert_eq!(
+            reused.as_raw(),
+            fresh.as_raw(),
+            "spot {spot}, point {point}, sun {sun}"
+        );
+        frames.push(reused);
+    }
+    assert!(
+        differing_pixels(&frames[0], &frames[1]) > 20,
+        "the spot's shadow should show"
+    );
+    assert!(differing_pixels(&frames[1], &frames[2]) > 20);
 }

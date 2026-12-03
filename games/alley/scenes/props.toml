@@ -21,51 +21,57 @@
 # y about 2.9, which puts the bulb ~3.6 m up. The lantern's cap shades
 # above it, so its light is a spot straight down with a cone almost a
 # hemisphere wide (outer 85 degrees, full strength out to 55): the street
-# and the wall below are lit, the wall above it isn't (alley P6).
+# and the wall below are lit, the wall above it isn't (alley P6). It casts
+# shadows (P7, ADR-0051): a cone that wide takes the five cube faces it
+# reaches, of the scene's 32 shadow views. The lantern itself (frame,
+# glass and bulb) surrounds the light, so it casts none: the glass would
+# shadow everything, and the frame's bars, centimetres from a point light,
+# threw hard wedges across the whole street.
 
 [[prefab.wall_lamp.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "d29762dd2248ffb590e3eb9cd059d75d22a59499bce00ebc865e3179887886ad" }, tangent = "afa57334f0dba0f10693741ac06524c1ef22a434722f3cdef15c256ce53e4e38" }
+components.MeshRef = { mesh = { asset = "d29762dd2248ffb590e3eb9cd059d75d22a59499bce00ebc865e3179887886ad" }, tangent = "afa57334f0dba0f10693741ac06524c1ef22a434722f3cdef15c256ce53e4e38", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "e9abe3a51ca40bbc8647aa45a2b6845229b320b0a3f8a16eb875dd5410d173ac", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e1a3ab4e3548f72a20574c585c4c04f2b1848ebb748eb48c99d8c106afa340d5", normal_texture = "2897993233becce8f254501cb660ab0b17300c965ee34284b7d9506a5972e701", normal_scale = 1.0, occlusion_texture = "e1a3ab4e3548f72a20574c585c4c04f2b1848ebb748eb48c99d8c106afa340d5" }
 
 [[prefab.wall_lamp.part]]
 name = "glass"
-components.MeshRef = { mesh = { asset = "96c467ad7471a672653edc27adf00387795cff1783f1cdd2d359e2850de9404b" }, tangent = "0c91e2f01c1e588b2fbf50668178b673c0ceb9a7c0b15d764b71f9be625e0186" }
+components.MeshRef = { mesh = { asset = "96c467ad7471a672653edc27adf00387795cff1783f1cdd2d359e2850de9404b" }, tangent = "0c91e2f01c1e588b2fbf50668178b673c0ceb9a7c0b15d764b71f9be625e0186", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "e9abe3a51ca40bbc8647aa45a2b6845229b320b0a3f8a16eb875dd5410d173ac", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e1a3ab4e3548f72a20574c585c4c04f2b1848ebb748eb48c99d8c106afa340d5", normal_texture = "2897993233becce8f254501cb660ab0b17300c965ee34284b7d9506a5972e701", normal_scale = 1.0, occlusion_texture = "e1a3ab4e3548f72a20574c585c4c04f2b1848ebb748eb48c99d8c106afa340d5", emissive = [6.0, 3.7, 1.8] }
 
 [[prefab.wall_lamp.part]]
 name = "bulb"
-components.MeshRef = { mesh = { asset = "b4118e1689587ee45994eab26056828b6c13f438f0ffc529e0f40aa508f97cad" }, tangent = "4c5b46f0cbb0e2419c61de2d2ac12c448baa75e5b5984cfd893595c0aa53b423" }
+components.MeshRef = { mesh = { asset = "b4118e1689587ee45994eab26056828b6c13f438f0ffc529e0f40aa508f97cad" }, tangent = "4c5b46f0cbb0e2419c61de2d2ac12c448baa75e5b5984cfd893595c0aa53b423", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "e9abe3a51ca40bbc8647aa45a2b6845229b320b0a3f8a16eb875dd5410d173ac", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e1a3ab4e3548f72a20574c585c4c04f2b1848ebb748eb48c99d8c106afa340d5", normal_texture = "2897993233becce8f254501cb660ab0b17300c965ee34284b7d9506a5972e701", normal_scale = 1.0, occlusion_texture = "e1a3ab4e3548f72a20574c585c4c04f2b1848ebb748eb48c99d8c106afa340d5", emissive = [40.0, 25.0, 12.0] }
 
 [[prefab.wall_lamp.part]]
 name = "light"
 components.Transform = { position = [0.0, 0.674, 0.614] }
-components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0 }
+components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0, casts_shadow = true }
 
 # A street lamp on a 3.9 m pole (street_lamp_01), its base at the origin.
 # The light is a part at the bulb, 3.26 m up: a spot straight down under
-# the lantern's cap, as the wall lamp's.
+# the lantern's cap, casting shadows, as the wall lamp's; its lantern and
+# pole cast none from it or the moon.
 
 [[prefab.pole_lamp.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "79c055df47503e443b43b0f85056d94a7eca295030cc23645bc857066bf531d6" }, tangent = "ddf251275d7c3e95577771cf2939b8f55059722903d200b59faad95f0750abec" }
+components.MeshRef = { mesh = { asset = "79c055df47503e443b43b0f85056d94a7eca295030cc23645bc857066bf531d6" }, tangent = "ddf251275d7c3e95577771cf2939b8f55059722903d200b59faad95f0750abec", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "8f148fd56852594764a5e3f21746167e917c45ebf3932fdc90b8ffd3229b5450", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "3e5c6e98b111cc7a52ae0d684aa892abbc7d1567cfcc812aca3b93570a03968a", normal_texture = "ed2caeededeb3757186abb5651ce6c1ca725c2599245b97b1112b36eab0ce1f6", normal_scale = 1.0, occlusion_texture = "3e5c6e98b111cc7a52ae0d684aa892abbc7d1567cfcc812aca3b93570a03968a" }
 
 [[prefab.pole_lamp.part]]
 name = "glass"
-components.MeshRef = { mesh = { asset = "0bef9c2537c8bf4b184caff4c0c61c3143e667a26b8c7bc072ecf0927e5be952" }, tangent = "290138a7e27d2dd6b46d4fb534afd33a3cd70a0d15e265272a0103c5778068a3" }
+components.MeshRef = { mesh = { asset = "0bef9c2537c8bf4b184caff4c0c61c3143e667a26b8c7bc072ecf0927e5be952" }, tangent = "290138a7e27d2dd6b46d4fb534afd33a3cd70a0d15e265272a0103c5778068a3", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "8f148fd56852594764a5e3f21746167e917c45ebf3932fdc90b8ffd3229b5450", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "3e5c6e98b111cc7a52ae0d684aa892abbc7d1567cfcc812aca3b93570a03968a", normal_texture = "ed2caeededeb3757186abb5651ce6c1ca725c2599245b97b1112b36eab0ce1f6", normal_scale = 1.0, occlusion_texture = "3e5c6e98b111cc7a52ae0d684aa892abbc7d1567cfcc812aca3b93570a03968a", emissive = [6.0, 3.7, 1.8] }
 
 [[prefab.pole_lamp.part]]
 name = "bulb"
-components.MeshRef = { mesh = { asset = "a0311ec2ac727c39bf54186bef877a4b6c4a2286867dc388e8cd7ac76b1da121" }, tangent = "d74a536e599968f96e0241580024bbb43f872c5a2074e138b7e1e64de987b0f2" }
+components.MeshRef = { mesh = { asset = "a0311ec2ac727c39bf54186bef877a4b6c4a2286867dc388e8cd7ac76b1da121" }, tangent = "d74a536e599968f96e0241580024bbb43f872c5a2074e138b7e1e64de987b0f2", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "8f148fd56852594764a5e3f21746167e917c45ebf3932fdc90b8ffd3229b5450", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "3e5c6e98b111cc7a52ae0d684aa892abbc7d1567cfcc812aca3b93570a03968a", normal_texture = "ed2caeededeb3757186abb5651ce6c1ca725c2599245b97b1112b36eab0ce1f6", normal_scale = 1.0, occlusion_texture = "3e5c6e98b111cc7a52ae0d684aa892abbc7d1567cfcc812aca3b93570a03968a", emissive = [40.0, 25.0, 12.0] }
 
 [[prefab.pole_lamp.part]]
 name = "light"
 components.Transform = { position = [0.0, 3.26, 0.0] }
-components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0 }
+components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 25.0, range = 16.0, casts_shadow = true }
 
 [[prefab.pole_lamp.part]]
 name = "collider"
@@ -76,7 +82,9 @@ components.Collider = { shape = { kind = "cylinder", half_height = 1.0, radius =
 # +Z, the lamp pointing down and out. A cold LED, a spot light (ADR-0050)
 # aimed 40 degrees below the horizontal, out from the wall (+Z here, turned
 # with the instance): a 60-degree cone onto the street and the shutter
-# beside it, and nothing on the wall above (alley P6).
+# beside it, and nothing on the wall above (alley P6). It casts shadows
+# from one view (P7, ADR-0051); its glass and bulb, around the light, cast
+# none.
 
 [[prefab.security_light.part]]
 name = "body"
@@ -85,18 +93,18 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "b2ed6b7ffcdaae852924
 
 [[prefab.security_light.part]]
 name = "bulb"
-components.MeshRef = { mesh = { asset = "bbd7e0837734bf93bdbe07b67b6e521510bbd9858cea0dee1450bf9b7f9d8d54" }, tangent = "9054d7a1120f2931afb0a412200a0bda09765ae1701b78738a58a9d6d7a02e80" }
+components.MeshRef = { mesh = { asset = "bbd7e0837734bf93bdbe07b67b6e521510bbd9858cea0dee1450bf9b7f9d8d54" }, tangent = "9054d7a1120f2931afb0a412200a0bda09765ae1701b78738a58a9d6d7a02e80", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "b2ed6b7ffcdaae852924ebdb0459a025632927ca7169474aeb750a4b3530f9b0", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f5e578d8fa486da5b58440545062a668c394fbc71924b8b858212190b2b78c9d", normal_texture = "159d7281b1fcb4c4536c610cec6eb365e9ecd53cbb4cbf3e26d9a44931c32299", normal_scale = 1.0, occlusion_texture = "f5e578d8fa486da5b58440545062a668c394fbc71924b8b858212190b2b78c9d", emissive = [30.0, 32.0, 34.0] }
 
 [[prefab.security_light.part]]
 name = "glass"
-components.MeshRef = { mesh = { asset = "cee157bf261df844f14a065b321cc55711514be2b4b1b9d13541f10f20c7edf2" }, tangent = "77190fcd1c31b0dfda201dbd33bb31f5944ac150292ce709be3cb35da6a7459e" }
+components.MeshRef = { mesh = { asset = "cee157bf261df844f14a065b321cc55711514be2b4b1b9d13541f10f20c7edf2" }, tangent = "77190fcd1c31b0dfda201dbd33bb31f5944ac150292ce709be3cb35da6a7459e", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "b2ed6b7ffcdaae852924ebdb0459a025632927ca7169474aeb750a4b3530f9b0", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f5e578d8fa486da5b58440545062a668c394fbc71924b8b858212190b2b78c9d", normal_texture = "159d7281b1fcb4c4536c610cec6eb365e9ecd53cbb4cbf3e26d9a44931c32299", normal_scale = 1.0, occlusion_texture = "f5e578d8fa486da5b58440545062a668c394fbc71924b8b858212190b2b78c9d", emissive = [4.0, 4.3, 4.6] }
 
 [[prefab.security_light.part]]
 name = "light"
 components.Transform = { position = [0.0, -0.3, 0.3] }
-components.Light = { type = "spot", direction = [0.0, -1.0, 1.2], inner_cone_degrees = 30.0, outer_cone_degrees = 60.0, color = [0.85, 0.92, 1.0], intensity = 45.0, range = 14.0 }
+components.Light = { type = "spot", direction = [0.0, -1.0, 1.2], inner_cone_degrees = 30.0, outer_cone_degrees = 60.0, color = [0.85, 0.92, 1.0], intensity = 45.0, range = 14.0, casts_shadow = true }
 
 # The gate at the alley's end (large_iron_gate): two 1.43 m leaves and a
 # bar, 2.95 m wide and 2.92 m tall, centred on x = 0 in the z = 0 plane.

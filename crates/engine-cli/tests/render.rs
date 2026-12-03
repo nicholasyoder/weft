@@ -59,6 +59,13 @@ const SPOT_LIGHT_SCENE: &str = "tests/fixtures/scenes/render_spot_light.toml";
 const SPOT_LIGHT_GOLDEN: &str = "tests/fixtures/scenes/render_spot_light.golden.png";
 const GROUND_SCENE: &str = "tests/fixtures/scenes/render_ground.toml";
 const GROUND_GOLDEN: &str = "tests/fixtures/scenes/render_ground.golden.png";
+const SPOT_SHADOW_SCENE: &str = "tests/fixtures/scenes/render_spot_shadow.toml";
+const SPOT_SHADOW_GOLDEN: &str = "tests/fixtures/scenes/render_spot_shadow.golden.png";
+const POINT_SHADOW_SCENE: &str = "tests/fixtures/scenes/render_point_shadow.toml";
+const POINT_SHADOW_GOLDEN: &str = "tests/fixtures/scenes/render_point_shadow.golden.png";
+const CUTOUT_LOCAL_SHADOW_SCENE: &str = "tests/fixtures/scenes/render_cutout_local_shadow.toml";
+const CUTOUT_LOCAL_SHADOW_GOLDEN: &str =
+    "tests/fixtures/scenes/render_cutout_local_shadow.golden.png";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -874,23 +881,43 @@ fn rendering_a_scene_with_more_than_one_shadow_caster_is_a_structured_error() {
         .stderr(predicates::str::contains("RENDER_MULTIPLE_SHADOW_CASTERS"));
 }
 
+/// More shadow views than the local budget (ADR-0051) is a structured
+/// error naming every local caster, not a dropped shadow.
 #[test]
-fn rendering_a_scene_with_a_point_light_shadow_caster_is_a_structured_error() {
+fn rendering_a_scene_over_the_local_shadow_budget_is_a_structured_error() {
     let out = scratch_png();
-    Command::cargo_bin("engine")
+    let output = Command::cargo_bin("engine")
         .unwrap()
         .env_remove("DISPLAY")
         .args([
             "render",
-            "tests/fixtures/scenes/render_point_light_shadow_caster.toml",
+            "tests/fixtures/scenes/render_shadow_budget.toml",
             "--to",
             out.to_str().unwrap(),
+            "--format",
+            "json",
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains(
-            "RENDER_UNSUPPORTED_SHADOW_CASTER",
-        ));
+        .get_output()
+        .stderr
+        .clone();
+    let text = String::from_utf8_lossy(&output);
+    let error: serde_json::Value = text
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line).ok())
+        .unwrap();
+    assert_eq!(error["error"]["code"], "RENDER_SHADOW_BUDGET_EXCEEDED");
+    assert_eq!(error["error"]["context"]["views"], 36);
+    assert_eq!(error["error"]["context"]["budget"], 32);
+    let views: Vec<_> = error["error"]["context"]["casters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["views"].as_u64().unwrap())
+        .collect();
+    assert_eq!(views, [6, 6, 6, 6, 6, 1, 5]);
 }
 
 /// Writes a scene with a camera, a cube, and `n` point lights to a scratch
@@ -1134,4 +1161,57 @@ fn render_of_spot_lights_matches_golden_image_within_tolerance() {
         "rendered spot-light image drifted from the golden reference"
     );
     std::fs::remove_file(&out).ok();
+}
+
+/// Renders `scene` at 256² (with the fixture asset store) and compares it
+/// with `golden`.
+fn assert_matches_golden_256(scene: &str, golden: &str) {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            scene,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            "tests/fixtures/assets",
+            "--width",
+            "256",
+            "--height",
+            "256",
+        ])
+        .assert()
+        .success();
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let reference = image::open(golden).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &reference),
+        "{scene} drifted from its golden reference"
+    );
+    std::fs::remove_file(&out).ok();
+}
+
+/// Spot-light shadows (ADR-0051): a narrow spot's one perspective view
+/// (a cube's shadow along the floor) and a wide spot's cube faces (a
+/// post's, the cube's and a sphere's shadows thrown away from it).
+#[test]
+fn render_of_spot_light_shadows_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(SPOT_SHADOW_SCENE, SPOT_SHADOW_GOLDEN);
+}
+
+/// A point light's shadows in every direction (ADR-0051): a cube along
+/// each axis, its shadow on the floor, the ceiling and two walls in view.
+#[test]
+fn render_of_point_light_shadows_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(POINT_SHADOW_SCENE, POINT_SHADOW_GOLDEN);
+}
+
+/// Cutouts in local lights' shadows (ADR-0048, ADR-0051): a grille's holes
+/// as pools of light on the wall behind it, from a spot and, through a
+/// double-sided grille seen from behind, a point light.
+#[test]
+fn render_of_cutouts_in_local_light_shadows_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(CUTOUT_LOCAL_SHADOW_SCENE, CUTOUT_LOCAL_SHADOW_GOLDEN);
 }

@@ -1,0 +1,123 @@
+# Over the local shadow budget (ADR-0051): five shadow-casting point lights
+# take six views each (30) and a narrow spot one more, which fits the
+# budget of 32; a wide spot straight down then needs the five cube faces
+# its cone reaches, 36 in all. Rendering fails with
+# RENDER_SHADOW_BUDGET_EXCEEDED, naming every local caster and its views,
+# rather than dropping a shadow.
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [2.5, 2.0, 4.0]
+
+[entity.components.Camera]
+target = [0.0, 0.0, 0.0]
+fov_y_degrees = 45.0
+
+[[entity]]
+name = "floor"
+
+[entity.components.Transform]
+scale = [2.0, 1.0, 2.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "lamp_0"
+
+[entity.components.Transform]
+position = [-2.0, 2.0, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 8.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "lamp_1"
+
+[entity.components.Transform]
+position = [-1.0, 2.0, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 8.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "lamp_2"
+
+[entity.components.Transform]
+position = [0.0, 2.0, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 8.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "lamp_3"
+
+[entity.components.Transform]
+position = [1.0, 2.0, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 8.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "lamp_4"
+
+[entity.components.Transform]
+position = [2.0, 2.0, 0.0]
+
+[entity.components.Light]
+type = "point"
+range = 8.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "narrow_spot"
+
+[entity.components.Transform]
+position = [0.0, 2.5, 1.0]
+
+[entity.components.Light]
+type = "spot"
+direction = [0.0, -1.0, -0.5]
+range = 8.0
+outer_cone_degrees = 30.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true
+
+[[entity]]
+name = "wide_spot"
+
+[entity.components.Transform]
+position = [0.0, 2.5, -1.0]
+
+[entity.components.Light]
+type = "spot"
+direction = [0.0, -1.0, 0.0]
+range = 8.0
+outer_cone_degrees = 75.0
+color = [1.0, 1.0, 1.0]
+intensity = 2.0
+casts_shadow = true

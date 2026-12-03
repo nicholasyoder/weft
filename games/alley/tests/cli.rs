@@ -94,10 +94,10 @@ fn everything_but_the_street_is_a_prefab_instance() {
 }
 
 /// The lamps carry their lights as prefab parts: one warm spot light per
-/// street lamp, a cold one at the floodlight, and the moon the only
-/// shadow caster.
+/// street lamp and a cold one at the floodlight, and every light casts
+/// shadows (P7, ADR-0051).
 #[test]
-fn every_lamp_has_its_light_and_only_the_moon_casts_shadows() {
+fn every_lamp_has_its_light_and_every_light_casts_shadows() {
     let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
     let lights: Vec<(&str, &Value)> = entities(&world)
         .iter()
@@ -120,7 +120,7 @@ fn every_lamp_has_its_light_and_only_the_moon_casts_shadows() {
         ]
     );
     for (name, light) in &lights {
-        assert_eq!(light["casts_shadow"], *name == "moon", "{name}");
+        assert_eq!(light["casts_shadow"], true, "{name}");
         if *name != "moon" {
             // Spot lights (ADR-0050, P6): the lamps throw down under their
             // caps, the floodlight down and out from its wall.
@@ -151,6 +151,47 @@ fn every_lamp_has_its_light_and_only_the_moon_casts_shadows() {
     let p = &lamp["components"]["Transform"]["position"];
     let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
     assert!((y - 3.574).abs() < 0.01 && (x + 2.386).abs() < 0.01, "{p}");
+}
+
+/// The lamps' shadows (P7, ADR-0051) fit the local shadow budget: each
+/// street lamp is a wide spot (outer 85 degrees) straight down, which takes
+/// the five cube faces its cone reaches, and the floodlight's 60-degree
+/// spot one view, 26 of 32. A lamp's own lantern (its frame, glass and
+/// bulb) surrounds its light, so it opts out of casting: its bars would
+/// throw hard wedges across the street, and the glass would shadow
+/// everything. The floodlight's glass and bulb opt out the same way.
+#[test]
+fn the_lamps_shadows_fit_the_budget_and_their_lanterns_cast_none() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mut views = 0;
+    for e in entities(&world) {
+        let c = &e["components"];
+        let name = c["SceneName"].as_str().unwrap_or_default();
+        if let Some(light) = c.get("Light").filter(|l| l["type"] == "spot") {
+            let outer = light["outer_cone_degrees"].as_f64().unwrap();
+            views += if outer <= 60.0 { 1 } else { 5 };
+            assert_eq!(
+                light["direction"][0].as_f64().unwrap() == 0.0
+                    && light["direction"][2].as_f64().unwrap() == 0.0,
+                outer > 60.0,
+                "{name}: a wide lamp throws straight down (five faces)"
+            );
+        }
+        let lamp_part = ["corner_lamp/", "lamp_", "floodlight/"]
+            .iter()
+            .any(|p| name.starts_with(p));
+        if let Some(mesh) = c.get("MeshRef").filter(|_| lamp_part) {
+            let part = name.rsplit('/').next().unwrap();
+            let opts_out = part == "glass" || part == "bulb" || !name.starts_with("floodlight/");
+            assert_eq!(mesh["casts_shadow"], !opts_out, "{name}");
+        }
+    }
+    assert_eq!(views, 26);
+    // Everything else casts.
+    assert_eq!(
+        named(&world, "car/body")["components"]["MeshRef"]["casts_shadow"],
+        true
+    );
 }
 
 #[test]

@@ -546,11 +546,6 @@ fn bad_spot_lights_are_structured_errors() {
             spot("outer_cone_degrees = 30.0"),
             "SCENE_COMPONENT_ERROR",
         ),
-        (
-            "shadow_caster",
-            spot("range = 8.0\ncasts_shadow = true"),
-            "RENDER_UNSUPPORTED_SHADOW_CASTER",
-        ),
     ];
     for (name, lights, code) in cases {
         let scene = write_scene(

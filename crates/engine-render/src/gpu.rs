@@ -72,11 +72,13 @@ struct GpuLight {
     color_intensity: [f32; 4],
     /// x: point or spot range (unused for directional). y, z: a spot's
     /// cone as glTF's `lightAngleScale` and `lightAngleOffset` (see
-    /// `spot_cone`); zero otherwise. w: reserved, zero — the seam for a
-    /// per-light shadow slot when local lights cast shadows.
+    /// `spot_cone`); zero otherwise. w: a spot or point light's shadow
+    /// slot (ADR-0051): 0 for none, else its first view in the shadow-view
+    /// list plus 1.
     range: [f32; 4],
     /// xyz: the unit direction a spot's light travels, in world space
-    /// (zero for other kinds). w: reserved, zero.
+    /// (zero for other kinds). w: a local shadow's cube-face mask
+    /// (ADR-0051, `LocalShadow::mask`): 0 for a spot's one view.
     spot_dir: [f32; 4],
 }
 
@@ -86,6 +88,58 @@ const LIGHT_DIRECTIONAL: f32 = 0.0;
 const LIGHT_POINT: f32 = 1.0;
 const LIGHT_SPOT: f32 = 2.0;
 
+/// Every local light's shadow view is a square layer of this many texels
+/// (ADR-0051), in one depth texture array shared by all of them.
+pub const LOCAL_SHADOW_SIZE: u32 = 512;
+/// The most shadow views a scene's spot and point lights may take in all
+/// (ADR-0051): a spot takes one, or one per cube face its cone reaches when
+/// it's wider than `MAX_SINGLE_VIEW_CONE_DEGREES`, and a point light six.
+/// More is `RenderError::ShadowBudgetExceeded`, never a silent drop. At
+/// `LOCAL_SHADOW_SIZE` that's 32 MiB of depth at most, and every view
+/// draws the scene again (culled to its frustum).
+pub const MAX_LOCAL_SHADOW_VIEWS: usize = 32;
+/// A shadow-casting spot whose `outer_cone_degrees` is at most this gets
+/// one perspective view down its axis (a 120-degree frustum at most);
+/// a wider one gets the cube faces its cone reaches, like a point light
+/// (ADR-0051).
+pub const MAX_SINGLE_VIEW_CONE_DEGREES: f32 = 60.0;
+/// Each local shadow view is rendered this many texels past the region its
+/// receivers look up, on every side: the PCF kernel reaches 1.5 texels and
+/// the normal offset up to 2.5 more (the depth bias moves a receiver along
+/// its own ray, so not across the map), so a receiver at a cube face's
+/// edge never reads past its layer's edge (ADR-0051). One texel spare.
+const LOCAL_SHADOW_GUARD_TEXELS: f32 = 5.0;
+/// A local shadow's normal offset (ADR-0051), in texels of the view at
+/// the receiver's depth, times sin θ as the sun's (ADR-0033). A texel
+/// more than the sun's 1.5: a perspective view's texels stretch across a
+/// receiver at a grazing angle, and at 1.5 a floor lit from 0.4 m above
+/// showed acne of up to 3 levels; 2 and 2.5 showed none (measured on
+/// floors and walls lit by points and spots at grazing angles).
+const LOCAL_SHADOW_NORMAL_OFFSET_TEXELS: f32 = 2.5;
+/// A local shadow's depth bias (ADR-0051): the receiver moves this many
+/// texels toward the light along its own ray, which lowers its reference
+/// depth without moving its texel. Measured with the normal offset above:
+/// 1 left one wall pixel of acne at 96²; 1.5 none.
+const LOCAL_SHADOW_DEPTH_BIAS_TEXELS: f32 = 1.5;
+/// Near plane of a local shadow view, in meters, or half the light's range
+/// if that's shorter. Geometry nearer the light than this casts nothing.
+const LOCAL_SHADOW_NEAR: f32 = 0.05;
+/// Angular radius of a cube face's region, around its axis: the angle to a
+/// corner, `acos(1 / √3)`, in degrees. A cone reaches a face when its axis
+/// is within its outer angle plus this of the face's axis.
+const CUBE_FACE_ANGULAR_RADIUS_DEGREES: f64 = 54.735_610_317_245_35;
+
+/// One local shadow view as `shadow_views` holds it (binding 9 of the
+/// lighting group, ADR-0051).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuShadowView {
+    view_proj: [[f32; 4]; 4],
+    /// x: one texel's world size per meter of view depth. y, z: the
+    /// normal offset and depth bias, in those texels. w: zero.
+    params: [f32; 4],
+}
+
 /// One frame's lights: the fixed-size uniform plus the variable-length
 /// list that goes in the storage buffer (ADR-0030).
 #[derive(Debug, Clone)]
@@ -93,6 +147,13 @@ struct Lights {
     uniforms: LightingUniforms,
     /// Every light, in entity-id order. Never longer than `MAX_LIGHTS`.
     list: Vec<GpuLight>,
+    /// Every local light's shadow views (ADR-0051), in light order, each
+    /// light's faces in mask order. Never longer than
+    /// `MAX_LOCAL_SHADOW_VIEWS`.
+    shadow_views: Vec<GpuShadowView>,
+    /// Each shadow view's spot cone, for culling (`None` for a point
+    /// light's faces): parallel to `shadow_views`.
+    shadow_cones: Vec<Option<SpotCone>>,
     /// The ground standing in below the horizon (ADR-0045), when
     /// `ground_albedo` is set.
     ground: Option<GroundLighting>,
@@ -120,8 +181,9 @@ struct LightingUniforms {
     shadow_view_proj: [[f32; 4]; 4],
     /// Number of entries in `Lights::list` (the storage buffer is larger).
     count: u32,
-    /// Index into `Lights::list` of the scene's shadow-casting light, or `-1` if
-    /// none. `extract_scene` guarantees at most one.
+    /// Index into `Lights::list` of the scene's directional shadow caster,
+    /// or `-1` if none. `extract_scene` guarantees at most one; a local
+    /// caster's shadow is its slot in `GpuLight` instead (ADR-0051).
     shadow_caster_index: i32,
     /// World-space width of one shadow-map texel. The shader offsets each
     /// receiver along its normal by a multiple of it before the PCF kernel
@@ -268,6 +330,9 @@ struct Drawable {
     /// glTF's `doubleSided` (ADR-0049): drawn with no culling in both
     /// passes, back faces lit with the normal reversed.
     double_sided: bool,
+    /// `MeshRef.casts_shadow` (ADR-0051): drawn into every shadow view, or
+    /// into none.
+    casts_shadow: bool,
     /// How the base color's alpha is used (ADR-0048), and the material's
     /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
     alpha_mode: AlphaMode,
@@ -296,6 +361,27 @@ impl Drawable {
             0.0,
         ]
     }
+}
+
+/// One shadow-casting drawable, ready to draw into any shadow view
+/// (ADR-0051): see `RenderContext::shadow_draws`.
+struct ShadowDraw {
+    entity: hecs::Entity,
+    model: Mat4,
+    alpha: f32,
+    alpha_cutoff: f32,
+    uv_transform: [f32; 4],
+    uv_rotation: [f32; 4],
+    double_sided: bool,
+    vertex: wgpu::Buffer,
+    index: wgpu::Buffer,
+    count: u32,
+    /// A cutout's material textures (ADR-0048); `None` draws depth only.
+    textures: Option<wgpu::BindGroup>,
+    /// A skinned mesh's joint matrices.
+    joints: Option<wgpu::BindGroup>,
+    /// Its bounding sphere in the world; `None` (skinned) is never culled.
+    sphere: Option<(Vec3, f32)>,
 }
 
 struct TextDrawable {
@@ -528,7 +614,11 @@ fn check_msaa_supported(samples: u32, supported: &[u32]) -> Result<(), RenderErr
     }
 }
 
-type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32);
+/// A mesh's vertex and index buffers, its index count, and its bounding
+/// sphere in its own space (center, radius), which the shadow passes cull
+/// with (ADR-0051). `None` for a skinned mesh, whose bind-pose bounds
+/// don't hold once it's posed: it's never culled.
+type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32, Option<(Vec3, f32)>);
 
 /// Instance/adapter/device/queue — the part of the GPU setup that a live
 /// windowed loop and a one-shot offscreen render share identically.
@@ -710,7 +800,9 @@ pub struct RenderContext {
     // one entry rather than keeping two (as the pre-Phase-6 code did)
     // removes a redundant allocation, not just redundant bookkeeping.
     uniform_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
-    shadow_uniform_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
+    // Keyed by entity and shadow view (ADR-0051): 0 is the sun's, 1 + i
+    // local view i, since each view draws the entity with its own matrix.
+    shadow_uniform_pool: HashMap<(hecs::Entity, u32), (wgpu::Buffer, wgpu::BindGroup)>,
     joint_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
     // UI/text pass — a second shader/pipeline (alpha-blended, depth-always)
     // reusing `texture_bind_group_layout` above for its glyph atlas
@@ -742,6 +834,22 @@ pub struct RenderContext {
     lights_buffer: wgpu::Buffer,
     light_list_buffer: wgpu::Buffer,
     lights_bind_group: wgpu::BindGroup,
+    // Kept to rebuild `lights_bind_group` when the local shadow maps grow
+    // (ADR-0051), the one time its shape changes.
+    lights_bind_group_layout: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    brdf_lut_view: wgpu::TextureView,
+    ibl_sampler: wgpu::Sampler,
+    // Local lights' shadow maps (ADR-0051): a depth texture array, one
+    // `LOCAL_SHADOW_SIZE`² layer per view, allocated on first use and
+    // grown (never shrunk) to the most views a frame has needed, rounded
+    // up to a power of two. Until then binding 8 holds a 1x1 placeholder
+    // no light reads. `local_shadow_layers` are the per-layer render
+    // targets; `shadow_views_buffer` (binding 9) is allocated once at
+    // `MAX_LOCAL_SHADOW_VIEWS`.
+    local_shadow_layers: Vec<wgpu::TextureView>,
+    local_shadow_array_view: wgpu::TextureView,
+    shadow_views_buffer: wgpu::Buffer,
     // Shadow map render pass (Phase 5) — depth-only, fixed resolution
     // (`SHADOW_MAP_SIZE`): built once here, not per `draw()` call (the
     // shadow map's size never depends on the output surface's width/height
@@ -754,11 +862,6 @@ pub struct RenderContext {
     // they need the material textures too; every other drawable is
     // depth-only. Double-sided materials (ADR-0049) draw with no culling.
     shadow_pipelines: [[[wgpu::RenderPipeline; 2]; 2]; 2],
-    // Not a struct field: unlike `shadow_map_view` (read every frame in
-    // `draw()`), the sampler is only needed once, up front, to build
-    // `lights_bind_group` — wgpu's bind group holds its own internal
-    // refcount on the sampler resource, so nothing here needs to keep a
-    // Rust-level handle to it alive afterward.
     shadow_map_view: wgpu::TextureView,
     // Tone-map pass (rendering design doc, step 1) — a fullscreen triangle
     // reading `FrameTargets::hdr_view` and writing the output format, so
@@ -1030,6 +1133,121 @@ fn build_shadow_pipeline(
     })
 }
 
+/// Every resource in the lighting bind group (see its layout in
+/// `RenderContext::from_core`).
+struct LightsBindings<'a> {
+    lights_buffer: &'a wgpu::Buffer,
+    shadow_map_view: &'a wgpu::TextureView,
+    shadow_sampler: &'a wgpu::Sampler,
+    light_list_buffer: &'a wgpu::Buffer,
+    ibl_specular: &'a wgpu::Texture,
+    brdf_lut_view: &'a wgpu::TextureView,
+    ibl_sampler: &'a wgpu::Sampler,
+    ibl_specular_b: &'a wgpu::Texture,
+    local_shadow_maps: &'a wgpu::TextureView,
+    shadow_views_buffer: &'a wgpu::Buffer,
+}
+
+fn build_lights_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    b: &LightsBindings,
+) -> wgpu::BindGroup {
+    let cube_view = |texture: &wgpu::Texture| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        })
+    };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("weft-lights-bind-group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: b.lights_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(b.shadow_map_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(b.shadow_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: b.light_list_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&cube_view(b.ibl_specular)),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(b.brdf_lut_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(b.ibl_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&cube_view(b.ibl_specular_b)),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(b.local_shadow_maps),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: b.shadow_views_buffer.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+/// The local shadow maps' texture array (ADR-0051) with `layers` layers of
+/// `LOCAL_SHADOW_SIZE`², as the array view the lighting group binds and one
+/// render-target view per layer. `layers = 0` is the 1x1, one-layer
+/// placeholder bound until a local light casts a shadow.
+fn local_shadow_maps(
+    device: &wgpu::Device,
+    layers: u32,
+) -> (wgpu::TextureView, Vec<wgpu::TextureView>) {
+    let size = if layers == 0 { 1 } else { LOCAL_SHADOW_SIZE };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("weft-local-shadow-maps"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers.max(1),
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let array = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let targets = (0..layers)
+        .map(|layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("weft-local-shadow-layer"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (array, targets)
+}
+
 /// Looks up `entity` in `pool`, updating its buffer's contents in place via
 /// `queue.write_buffer` when it already exists and is the right size, or
 /// creating a fresh buffer+bind-group (mirroring the pre-Phase-6
@@ -1041,12 +1259,12 @@ fn build_shadow_pipeline(
 /// fixed by its skin, which doesn't change frame to frame) but falls back
 /// to a fresh allocation rather than risking a `write_buffer` panic.
 #[allow(clippy::too_many_arguments)]
-fn write_pooled_buffer<'a>(
+fn write_pooled_buffer<'a, K: std::hash::Hash + Eq + Copy>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
-    pool: &'a mut HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
-    entity: hecs::Entity,
+    pool: &'a mut HashMap<K, (wgpu::Buffer, wgpu::BindGroup)>,
+    entity: K,
     label: &str,
     contents: &[u8],
     usage: wgpu::BufferUsages,
@@ -1198,6 +1416,8 @@ impl RenderContext {
         //   3  light list (read-only storage, `array<GpuLight>`)
         //   4  prefiltered specular cube   5  BRDF LUT
         //   6  IBL filtering sampler (ADR-0031; irradiance is SH in 0)
+        //   7  `map_b`'s specular cube (ADR-0040)
+        //   8  local shadow maps (depth array)   9  their views (ADR-0051)
         let lights_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("weft-lights-layout"),
@@ -1273,6 +1493,28 @@ impl RenderContext {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::Cube,
                             multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 8,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 9,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                std::mem::size_of::<GpuShadowView>() as u64,
+                            ),
                         },
                         count: None,
                     },
@@ -1562,12 +1804,6 @@ impl RenderContext {
         // The crossfade's second environment (ADR-0040): the same shape,
         // left black until a scene sets `map_b`.
         let ibl_specular_b = specular_cube("weft-ibl-specular-b");
-        let cube_view = |texture: &wgpu::Texture| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::Cube),
-                ..Default::default()
-            })
-        };
         let brdf_lut_view = upload_brdf_lut(device, &core.queue);
         let ibl_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("weft-ibl-sampler"),
@@ -1579,44 +1815,29 @@ impl RenderContext {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let lights_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("weft-lights-bind-group"),
-            layout: &lights_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: lights_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_map_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: light_list_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&cube_view(&ibl_specular)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&brdf_lut_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&ibl_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&cube_view(&ibl_specular_b)),
-                },
-            ],
+        let (local_shadow_array_view, local_shadow_layers) = local_shadow_maps(device, 0);
+        let shadow_views_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-shadow-views"),
+            size: (MAX_LOCAL_SHADOW_VIEWS * std::mem::size_of::<GpuShadowView>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+        let lights_bind_group = build_lights_bind_group(
+            device,
+            &lights_bind_group_layout,
+            &LightsBindings {
+                lights_buffer: &lights_buffer,
+                shadow_map_view: &shadow_map_view,
+                shadow_sampler: &shadow_sampler,
+                light_list_buffer: &light_list_buffer,
+                ibl_specular: &ibl_specular,
+                brdf_lut_view: &brdf_lut_view,
+                ibl_sampler: &ibl_sampler,
+                ibl_specular_b: &ibl_specular_b,
+                local_shadow_maps: &local_shadow_array_view,
+                shadow_views_buffer: &shadow_views_buffer,
+            },
+        );
 
         let tonemap_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-tonemap-shader"),
@@ -1943,6 +2164,13 @@ impl RenderContext {
             lights_buffer,
             light_list_buffer,
             lights_bind_group,
+            lights_bind_group_layout,
+            shadow_sampler,
+            brdf_lut_view,
+            ibl_sampler,
+            local_shadow_layers,
+            local_shadow_array_view,
+            shadow_views_buffer,
             shadow_pipelines,
             shadow_map_view,
             tonemap_shader,
@@ -2603,6 +2831,140 @@ impl RenderContext {
         self.targets.as_ref().unwrap()
     }
 
+    /// Grows the local shadow maps (ADR-0051) to hold `views` layers, if
+    /// they don't yet: to the next power of two, at most
+    /// `MAX_LOCAL_SHADOW_VIEWS`, and rebuilds the lighting bind group around
+    /// the new texture. Never shrinks them.
+    fn ensure_local_shadow_capacity(&mut self, views: usize) {
+        if views <= self.local_shadow_layers.len() {
+            return;
+        }
+        let layers = views.next_power_of_two().min(MAX_LOCAL_SHADOW_VIEWS) as u32;
+        let (array, targets) = local_shadow_maps(&self.core.device, layers);
+        self.local_shadow_array_view = array;
+        self.local_shadow_layers = targets;
+        self.lights_bind_group = build_lights_bind_group(
+            &self.core.device,
+            &self.lights_bind_group_layout,
+            &LightsBindings {
+                lights_buffer: &self.lights_buffer,
+                shadow_map_view: &self.shadow_map_view,
+                shadow_sampler: &self.shadow_sampler,
+                light_list_buffer: &self.light_list_buffer,
+                ibl_specular: &self.ibl_specular,
+                brdf_lut_view: &self.brdf_lut_view,
+                ibl_sampler: &self.ibl_sampler,
+                ibl_specular_b: &self.ibl_specular_b,
+                local_shadow_maps: &self.local_shadow_array_view,
+                shadow_views_buffer: &self.shadow_views_buffer,
+            },
+        );
+    }
+
+    /// Everything a shadow view needs to draw each shadow-casting drawable
+    /// (ADR-0051): its buffers, loaded once whatever the number of views,
+    /// a cutout's material textures, a skinned mesh's joints, and its
+    /// bounds in the world for culling.
+    fn shadow_draws(
+        &mut self,
+        drawables: &[Drawable],
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<Vec<ShadowDraw>, RenderError> {
+        let mut draws = Vec::new();
+        for drawable in drawables.iter().filter(|d| d.casts_shadow) {
+            let textures = match drawable.alpha_mode == AlphaMode::Mask {
+                true => Some(material_bind_group(
+                    drawable,
+                    &mut self.texture_cache,
+                    &self.core.device,
+                    &self.core.queue,
+                    asset_store,
+                    &self.texture_bind_group_layout,
+                    &self.sampler,
+                    &self.white_view,
+                    &self.flat_normal_view,
+                    &self.white_bind_group,
+                )?),
+                false => None,
+            };
+            let (vertex, index, count, bounds, joints) =
+                match (&drawable.mesh, &drawable.skin, &drawable.joint_matrices) {
+                    (MeshKind::Asset(mesh_hash), Some(skin_hash), Some(matrices)) => {
+                        let key = (
+                            mesh_hash.clone(),
+                            skin_hash.clone(),
+                            drawable.tangent.clone(),
+                        );
+                        if !self.skin_cache.contains(&key) {
+                            let buffers = load_skinned_mesh_buffers(
+                                &key.0,
+                                &key.1,
+                                key.2.as_deref(),
+                                &self.core.device,
+                                asset_store,
+                            )?;
+                            self.skin_cache.put(key.clone(), buffers);
+                        }
+                        let (vb, ib, count, bounds) = self.skin_cache.get(&key).unwrap().clone();
+                        // Shared with the main pass (Phase 6): both fill
+                        // the same entity's slot from the identical
+                        // `matrices`, so whichever runs first creates it
+                        // and the other rewrites it.
+                        let joints = write_pooled_buffer(
+                            &self.core.device,
+                            &self.core.queue,
+                            &self.joint_bind_group_layout,
+                            &mut self.joint_pool,
+                            drawable.entity,
+                            "weft-joint-matrices",
+                            bytemuck::cast_slice(matrices.as_slice()),
+                            wgpu::BufferUsages::STORAGE,
+                        )
+                        .clone();
+                        (vb, ib, count, bounds, Some(joints))
+                    }
+                    (mesh, _, _) => {
+                        let (vb, ib, count, bounds) = match mesh {
+                            MeshKind::Cube => self.cube_buffers.clone(),
+                            MeshKind::Plane => self.plane_buffers.clone(),
+                            MeshKind::Sphere => self.sphere_buffers.clone(),
+                            MeshKind::Asset(hash) => {
+                                let key = (hash.clone(), drawable.tangent.clone());
+                                if !self.mesh_cache.contains(&key) {
+                                    let buffers = load_mesh_buffers(
+                                        hash,
+                                        drawable.tangent.as_deref(),
+                                        &self.core.device,
+                                        asset_store,
+                                    )?;
+                                    self.mesh_cache.put(key.clone(), buffers);
+                                }
+                                self.mesh_cache.get(&key).unwrap().clone()
+                            }
+                        };
+                        (vb, ib, count, bounds, None)
+                    }
+                };
+            let model = drawable.transform.to_matrix();
+            draws.push(ShadowDraw {
+                entity: drawable.entity,
+                model,
+                alpha: drawable.alpha,
+                alpha_cutoff: drawable.alpha_cutoff,
+                uv_transform: drawable.uv_transform,
+                uv_rotation: drawable.uv_rotation_uniform(),
+                double_sided: drawable.double_sided,
+                vertex,
+                index,
+                count,
+                textures,
+                joints,
+                sphere: bounds.map(|b| world_sphere(model, b)),
+            });
+        }
+        Ok(draws)
+    }
+
     /// Records one frame into `encoder`: the shadow pass, the main 3D pass
     /// into the cached HDR target, the tone-map pass from there into
     /// `color_view` (of `color_format`), then the UI pass on top. Doesn't
@@ -2664,17 +3026,49 @@ impl RenderContext {
             None => None,
         };
 
-        // Shadow map pass (Phase 5) — recorded first, into `self.shadow_map_view`,
-        // so the main pass below can sample it. Skipped (map left cleared to
-        // 1.0 / "unoccluded") when the scene has no shadow caster, keeping a
-        // zero-shadow-caster scene's GPU work close to what it was before
-        // this phase.
-        {
+        // Shadow passes (Phase 5, ADR-0051) — recorded first, so the main
+        // pass below can sample them. The sun's map is always cleared (to
+        // 1.0, "unoccluded") and drawn into only when the scene has a
+        // directional caster, keeping a scene without one close to its
+        // pre-shadow GPU work. Each local light's view then gets its own
+        // layer of the local shadow maps. Every view draws only the
+        // casters whose bounds reach its frustum.
+        let sun_view_proj = (lights.uniforms.shadow_caster_index >= 0)
+            .then(|| Mat4::from_cols_array_2d(&lights.uniforms.shadow_view_proj));
+        self.ensure_local_shadow_capacity(lights.shadow_views.len());
+        let shadow_draws = if sun_view_proj.is_some() || !lights.shadow_views.is_empty() {
+            self.shadow_draws(drawables, &asset_store)?
+        } else {
+            Vec::new()
+        };
+        if !lights.shadow_views.is_empty() {
+            self.core.queue.write_buffer(
+                &self.shadow_views_buffer,
+                0,
+                bytemuck::cast_slice(&lights.shadow_views),
+            );
+        }
+        let mut shadow_targets = vec![(self.shadow_map_view.clone(), sun_view_proj, None)];
+        shadow_targets.extend(
+            lights
+                .shadow_views
+                .iter()
+                .zip(&lights.shadow_cones)
+                .zip(&self.local_shadow_layers)
+                .map(|((view, cone), layer)| {
+                    (
+                        layer.clone(),
+                        Some(Mat4::from_cols_array_2d(&view.view_proj)),
+                        *cone,
+                    )
+                }),
+        );
+        for (view_index, (target, view_proj, cone)) in shadow_targets.iter().enumerate() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weft-shadow-pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_map_view,
+                    view: target,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -2685,155 +3079,57 @@ impl RenderContext {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-
-            if lights.uniforms.shadow_caster_index >= 0 {
-                for drawable in drawables {
-                    // Only a cutout's shadow reads the material (its alpha
-                    // factor, UV transform and cutoff, ADR-0048); the
-                    // depth-only pipelines ignore all but the matrices.
-                    let cutout = drawable.alpha_mode == AlphaMode::Mask;
-                    let uniforms = Uniforms {
-                        view_proj: lights.uniforms.shadow_view_proj,
-                        model: drawable.transform.to_matrix().to_cols_array_2d(),
-                        color: [0.0, 0.0, 0.0, drawable.alpha],
-                        material: [0.0; 4],
-                        camera_pos: [0.0; 4],
-                        uv_transform: drawable.uv_transform,
-                        emissive: [0.0, 0.0, 0.0, drawable.alpha_cutoff],
-                        uv_rotation: drawable.uv_rotation_uniform(),
-                    };
-                    let texture_bind_group = match cutout {
-                        true => Some(material_bind_group(
-                            drawable,
-                            &mut self.texture_cache,
-                            &self.core.device,
-                            &self.core.queue,
-                            &asset_store,
-                            &self.texture_bind_group_layout,
-                            &self.sampler,
-                            &self.white_view,
-                            &self.flat_normal_view,
-                            &self.white_bind_group,
-                        )?),
-                        false => None,
-                    };
-                    let bind_group = write_pooled_buffer(
-                        &self.core.device,
-                        &self.core.queue,
-                        &self.bind_group_layout,
-                        &mut self.shadow_uniform_pool,
-                        drawable.entity,
-                        "weft-shadow-draw-uniforms",
-                        bytemuck::bytes_of(&uniforms),
-                        wgpu::BufferUsages::UNIFORM,
-                    );
-
-                    let skinned = match (&drawable.mesh, &drawable.skin, &drawable.joint_matrices) {
-                        (MeshKind::Asset(mesh_hash), Some(skin_hash), Some(matrices)) => Some((
-                            mesh_hash.clone(),
-                            skin_hash.clone(),
-                            drawable.tangent.clone(),
-                            matrices,
-                        )),
-                        _ => None,
-                    };
-
-                    if let Some((mesh_hash, skin_hash, tangent_hash, matrices)) = skinned {
-                        let key = (mesh_hash, skin_hash, tangent_hash);
-                        if !self.skin_cache.contains(&key) {
-                            let buffers = load_skinned_mesh_buffers(
-                                &key.0,
-                                &key.1,
-                                key.2.as_deref(),
-                                &self.core.device,
-                                &asset_store,
-                            )?;
-                            self.skin_cache.put(key.clone(), buffers);
-                        }
-                        let (vertex_buffer, index_buffer, index_count) =
-                            self.skin_cache.get(&key).unwrap();
-
-                        // Shared with the main pass below (Phase 6) — both
-                        // fill the same entity's slot from the identical
-                        // `matrices`, so whichever pass runs first creates
-                        // it and the other just reuses/rewrites it, rather
-                        // than each pass keeping its own copy.
-                        let joint_bind_group = write_pooled_buffer(
-                            &self.core.device,
-                            &self.core.queue,
-                            &self.joint_bind_group_layout,
-                            &mut self.joint_pool,
-                            drawable.entity,
-                            "weft-joint-matrices",
-                            bytemuck::cast_slice(matrices.as_slice()),
-                            wgpu::BufferUsages::STORAGE,
-                        );
-
-                        let sided = &self.shadow_pipelines[drawable.double_sided as usize];
-                        match &texture_bind_group {
-                            Some(textures) => {
-                                pass.set_pipeline(&sided[1][1]);
-                                pass.set_bind_group(0, bind_group, &[]);
-                                pass.set_bind_group(1, textures, &[]);
-                                pass.set_bind_group(2, joint_bind_group, &[]);
-                            }
-                            None => {
-                                pass.set_pipeline(&sided[0][1]);
-                                pass.set_bind_group(0, bind_group, &[]);
-                                pass.set_bind_group(1, joint_bind_group, &[]);
-                            }
-                        }
-                        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..*index_count, 0, 0..1);
-                        continue;
-                    }
-
-                    let (vertex_buffer, index_buffer, index_count) = match &drawable.mesh {
-                        MeshKind::Cube => (
-                            &self.cube_buffers.0,
-                            &self.cube_buffers.1,
-                            self.cube_buffers.2,
-                        ),
-                        MeshKind::Plane => (
-                            &self.plane_buffers.0,
-                            &self.plane_buffers.1,
-                            self.plane_buffers.2,
-                        ),
-                        MeshKind::Sphere => (
-                            &self.sphere_buffers.0,
-                            &self.sphere_buffers.1,
-                            self.sphere_buffers.2,
-                        ),
-                        MeshKind::Asset(hash) => {
-                            let key = (hash.clone(), drawable.tangent.clone());
-                            if !self.mesh_cache.contains(&key) {
-                                let buffers = load_mesh_buffers(
-                                    hash,
-                                    drawable.tangent.as_deref(),
-                                    &self.core.device,
-                                    &asset_store,
-                                )?;
-                                self.mesh_cache.put(key.clone(), buffers);
-                            }
-                            let (vb, ib, count) = self.mesh_cache.get(&key).unwrap();
-                            (vb, ib, *count)
-                        }
-                    };
-
-                    let sided = &self.shadow_pipelines[drawable.double_sided as usize];
-                    match &texture_bind_group {
-                        Some(textures) => {
-                            pass.set_pipeline(&sided[1][0]);
-                            pass.set_bind_group(1, textures, &[]);
-                        }
-                        None => pass.set_pipeline(&sided[0][0]),
-                    }
-                    pass.set_bind_group(0, bind_group, &[]);
-                    pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                    pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..index_count, 0, 0..1);
+            let Some(view_proj) = view_proj else {
+                continue;
+            };
+            let planes = frustum_planes(*view_proj);
+            for draw in &shadow_draws {
+                if draw.sphere.is_some_and(|sphere| {
+                    !sphere_in_frustum(&planes, sphere)
+                        || cone.is_some_and(|cone| !cone.reaches(sphere))
+                }) {
+                    continue;
                 }
+                // Only a cutout's shadow reads the material (its alpha
+                // factor, UV transform and cutoff, ADR-0048); the
+                // depth-only pipelines ignore all but the matrices.
+                let uniforms = Uniforms {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    model: draw.model.to_cols_array_2d(),
+                    color: [0.0, 0.0, 0.0, draw.alpha],
+                    material: [0.0; 4],
+                    camera_pos: [0.0; 4],
+                    uv_transform: draw.uv_transform,
+                    emissive: [0.0, 0.0, 0.0, draw.alpha_cutoff],
+                    uv_rotation: draw.uv_rotation,
+                };
+                let bind_group = write_pooled_buffer(
+                    &self.core.device,
+                    &self.core.queue,
+                    &self.bind_group_layout,
+                    &mut self.shadow_uniform_pool,
+                    (draw.entity, view_index as u32),
+                    "weft-shadow-draw-uniforms",
+                    bytemuck::bytes_of(&uniforms),
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                let sided = &self.shadow_pipelines[draw.double_sided as usize];
+                pass.set_pipeline(
+                    &sided[draw.textures.is_some() as usize][draw.joints.is_some() as usize],
+                );
+                pass.set_bind_group(0, bind_group, &[]);
+                match (&draw.textures, &draw.joints) {
+                    (Some(textures), Some(joints)) => {
+                        pass.set_bind_group(1, textures, &[]);
+                        pass.set_bind_group(2, joints, &[]);
+                    }
+                    (Some(textures), None) => pass.set_bind_group(1, textures, &[]),
+                    (None, Some(joints)) => pass.set_bind_group(1, joints, &[]),
+                    (None, None) => {}
+                }
+                pass.set_vertex_buffer(0, draw.vertex.slice(..));
+                pass.set_index_buffer(draw.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..draw.count, 0, 0..1);
             }
         }
 
@@ -3022,7 +3318,7 @@ impl RenderContext {
                         )?;
                         self.skin_cache.put(key.clone(), buffers);
                     }
-                    let (vertex_buffer, index_buffer, index_count) =
+                    let (vertex_buffer, index_buffer, index_count, _) =
                         self.skin_cache.get(&key).unwrap();
 
                     // Shared with the shadow pass above (Phase 6) — see
@@ -3076,7 +3372,7 @@ impl RenderContext {
                             )?;
                             self.mesh_cache.put(key.clone(), buffers);
                         }
-                        let (vb, ib, count) = self.mesh_cache.get(&key).unwrap();
+                        let (vb, ib, count, _) = self.mesh_cache.get(&key).unwrap();
                         (vb, ib, *count)
                     }
                 };
@@ -3335,9 +3631,11 @@ impl RenderContext {
         let live_entities: std::collections::HashSet<hecs::Entity> =
             drawables.iter().map(|d| d.entity).collect();
         self.uniform_pool.retain(|e, _| live_entities.contains(e));
-        if lights.uniforms.shadow_caster_index >= 0 {
+        if !shadow_draws.is_empty() {
+            // View 0 is the sun's; local views are 1 to their count.
+            let views = lights.shadow_views.len() as u32;
             self.shadow_uniform_pool
-                .retain(|e, _| live_entities.contains(e));
+                .retain(|(e, view), _| live_entities.contains(e) && *view <= views);
         }
         let live_skinned: std::collections::HashSet<hecs::Entity> = drawables
             .iter()
@@ -3864,6 +4162,146 @@ fn sun_disc(
     ([toward.x, toward.y, toward.z, radius], [r, g, b, 0.0])
 }
 
+/// A spot's cone as the shadow views cull with it (ADR-0051): a draw whose
+/// bounds lie wholly outside it can't shadow anything the spot lights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SpotCone {
+    apex: Vec3,
+    /// Unit direction the light travels.
+    axis: Vec3,
+    /// The outer half-angle, in radians.
+    outer: f32,
+}
+
+impl SpotCone {
+    /// Whether a sphere is at least partly inside the cone (conservative:
+    /// the sphere's angular radius as seen from the apex is added to the
+    /// cone's).
+    fn reaches(&self, (center, radius): (Vec3, f32)) -> bool {
+        let to = center - self.apex;
+        let distance = to.length();
+        if distance <= radius {
+            return true;
+        }
+        let angle = (to.dot(self.axis) / distance).clamp(-1.0, 1.0).acos();
+        angle - (radius / distance).asin() <= self.outer
+    }
+}
+
+/// A shadow-casting spot or point light's views (ADR-0051).
+#[derive(Debug, Clone, PartialEq)]
+struct LocalShadow {
+    /// `GpuLight::spot_dir.w`: 0 for a spot's one view down its axis,
+    /// else bit `f` set for each cube face `f` (+X, −X, +Y, −Y, +Z, −Z)
+    /// that has a view.
+    mask: u8,
+    /// One view per set bit, in face order, or the spot's one view.
+    views: Vec<GpuShadowView>,
+    /// A spot's cone, which every one of its views also culls by.
+    cone: Option<SpotCone>,
+}
+
+/// Each cube face's axis and the up vector its view is built with, in
+/// `LocalShadow::mask`'s bit order. The shader picks a receiver's face by
+/// its direction's major axis, so any up vector works.
+const CUBE_FACES: [(Vec3, Vec3); 6] = [
+    (Vec3::X, Vec3::Y),
+    (Vec3::NEG_X, Vec3::Y),
+    (Vec3::Y, Vec3::Z),
+    (Vec3::NEG_Y, Vec3::Z),
+    (Vec3::Z, Vec3::Y),
+    (Vec3::NEG_Z, Vec3::Y),
+];
+
+/// The shadow views of `light`, at `transform`, if it's a spot or point
+/// light with `casts_shadow` (ADR-0051); `None` otherwise. A spot no wider
+/// than `MAX_SINGLE_VIEW_CONE_DEGREES` gets one square perspective view down
+/// its axis, wide enough for its outer cone; a wider spot, and a point
+/// light, get 90-degree views down the cube faces, a spot only those its
+/// cone reaches. Each view is widened by `LOCAL_SHADOW_GUARD_TEXELS` on
+/// every side and reaches out to the light's range. Expects a light that
+/// passed `validate_light`.
+fn local_shadow(transform: &Transform, light: &Light) -> Option<LocalShadow> {
+    if !light.casts_shadow {
+        return None;
+    }
+    let (range, spot) = match light.kind {
+        LightKind::Directional { .. } => return None,
+        LightKind::Point { range } => (range, None),
+        LightKind::Spot {
+            direction,
+            range,
+            outer_cone_degrees,
+            ..
+        } => (
+            range,
+            Some((
+                light_direction(transform, direction).normalize(),
+                outer_cone_degrees,
+            )),
+        ),
+    };
+    let position = transform.position;
+    let cone = spot.map(|(axis, outer)| SpotCone {
+        apex: position,
+        axis,
+        outer: outer.to_radians(),
+    });
+    let size = LOCAL_SHADOW_SIZE as f32;
+    let widen = size / (size - 2.0 * LOCAL_SHADOW_GUARD_TEXELS);
+    let near = LOCAL_SHADOW_NEAR.min(range * 0.5);
+    let view = |forward: Vec3, up: Vec3, tan_half: f32| {
+        let tan_half = tan_half * widen;
+        let proj =
+            glam::camera::rh::proj::directx::perspective(2.0 * tan_half.atan(), 1.0, near, range);
+        let view = glam::camera::rh::view::look_at_mat4(position, position + forward, up);
+        GpuShadowView {
+            view_proj: (proj * view).to_cols_array_2d(),
+            params: [
+                2.0 * tan_half / size,
+                LOCAL_SHADOW_NORMAL_OFFSET_TEXELS,
+                LOCAL_SHADOW_DEPTH_BIAS_TEXELS,
+                0.0,
+            ],
+        }
+    };
+    match spot {
+        Some((direction, outer)) if outer <= MAX_SINGLE_VIEW_CONE_DEGREES => {
+            let up = if direction.dot(Vec3::Y).abs() > 0.99 {
+                Vec3::X
+            } else {
+                Vec3::Y
+            };
+            let tan_half = f64::from(outer).to_radians().tan() as f32;
+            Some(LocalShadow {
+                mask: 0,
+                views: vec![view(direction, up, tan_half)],
+                cone,
+            })
+        }
+        _ => {
+            let mut mask = 0u8;
+            let mut views = Vec::new();
+            for (face, (axis, up)) in CUBE_FACES.iter().enumerate() {
+                let reached = match spot {
+                    None => true,
+                    Some((direction, outer)) => {
+                        let angle = f64::from(direction.dot(*axis).clamp(-1.0, 1.0))
+                            .acos()
+                            .to_degrees();
+                        angle <= f64::from(outer) + CUBE_FACE_ANGULAR_RADIUS_DEGREES + 1e-3
+                    }
+                };
+                if reached {
+                    mask |= 1 << face;
+                    views.push(view(*axis, *up, 1.0));
+                }
+            }
+            Some(LocalShadow { mask, views, cone })
+        }
+    }
+}
+
 fn extract_scene(
     world: &hecs::World,
     width: u32,
@@ -3913,6 +4351,7 @@ fn extract_scene(
                     uv_transform: validate_uv_transform(e, mat)?,
                     uv_rotation: validate_uv_rotation(e, mat)?,
                     double_sided: mat.double_sided,
+                    casts_shadow: m.casts_shadow,
                     alpha_mode: mat.alpha_mode,
                     alpha: validate_alpha(e, "alpha", mat.alpha)?,
                     alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
@@ -3958,21 +4397,41 @@ fn extract_scene(
         validate_light(*entity, light)?;
     }
 
-    // Shadow caster validation (Phase 5) — at most one `Light` may set
-    // `casts_shadow`, and it must be `Directional` (point- and spot-light
-    // shadows are the roadmap's next item, see `Light`'s doc comment).
-    let shadow_caster_count = scene_lights
+    // Shadow caster validation (Phase 5, ADR-0051): at most one
+    // directional light may set `casts_shadow`, and the spot and point
+    // lights that do must fit the local shadow views' budget.
+    let directional_casters = scene_lights
         .iter()
-        .filter(|(_, _, l)| l.casts_shadow)
+        .filter(|(_, _, l)| l.casts_shadow && matches!(l.kind, LightKind::Directional { .. }))
         .count();
-    if shadow_caster_count > 1 {
-        return Err(RenderError::MultipleShadowCasters(shadow_caster_count));
+    if directional_casters > 1 {
+        return Err(RenderError::MultipleShadowCasters(directional_casters));
     }
-    if let Some((_, _, light)) = scene_lights.iter().find(|(_, _, l)| l.casts_shadow) {
-        if !matches!(light.kind, LightKind::Directional { .. }) {
-            return Err(RenderError::UnsupportedShadowCaster);
-        }
+    let local_shadows: Vec<Option<LocalShadow>> = scene_lights
+        .iter()
+        .map(|(_, transform, light)| local_shadow(transform, light))
+        .collect();
+    let local_views: usize = local_shadows.iter().flatten().map(|s| s.views.len()).sum();
+    if local_views > MAX_LOCAL_SHADOW_VIEWS {
+        return Err(RenderError::ShadowBudgetExceeded {
+            views: local_views,
+            casters: scene_lights
+                .iter()
+                .zip(&local_shadows)
+                .filter_map(|((entity, _, light), shadow)| {
+                    let kind = match light.kind {
+                        LightKind::Spot { .. } => "spot",
+                        _ => "point",
+                    };
+                    shadow
+                        .as_ref()
+                        .map(|s| (format!("{entity:?}"), kind, s.views.len()))
+                })
+                .collect(),
+        });
     }
+    let mut shadow_views = Vec::with_capacity(local_views);
+    let mut shadow_cones = Vec::with_capacity(local_views);
 
     let environment_lighting = environment_lighting(&environment)?;
 
@@ -3997,7 +4456,20 @@ fn extract_scene(
         1
     } else {
         let count = scene_lights.len();
-        for (i, (_, transform, light)) in scene_lights.into_iter().enumerate() {
+        for (i, ((_, transform, light), shadow)) in
+            scene_lights.into_iter().zip(local_shadows).enumerate()
+        {
+            // A local caster's slot (ADR-0051): its first view plus 1, and
+            // its cube-face mask; zero for every other light.
+            let (slot, mask) = match shadow {
+                Some(shadow) => {
+                    let slot = shadow_views.len() as f32 + 1.0;
+                    shadow_cones.extend(std::iter::repeat_n(shadow.cone, shadow.views.len()));
+                    shadow_views.extend(shadow.views);
+                    (slot, f32::from(shadow.mask))
+                }
+                None => (0.0, 0.0),
+            };
             let color_intensity = [
                 light.color[0],
                 light.color[1],
@@ -4018,8 +4490,8 @@ fn extract_scene(
                 LightKind::Point { range } => GpuLight {
                     pos_or_dir: [position.x, position.y, position.z, LIGHT_POINT],
                     color_intensity,
-                    range: [range, 0.0, 0.0, 0.0],
-                    spot_dir: [0.0; 4],
+                    range: [range, 0.0, 0.0, slot],
+                    spot_dir: [0.0, 0.0, 0.0, mask],
                 },
                 LightKind::Spot {
                     direction,
@@ -4032,14 +4504,16 @@ fn extract_scene(
                     GpuLight {
                         pos_or_dir: [position.x, position.y, position.z, LIGHT_SPOT],
                         color_intensity,
-                        range: [range, scale, offset, 0.0],
-                        spot_dir: [direction.x, direction.y, direction.z, 0.0],
+                        range: [range, scale, offset, slot],
+                        spot_dir: [direction.x, direction.y, direction.z, mask],
                     }
                 }
             });
+            // The sun's map is the directional caster's alone; a local
+            // caster's shadow is its slot above (ADR-0051).
             if light.casts_shadow {
-                shadow_caster_index = i as i32;
                 if let LightKind::Directional { direction } = light.kind {
+                    shadow_caster_index = i as i32;
                     let direction = light_direction(&transform, direction);
                     shadow_view_proj =
                         shadow_view_proj_for(direction, camera.target).to_cols_array_2d();
@@ -4071,6 +4545,8 @@ fn extract_scene(
     let lights = Lights {
         uniforms,
         list: gpu_lights,
+        shadow_views,
+        shadow_cones,
         ground,
     };
 
@@ -4322,7 +4798,59 @@ fn upload_mesh(device: &wgpu::Device, data: &mesh::MeshData) -> MeshBuffers {
         contents: bytemuck::cast_slice(&data.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
-    (vertex_buffer, index_buffer, data.indices.len() as u32)
+    let bounds = bounding_sphere(data.vertices.iter().map(|v| Vec3::from(v.position)));
+    (
+        vertex_buffer,
+        index_buffer,
+        data.indices.len() as u32,
+        bounds,
+    )
+}
+
+/// The sphere around `points`' axis-aligned bounding box: its center and
+/// half diagonal. `None` for no points. Not the tightest sphere, but cheap,
+/// deterministic and always enclosing, which is all culling needs.
+fn bounding_sphere(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, f32)> {
+    let (min, max) = points.fold(None, |acc: Option<(Vec3, Vec3)>, p| match acc {
+        None => Some((p, p)),
+        Some((min, max)) => Some((min.min(p), max.max(p))),
+    })?;
+    Some(((min + max) * 0.5, (max - min).length() * 0.5))
+}
+
+/// `sphere` (in a mesh's own space) moved into the world by `model`: the
+/// center transformed, the radius scaled by the largest axis scale, so the
+/// result encloses the mesh however it's scaled.
+fn world_sphere(model: Mat4, (center, radius): (Vec3, f32)) -> (Vec3, f32) {
+    let scale = model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length());
+    (model.transform_point3(center), radius * scale)
+}
+
+/// The six planes of the frustum `view_proj` sees (wgpu's clip space, depth
+/// from 0 to 1), each `(normal, d)` with the inside where `normal · p + d
+/// >= 0`, normalized so a sphere test reads distances (Gribb and Hartmann).
+fn frustum_planes(view_proj: Mat4) -> [glam::Vec4; 6] {
+    let (r0, r1, r2, r3) = (
+        view_proj.row(0),
+        view_proj.row(1),
+        view_proj.row(2),
+        view_proj.row(3),
+    );
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length())
+}
+
+/// Whether a sphere is at least partly inside the frustum: a conservative
+/// test (a sphere just outside a frustum's corner passes), so it never
+/// drops a caster that could write depth.
+fn sphere_in_frustum(planes: &[glam::Vec4; 6], (center, radius): (Vec3, f32)) -> bool {
+    planes
+        .iter()
+        .all(|p| p.truncate().dot(center) + p.w >= -radius)
 }
 
 fn load_mesh_buffers(
@@ -4352,7 +4880,7 @@ fn upload_skinned_mesh(device: &wgpu::Device, data: &mesh::SkinnedMeshData) -> M
         contents: bytemuck::cast_slice(&data.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
-    (vertex_buffer, index_buffer, data.indices.len() as u32)
+    (vertex_buffer, index_buffer, data.indices.len() as u32, None)
 }
 
 fn load_skinned_mesh_buffers(
@@ -4837,6 +5365,7 @@ fn read_back(
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     /// A fixed world point must land at the same sub-texel position in the
@@ -5424,25 +5953,6 @@ mod tests {
         }
     }
 
-    /// A spot light can't cast shadows yet: that's the next roadmap item.
-    #[test]
-    fn a_spot_shadow_caster_is_unsupported() {
-        let mut world = hecs::World::new();
-        world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
-        world.spawn((
-            Transform::default(),
-            Light {
-                casts_shadow: true,
-                ..spot(Vec3::NEG_Y, 0.0, 30.0)
-            },
-        ));
-        let err = match extract_scene(&world, 16, 16, EnvironmentSettings::default()) {
-            Err(e) => e,
-            Ok(_) => panic!("expected RENDER_UNSUPPORTED_SHADOW_CASTER"),
-        };
-        assert_eq!(err.code(), "RENDER_UNSUPPORTED_SHADOW_CASTER");
-    }
-
     /// The light list's fixed allocation must fit the storage-binding limit
     /// of the weakest adapters wgpu supports, not just the default limits.
     #[test]
@@ -5516,8 +6026,8 @@ mod tests {
         }
     }
 
-    /// More than one `casts_shadow: true` `Light` in one scene is a
-    /// structured error, not "last one wins" or a silent pick.
+    /// More than one directional `casts_shadow: true` `Light` in one scene
+    /// is a structured error, not "last one wins" or a silent pick.
     #[test]
     fn more_than_one_shadow_caster_is_a_structured_error() {
         let mut world = hecs::World::new();
@@ -5532,27 +6042,192 @@ mod tests {
         assert_eq!(err.code(), "RENDER_MULTIPLE_SHADOW_CASTERS");
     }
 
-    /// A `casts_shadow: true` `Point` light is a structured error — point-
-    /// light shadows aren't supported (see `Light`'s doc comment).
+    /// Local shadow casters (ADR-0051): a spot no wider than
+    /// `MAX_SINGLE_VIEW_CONE_DEGREES` takes one view (mask 0), a wider one
+    /// the cube faces its cone reaches, a point light all six. Each light's
+    /// slot is its first view plus 1, in light order, and none of them is
+    /// the sun's shadow caster.
     #[test]
-    fn a_point_light_shadow_caster_is_a_structured_error() {
+    fn local_casters_get_their_views_and_slots_in_light_order() {
         let mut world = hecs::World::new();
         world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
-        world.spawn((
-            Transform::default(),
-            Light {
-                kind: LightKind::Point { range: 5.0 },
-                color: [1.0, 1.0, 1.0],
-                intensity: 1.0,
-                casts_shadow: true,
-            },
-        ));
-
-        let err = match extract_scene(&world, 16, 16, EnvironmentSettings::default()) {
-            Err(e) => e,
-            Ok(_) => panic!("expected RenderError::UnsupportedShadowCaster"),
+        let caster = |light: Light| Light {
+            casts_shadow: true,
+            ..light
         };
-        assert_eq!(err.code(), "RENDER_UNSUPPORTED_SHADOW_CASTER");
+        world.spawn((Transform::default(), caster(spot(Vec3::NEG_Y, 0.0, 60.0))));
+        world.spawn((Transform::default(), caster(spot(Vec3::NEG_Y, 50.0, 80.0))));
+        world.spawn((Transform::default(), point_light(1.0, false)));
+        world.spawn((Transform::default(), caster(point_light(1.0, false))));
+        let lights = extract_scene(&world, 16, 16, EnvironmentSettings::default())
+            .unwrap()
+            .lights;
+        assert_eq!(lights.uniforms.shadow_caster_index, -1);
+        let slots: Vec<[f32; 2]> = lights
+            .list
+            .iter()
+            .map(|l| [l.range[3], l.spot_dir[3]])
+            .collect();
+        // +X, -X, -Y, +Z, -Z: everything but +Y, which an 80-degree cone
+        // straight down never reaches.
+        let down_wide = 0b11_1011;
+        assert_eq!(
+            slots,
+            [[1.0, 0.0], [2.0, down_wide as f32], [0.0, 0.0], [7.0, 63.0]]
+        );
+        assert_eq!(lights.shadow_views.len(), 1 + 5 + 6);
+    }
+
+    /// A spot's one view looks down its axis and holds its whole outer
+    /// cone inside the guard band; a cube face's view holds its 90-degree
+    /// region the same way, so the PCF kernel never reads past a layer's
+    /// edge (ADR-0051).
+    #[test]
+    fn local_views_hold_their_cone_or_face_inside_the_guard_band() {
+        let position = Vec3::new(1.0, 3.0, -2.0);
+        let transform = Transform::from_position(position);
+        let guard = LOCAL_SHADOW_GUARD_TEXELS / LOCAL_SHADOW_SIZE as f32;
+        let uv = |view: &GpuShadowView, point: Vec3| {
+            let clip = Mat4::from_cols_array_2d(&view.view_proj) * point.extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            (
+                Vec3::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z),
+                clip.w,
+            )
+        };
+        let direction = Vec3::new(0.3, -1.0, 0.4).normalize();
+        let shadow = local_shadow(
+            &transform,
+            &Light {
+                casts_shadow: true,
+                ..spot(direction, 10.0, 40.0)
+            },
+        )
+        .unwrap();
+        assert_eq!((shadow.mask, shadow.views.len()), (0, 1));
+        let (center, depth) = uv(&shadow.views[0], position + direction * 4.0);
+        assert!((center.x - 0.5).abs() < 1e-5 && (center.y - 0.5).abs() < 1e-5);
+        assert!((depth - 4.0).abs() < 1e-4 && center.z > 0.0 && center.z < 1.0);
+        // A ray at the outer cone, in any direction around the axis.
+        let side = direction.cross(Vec3::Y).normalize();
+        for k in 0..16 {
+            let around =
+                glam::Quat::from_axis_angle(direction, k as f32 * std::f32::consts::FRAC_PI_8);
+            let edge = glam::Quat::from_axis_angle(around * side, 40f32.to_radians()) * direction;
+            let (p, _) = uv(&shadow.views[0], position + edge * 3.0);
+            for c in [p.x, p.y] {
+                assert!(c > guard * 0.99 && c < 1.0 - guard * 0.99, "{k}: {p:?}");
+            }
+        }
+        // A point light's faces: each face's corner direction lands just
+        // inside its guard band.
+        let shadow = local_shadow(
+            &transform,
+            &Light {
+                casts_shadow: true,
+                ..point_light(1.0, false)
+            },
+        )
+        .unwrap();
+        assert_eq!((shadow.mask, shadow.views.len()), (63, 6));
+        for (view, (axis, up)) in shadow.views.iter().zip(CUBE_FACES) {
+            let right = axis.cross(up);
+            for corner in [right + up, right - up, -right + up, -right - up] {
+                let (p, depth) = uv(view, position + (axis + corner) * 2.0);
+                assert!((depth - 2.0).abs() < 1e-4);
+                for c in [p.x, p.y] {
+                    assert!(
+                        (c - guard).abs() < 1e-4 || (c - (1.0 - guard)).abs() < 1e-4,
+                        "{p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The scene's local casters may take `MAX_LOCAL_SHADOW_VIEWS` views
+    /// and no more (ADR-0051): over it is a structured error listing every
+    /// local caster and its views, never a dropped shadow.
+    #[test]
+    fn the_local_shadow_budget_is_a_structured_error() {
+        let scene = |points: usize, spots: usize| {
+            let mut world = hecs::World::new();
+            world.spawn(camera_at(Vec3::new(0.0, 0.0, 5.0)));
+            world.spawn((Transform::default(), directional_light(true)));
+            for _ in 0..points {
+                world.spawn((Transform::default(), point_light(1.0, true)));
+            }
+            for _ in 0..spots {
+                world.spawn((
+                    Transform::default(),
+                    Light {
+                        casts_shadow: true,
+                        ..spot(Vec3::NEG_Y, 0.0, 30.0)
+                    },
+                ));
+            }
+            extract_scene(&world, 16, 16, EnvironmentSettings::default())
+        };
+        let lights = scene(5, 2).unwrap().lights;
+        assert_eq!(lights.shadow_views.len(), MAX_LOCAL_SHADOW_VIEWS);
+        // The sun is still the one directional caster.
+        assert_eq!(lights.uniforms.shadow_caster_index, 0);
+        let err = match scene(5, 3) {
+            Err(e) => e,
+            Ok(_) => panic!("expected RENDER_SHADOW_BUDGET_EXCEEDED"),
+        };
+        assert_eq!(err.code(), "RENDER_SHADOW_BUDGET_EXCEEDED");
+        match err {
+            RenderError::ShadowBudgetExceeded { views, casters } => {
+                assert_eq!(views, 33);
+                let kinds: Vec<_> = casters.iter().map(|(_, k, v)| (*k, *v)).collect();
+                assert_eq!(kinds[..5], [("point", 6); 5]);
+                assert_eq!(kinds[5..], [("spot", 1); 3]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Culling (ADR-0051): a sphere inside, straddling, or just past a
+    /// frustum's edge, against the planes of a perspective view.
+    #[test]
+    fn spheres_are_culled_only_when_wholly_outside_a_frustum() {
+        let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.1, 10.0);
+        let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let planes = frustum_planes(proj * view);
+        let inside = |c: Vec3, r: f32| sphere_in_frustum(&planes, (c, r));
+        assert!(inside(Vec3::new(0.0, 0.0, -5.0), 0.1));
+        assert!(inside(Vec3::new(5.5, 0.0, -5.0), 1.0)); // straddles x = -z
+        assert!(!inside(Vec3::new(7.0, 0.0, -5.0), 1.0));
+        assert!(!inside(Vec3::new(0.0, 0.0, 1.0), 0.5)); // behind
+        assert!(!inside(Vec3::new(0.0, 0.0, -11.0), 0.5)); // past far
+        assert!(inside(Vec3::new(0.0, 0.0, -10.3), 0.5));
+        // A mesh's sphere follows its model matrix, scaled by its largest axis.
+        let sphere = bounding_sphere([Vec3::splat(-0.5), Vec3::splat(0.5)].into_iter()).unwrap();
+        assert_eq!(sphere, (Vec3::ZERO, 0.75f32.sqrt()));
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.0, 4.0, 1.0),
+            glam::Quat::IDENTITY,
+            Vec3::new(2.0, 0.0, 0.0),
+        );
+        assert_eq!(
+            world_sphere(model, sphere),
+            (Vec3::new(2.0, 0.0, 0.0), 0.75f32.sqrt() * 4.0)
+        );
+        assert_eq!(bounding_sphere(std::iter::empty()), None);
+
+        // A spot's cone (straight down, 30 degrees): inside, straddling its
+        // edge, wholly outside it, and around its apex.
+        let cone = SpotCone {
+            apex: Vec3::new(0.0, 3.0, 0.0),
+            axis: Vec3::NEG_Y,
+            outer: 30f32.to_radians(),
+        };
+        assert!(cone.reaches((Vec3::ZERO, 0.1)));
+        assert!(cone.reaches((Vec3::new(1.9, 0.0, 0.0), 0.3))); // edge at x = 1.73
+        assert!(!cone.reaches((Vec3::new(2.5, 0.0, 0.0), 0.3)));
+        assert!(!cone.reaches((Vec3::new(0.0, 4.0, 0.0), 0.5))); // behind
+        assert!(cone.reaches((Vec3::new(0.3, 3.2, 0.0), 0.5))); // holds the apex
     }
 
     /// A scene with no `casts_shadow: true` light (including the zero-light

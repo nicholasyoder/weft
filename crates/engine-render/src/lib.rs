@@ -16,7 +16,10 @@ pub use components::{
 };
 pub use engine_core::EnvironmentSettings;
 pub use error::RenderError;
-pub use gpu::{render_scene, render_scene_with_context, RenderContext};
+pub use gpu::{
+    render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE,
+    MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
+};
 pub use particles::{particles_step, EmitterShape, ParticleEmitter, MAX_PARTICLES};
 pub use window::WindowRenderer;
 

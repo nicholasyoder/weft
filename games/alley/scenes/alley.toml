@@ -51,7 +51,8 @@ ground_albedo = [0.11, 0.11, 0.10]
 
 # Moonlight: faint and cool, high in the south-west, so the factory's
 # upper storeys catch it and the west wall and the street are mostly in
-# shadow. The only shadow-casting light; the lamps cast none (P7).
+# shadow. The lamps and the floodlight cast shadows too (their prefabs'
+# lights, P7, ADR-0051).
 [[entity]]
 name = "moon"
 [entity.components.Transform]

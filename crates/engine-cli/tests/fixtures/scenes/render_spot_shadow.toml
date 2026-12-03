@@ -1,0 +1,119 @@
+# Shadows from spot lights (ADR-0051). A floor and a wall behind it, lit
+# only by two shadow-casting spots. Left, a narrow spot low on the left
+# (outer 35 degrees, one perspective view down its axis), aimed across a
+# cube: the cube's shadow runs right along the floor to the wall. Right, a
+# lamp-like wide spot 1.8 m up, straight down (outer 80 degrees, so its
+# shadow is drawn in the five cube faces its cone reaches): a post, the
+# cube and a sphere each throw a shadow away from it across the floor. No
+# directional light and a dim environment, so the shadows read as the
+# floor's own dark.
+
+[environment]
+intensity = 0.04
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.2, 2.4, 4.6]
+
+[entity.components.Camera]
+target = [0.2, 0.4, -0.3]
+fov_y_degrees = 50.0
+
+[[entity]]
+name = "floor"
+
+[entity.components.Transform]
+scale = [3.0, 1.0, 3.0]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "wall"
+
+[entity.components.Transform]
+position = [0.0, 1.5, -1.5]
+rotation = [0.7071068, 0.0, 0.0, 0.7071068]
+scale = [3.0, 1.0, 1.5]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "cube"
+
+[entity.components.Transform]
+position = [-1.2, 0.25, -0.5]
+scale = [0.5, 0.5, 0.5]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.8, 0.3, 0.2]
+
+[[entity]]
+name = "narrow_spot"
+
+[entity.components.Transform]
+position = [-2.4, 1.3, 0.9]
+
+[entity.components.Light]
+type = "spot"
+direction = [1.6, -0.8, -2.2]
+range = 10.0
+inner_cone_degrees = 20.0
+outer_cone_degrees = 35.0
+color = [1.0, 0.8, 0.55]
+intensity = 10.0
+casts_shadow = true
+
+[[entity]]
+name = "sphere"
+
+[entity.components.Transform]
+position = [1.7, 0.25, 0.9]
+scale = [0.5, 0.5, 0.5]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.3, 0.5, 0.8]
+
+[[entity]]
+name = "post"
+
+[entity.components.Transform]
+position = [0.5, 0.45, -0.1]
+scale = [0.12, 0.9, 0.12]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.7, 0.7, 0.65]
+
+[[entity]]
+name = "wide_spot"
+
+[entity.components.Transform]
+position = [1.2, 1.8, 0.3]
+
+[entity.components.Light]
+type = "spot"
+direction = [0.0, -1.0, 0.0]
+range = 10.0
+inner_cone_degrees = 50.0
+outer_cone_degrees = 80.0
+color = [0.75, 0.85, 1.0]
+intensity = 6.0
+casts_shadow = true

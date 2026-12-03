@@ -45,12 +45,24 @@ var<storage, read> joint_matrices: array<mat4x4<f32>>;
 // multiplier. `range.x` is a point or spot light's falloff range (unused
 // for directional); `range.yz` a spot's cone as glTF's angle scale and
 // offset. `spot_dir.xyz` is the unit direction a spot's light travels.
-// `range.w` and `spot_dir.w` are reserved (zero).
+// `range.w` is the light's local shadow slot (ADR-0051): 0 for none,
+// else its first view in `shadow_views` plus 1. `spot_dir.w` is that
+// shadow's cube-face mask: 0 for a spot's one perspective view, else bit
+// f set for each cube face f (+X, -X, +Y, -Y, +Z, -Z) it has a view for.
 struct GpuLight {
     pos_or_dir: vec4<f32>,
     color_intensity: vec4<f32>,
     range: vec4<f32>,
     spot_dir: vec4<f32>,
+};
+
+// One local light's shadow view (ADR-0051): a perspective depth map in one
+// layer of `local_shadow_maps`. `params.x` is one texel's world size per
+// meter of view depth; `params.y` and `params.z` the normal offset and
+// depth bias in those texels (gpu.rs's `LOCAL_SHADOW_*_TEXELS`); w unused.
+struct ShadowView {
+    view_proj: mat4x4<f32>,
+    params: vec4<f32>,
 };
 
 // The lighting group's fixed-size uniform (ADR-0030): everything per frame
@@ -61,7 +73,8 @@ struct Lighting {
     shadow_view_proj: mat4x4<f32>,
     // Number of valid entries in `lights` (the buffer may be larger).
     count: u32,
-    // Index into `lights` of the shadow caster, or -1 if the scene has none.
+    // Index into `lights` of the directional shadow caster, or -1 if the
+    // scene has none. Local lights' shadows are their own slots (ADR-0051).
     shadow_caster_index: i32,
     // World-space width of one shadow-map texel, for the PCF kernel's
     // normal-offset bias (ADR-0033).
@@ -114,6 +127,14 @@ var ibl_sampler: sampler;
 // `map_b`'s prefiltered specular cube (ADR-0040), like `ibl_specular`.
 @group(3) @binding(7)
 var ibl_specular_b: texture_cube<f32>;
+// Local lights' shadow maps (ADR-0051): one 2D layer per shadow view, a
+// spot's cone or one cube face of a point light, sampled with
+// `shadow_sampler`. A 1x1 placeholder when no local light casts shadows.
+@group(3) @binding(8)
+var local_shadow_maps: texture_depth_2d_array;
+// Each local shadow view's matrix, indexed by a light's shadow slot.
+@group(3) @binding(9)
+var<storage, read> shadow_views: array<ShadowView>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,

@@ -1,4 +1,4 @@
-use crate::gpu::MAX_LIGHTS;
+use crate::gpu::{MAX_LIGHTS, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES};
 use crate::particles::MAX_PARTICLES;
 
 #[derive(Debug, thiserror::Error)]
@@ -10,13 +10,17 @@ pub enum RenderError {
     #[error("scene has {0} Light entities — at most {MAX_LIGHTS} are supported per scene")]
     TooManyLights(usize),
     #[error(
-        "scene has {0} Light entities with casts_shadow = true — at most 1 is supported per scene"
+        "scene has {0} directional Light entities with casts_shadow = true — at most 1 is supported per scene (spot and point lights have their own budget)"
     )]
     MultipleShadowCasters(usize),
     #[error(
-        "the scene's shadow-casting Light must be a directional light — point- and spot-light shadows aren't supported yet"
+        "the scene's spot and point lights with casts_shadow = true need {views} shadow views — at most {MAX_LOCAL_SHADOW_VIEWS} are supported per scene (a spot takes 1, or one per cube face its cone reaches when wider than {MAX_SINGLE_VIEW_CONE_DEGREES} degrees; a point light takes 6)"
     )]
-    UnsupportedShadowCaster,
+    ShadowBudgetExceeded {
+        views: usize,
+        /// Every local caster: its entity, its `type`, and its views.
+        casters: Vec<(String, &'static str, usize)>,
+    },
     #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
     InvalidExposure(f32),
     #[error(
@@ -76,7 +80,7 @@ impl RenderError {
             Self::MultipleCameras(_) => "RENDER_MULTIPLE_CAMERAS",
             Self::TooManyLights(_) => "RENDER_TOO_MANY_LIGHTS",
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
-            Self::UnsupportedShadowCaster => "RENDER_UNSUPPORTED_SHADOW_CASTER",
+            Self::ShadowBudgetExceeded { .. } => "RENDER_SHADOW_BUDGET_EXCEEDED",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
             Self::InvalidBloom(_) => "RENDER_INVALID_BLOOM",
             Self::InvalidMsaa(_) => "RENDER_INVALID_MSAA",

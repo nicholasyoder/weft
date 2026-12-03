@@ -294,6 +294,20 @@ impl CliError {
             engine_render::RenderError::InvalidParticleEmitter { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::MultipleShadowCasters(casters) => {
+                error.with_context(serde_json::json!({ "casters": casters, "max": 1 }))
+            }
+            engine_render::RenderError::ShadowBudgetExceeded { views, casters } => error
+                .with_context(serde_json::json!({
+                    "views": views,
+                    "budget": engine_render::MAX_LOCAL_SHADOW_VIEWS,
+                    "casters": casters
+                        .iter()
+                        .map(|(entity, kind, views)| {
+                            serde_json::json!({ "entity": entity, "type": kind, "views": views })
+                        })
+                        .collect::<Vec<_>>(),
+                })),
             engine_render::RenderError::TooManyParticles(particles) => error.with_context(
                 serde_json::json!({ "particles": particles, "max": engine_render::MAX_PARTICLES }),
             ),
