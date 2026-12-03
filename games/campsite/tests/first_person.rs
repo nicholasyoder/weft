@@ -3,13 +3,13 @@
 //! `Input`/`MouseDelta` are injected the way the live loop would.
 //!
 //! The controller tests pin the real-scale tuning documented in
-//! `src/first_person.rs`: walking and jogging speeds, how fast the body
+//! engine-controller's `first_person` module (ADR-0046): walking and jogging speeds, how fast the body
 //! gets up to speed and stops, the jump, the step height, and that no prop
 //! can be walked through.
 
 use std::path::Path;
 
-use campsite::first_person::{FirstPerson, FirstPersonCamera};
+use engine_controller::{FirstPerson, FirstPersonCamera};
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, MouseDelta, Transform};
 use engine_physics::{BodyType, Collider, ColliderShape, RigidBody};

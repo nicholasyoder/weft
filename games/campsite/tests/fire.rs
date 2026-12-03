@@ -11,8 +11,8 @@ use campsite::fire::{
     GATHER_PROMPT, LIGHT_PROMPT,
 };
 use campsite::firewood::{Firewood, Gatherer};
-use campsite::first_person::FirstPerson;
 use engine_audio::AudioSource;
+use engine_controller::FirstPerson;
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, Transform};
 use engine_render::{Light, Material, MeshRef, ParticleEmitter, Text};

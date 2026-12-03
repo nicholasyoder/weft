@@ -19,7 +19,7 @@ use engine_physics::PhysicsState;
 use engine_render::{Camera, Text};
 use serde::{Deserialize, Serialize};
 
-use crate::first_person::{FirstPerson, FirstPersonCamera};
+use engine_controller::{FirstPerson, FirstPersonCamera};
 
 /// Marks a log that can be picked up. It needs a `Collider` (a sensor, so
 /// it doesn't block the walk) for the camera's ray to find it.

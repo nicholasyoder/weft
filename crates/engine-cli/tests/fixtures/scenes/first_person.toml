@@ -1,0 +1,37 @@
+# The shared first-person controller and camera (engine-controller,
+# ADR-0046) are built in: the stock `engine` binary loads a scene that uses
+# them. A player capsule dropped from 1 m onto a half-space ground, facing
+# down -Z, and a camera that follows its eye.
+
+[[entity]]
+name = "ground"
+[entity.components.Transform]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "half_space" }
+
+[[entity]]
+name = "player"
+[entity.components.Transform]
+position = [0.0, 1.0, 0.0]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.FirstPerson]
+pitch = -0.2
+
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+[entity.components.Camera]
+target = [0.0, 0.0, -1.0]
+[entity.components.FirstPersonCamera]
+
+[[system]]
+name = "first_person"
+[[system]]
+name = "physics"
+[[system]]
+name = "first_person_camera"

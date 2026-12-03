@@ -5,15 +5,17 @@
 //! `first_person_camera_system` then puts the `Camera` at eye height and
 //! points it along the look direction.
 //!
-//! The defaults are a person at real scale, and the scene relies on them.
-//! Why each number is what it is:
+//! Written for the campsite (`games/campsite`) and lifted here when a
+//! second first-person game, the alley, wanted the same thing (ADR-0046).
+//! The defaults are a person at real scale, and scenes rely on them. Why
+//! each number is what it is:
 //!
-//! - **Body**: the scene's capsule is 1.8 m tall and 0.3 m in radius, and
+//! - **Body**: the scenes' capsule is 1.8 m tall and 0.3 m in radius, and
 //!   the eye is 0.75 m above its centre, so 1.65 m above the ground. That's
 //!   the eye height of a ~1.75 m adult (eyes sit ~6% of stature below the
 //!   crown), and the capsule leaves a little headroom above it.
 //! - **Walking, 1.4 m/s**: the preferred walking speed of adults, the
-//!   figure most gait studies land on. Crossing the ~10 m clearing takes
+//!   figure most gait studies land on. Crossing a 10 m clearing takes
 //!   about 7 s.
 //! - **Jogging, 3.5 m/s with Shift**: an easy jog (about 8 min/mile), not a
 //!   sprint. Only while moving forward: no one jogs backwards.
@@ -27,12 +29,12 @@
 //! - **Gravity, 9.81 m/s²** and a **0.4 m jump** (a modest standing jump;
 //!   2.8 m/s take-off, ~0.57 s in the air).
 //! - **No step-up** (`step_height = 0`): the capsule's round bottom rides
-//!   over bumps under ~9 cm, and anything taller (the stones at 29 and
-//!   38 cm, the fire pit's 32 cm rim) is jumped onto. Rapier's autostep
-//!   works on a straight ledge, but sliding past a box's corner it lifts
-//!   the capsule up to 11 cm, so it stays off until that's fixed (P24).
-//!   Set `step_height` (0.25 m, a tall stair riser, is the natural value)
-//!   to turn it on.
+//!   over bumps under ~9 cm, and anything taller (the campsite's stones at
+//!   29 and 38 cm, a kerb) is jumped onto. Rapier's autostep works on a
+//!   straight ledge, but sliding past a box's corner it lifts the capsule
+//!   up to 11 cm, so it stays off until that's fixed (campsite P24). Set
+//!   `step_height` (0.25 m, a tall stair riser, is the natural value) to
+//!   turn it on.
 //! - **Mouse, 0.00115 rad per count**: the Source engine's default
 //!   (0.022° × sensitivity 3): a full turn is ~17 cm of mouse travel at
 //!   800 DPI, ~9 cm at 1600. Arrow keys turn at 100°/s.
@@ -85,7 +87,7 @@ pub struct FirstPerson {
     #[serde(default = "default_gravity")]
     pub gravity: f32,
     /// Tallest ledge, in metres, the body steps onto without a jump. 0
-    /// (the default) turns stepping off; see the module docs (P24).
+    /// (the default) turns stepping off; see the module docs (campsite P24).
     #[serde(default = "default_step_height")]
     pub step_height: f32,
     /// Eye height above the body's origin (the capsule's centre).
@@ -142,10 +144,6 @@ fn default_eye_offset() -> f32 {
 
 /// Kept short of ±90°: the renderer's look-at uses a fixed +Y up vector.
 pub const PITCH_LIMIT: f32 = 1.5;
-
-impl engine_cli::registry::Named for FirstPerson {
-    const NAME: &'static str = "FirstPerson";
-}
 
 impl Default for FirstPerson {
     fn default() -> Self {
@@ -334,10 +332,6 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FirstPersonCamera {}
-
-impl engine_cli::registry::Named for FirstPersonCamera {
-    const NAME: &'static str = "FirstPersonCamera";
-}
 
 /// Places every `FirstPersonCamera` at the body's eye. Must run after
 /// "physics" so it sees this tick's position.

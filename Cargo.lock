@@ -396,6 +396,7 @@ dependencies = [
  "assert_cmd",
  "engine-audio",
  "engine-cli",
+ "engine-controller",
  "engine-core",
  "engine-mcp",
  "engine-physics",
@@ -844,6 +845,7 @@ dependencies = [
  "engine-anim",
  "engine-assets",
  "engine-audio",
+ "engine-controller",
  "engine-core",
  "engine-physics",
  "engine-render",
@@ -862,6 +864,19 @@ dependencies = [
  "toml",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "engine-controller"
+version = "0.1.0"
+dependencies = [
+ "engine-core",
+ "engine-physics",
+ "engine-render",
+ "glam 0.33.6",
+ "hecs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

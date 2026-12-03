@@ -1,0 +1,15 @@
+[package]
+name = "engine-controller"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-physics = { path = "../engine-physics" }
+engine-render = { path = "../engine-render" }
+hecs.workspace = true
+glam.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

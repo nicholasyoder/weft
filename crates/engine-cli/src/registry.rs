@@ -6,6 +6,9 @@
 
 use engine_anim::{animation_step, Animator, JointPalette};
 use engine_audio::{audio_step, AudioSource, SoundsPlayed};
+use engine_controller::{
+    first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
+};
 use engine_core::Transform;
 use engine_physics::{physics_step, Collider, RigidBody};
 use engine_render::{particles_step, Camera, Light, Material, MeshRef, ParticleEmitter, Text};
@@ -101,6 +104,14 @@ impl Named for AudioSource {
 impl Named for SoundsPlayed {
     const NAME: &'static str = "SoundsPlayed";
 }
+/// The shared first-person controller and camera rig (engine-controller,
+/// ADR-0046), built in so every game and the stock binary can use them.
+impl Named for FirstPerson {
+    const NAME: &'static str = "FirstPerson";
+}
+impl Named for FirstPersonCamera {
+    const NAME: &'static str = "FirstPersonCamera";
+}
 
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
@@ -126,6 +137,12 @@ pub fn components() -> ComponentRegistry {
     registry.register("JointPalette", load::<JointPalette>, dump::<JointPalette>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
+    registry.register("FirstPerson", load::<FirstPerson>, dump::<FirstPerson>);
+    registry.register(
+        "FirstPersonCamera",
+        load::<FirstPersonCamera>,
+        dump::<FirstPersonCamera>,
+    );
     registry
 }
 
@@ -137,5 +154,7 @@ pub fn systems() -> SystemRegistry {
     registry.register("animation", animation_step);
     registry.register("audio", audio_step);
     registry.register("particles", particles_step);
+    registry.register("first_person", first_person_system);
+    registry.register("first_person_camera", first_person_camera_system);
     registry
 }

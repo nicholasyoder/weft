@@ -12,6 +12,7 @@ members = [
     "crates/engine-script",
     "crates/engine-cli",
     "crates/engine-mcp",
+    "crates/engine-controller",
     "games/sandbox",
     "games/campsite",
 ]

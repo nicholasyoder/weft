@@ -20,6 +20,7 @@ engine-physics = { path = "../engine-physics" }
 engine-anim = { path = "../engine-anim" }
 engine-audio = { path = "../engine-audio" }
 engine-script = { path = "../engine-script" }
+engine-controller = { path = "../engine-controller" }
 hecs.workspace = true
 glam.workspace = true
 serde.workspace = true

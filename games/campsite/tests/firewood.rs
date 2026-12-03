@@ -6,7 +6,7 @@ use std::path::Path;
 
 use campsite::fire::EmberLog;
 use campsite::firewood::{Firewood, FirewoodCounter, FirewoodPrompt, Gatherer, PROMPT};
-use campsite::first_person::FirstPerson;
+use engine_controller::FirstPerson;
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, Transform};
 use engine_physics::{Collider, PhysicsState};

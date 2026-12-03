@@ -10,7 +10,6 @@ pub mod birdsong;
 pub mod day_cycle;
 pub mod fire;
 pub mod firewood;
-pub mod first_person;
 
 use std::path::Path;
 
@@ -21,17 +20,12 @@ use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use fire::{EmberLog, Fire, FireCrackle, FireLight, FireParticles, FirePrompt};
 use firewood::{Firewood, FirewoodCounter, FirewoodPrompt, Gatherer};
-use first_person::{FirstPerson, FirstPersonCamera};
 
-/// Engine-cli's base components plus this game's.
+/// Engine-cli's base components plus this game's. The first-person
+/// controller and camera (`FirstPerson`, `FirstPersonCamera`) are built in
+/// (engine-controller, ADR-0046).
 pub fn components() -> ComponentRegistry {
     let mut components = engine_cli::registry::components();
-    components.register("FirstPerson", load::<FirstPerson>, dump::<FirstPerson>);
-    components.register(
-        "FirstPersonCamera",
-        load::<FirstPersonCamera>,
-        dump::<FirstPersonCamera>,
-    );
     components.register("Birdsong", load::<Birdsong>, dump::<Birdsong>);
     components.register("Firewood", load::<Firewood>, dump::<Firewood>);
     components.register("Gatherer", load::<Gatherer>, dump::<Gatherer>);
@@ -62,11 +56,6 @@ pub fn components() -> ComponentRegistry {
 /// Engine-cli's base systems plus this game's.
 pub fn systems() -> SystemRegistry {
     let mut systems = engine_cli::registry::systems();
-    systems.register("first_person", first_person::first_person_system);
-    systems.register(
-        "first_person_camera",
-        first_person::first_person_camera_system,
-    );
     systems.register("birdsong", birdsong::birdsong_system);
     systems.register("firewood", firewood::firewood_system);
     systems.register("day_cycle", day_cycle::day_cycle_system);
