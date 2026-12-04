@@ -14,7 +14,12 @@
 #        |                      |          kit modules of 3 m
 #        |   * player, z = 17   |
 #        +=barriers=fence=(lamp)+
-#              z = +21   the alley's mouth
+#              z = +21   the alley's mouth, onto a cross street
+#
+# Past both ends there's more town (street.toml): at the mouth a cross
+# street with buildings along both sides, the alley's two buildings
+# turning the corner onto it; past the gate a yard closed by three
+# buildings' backs. Nothing of them is in the player's reach.
 #
 # The walls are three prefabs built from the facade kits' modules
 # (walls.toml, placing the module libraries in kit/), and what's fixed to
@@ -28,7 +33,7 @@
 # consumes; "first_person_camera" reads the post-physics position. Both
 # are the engine's shared controller (engine-controller, ADR-0046).
 
-prefab_files = ["props.toml", "walls.toml", "fittings.toml", "poles.toml", "wires.toml"]
+prefab_files = ["props.toml", "walls.toml", "fittings.toml", "poles.toml", "wires.toml", "street.toml"]
 
 # Dusk: the sun has just set, leaving a pink-orange band low in the sky
 # under a lilac one. The band's brightest stretch is at atan2(z, x) = 45
@@ -198,9 +203,9 @@ prefab = "iron_gate"
 components.Transform = { position = [0.0, 0.0, -20.95] }
 
 # The alley's mouth, behind the player at the start: a chain-link fence
-# across it between the walls' ends (impassable; it replaced M0's
-# invisible box), three concrete barriers in front of it and a street lamp
-# at its corner.
+# across it (impassable; it replaced M0's invisible box), standing just
+# outside the corner piers where the walls turn onto the cross street,
+# three concrete barriers in front of it and a street lamp at its corner.
 [[entity]]
 name = "barrier"
 prefab = "barrier"
@@ -219,7 +224,7 @@ components.Transform = { position = [1.2, 0.0, 20.4] }
 [[entity]]
 name = "fence"
 prefab = "chainlink_fence"
-components.Transform = { position = [0.0, 0.0, 21.0] }
+components.Transform = { position = [0.0, 0.0, 21.22] }
 
 [[entity]]
 name = "corner_lamp"
@@ -319,6 +324,109 @@ components.Transform = { position = [2.3, 0.166, -19.15], rotation = [0, 0.38268
 name = "manhole"
 prefab = "manhole"
 components.Transform = { position = [0.4, -0.03, 1.5] }
+
+# Past the mouth (street.toml): the cross street, 12 m from the alley's
+# buildings to those across it, x = -45..45. The two buildings' street
+# sides run from the alley's corners (x = -3, 3) along z = 21, facing the
+# street (+Z); three buildings across it face the mouth from z = 33
+# (turned 180 degrees, their frames run west); a building across each end
+# closes it (west_end at x = -45, east_end at x = 45). Sidewalks along
+# both sides, and lamps on them.
+[[entity]]
+name = "west_frontage"
+prefab = "west_frontage"
+components.Transform = { position = [-45.0, 0.0, 21.0] }
+
+[[entity]]
+name = "east_frontage"
+prefab = "east_frontage"
+components.Transform = { position = [3.0, 0.0, 21.0] }
+
+[[entity]]
+name = "across_east"
+prefab = "across_east"
+components.Transform = { position = [45.0, 0.0, 33.0], rotation = [0, 1, 0, 0] }
+
+[[entity]]
+name = "across_middle"
+prefab = "across_middle"
+components.Transform = { position = [15.0, 0.0, 33.0], rotation = [0, 1, 0, 0] }
+
+[[entity]]
+name = "across_west"
+prefab = "across_west"
+components.Transform = { position = [-9.0, 0.0, 33.0], rotation = [0, 1, 0, 0] }
+
+[[entity]]
+name = "west_end"
+prefab = "west_end"
+components.Transform = { position = [-45.0, 0.0, 33.0], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "east_end"
+prefab = "east_end"
+components.Transform = { position = [45.0, 0.0, 21.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "sidewalks"
+prefab = "sidewalks"
+
+# The street's lamps, on the sidewalks (y = 0.15): four across the
+# street, 12 m apart, two of them either side of the mouth's view, and
+# one each side of the mouth on the near side. Unshadowed, so none
+# stands within its range (10 m) of the alley (street.toml).
+[[entity]]
+name = "street_lamp_1"
+prefab = "street_lamp"
+components.Transform = { position = [-17.0, 0.15, 31.2] }
+
+[[entity]]
+name = "street_lamp_2"
+prefab = "street_lamp"
+components.Transform = { position = [-5.0, 0.15, 31.2] }
+
+[[entity]]
+name = "street_lamp_3"
+prefab = "street_lamp"
+components.Transform = { position = [7.0, 0.15, 31.2] }
+
+[[entity]]
+name = "street_lamp_4"
+prefab = "street_lamp"
+components.Transform = { position = [19.0, 0.15, 31.2] }
+
+[[entity]]
+name = "street_lamp_5"
+prefab = "street_lamp"
+components.Transform = { position = [-14.0, 0.15, 22.95] }
+
+[[entity]]
+name = "street_lamp_6"
+prefab = "street_lamp"
+components.Transform = { position = [14.0, 0.15, 22.95] }
+
+# Past the gate: a yard 9 m deep, x = -12..12, closed by a factory's back
+# (z = -30, facing the gate) and two lower buildings' backs either side,
+# facing in. A wall lamp beside the factory's door lights it.
+[[entity]]
+name = "yard_back"
+prefab = "yard_back"
+components.Transform = { position = [-12.0, 0.0, -30.0] }
+
+[[entity]]
+name = "yard_west"
+prefab = "yard_side"
+components.Transform = { position = [-12.0, 0.0, -21.0], rotation = [0, 0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "yard_east"
+prefab = "yard_side"
+components.Transform = { position = [12.0, 0.0, -30.0], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+[[entity]]
+name = "yard_lamp"
+prefab = "yard_lamp"
+components.Transform = { position = [1.5, 3.5, -30.0] }
 
 # Light probes (ADR-0054, P1): eight boxes, four along the alley, each
 # low and high, so the street and the walls are lit by what they see

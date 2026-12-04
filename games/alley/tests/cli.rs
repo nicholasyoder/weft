@@ -12,6 +12,20 @@ use serde_json::{json, Map, Value};
 
 const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/alley.toml");
 
+/// The buildings past the alley's ends (scenes/street.toml), by instance.
+const STREET_BUILDINGS: &[&str] = &[
+    "west_frontage/",
+    "east_frontage/",
+    "across_east/",
+    "across_middle/",
+    "across_west/",
+    "west_end/",
+    "east_end/",
+    "yard_back/",
+    "yard_west/",
+    "yard_east/",
+];
+
 fn alley(args: &[&str]) -> std::process::Output {
     Command::cargo_bin("alley")
         .unwrap()
@@ -162,7 +176,7 @@ fn the_walls_are_built_from_the_kits_modules() {
         );
         assert_eq!(material["double_sided"], false, "{name}");
     }
-    assert_eq!(pieces, 434);
+    assert_eq!(pieces, 441);
     // A bay is named after its storey and column, its pieces after their
     // role in it, and a multi-material module's leaves after the material.
     let module = |name: &str| named(&world, name)["components"]["ScenePrefab"].clone();
@@ -185,10 +199,12 @@ fn the_walls_are_built_from_the_kits_modules() {
 }
 
 /// The lamps carry their lights as prefab parts: one warm spot light per
-/// street lamp and a cold one at the floodlight, and every light casts
-/// shadows (P7, ADR-0051).
+/// street lamp and a cold one at the floodlight, and every light in the
+/// alley casts shadows (P7, ADR-0051). The cross street's lamps and the
+/// yard's, past the alley's ends, don't: the alley's take 30 of the 32
+/// local shadow views (`unshadowed_lights_stop_short_of_the_alley`).
 #[test]
-fn every_lamp_has_its_light_and_every_light_casts_shadows() {
+fn every_lamp_has_its_light_and_the_alleys_cast_shadows() {
     let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
     let lights: Vec<(&str, &Value)> = entities(&world)
         .iter()
@@ -208,10 +224,18 @@ fn every_lamp_has_its_light_and_every_light_casts_shadows() {
             "lamp_west_2/light",
             "lamp_east_2/light",
             "floodlight/light",
+            "street_lamp_1/lamp/light",
+            "street_lamp_2/lamp/light",
+            "street_lamp_3/lamp/light",
+            "street_lamp_4/lamp/light",
+            "street_lamp_5/lamp/light",
+            "street_lamp_6/lamp/light",
+            "yard_lamp/lamp/light",
         ]
     );
     for (name, light) in &lights {
-        assert_eq!(light["casts_shadow"], true, "{name}");
+        let outside = name.starts_with("street_lamp_") || name.starts_with("yard_lamp/");
+        assert_eq!(light["casts_shadow"], !outside, "{name}");
         if *name != "moon" {
             // Spot lights (ADR-0050, P6): every lamp, the floodlight too,
             // throws straight down under its cap.
@@ -269,7 +293,10 @@ fn the_lamps_shadows_fit_the_budget_and_their_lanterns_cast_none() {
     for e in entities(&world) {
         let c = &e["components"];
         let name = c["SceneName"].as_str().unwrap_or_default();
-        if let Some(light) = c.get("Light").filter(|l| l["type"] == "spot") {
+        if let Some(light) = c
+            .get("Light")
+            .filter(|l| l["type"] == "spot" && l["casts_shadow"] == true)
+        {
             let outer = light["outer_cone_degrees"].as_f64().unwrap();
             views += if outer <= 60.0 { 1 } else { 5 };
             assert_eq!(
@@ -313,6 +340,7 @@ fn the_walls_cast_shadows_from_both_sides() {
         let name = c["SceneName"].as_str().unwrap_or_default();
         let wall = ["west_wall/", "east_wall/", "end_wall/"]
             .iter()
+            .chain(STREET_BUILDINGS)
             .any(|p| name.starts_with(p));
         assert_eq!(mesh["two_sided_shadow"], wall, "{name}");
         if wall {
@@ -321,7 +349,7 @@ fn the_walls_cast_shadows_from_both_sides() {
             assert_ne!(c["Material"]["double_sided"], true, "{name}");
         }
     }
-    assert_eq!(wall_parts, 434);
+    assert_eq!(wall_parts, 441 + 1_256);
 }
 
 /// The light probes (ADR-0054, P1): their inner boxes (each box shrunk by
@@ -489,33 +517,117 @@ fn the_gate_opening_is_framed_by_piers() {
     }
 }
 
-/// The walls' trims end in the kit's end caps, not cut faces (alley P20):
-/// at the mouth (z = 21) the dado, cornice and crown, and over the end
-/// wall (z = -21) the cornice and crown. The kit's caps come in mirrored
-/// pairs, "_01" closing a run's start and "_02" its end; the west wall
-/// starts at the mouth and the east wall at the gate.
+/// The walls' trims end in the kit's end caps, not cut faces (alley P20),
+/// over the end wall (z = -21): the cornice and the crown. The kit's caps
+/// come in mirrored pairs, "_01" closing a run's start and "_02" its end;
+/// the west wall's run ends at the gate and the east wall's starts there.
+/// At the mouth the walls turn the corner onto the cross street, and the
+/// trims end in the corner piers
+/// (`the_mouth_turns_its_corners_onto_the_cross_street`).
 #[test]
-fn the_trims_end_in_end_caps() {
+fn the_trims_end_in_end_caps_over_the_end_wall() {
     let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
     let caps = [
-        ("west_wall", "mouth", "dado", "apartments_dado_end_01"),
-        ("west_wall", "mouth", "cornice", "apartments_cornice_end_01"),
-        ("west_wall", "mouth", "crown", "apartments_crown_end_01"),
-        ("west_wall", "gate", "cornice", "apartments_cornice_end_02"),
-        ("west_wall", "gate", "crown", "apartments_crown_end_02"),
-        ("east_wall", "mouth", "dado", "factory_dado_end_02"),
-        ("east_wall", "mouth", "cornice", "factory_cornice01_end_02"),
-        ("east_wall", "mouth", "crown", "factory_crown_end_02"),
-        ("east_wall", "gate", "cornice", "factory_cornice01_end_01"),
-        ("east_wall", "gate", "crown", "factory_crown_end_01"),
+        ("west_wall", "cornice", "apartments_cornice_end_02"),
+        ("west_wall", "crown", "apartments_crown_end_02"),
+        ("east_wall", "cornice", "factory_cornice01_end_01"),
+        ("east_wall", "crown", "factory_crown_end_01"),
     ];
-    for (wall, end, trim, module) in caps {
-        let name = format!("{wall}/{end}_{trim}_end");
+    for (wall, trim, module) in caps {
+        let name = format!("{wall}/gate_{trim}_end");
         let c = &named(&world, &name)["components"];
         assert_eq!(c["ScenePrefab"], module, "{name}");
         let z = c["Transform"]["position"][2].as_f64().unwrap();
-        let expected = if end == "mouth" { 21.0 } else { -21.0 };
-        assert!((z - expected).abs() < 1e-4, "{name}: z = {z}");
+        assert!((z + 21.0).abs() < 1e-4, "{name}: z = {z}");
+    }
+    for e in entities(&world) {
+        let name = e["components"]["SceneName"].as_str().unwrap_or_default();
+        assert!(
+            !name.contains("/mouth_") || name.contains("/mouth_corner_"),
+            "{name}"
+        );
+    }
+}
+
+/// At the mouth each wall turns the corner onto the cross street (alley
+/// P9, P26): the kit's corner pier wraps it, one per storey from the
+/// street to the roofline, with its pedestal on the dado and its caps on
+/// the cornice and crown, standing on the corner (x = ±3, z = 21), and
+/// the building's street side (street.toml) runs from that corner along
+/// z = 21, facing the street. So from the street the alley's buildings are
+/// solid corners, not shells.
+#[test]
+fn the_mouth_turns_its_corners_onto_the_cross_street() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    for (wall, kit, storeys, x, frontage) in [
+        ("west_wall", "apartments", 3, -3.0f32, "west_frontage/"),
+        ("east_wall", "factory", 4, 3.0, "east_frontage/"),
+    ] {
+        let cornice = if kit == "factory" {
+            "cornice01"
+        } else {
+            "cornice"
+        };
+        let mut pieces = vec![
+            (
+                "dado".to_string(),
+                format!("{kit}_dado_pier_corner_01"),
+                0.0,
+            ),
+            (
+                "cornice".to_string(),
+                format!("{kit}_{cornice}_pier_corner_01"),
+                3.0 * storeys as f32,
+            ),
+        ];
+        for f in 0..storeys {
+            pieces.push((
+                format!("f{f}"),
+                format!("{kit}_wall_pier_corner_01"),
+                3.0 * f as f32,
+            ));
+        }
+        for (piece, module, y) in pieces {
+            let name = format!("{wall}/mouth_corner_{piece}");
+            let c = &named(&world, &name)["components"];
+            assert_eq!(c["ScenePrefab"], module.as_str(), "{name}");
+            let (at, turn, _) = transform(c);
+            assert!(at.distance(Vec3::new(x, y, 21.0)) < 1e-3, "{name} at {at}");
+            // Unturned in the world, the kit's corner pier wraps a corner
+            // whose faces look -X and +Z, the east one; the west one is
+            // turned a quarter to look +X and +Z.
+            let faces = turn * Vec3::NEG_X;
+            let street = if x > 0.0 { Vec3::NEG_X } else { Vec3::Z };
+            assert!((faces - street).length() < 1e-3, "{name} faces {faces}");
+        }
+        assert!(
+            named(&world, &format!("{wall}/mouth_corner_crown"))["components"]["ScenePrefab"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{kit}_crown_pier_corner"))
+        );
+        // The street side: its wall modules run along z = 21 from the
+        // corner, from the same kit, and reach it.
+        let boxes = module_boxes(&world, frontage);
+        assert!(boxes.len() > 100, "{frontage}: {}", boxes.len());
+        let mut nearest = f32::MAX;
+        for (name, lo, hi) in &boxes {
+            let prefab = named(&world, name)["components"]["ScenePrefab"].clone();
+            assert!(
+                prefab.as_str().unwrap().starts_with(kit),
+                "{name}: {prefab}"
+            );
+            assert!(lo.z > 20.45 && hi.z < 21.5, "{name}: z {}..{}", lo.z, hi.z);
+            assert!(
+                lo.x * x.signum() >= x.abs() - 1e-3,
+                "{name} crosses the mouth"
+            );
+            nearest = nearest.min((if x < 0.0 { hi.x } else { lo.x } - x).abs());
+        }
+        assert!(
+            nearest < 1e-3,
+            "{frontage} stops {nearest} m short of the corner"
+        );
     }
 }
 
@@ -1005,6 +1117,7 @@ fn the_fittings_keep_clear_of_windows_doors_lamps_and_each_other() {
                     .is_some_and(|n| n.ends_with("/light"))
         })
         .map(|c| transform(c).0)
+        .filter(|p| p.x.abs() < 3.5 && p.z.abs() < 21.0)
         .collect();
     assert_eq!(lights.len(), 6);
     let fittings = [
@@ -1101,4 +1214,123 @@ fn the_fittings_keep_clear_of_windows_doors_lamps_and_each_other() {
         lowest > highest_else + 0.3,
         "the line sags to {lowest} m, over things up to {highest_else} m"
     );
+}
+
+/// Past both ends, below the horizon, there's nothing but buildings (alley
+/// P9): the sky map is a "pure sky" whose lower half is a haze, and the
+/// street's plane stops 50 m out, so a ray from the player's eye that
+/// leaves the alley level or downward has to meet a facade. From points
+/// over the reachable alley (by both walls and the middle, at each end
+/// and along it), every horizontal and slightly downward ray hits the
+/// world box of some facade kit module (the walls and street.toml's
+/// buildings) or the street inside its plane. The fence, the gate's bars
+/// and the wires are see-through and aren't counted; the fire escape and
+/// the props aren't counted either.
+#[test]
+fn past_both_ends_the_horizon_is_buildings_not_sky() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let facades: Vec<(Vec3, Vec3)> = module_boxes(&world, "")
+        .into_iter()
+        .filter(|(name, _, _)| {
+            let prefab = named(&world, name)["components"]["ScenePrefab"]
+                .as_str()
+                .unwrap_or_default();
+            prefab.starts_with("apartments_") || prefab.starts_with("factory_")
+        })
+        .map(|(_, lo, hi)| (lo - 0.01, hi + 0.01))
+        .collect();
+    assert!(facades.len() > 1_500, "{}", facades.len());
+    let hits = |from: Vec3, dir: Vec3| {
+        facades.iter().any(|&(lo, hi)| {
+            let (mut near, mut far) = (0.0f32, f32::MAX);
+            for i in 0..3 {
+                if dir[i].abs() < 1e-9 {
+                    if from[i] < lo[i] || from[i] > hi[i] {
+                        return false;
+                    }
+                    continue;
+                }
+                let (a, b) = ((lo[i] - from[i]) / dir[i], (hi[i] - from[i]) / dir[i]);
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+            }
+            near <= far
+        })
+    };
+    let mut escaped = vec![];
+    for x in [-2.8f32, 0.0, 2.8] {
+        for z in [-20.6f32, -18.0, -10.0, 0.0, 10.0, 18.0, 20.0] {
+            let eye = Vec3::new(x, 1.665, z);
+            for degrees in (0..360).step_by(2) {
+                let azimuth = (degrees as f32).to_radians();
+                for drop in [0.0f32, 1.0, 3.0] {
+                    let down = drop.to_radians();
+                    let dir = Vec3::new(
+                        azimuth.cos() * down.cos(),
+                        -down.sin(),
+                        azimuth.sin() * down.cos(),
+                    );
+                    if hits(eye, dir) {
+                        continue;
+                    }
+                    // Or the street, inside its 100 m plane.
+                    let on_street = dir.y < 0.0 && {
+                        let ground = eye + dir * (eye.y / -dir.y);
+                        ground.x.abs() < 50.0 && ground.z.abs() < 50.0
+                    };
+                    if !on_street {
+                        escaped.push((eye, degrees, drop));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        escaped.is_empty(),
+        "{} rays see the sky below the horizon, e.g. {:?}",
+        escaped.len(),
+        &escaped[..escaped.len().min(5)]
+    );
+}
+
+/// The lights past the alley's ends (the cross street's lamps, the
+/// yard's) cast no shadows: the alley's own take 30 of the 32 local
+/// shadow views. So none may light the alley, which only walls they don't
+/// shadow stand between: every point of the alley's volume (x -3..3, the
+/// street to over the factory's roof, z -21..21) is out of each such
+/// light's range or outside its cone.
+#[test]
+fn unshadowed_lights_stop_short_of_the_alley() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mut unshadowed = 0;
+    for e in entities(&world) {
+        let c = &e["components"];
+        let Some(light) = c.get("Light").filter(|l| l["casts_shadow"] == false) else {
+            continue;
+        };
+        unshadowed += 1;
+        let name = c["SceneName"].as_str().unwrap();
+        assert_eq!(light["type"], "spot", "{name}");
+        let (at, turn, _) = transform(c);
+        let f = |k: &str, i: usize| light[k][i].as_f64().unwrap() as f32;
+        let dir = turn * Vec3::new(f("direction", 0), f("direction", 1), f("direction", 2));
+        let range = light["range"].as_f64().unwrap() as f32;
+        let outer = (light["outer_cone_degrees"].as_f64().unwrap() as f32).to_radians();
+        for i in 0..=24 {
+            for j in 0..=26 {
+                for k in 0..=168 {
+                    let p = Vec3::new(
+                        -3.0 + 0.25 * i as f32,
+                        0.5 * j as f32,
+                        -21.0 + 0.25 * k as f32,
+                    );
+                    let to = p - at;
+                    let lit =
+                        to.length() < range && to.normalize().dot(dir.normalize()) > outer.cos();
+                    assert!(!lit, "{name} at {at} lights the alley at {p}");
+                }
+            }
+        }
+    }
+    assert_eq!(unshadowed, 7);
 }

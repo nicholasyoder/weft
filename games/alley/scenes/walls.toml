@@ -224,6 +224,16 @@ part = [
   { name = "band", prefab = "factory_cornice03_standard_standard_01" },
 ]
 
+# The column at the mouth's corner pier, which stands 22 cm along the
+# wall: the large tall window comes to 8 cm of the column's edge, the
+# small one to 48 cm.
+[prefab.factory_bay_window_tall_small]
+part = [
+  { name = "wall", prefab = "factory_wall_window_tall_small_01" },
+  { name = "window", prefab = "factory_window_tall_small_01" },
+  { name = "band", prefab = "factory_cornice03_standard_standard_01" },
+]
+
 [prefab.factory_bay_window_double]
 part = [
   { name = "wall", prefab = "factory_wall_window_centered_double_01" },
@@ -325,13 +335,22 @@ part = [
   { name = "top_c11", prefab = "apartments_top", components.Transform = { position = [36.0, 9.0, 0.0] } },
   { name = "top_c12", prefab = "apartments_top", components.Transform = { position = [39.0, 9.0, 0.0] } },
   { name = "top_c13", prefab = "apartments_top", components.Transform = { position = [42.0, 9.0, 0.0] } },
-  # The trims' end caps, so they don't end in cut faces (alley P20): the
-  # kit's mirrored pair, "_01" past a run's start (x = 0, the mouth) and
-  # "_02" past its end (x = 42, over the end wall). Below the end wall's
-  # 3 m the dado meets it in an inside corner and needs none.
-  { name = "mouth_dado_end", prefab = "apartments_dado_end_01", components.Transform = { position = [0.0, 0.0, 0.0] } },
-  { name = "mouth_cornice_end", prefab = "apartments_cornice_end_01", components.Transform = { position = [0.0, 9.0, 0.0] } },
-  { name = "mouth_crown_end", prefab = "apartments_crown_end_01", components.Transform = { position = [0.0, 9.2, 0.0] } },
+  # The mouth is an outside corner: the building turns onto the cross
+  # street (street.toml's west_frontage), and the kit's corner pier
+  # wraps it, a pier per storey, its pedestal on the dado and its caps
+  # on the cornice and crown, which take both walls' trims (alley P9,
+  # P26). Unturned, the corner pieces wrap the corner at this frame's
+  # origin: the alley's face runs along +X and the street's faces -X.
+  { name = "mouth_corner_f0", prefab = "apartments_wall_pier_corner_01" },
+  { name = "mouth_corner_f1", prefab = "apartments_wall_pier_corner_01", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "mouth_corner_f2", prefab = "apartments_wall_pier_corner_01", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "mouth_corner_dado", prefab = "apartments_dado_pier_corner_01" },
+  { name = "mouth_corner_cornice", prefab = "apartments_cornice_pier_corner_01", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "mouth_corner_crown", prefab = "apartments_crown_pier_corner_01", components.Transform = { position = [0.0, 9.2, 0.0] } },
+  # Over the end wall the trims end in the kit's end cap, so they don't
+  # end in cut faces (alley P20): of its mirrored pair, "_02" closes a
+  # run's end (x = 42). Below the end wall's 3 m the dado meets it in an
+  # inside corner and needs none.
   { name = "gate_cornice_end", prefab = "apartments_cornice_end_02", components.Transform = { position = [42.0, 9.0, 0.0] } },
   { name = "gate_crown_end", prefab = "apartments_crown_end_02", components.Transform = { position = [42.0, 9.2, 0.0] } },
   # Above the ground storey's solids (in its bays), out of the player's
@@ -370,7 +389,7 @@ part = [
   { name = "f1c10", prefab = "factory_bay_window_tall", components.Transform = { position = [33.0, 3.0, 0.0] } },
   { name = "f1c11", prefab = "factory_bay_window_double", components.Transform = { position = [36.0, 3.0, 0.0] } },
   { name = "f1c12", prefab = "factory_bay_window_tall", components.Transform = { position = [39.0, 3.0, 0.0] } },
-  { name = "f1c13", prefab = "factory_bay_window_tall", components.Transform = { position = [42.0, 3.0, 0.0] } },
+  { name = "f1c13", prefab = "factory_bay_window_tall_small", components.Transform = { position = [42.0, 3.0, 0.0] } },
   # storey 2, y = 6
   { name = "f2c00", prefab = "factory_bay_window_tall", components.Transform = { position = [3.0, 6.0, 0.0] } },
   { name = "f2c01", prefab = "factory_bay_window_tall", components.Transform = { position = [6.0, 6.0, 0.0] } },
@@ -385,7 +404,7 @@ part = [
   { name = "f2c10", prefab = "factory_bay_window_tall", components.Transform = { position = [33.0, 6.0, 0.0] } },
   { name = "f2c11", prefab = "factory_bay_window_double", components.Transform = { position = [36.0, 6.0, 0.0] } },
   { name = "f2c12", prefab = "factory_bay_window_tall", components.Transform = { position = [39.0, 6.0, 0.0] } },
-  { name = "f2c13", prefab = "factory_bay_window_tall", components.Transform = { position = [42.0, 6.0, 0.0] } },
+  { name = "f2c13", prefab = "factory_bay_window_tall_small", components.Transform = { position = [42.0, 6.0, 0.0] } },
   # storey 3, y = 9
   { name = "f3c00", prefab = "factory_bay_window_tall", components.Transform = { position = [3.0, 9.0, 0.0] } },
   { name = "f3c01", prefab = "factory_bay_window_tall", components.Transform = { position = [6.0, 9.0, 0.0] } },
@@ -400,7 +419,7 @@ part = [
   { name = "f3c10", prefab = "factory_bay_window_tall_lit", components.Transform = { position = [33.0, 9.0, 0.0] } },
   { name = "f3c11", prefab = "factory_bay_window_double", components.Transform = { position = [36.0, 9.0, 0.0] } },
   { name = "f3c12", prefab = "factory_bay_window_tall", components.Transform = { position = [39.0, 9.0, 0.0] } },
-  { name = "f3c13", prefab = "factory_bay_window_tall", components.Transform = { position = [42.0, 9.0, 0.0] } },
+  { name = "f3c13", prefab = "factory_bay_window_tall_small", components.Transform = { position = [42.0, 9.0, 0.0] } },
   # the roofline, y = 12
   { name = "top_c00", prefab = "factory_top", components.Transform = { position = [3.0, 12.0, 0.0] } },
   { name = "top_c01", prefab = "factory_top", components.Transform = { position = [6.0, 12.0, 0.0] } },
@@ -416,14 +435,21 @@ part = [
   { name = "top_c11", prefab = "factory_top", components.Transform = { position = [36.0, 12.0, 0.0] } },
   { name = "top_c12", prefab = "factory_top", components.Transform = { position = [39.0, 12.0, 0.0] } },
   { name = "top_c13", prefab = "factory_top", components.Transform = { position = [42.0, 12.0, 0.0] } },
-  # The trims' end caps (P20), as the west wall's, the other way round:
-  # this wall's start is at the gate and its end at the mouth. The sill
-  # bands between storeys have no end piece in the kit, and stay cut.
+  # The trims' end cap over the end wall (P20), "_01" closing this run's
+  # start, at the gate.
   { name = "gate_cornice_end", prefab = "factory_cornice01_end_01", components.Transform = { position = [0.0, 12.0, 0.0] } },
   { name = "gate_crown_end", prefab = "factory_crown_end_01", components.Transform = { position = [0.0, 12.15, 0.0] } },
-  { name = "mouth_dado_end", prefab = "factory_dado_end_02", components.Transform = { position = [42.0, 0.0, 0.0] } },
-  { name = "mouth_cornice_end", prefab = "factory_cornice01_end_02", components.Transform = { position = [42.0, 12.0, 0.0] } },
-  { name = "mouth_crown_end", prefab = "factory_crown_end_02", components.Transform = { position = [42.0, 12.15, 0.0] } },
+  # The mouth, this run's end, is an outside corner onto the cross street
+  # (street.toml's east_frontage), wrapped by the kit's corner pier as the
+  # west wall's is, turned a quarter (+90 degrees) to wrap this end. The
+  # sill bands, which have no end piece in the kit (P38), end inside it.
+  { name = "mouth_corner_f0", prefab = "factory_wall_pier_corner_01", components.Transform = { position = [42.0, 0.0, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
+  { name = "mouth_corner_f1", prefab = "factory_wall_pier_corner_01", components.Transform = { position = [42.0, 3.0, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
+  { name = "mouth_corner_f2", prefab = "factory_wall_pier_corner_01", components.Transform = { position = [42.0, 6.0, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
+  { name = "mouth_corner_f3", prefab = "factory_wall_pier_corner_01", components.Transform = { position = [42.0, 9.0, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
+  { name = "mouth_corner_dado", prefab = "factory_dado_pier_corner_01", components.Transform = { position = [42.0, 0.0, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
+  { name = "mouth_corner_cornice", prefab = "factory_cornice01_pier_corner_01", components.Transform = { position = [42.0, 12.0, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
+  { name = "mouth_corner_crown", prefab = "factory_crown_pier_corner_01", components.Transform = { position = [42.0, 12.15, 0.0], rotation = [0, 0.7071068, 0, 0.7071068] } },
   # Above the ground storey's solids (in its bays), out of the player's
   # reach: one box at the wall plane, up through the roofline.
   { name = "upper_solid", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [21.0, 5.0, 0.25] }, offset = [21.0, 8.0, -0.25] } },

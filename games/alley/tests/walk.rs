@@ -321,6 +321,34 @@ fn the_mouth_is_closed() {
     );
 }
 
+/// The player can't leave the alley for the cross street or the yard
+/// (scenes/street.toml): jogging and jumping at the mouth and at the gate,
+/// straight on and slanting into the corners, from the middle and from
+/// beside each wall, the body ends inside the alley's ends (the fence at
+/// z = 21.22, the gate's leaves at -20.95) and between its walls.
+#[test]
+fn the_player_cannot_leave_the_alley() {
+    for (from_z, to_z) in [(17.0f32, 40.0f32), (-17.0, -40.0)] {
+        for x in [-2.5f32, 0.0, 2.5] {
+            for slant in [-12.0f32, 0.0, 12.0] {
+                let mut sim = standing_at(Vec2::new(x, from_z), Vec2::new(x + slant, to_z));
+                for _ in 0..8 {
+                    hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift, KeyCode::Space]);
+                    sim.run(15).unwrap();
+                    hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift]);
+                    sim.run(15).unwrap();
+                }
+                let end = body(&sim);
+                assert!(
+                    end.z < 21.22 && end.z > -20.95 && end.x.abs() < 3.0,
+                    "from ({x}, {from_z}) toward ({}, {to_z}): got to {end}",
+                    x + slant
+                );
+            }
+        }
+    }
+}
+
 /// The covered car blocks: jogging into its side from the street stops at
 /// its box.
 #[test]

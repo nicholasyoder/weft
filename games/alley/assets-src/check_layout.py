@@ -18,8 +18,10 @@ Four checks, all reported, none fixing anything (alley P19, P39, P43):
    frame (front +Z), rasterizes each placed module's front-facing
    surface on a 1 cm grid, and reports pairs of modules whose visible
    surfaces overlap within 1.5 cm of depth over more than 5 cm2: they
-   z-fight. A dado's bevelled top meeting its wall leaves a harmless
-   1 cm strip, filtered out.
+   z-fight, unless a third module's surface is in front of both there
+   (a pier's foot behind its pedestal). A dado's bevelled top meeting
+   its wall leaves a harmless 1 cm strip, filtered out. The buildings
+   past the alley's ends (scenes/street.toml) are checked the same way.
 2. Props: every meshed entity's world bounding box, from `alley inspect`
    of the real scene and its mesh's bounds. Reports props whose boxes
    overlap each other, or a wall piece that isn't a flat wall plane (a
@@ -70,6 +72,21 @@ ASSETS = os.path.join(ROOT, "assets")
 SCENES = os.path.join(ROOT, "scenes")
 SCENE = os.path.join(SCENES, "alley.toml")
 WALLS = {"west_facade": "west_wall", "east_facade": "east_wall", "end_wall": "end_wall"}
+# The buildings past the alley's ends (scenes/street.toml), checked like
+# the walls. yard_side is placed twice (yard_west, yard_east).
+STREET = {
+    "west_frontage": "west_frontage",
+    "east_frontage": "east_frontage",
+    "across_east": "across_east",
+    "across_middle": "across_middle",
+    "across_west": "across_west",
+    "west_end": "west_end",
+    "east_end": "east_end",
+    "yard_back": "yard_back",
+    "yard_side": "yard_west",
+}
+BUILDINGS = tuple(WALLS.values()) + tuple(STREET.values()) + ("yard_east",)
+SIDEWALKS = "sidewalks"  # street.toml: the ground the street's lamps stand on
 # Each wall's fittings (scenes/fittings.toml), placed with their wall.
 FITTINGS = {"west_fittings": "west_facade", "east_fittings": "east_facade"}
 LINE = "overhead_line"  # scenes/wires.toml
@@ -237,8 +254,9 @@ def check_walls(alley, found):
     for path in glob.glob(os.path.join(SCENES, "kit", "*.toml")):
         with open(path, "rb") as f:
             multi_part |= {n for n, p in tomllib.load(f).get("prefab", {}).items() if "part" in p}
-    world = at_origin(alley, ["walls.toml"], WALLS.items())
-    for instance in WALLS.values():
+    placements = list(WALLS.items()) + list(STREET.items())
+    world = at_origin(alley, ["walls.toml", "street.toml"], placements)
+    for _, instance in placements:
         # One placed module: its leaves (a multi-part module's materials)
         # rasterized together, in the wall's frame.
         modules = {}
@@ -249,9 +267,9 @@ def check_walls(alley, found):
                 continue
             mesh = found[c["MeshRef"]["mesh"]["asset"]]
             t = c.get("Transform", {"position": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]})
-            if any(abs(r - i) > 1e-6 for r, i in zip(t["rotation"], [0, 0, 0, 1])):
-                sys.exit(f"error: {name} is turned in its wall; this check assumes it isn't")
-            tris = triangles(mesh) * np.array(t["scale"]) + np.array(t["position"])
+            # A turned piece (the mouth's corner piers) is turned into the
+            # wall's frame; the raster sees its faces that face +Z.
+            tris = (triangles(mesh) * np.array(t["scale"])) @ rotation(t["rotation"]).T + np.array(t["position"])
             label = name[len(instance) + 1 :]
             # A multi-part module's leaves are named <placement>/<part>.
             module = label.rsplit("/", 1)[0] if c["ScenePrefab"] in multi_part else label
@@ -262,6 +280,14 @@ def check_walls(alley, found):
             r = raster(np.concatenate(tris))
             if r is not None:
                 rasters.append((module, prefab, np.round(r[0]).astype(int), r[1]))
+        # The front-most surface over the whole wall: a fight behind a
+        # third module's surface (a pier's foot behind its pedestal) can't
+        # show.
+        base = np.min([o for _, _, o, _ in rasters], axis=0)
+        top = np.full(np.max([o + d.shape for _, _, o, d in rasters], axis=0) - base, -np.inf)
+        for _, _, o, d in rasters:
+            sub = top[o[0] - base[0] : o[0] - base[0] + d.shape[0], o[1] - base[1] : o[1] - base[1] + d.shape[1]]
+            np.maximum(sub, np.where(np.isfinite(d), d, -np.inf), out=sub)
         bad = 0
         for (la, ma, oa, da), (lb, mb, ob, db) in itertools.combinations(rasters, 2):
             lo = np.maximum(oa, ob)
@@ -270,7 +296,9 @@ def check_walls(alley, found):
                 continue
             sa = da[lo[0] - oa[0] : hi[0] - oa[0], lo[1] - oa[1] : hi[1] - oa[1]]
             sb = db[lo[0] - ob[0] : hi[0] - ob[0], lo[1] - ob[1] : hi[1] - ob[1]]
+            front = top[lo[0] - base[0] : hi[0] - base[0], lo[1] - base[1] : hi[1] - base[1]]
             fight = np.isfinite(sa) & np.isfinite(sb) & (np.abs(sa - sb) < EPS)
+            fight &= front <= np.maximum(sa, sb) + EPS
             n = fight.sum()
             if n > MIN_CELLS and np.ptp(np.argwhere(fight)[:, 1]) > 2:
                 bad += 1
@@ -302,17 +330,25 @@ def check_props(alley, found, scene):
     ents = []
     for e in world["entities"]:
         c = e["components"]
-        if "MeshRef" not in c or not isinstance(c["MeshRef"]["mesh"], dict):
+        if "MeshRef" not in c:
             continue
-        mesh = found[c["MeshRef"]["mesh"]["asset"]]
+        if c["MeshRef"]["mesh"] == "cube":  # the sidewalks' slabs and curbs
+            mesh = {"bounds": {"min": [-0.5] * 3, "max": [0.5] * 3}, "node": "cube"}
+        elif isinstance(c["MeshRef"]["mesh"], dict):
+            mesh = found[c["MeshRef"]["mesh"]["asset"]]
+        else:
+            continue
         t = c.get("Transform", {"position": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]})
         lo, hi = np.array(mesh["bounds"]["min"]), np.array(mesh["bounds"]["max"])
         corners = np.array([[a, b, d] for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for d in (lo[2], hi[2])])
         wc = (rotation(t["rotation"]) @ (corners * np.array(t["scale"])).T).T + np.array(t["position"])
         ents.append(dict(name=c["SceneName"], lo=wc.min(0), hi=wc.max(0), node=mesh["node"]))
-    walls = tuple(i + "/" for i in WALLS.values())
+    walls = tuple(i + "/" for i in BUILDINGS)
     hung = tuple(i + "/" for i in FITTINGS) + (LINE + "/",)
-    props = [e for e in ents if not e["name"].startswith(walls + hung) and e["name"] != "street"]
+    ground = [e for e in ents if e["name"].startswith(SIDEWALKS + "/")]
+    props = [
+        e for e in ents if not e["name"].startswith(walls + hung + (SIDEWALKS + "/",)) and e["name"] != "street"
+    ]
     fac = [e for e in ents if e["name"].startswith(walls)]
 
     def inst(e):
@@ -345,8 +381,15 @@ def check_props(alley, found, scene):
         if i in seen:
             continue
         seen.add(i)
-        m = min(e["lo"][1] for e in props if inst(e) == i)
-        if abs(m) > 0.01:
+        mine = [e for e in props if inst(e) == i]
+        m = min(e["lo"][1] for e in mine)
+        # Or on a sidewalk: its footprint inside a slab's, on its top.
+        lo = np.min([e["lo"] for e in mine], axis=0)
+        hi = np.max([e["hi"] for e in mine], axis=0)
+        on = [
+            g for g in ground if (g["lo"][[0, 2]] <= lo[[0, 2]]).all() and (hi[[0, 2]] <= g["hi"][[0, 2]]).all()
+        ]
+        if not (abs(m) <= 0.01 or (on and abs(m - on[0]["hi"][1]) <= 0.01)):
             print(f"  {i}: lowest point y = {m:.3f}")
 
 
@@ -620,7 +663,7 @@ def wall_surface(world, instance, found):
 
 def check_fittings(alley, found, scene):
     print("== fittings: into the walls' visible surfaces, or within 5 mm of them")
-    placements = [(p, i) for p, i in WALLS.items() if p != "end_wall"] + [(f, f) for f in FITTINGS]
+    placements = [(p, WALLS[p]) for p in FITTINGS.values()] + [(f, f) for f in FITTINGS]
     world = at_origin(alley, ["walls.toml", "fittings.toml"], placements)
     for fittings, facade in FITTINGS.items():
         lo, depth, owner, owners = wall_surface(world, WALLS[facade], found)

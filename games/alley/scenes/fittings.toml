@@ -76,6 +76,25 @@ part = [
   { name = "cap", prefab = "gutter_modular_metal_gutter_gutter_plug", components.Transform = { position = [0.0, 0.0, 0.0], rotation = [0, 1, 0, 0] } },
 ]
 
+# The same at the alley's mouth, where the wall turns the corner onto the
+# cross street and the kit's corner pier and its cornice cap stand 22-29
+# cm along the wall (walls.toml): the run stops 35 cm short of the
+# corner, its first or last piece shortened to 1.15 m.
+[prefab.gutter_start_at_corner]
+part = [
+  { name = "cap", prefab = "gutter_modular_metal_gutter_gutter_plug", components.Transform = { position = [0.35, 0.0, 0.0] } },
+  { name = "gutter", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [0.35, 0.0, 0.0], scale = [0.761589, 1.0, 1.0] } },
+  { name = "hook", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [0.925, 0.0, 0.0] } },
+]
+
+[prefab.gutter_end_at_corner]
+part = [
+  { name = "gutter", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [-1.5, 0.0, 0.0], scale = [0.761589, 1.0, 1.0] } },
+  { name = "joint", prefab = "gutter_modular_metal_gutter_gutter_coupler", components.Transform = { position = [-1.5, 0.0, 0.0] } },
+  { name = "hook", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [-0.925, 0.0, 0.0] } },
+  { name = "cap", prefab = "gutter_modular_metal_gutter_gutter_plug", components.Transform = { position = [-0.35, 0.0, 0.0], rotation = [0, 1, 0, 0] } },
+]
+
 # --- Downpipes --------------------------------------------------------------
 
 # A downpipe from its gutter's drop outlet to the street, its axis 21 cm
@@ -169,7 +188,7 @@ part = [
 # surrounds, the wall lamps at 12 and 36 and the aircon units).
 [prefab.west_fittings]
 part = [
-  { name = "gutter_start", prefab = "gutter_start", components.Transform = { position = [0.0, 8.918, 0.222] } },
+  { name = "gutter_start", prefab = "gutter_start_at_corner", components.Transform = { position = [0.0, 8.918, 0.222] } },
   { name = "gutter_j03", prefab = "gutter_bay", components.Transform = { position = [3.0, 8.918, 0.222] } },
   { name = "gutter_j06", prefab = "gutter_bay", components.Transform = { position = [6.0, 8.918, 0.222] } },
   { name = "gutter_j09", prefab = "gutter_bay_outlet", components.Transform = { position = [9.0, 8.918, 0.222] } },
@@ -212,7 +231,7 @@ part = [
   { name = "gutter_j33", prefab = "gutter_bay", components.Transform = { position = [33.0, 11.918, 0.222] } },
   { name = "gutter_j36", prefab = "gutter_bay_outlet", components.Transform = { position = [36.0, 11.918, 0.222] } },
   { name = "gutter_j39", prefab = "gutter_bay", components.Transform = { position = [39.0, 11.918, 0.222] } },
-  { name = "gutter_end", prefab = "gutter_end", components.Transform = { position = [42.0, 11.918, 0.222] } },
+  { name = "gutter_end", prefab = "gutter_end_at_corner", components.Transform = { position = [42.0, 11.918, 0.222] } },
   { name = "downpipe_j09", prefab = "factory_downpipe", components.Transform = { position = [9.0, 0.0, 0.0] } },
   { name = "downpipe_j24", prefab = "factory_downpipe", components.Transform = { position = [24.0, 0.0, 0.0] } },
   { name = "downpipe_j36", prefab = "factory_downpipe", components.Transform = { position = [36.0, 0.0, 0.0] } },

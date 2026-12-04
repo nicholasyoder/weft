@@ -1285,3 +1285,48 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The let-down ladder first stood in the walkway, 1.47 m out at 0.52 m: in the way, and a way up. Stowed, it's scenery.
 - Not play-tested in a window here; look questions are in the alley roadmap's M2 notes.
 
+
+## Phase 57 — Alley: the mouth onto a cross street, solid corners and a yard past the gate — **done** (2026-12-04)
+
+**Goal**: game-side alley M2 work, the last item: "the alley's mouth opening onto a street with something across it rather than a haze" (*alley P9*), with the open shells seen from past the fence (*alley P26*). The pure sky has no ground, so past the barriers and through the gate's bars its lower half showed as a lilac haze, and the walls ended in cut trims.
+
+- **The cross street.** New `games/alley/scenes/street.toml` builds a city block from the facade kits' module prefabs, reusing `walls.toml`'s bay prefabs in column stacks. The alley's buildings run 42 m along the cross street each way, three buildings stand across it (90 m; the middle apartments have a lit shop at street level and lit windows overridden per instance, warm and a few cold), and two end buildings close the street at both ends. The sidewalks and curbs are built-in cubes in Poly Haven's `concrete_pavement`, which is new in the manifest and credited. — **done**
+- **Corners.** The walls' mouth ends are the kits' corner piers (wall, dado, cornice and crown pieces for both kits), turned onto the street, replacing the end caps there. The factory's cut sill band now ends inside its pier (*alley P38*, closed). The gutters at the mouth are shortened to the piers, and the fence moved 22 cm out to clear them. — **done**
+- **Past the gate**: a yard enclosed by a three-storey factory back with a lit door and two side wings. — **done**
+- **Light.** Six street lamps (75° cones) and a yard lamp. The alley's lamps and floodlight take 30 of the 32 local shadow views, so these don't cast shadows. Each is range-limited to 10 m and placed so no unshadowed light reaches the alley's volume (*alley P49*). They switch with the alley's `LightsOn` ticks, so there are no extra probe recaptures. No probes outside: the open street's sky lighting is already right, and the alley's eight are unchanged. — **done**
+- **`check_layout.py`** places the street's buildings with the walls, rotating the turned ones, and ignores coincident surfaces hidden behind a nearer one. Props: it counts the built-in cube and treats the sidewalks as ground. — **done**
+
+**Definition of done**:
+- `check_layout.py`: walls 0 fighting pairs, fittings 0, props unchanged, collision unchanged (201.6 m² reachable).
+- Tests: `the_mouth_turns_its_corners_onto_the_cross_street`; `past_both_ends_the_horizon_is_buildings_not_sky`, a ray cast from 21 eye points down the alley every 2° of azimuth, at 0, 1 and 3° down, that must hit a building's module box or the ground within 50 m (it fails on the old scene); `unshadowed_lights_stop_short_of_the_alley`, sampling the alley's volume on a 25 cm grid; `walk.rs`'s `the_player_cannot_leave_the_alley`, jogging and jumping at the mouth and the gate, straight on and into the corners. The light-count tests now cover the street's lights (14 in all, 7 unshadowed; 12 on by 150 s).
+- Cost: 1,070 → 2,373 entities, 875 → 2,167 drawables, 180 → 186 colliders. Shadow views stay at 34.
+
+  At tick 720, before → after:
+
+  | view | main draws | main instances | shadow draws | shadow instances |
+  |---|---|---|---|---|
+  | start | 128 → 134 | 619 → 799 | 1,109 → 1,290 | 3,639 → 6,379 |
+  | gate | 96 → 103 | | 1,089 → 1,258 | |
+  | long | 131 → 144 | | 1,073 → 1,263 | |
+  | mouth | 36 → 81 | | | |
+  | outside | 138 → 153 | | | |
+
+  Probe draws go 2,099 → 2,874.
+- radv (RX 9060 XT), medians of 30 frames on a reused context with a temporary bench, since deleted:
+
+  | view | 1280×720 |
+  |---|---|
+  | start | 11.8 → 14.7 ms |
+  | gate | 11.2 → 13.9 ms |
+  | long | 11.3 → 14.9 ms |
+  | mouth | 10.1 → 14.1 ms |
+
+  At 64×64 the start view goes 4.7 → 6.8 ms. With every kit module's shadows off it is still 10.2 → 12.8 ms, so the extra time is per-drawable CPU work (~1.6 µs per drawable per frame), not GPU draws. That's filed as an engine item (rendering backlog, *alley P46*).
+- Screenshots, dusk (tick 720) and night (10800), with befores: `games/alley/screenshots/2026-12-04-m2-mouth-{mouth,gate,start,long,outside}-{dusk,night}[-before].jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change. New backlog items: cheaper static drawables (*alley P46*, rendering), and one override for every leaf of a multi-part instance (*alley P47*, scene format: an instance's `components` are rejected on a prefab with parts).
+- The kits have no shopfront (*alley P48*); the shop is lit large windows and a lit door.
+- Every new piece is seen from some view (the frontages only from outside the fence and in the long view), and frustum culling already drops what a view can't see, so nothing was cut.
+- Not play-tested in a window here. The M2 play-test list is in the alley roadmap's M2 section.

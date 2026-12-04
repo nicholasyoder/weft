@@ -1,0 +1,506 @@
+# What's past the alley's two open ends (M2, alley P9, P26): at the
+# mouth, a cross street with buildings along both sides; past the gate, a
+# yard closed by the backs of three more. Built from the same facade kits
+# as the alley's walls (kit/, placed by walls.toml's bays), so looking out
+# of the mouth or through the gate's bars, everything below the horizon
+# is street and building, and above the rooftops the sky.
+#
+# World layout, seen from above (north is -Z):
+#
+#                    z = -30  yard_back (factory, 3 storeys)
+#             x = -12 +---------------+ x = 12
+#            yard_west|     yard      |yard_east (factory, 2 storeys)
+#                     +----[gate]-----+          z = -21, the end wall
+#                       ... the alley ...
+#   x = -45   frontage  | mouth |  frontage         x = 45
+#   +-------------------+  fence +-------------------+   z = 21
+#   |west_end   near sidewalk          near sidewalk |east_end
+#   |                      road                      |
+#   |     far sidewalk, lamps                        |   z = 30.6
+#   +----across_west----+-across_middle-+across_east-+   z = 33
+#       factory, 3        apartments, 4   factory, 4
+#
+# The two frontages are the alley's own buildings' street sides: the
+# apartments (3 storeys) west of the mouth and the factory (4) east of
+# it. They meet the alley's walls at outside corners, which walls.toml
+# wraps in the kits' corner piers. The street's two ends are closed by a
+# building across each (west_end, east_end): from the alley the street is
+# only seen at a slant, and nothing past 45 m shows. The three buildings
+# across the street meet at the apartments kit's piers, which take the
+# ends of both neighbours' trims.
+#
+# Only fronts are built, and only fronts are ever seen: every face here
+# looks at the alley's mouth or gate, and the player can't leave the
+# alley. Nothing here has a collider (none is in reach); every piece
+# casts shadows (the moon, from the south-west, puts the street in the
+# shadow of the buildings across it).
+#
+# A building's frame is a wall's (walls.toml): its front faces +Z and it
+# runs along +X in 3 m columns from x = 0, ground at y = 0. A column is a
+# 3 m stack of one building's storeys with its roofline on top (a 6 m one
+# for a garage), placed at x = 3 (c + 1) and named "c<cc>"; a window is
+# lit by its instance, on the glass of the storey it's in:
+#   parts."f2/window/glass" (apartments) or "f2/window/windows_glass"
+#   (factory), with the glass's own color back and a glow: warm
+#   (tungsten, ~2700 K) [7.6, 4.8, 2.1] like the alley's, cold
+#   (fluorescent, a stairwell) [4.0, 5.0, 5.6], or bright for a shop
+#   window (the ground floor's) [11.0, 7.4, 3.6].
+
+prefab_files = ["walls.toml", "props.toml"]
+
+# --- Ground-floor bays without solids --------------------------------------
+
+# walls.toml's ground bays carry the collision fitted to their modules;
+# these are out of reach, so they're the same modules without it.
+
+[prefab.street_apartments_ground_window_small]
+part = [
+  { name = "wall", prefab = "apartments_wall_window_centered_small_01" },
+  { name = "window", prefab = "apartments_window_centered_small_01" },
+  { name = "dado", prefab = "apartments_dado_door_centered_small_01" },
+]
+
+[prefab.street_apartments_ground_window_large]
+part = [
+  { name = "wall", prefab = "apartments_wall_window_centered_large_01" },
+  { name = "window", prefab = "apartments_window_centered_large_01" },
+  { name = "dado", prefab = "apartments_dado_door_centered_large_01" },
+]
+
+[prefab.street_apartments_ground_door]
+part = [
+  { name = "wall", prefab = "apartments_wall_door_centered_large_01" },
+  { name = "door", prefab = "apartments_door_centered_large_01" },
+  { name = "dado", prefab = "apartments_dado_door_centered_large_01" },
+]
+
+[prefab.street_apartments_ground_double]
+part = [
+  { name = "wall", prefab = "apartments_wall_window_centered_double_01" },
+  { name = "window", prefab = "apartments_window_centered_double_01" },
+  { name = "dado", prefab = "apartments_dado_door_window_small_01" },
+]
+
+[prefab.street_factory_ground_window]
+part = [
+  { name = "wall", prefab = "factory_wall_window_centered_medium_01" },
+  { name = "window", prefab = "factory_window_centered_medium_01" },
+  { name = "dado", prefab = "factory_dado_standard_standard_01" },
+]
+
+[prefab.street_factory_ground_plain]
+part = [
+  { name = "wall", prefab = "factory_wall_standard_standard_01" },
+  { name = "dado", prefab = "factory_dado_standard_standard_01" },
+]
+
+[prefab.street_factory_ground_door]
+part = [
+  { name = "wall", prefab = "factory_wall_door_recessed_large_01" },
+  { name = "door", prefab = "factory_door_recessed_large_01" },
+  { name = "dado", prefab = "factory_dado_door_recessed_large_01" },
+]
+
+[prefab.street_factory_ground_garage]
+part = [
+  { name = "wall", prefab = "factory_wall_door_garage_door_01" },
+  { name = "garage", prefab = "factory_door_garage_door_01" },
+  { name = "dado", prefab = "factory_dado_garage_door_01" },
+]
+
+# --- Columns: a storey stack and its roofline -------------------------------
+
+# Apartments, three storeys (9 m), as the alley's west wall.
+
+[prefab.apartments_col3_window_small]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_window_small" },
+  { name = "f1", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.apartments_col3_window_large]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_window_large" },
+  { name = "f1", prefab = "apartments_bay_window_large", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_large", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.apartments_col3_door]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_door" },
+  { name = "f1", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.apartments_col3_double]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_double" },
+  { name = "f1", prefab = "apartments_bay_window_double", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_double", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+# Apartments, four storeys (12 m), across the street from the mouth.
+
+[prefab.apartments_col4_window_large]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_window_large" },
+  { name = "f1", prefab = "apartments_bay_window_large", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_large", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "apartments_bay_window_large", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+[prefab.apartments_col4_double]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_double" },
+  { name = "f1", prefab = "apartments_bay_window_double", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_double", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "apartments_bay_window_double", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+[prefab.apartments_col4_door]
+part = [
+  { name = "f0", prefab = "street_apartments_ground_door" },
+  { name = "f1", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "apartments_bay_window_small", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "apartments_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+# Factory, two to four storeys (6, 9, 12 m), each upper storey with its
+# sill band.
+
+[prefab.factory_col2_window]
+part = [
+  { name = "f0", prefab = "street_factory_ground_window" },
+  { name = "f1", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 6.0, 0.0] } },
+]
+
+[prefab.factory_col3_window]
+part = [
+  { name = "f0", prefab = "street_factory_ground_window" },
+  { name = "f1", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.factory_col3_double]
+part = [
+  { name = "f0", prefab = "street_factory_ground_plain" },
+  { name = "f1", prefab = "factory_bay_window_double", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_double", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.factory_col3_door]
+part = [
+  { name = "f0", prefab = "street_factory_ground_door" },
+  { name = "f1", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.factory_col3_plain]
+part = [
+  { name = "f0", prefab = "street_factory_ground_plain" },
+  { name = "f1", prefab = "factory_bay_plain", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 9.0, 0.0] } },
+]
+
+[prefab.factory_col4_window]
+part = [
+  { name = "f0", prefab = "street_factory_ground_window" },
+  { name = "f1", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+[prefab.factory_col4_double]
+part = [
+  { name = "f0", prefab = "street_factory_ground_plain" },
+  { name = "f1", prefab = "factory_bay_window_double", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_double", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "factory_bay_window_double", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+[prefab.factory_col4_door]
+part = [
+  { name = "f0", prefab = "street_factory_ground_door" },
+  { name = "f1", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+# The column at a corner pier: the pier stands 22 cm along the wall, and
+# the kit's large tall window comes to 8 cm of the column's edge, so this
+# one has the small tall window (48 cm clear).
+[prefab.factory_col4_corner]
+part = [
+  { name = "f0", prefab = "street_factory_ground_window" },
+  { name = "f1", prefab = "factory_bay_window_tall_small", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall_small", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "factory_bay_window_tall_small", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+# Two columns over a 6 m garage door, placed at its right end like a bay.
+[prefab.factory_col4_garage]
+part = [
+  { name = "f0", prefab = "street_factory_ground_garage" },
+  { name = "f1", prefab = "factory_bay_window_double", components.Transform = { position = [-3.0, 3.0, 0.0] } },
+  { name = "f1b", prefab = "factory_bay_window_double", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "f2", prefab = "factory_bay_window_tall", components.Transform = { position = [-3.0, 6.0, 0.0] } },
+  { name = "f2b", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "f3", prefab = "factory_bay_window_tall", components.Transform = { position = [-3.0, 9.0, 0.0] } },
+  { name = "f3b", prefab = "factory_bay_window_tall", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "top", prefab = "factory_top", components.Transform = { position = [-3.0, 12.0, 0.0] } },
+  { name = "topb", prefab = "factory_top", components.Transform = { position = [0.0, 12.0, 0.0] } },
+]
+
+# Where two buildings across the street meet: the apartments kit's pier,
+# four storeys and its caps, centred on the joint. Its pedestal, cornice
+# and crown caps take the ends of both neighbours' trims (the
+# apartments' crown is the deepest, 33 cm), so neither needs an end cap.
+[prefab.apartments_joint_pier4]
+part = [
+  { name = "pier0", prefab = "apartments_wall_pier_standard_01" },
+  { name = "pier1", prefab = "apartments_wall_pier_standard_01", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "pier2", prefab = "apartments_wall_pier_standard_01", components.Transform = { position = [0.0, 6.0, 0.0] } },
+  { name = "pier3", prefab = "apartments_wall_pier_standard_01", components.Transform = { position = [0.0, 9.0, 0.0] } },
+  { name = "base", prefab = "apartments_dado_pier_pedestal_01" },
+  { name = "cornice", prefab = "apartments_cornice_pier_standard_01", components.Transform = { position = [0.0, 12.0, 0.0] } },
+  { name = "cap", prefab = "apartments_crown_pier_pedestal_01", components.Transform = { position = [0.0, 12.2, 0.0] } },
+]
+
+# --- The street's buildings ---------------------------------------------------
+
+# The apartments' street side, west of the mouth: 14 columns from the
+# street's west end (x = -45) to the alley's corner (x = -3), where the
+# west wall's corner pier takes its trims.
+[prefab.west_frontage]
+part = [
+  { name = "c00", prefab = "apartments_col3_window_large", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "apartments_col3_door", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "apartments_col3_window_small", components.Transform = { position = [9.0, 0.0, 0.0] }, parts."f1/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c03", prefab = "apartments_col3_double", components.Transform = { position = [12.0, 0.0, 0.0] } },
+  { name = "c04", prefab = "apartments_col3_window_small", components.Transform = { position = [15.0, 0.0, 0.0] } },
+  { name = "c05", prefab = "apartments_col3_window_large", components.Transform = { position = [18.0, 0.0, 0.0] }, parts."f2/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c06", prefab = "apartments_col3_door", components.Transform = { position = [21.0, 0.0, 0.0] } },
+  { name = "c07", prefab = "apartments_col3_window_small", components.Transform = { position = [24.0, 0.0, 0.0] } },
+  { name = "c08", prefab = "apartments_col3_double", components.Transform = { position = [27.0, 0.0, 0.0] }, parts."f1/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] } },
+  { name = "c09", prefab = "apartments_col3_window_large", components.Transform = { position = [30.0, 0.0, 0.0] } },
+  { name = "c10", prefab = "apartments_col3_window_small", components.Transform = { position = [33.0, 0.0, 0.0] } },
+  { name = "c11", prefab = "apartments_col3_door", components.Transform = { position = [36.0, 0.0, 0.0] } },
+  { name = "c12", prefab = "apartments_col3_window_large", components.Transform = { position = [39.0, 0.0, 0.0] }, parts."f2/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c13", prefab = "apartments_col3_window_small", components.Transform = { position = [42.0, 0.0, 0.0] } },
+]
+
+# The factory's street side, east of the mouth: 14 columns from the
+# alley's corner (x = 3) to the street's east end (x = 45).
+[prefab.east_frontage]
+part = [
+  { name = "c00", prefab = "factory_col4_corner", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "factory_col4_window", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "factory_col4_double", components.Transform = { position = [9.0, 0.0, 0.0] }, parts."f3/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] } },
+  { name = "c03", prefab = "factory_col4_door", components.Transform = { position = [12.0, 0.0, 0.0] } },
+  { name = "c04", prefab = "factory_col4_garage", components.Transform = { position = [18.0, 0.0, 0.0] } },
+  { name = "c06", prefab = "factory_col4_window", components.Transform = { position = [21.0, 0.0, 0.0] }, parts."f2/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c07", prefab = "factory_col4_double", components.Transform = { position = [24.0, 0.0, 0.0] } },
+  { name = "c08", prefab = "factory_col4_window", components.Transform = { position = [27.0, 0.0, 0.0] } },
+  { name = "c09", prefab = "factory_col4_window", components.Transform = { position = [30.0, 0.0, 0.0] } },
+  { name = "c10", prefab = "factory_col4_double", components.Transform = { position = [33.0, 0.0, 0.0] } },
+  { name = "c11", prefab = "factory_col4_window", components.Transform = { position = [36.0, 0.0, 0.0] }, parts."f3/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c12", prefab = "factory_col4_door", components.Transform = { position = [39.0, 0.0, 0.0] } },
+  { name = "c13", prefab = "factory_col4_window", components.Transform = { position = [42.0, 0.0, 0.0] } },
+]
+
+# Across the street, east to west (each faces the mouth, so its frame's
+# +X runs west). The factory, four storeys, from the street's east end
+# (x = 45) to x = 15.
+[prefab.across_east]
+part = [
+  { name = "c00", prefab = "factory_col4_window", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "factory_col4_double", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "factory_col4_window", components.Transform = { position = [9.0, 0.0, 0.0] }, parts."f1/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] } },
+  { name = "c03", prefab = "factory_col4_garage", components.Transform = { position = [15.0, 0.0, 0.0] } },
+  { name = "c05", prefab = "factory_col4_window", components.Transform = { position = [18.0, 0.0, 0.0] } },
+  { name = "c06", prefab = "factory_col4_door", components.Transform = { position = [21.0, 0.0, 0.0] }, parts."f2/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c07", prefab = "factory_col4_window", components.Transform = { position = [24.0, 0.0, 0.0] } },
+  { name = "c08", prefab = "factory_col4_double", components.Transform = { position = [27.0, 0.0, 0.0] }, parts."f3/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c09", prefab = "factory_col4_window", components.Transform = { position = [30.0, 0.0, 0.0] } },
+]
+
+# Straight across from the mouth (x = 15 to -9): an apartment block over
+# two lit shop windows and the shop's door, framed by a pier at each end.
+# The mouth looks at columns c03-c05.
+[prefab.across_middle]
+part = [
+  { name = "pier_east", prefab = "apartments_joint_pier4" },
+  { name = "c00", prefab = "apartments_col4_window_large", components.Transform = { position = [3.0, 0.0, 0.0] }, parts."f2/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c01", prefab = "apartments_col4_double", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "apartments_col4_door", components.Transform = { position = [9.0, 0.0, 0.0] }, parts."f1/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] }, parts."f2/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] } },
+  { name = "c03", prefab = "apartments_col4_double", components.Transform = { position = [12.0, 0.0, 0.0] }, parts."f0/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [11.0, 7.4, 3.6] }, parts."f3/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c04", prefab = "apartments_col4_double", components.Transform = { position = [15.0, 0.0, 0.0] }, parts."f0/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [11.0, 7.4, 3.6] } },
+  { name = "c05", prefab = "apartments_col4_door", components.Transform = { position = [18.0, 0.0, 0.0] }, parts."f0/door/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [11.0, 7.4, 3.6] }, parts."f2/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c06", prefab = "apartments_col4_window_large", components.Transform = { position = [21.0, 0.0, 0.0] } },
+  { name = "c07", prefab = "apartments_col4_window_large", components.Transform = { position = [24.0, 0.0, 0.0] }, parts."f1/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "pier_west", prefab = "apartments_joint_pier4", components.Transform = { position = [24.0, 0.0, 0.0] } },
+]
+
+# The factory again, three storeys, from x = -9 to the street's west end.
+[prefab.across_west]
+part = [
+  { name = "c00", prefab = "factory_col3_window", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "factory_col3_double", components.Transform = { position = [6.0, 0.0, 0.0] }, parts."f2/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c02", prefab = "factory_col3_window", components.Transform = { position = [9.0, 0.0, 0.0] } },
+  { name = "c03", prefab = "factory_col3_door", components.Transform = { position = [12.0, 0.0, 0.0] } },
+  { name = "c04", prefab = "factory_col3_window", components.Transform = { position = [15.0, 0.0, 0.0] }, parts."f1/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] } },
+  { name = "c05", prefab = "factory_col3_plain", components.Transform = { position = [18.0, 0.0, 0.0] } },
+  { name = "c06", prefab = "factory_col3_double", components.Transform = { position = [21.0, 0.0, 0.0] } },
+  { name = "c07", prefab = "factory_col3_window", components.Transform = { position = [24.0, 0.0, 0.0] } },
+  { name = "c08", prefab = "factory_col3_window", components.Transform = { position = [27.0, 0.0, 0.0] }, parts."f2/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c09", prefab = "factory_col3_door", components.Transform = { position = [30.0, 0.0, 0.0] } },
+  { name = "c10", prefab = "factory_col3_double", components.Transform = { position = [33.0, 0.0, 0.0] } },
+  { name = "c11", prefab = "factory_col3_window", components.Transform = { position = [36.0, 0.0, 0.0] } },
+]
+
+# The street's two ends, each a building across it, 4 columns (12 m),
+# from the near frontage to the buildings across.
+[prefab.west_end]
+part = [
+  { name = "c00", prefab = "apartments_col3_window_large", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "apartments_col3_double", components.Transform = { position = [6.0, 0.0, 0.0] }, parts."f1/window/glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c02", prefab = "apartments_col3_door", components.Transform = { position = [9.0, 0.0, 0.0] } },
+  { name = "c03", prefab = "apartments_col3_window_large", components.Transform = { position = [12.0, 0.0, 0.0] } },
+]
+
+[prefab.east_end]
+part = [
+  { name = "c00", prefab = "factory_col4_window", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "factory_col4_door", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "factory_col4_window", components.Transform = { position = [9.0, 0.0, 0.0] }, parts."f2/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c03", prefab = "factory_col4_double", components.Transform = { position = [12.0, 0.0, 0.0] } },
+]
+
+# --- The yard past the gate ---------------------------------------------------
+
+# A back yard 9 m deep behind the end wall, closed on three sides: a
+# factory's back (3 storeys, 24 m wide, a door and a lamp beside it, both
+# seen through the gate) and the
+# two-storey backs of the buildings either side.
+[prefab.yard_back]
+part = [
+  { name = "c00", prefab = "factory_col3_window", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "factory_col3_plain", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "factory_col3_double", components.Transform = { position = [9.0, 0.0, 0.0] }, parts."f2/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "c03", prefab = "factory_col3_door", components.Transform = { position = [12.0, 0.0, 0.0] } },
+  { name = "c04", prefab = "factory_col3_plain", components.Transform = { position = [15.0, 0.0, 0.0] } },
+  { name = "c05", prefab = "factory_col3_window", components.Transform = { position = [18.0, 0.0, 0.0] } },
+  { name = "c06", prefab = "factory_col3_window", components.Transform = { position = [21.0, 0.0, 0.0] }, parts."f1/window/windows_glass".components.Material = { color = [1.0, 1.0, 1.0], emissive = [4.0, 5.0, 5.6] } },
+  { name = "c07", prefab = "factory_col3_double", components.Transform = { position = [24.0, 0.0, 0.0] } },
+]
+
+[prefab.yard_side]
+part = [
+  { name = "c00", prefab = "factory_col2_window", components.Transform = { position = [3.0, 0.0, 0.0] } },
+  { name = "c01", prefab = "factory_col2_window", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "c02", prefab = "factory_col2_window", components.Transform = { position = [9.0, 0.0, 0.0] } },
+]
+
+# --- Sidewalks ----------------------------------------------------------------
+
+# The street is the scene's asphalt plane. Along each side a sidewalk of
+# concrete slabs (concrete_pavement, a ~1.8 m scan), 15 cm up, with a
+# 15 cm curb: unit cubes scaled, their textures tiled to the scan's size
+# (a cube's top and front faces are mapped alike, so the curb's two
+# faces share one uv_scale). The near sidewalk stops at the alley's
+# mouth, where the alley's asphalt crosses it at the street's level, and
+# a curb returns along each side of the crossing. Out of reach, so no
+# colliders.
+[prefab.sidewalks.components.Material]
+color = [1.0, 1.0, 1.0]
+texture = "92bfb7ca18c9b195e01d59fd652b92d9c8f0de3f50d919dd38ad77ea13a8b920"
+metallic_roughness_texture = "84dee3d213d9f00ae1a0e05f2456627397cc61806b712a45f394533e07b0d0a8"
+occlusion_texture = "84dee3d213d9f00ae1a0e05f2456627397cc61806b712a45f394533e07b0d0a8"
+normal_texture = "9435d4275d5dc7e57b12516af8a22b4c1b0750d36aa719998ea888a2cbeff710"
+roughness = 1.0
+
+[prefab.sidewalks.components.MeshRef]
+mesh = "cube"
+
+[[prefab.sidewalks.part]]
+name = "near_west"
+components.Transform = { position = [-24.075, 0.075, 22.125], scale = [41.85, 0.15, 2.25] }
+components.Material = { uv_scale = [23.25, 1.25] }
+
+[[prefab.sidewalks.part]]
+name = "near_west_curb"
+components.Transform = { position = [-24.0, 0.075, 23.325], scale = [42.0, 0.15, 0.15] }
+components.Material = { uv_scale = [23.333, 0.0833], color = [0.85, 0.85, 0.85] }
+
+[[prefab.sidewalks.part]]
+name = "near_west_return"
+components.Transform = { position = [-3.075, 0.075, 22.125], rotation = [0.0, 0.7071068, 0.0, 0.7071068], scale = [2.25, 0.15, 0.15] }
+components.Material = { uv_scale = [1.25, 0.0833], color = [0.85, 0.85, 0.85] }
+
+[[prefab.sidewalks.part]]
+name = "near_east"
+components.Transform = { position = [24.075, 0.075, 22.125], scale = [41.85, 0.15, 2.25] }
+components.Material = { uv_scale = [23.25, 1.25] }
+
+[[prefab.sidewalks.part]]
+name = "near_east_curb"
+components.Transform = { position = [24.0, 0.075, 23.325], scale = [42.0, 0.15, 0.15] }
+components.Material = { uv_scale = [23.333, 0.0833], color = [0.85, 0.85, 0.85] }
+
+[[prefab.sidewalks.part]]
+name = "near_east_return"
+components.Transform = { position = [3.075, 0.075, 22.125], rotation = [0.0, 0.7071068, 0.0, 0.7071068], scale = [2.25, 0.15, 0.15] }
+components.Material = { uv_scale = [1.25, 0.0833], color = [0.85, 0.85, 0.85] }
+
+[[prefab.sidewalks.part]]
+name = "far"
+components.Transform = { position = [0.0, 0.075, 31.875], scale = [90.0, 0.15, 2.25] }
+components.Material = { uv_scale = [50.0, 1.25] }
+
+[[prefab.sidewalks.part]]
+name = "far_curb"
+components.Transform = { position = [0.0, 0.075, 30.675], scale = [90.0, 0.15, 0.15] }
+components.Material = { uv_scale = [50.0, 0.0833], color = [0.85, 0.85, 0.85] }
+
+# --- Lamps --------------------------------------------------------------------
+
+# The street's lamps: the alley's pole lamp, coming on with it (6 s into
+# the fade, one probe recapture for both), with no shadows: the alley's
+# lights use 30 of the 32 local shadow views. So they mustn't light
+# anything they'd need to shadow, the alley behind its walls: their range
+# is 10 m (the alley's lamps' is 16), and none stands within 10 m of the
+# alley, so their light stops short of it. Their cone is a little
+# narrower (outer 75 degrees, full out to 45), which still lights the
+# lower storeys of the building behind a lamp. A test checks that no
+# unshadowed light's cone and range reach into the alley.
+[prefab.street_lamp]
+part = [
+  { name = "lamp", prefab = "pole_lamp", parts.light.components.Light = { inner_cone_degrees = 45.0, outer_cone_degrees = 75.0, range = 10.0, casts_shadow = false } },
+]
+
+# The yard's lamp: the alley's wall lamp, unshadowed, on the factory's
+# back beside its door, above the sill band at 3 m as the factory's lamps
+# in the alley are (on at 10 s, with them). It's 9 m from the gate,
+# inside its range, so its cone is narrower (outer 60 degrees, full out
+# to 35): from 4.2 m up it reaches 7.2 m out, short of the end wall.
+[prefab.yard_lamp]
+part = [
+  { name = "lamp", prefab = "wall_lamp", parts.light.components.Light = { inner_cone_degrees = 35.0, outer_cone_degrees = 60.0, range = 10.0, casts_shadow = false } },
+]

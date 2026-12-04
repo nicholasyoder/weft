@@ -31,6 +31,12 @@ res = "2k"
 id = "asphalt_02"
 kind = "texture"
 
+# The cross street's sidewalks past the alley's mouth (M2, P9): square
+# concrete slabs, a ~1.8 m scan.
+[[asset]]
+id = "concrete_pavement"
+kind = "texture"
+
 # The two walls of the alley. Each is a modular kit, laid out in its glTF
 # as a catalogue of 3 m modules (walls with and without windows and
 # doors, corners, piers, trims and their end caps), not as one assembled

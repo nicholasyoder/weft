@@ -164,7 +164,7 @@ fn the_lamps_come_on_partway_at_their_authored_glow() {
     let lit = lamps(&night);
     assert!(lit.iter().all(|l| l.0));
     // Each lamp's light at the prefab's 150, its bulb glowing.
-    assert_eq!(lit.iter().filter(|l| l.1 == Some(150.0)).count(), 5);
+    assert_eq!(lit.iter().filter(|l| l.1 == Some(150.0)).count(), 12);
     assert!(lit.iter().any(|l| l.2 == Some([190.0, 120.0, 57.0])));
 }
 

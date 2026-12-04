@@ -21,7 +21,7 @@ Built with the Weft engine. Every asset is CC0 (public domain); no attribution i
 Most are from Poly Haven's "Hidden Alley" collection.
 
 - Skies: [Qwantani Dusk 2 (Pure Sky)](https://polyhaven.com/a/qwantani_dusk_2_puresky) and [Qwantani Moon Noon (Pure Sky)](https://polyhaven.com/a/qwantani_moon_noon_puresky) by Greg Zaal and Jarod Guest
-- Street: [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel
+- Street: [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel; sidewalks: [Concrete Pavement](https://polyhaven.com/a/concrete_pavement) by Charlotte Baglioni
 - The walls: [Modular Urban Apartments Facade](https://polyhaven.com/a/modular_urban_apartments_facade) and [Modular Factory Facade](https://polyhaven.com/a/modular_factory_facade) by James Ray Cock
 - Lamps: [Street Lamp 01](https://polyhaven.com/a/street_lamp_01) and [Street Lamp 02](https://polyhaven.com/a/street_lamp_02) by Josh Dean, [Security Light](https://polyhaven.com/a/security_light) by Maximilian Schuster
 - [Large Iron Gate](https://polyhaven.com/a/large_iron_gate) by Josh Dean
