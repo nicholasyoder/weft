@@ -169,6 +169,23 @@ A `kinematic_position_based` body follows its `Transform` ([ADR-0059](docs/decis
 - Failures: `PHYSICS_BODY_NOT_KINEMATIC` (a `fixed` or `dynamic` body's `Transform` moved after its first tick), `PHYSICS_POSE_CONFLICT` (written and also moved through `PhysicsState` in one tick), `PHYSICS_INVALID_POSE` (a non-finite position or a non-finite or zero rotation).
 - Give a moving mesh `MeshRef.in_light_probes = false`. A mesh the light probes see recaptures them on every frame it moves (~0.2 s on the alley, shown as `stats.probes` in `render`'s output).
 
+## Spatial audio
+
+A sound's entity with a `Transform` and an `AudioSpatial` is placed in the world and heard from the scene's one `Camera` ([ADR-0062](docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md)):
+
+```toml
+[[entity]]
+name = "hum"
+components.Transform = { position = [4.0, 2.5, -6.0] }
+components.AudioSource = { clip = "<hash>" }
+components.AudioSpatial = { min_distance = 1.0, max_distance = 15.0, rolloff = "linear" }   # defaults 1, 50, "inverse"
+```
+
+- Its looping `AudioSource` follows the `Transform`; its one-shots (`engine.play_sound`) play where it is when they fire and stay there. A system can place a one-shot anywhere with `SoundEvent.position`.
+- Full volume within `min_distance`, silent at `max_distance`; panned by the source's side relative to the camera (no front/back). Placed clips play in mono.
+- `inspect` shows `AudioHeard { gain, pan, distance }` on each playing placed source, every command, no device needed. `mix` renders it deterministically, `play` live; both use the same per-tick gain and pan.
+- Failures: `AUDIO_NO_LISTENER` / `AUDIO_MULTIPLE_LISTENERS` (a placed sound needs exactly one `Camera`), `AUDIO_SPATIAL_WITHOUT_TRANSFORM`, and `SCENE_COMPONENT_ERROR` for a bad distance range.
+
 ## Determinism
 
 Every operation is a pure function of `(seed, scene-or-scenario, referenced .lua scripts)` — same seed, same output, byte-for-byte. `engine test`/`weft_test` exist specifically to assert this: they run the same source twice and diff the JSON. If you're debugging "why did this scene produce X," reproduce it with `inspect`/`weft_inspect` at a fixed seed rather than assuming any hidden state.

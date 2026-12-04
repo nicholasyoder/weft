@@ -1,0 +1,25 @@
+# Spatial audio (ADR-0062): a one-shot fired by an entity with an
+# AudioSpatial plays where that entity is, here 5 m to the listener's
+# right, so it's heard in the right channel alone.
+
+[meta]
+dt = 0.016666667
+
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+[entity.components.Camera]
+target = [0.0, 0.0, -1.0]
+
+[[entity]]
+name = "bell"
+[entity.components.Transform]
+position = [5.0, 0.0, 0.0]
+[entity.components.AudioSpatial]
+[entity.components.Script]
+path = "tests/fixtures/scripts/plays_sound.lua"
+function = "on_tick"
+
+[[system]]
+name = "audio"

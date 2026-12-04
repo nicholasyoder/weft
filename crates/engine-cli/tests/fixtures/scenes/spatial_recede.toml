@@ -1,0 +1,31 @@
+# Spatial audio (ADR-0062): a looping tone straight ahead of the listener
+# recedes from 1 m to 19 m over the first second, fading out by its
+# linear rolloff (silent at max_distance, 20 m) while staying centred.
+
+[meta]
+dt = 0.016666667
+
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+[entity.components.Camera]
+target = [0.0, 0.0, -1.0]
+
+[[entity]]
+name = "tone"
+[entity.components.Transform]
+position = [0.0, 0.0, -1.0]
+[entity.components.AudioSource]
+clip = "8177c945026317eac5e844ce58204a1e81037b48f8d709a5f3c4ab94cd01b917"
+volume = 0.5
+[entity.components.AudioSpatial]
+min_distance = 1.0
+max_distance = 20.0
+rolloff = "linear"
+[entity.components.Script]
+path = "tests/fixtures/scripts/recede.lua"
+function = "on_tick"
+
+[[system]]
+name = "audio"

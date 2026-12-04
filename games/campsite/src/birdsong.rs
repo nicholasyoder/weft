@@ -5,12 +5,14 @@
 //!
 //! Each call is a one-shot pushed onto `SoundEventQueue`, the same queue
 //! Lua's `engine.play_sound` feeds, so `audio` must run after `birdsong` in
-//! the scene's system order to play it the same tick. There's no spatial
-//! audio yet (P25): "distance" is only a quieter call, every bird is heard
-//! dead centre, and none is placed in the world.
+//! the scene's system order to play it the same tick. With `distance` set,
+//! each call is placed in the world (ADR-0062, P25): somewhere on a ring
+//! around the entity's `Transform`, `height` up, attenuated and panned by
+//! the entity's `AudioSpatial` for wherever the player stands.
 
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{SoundEvent, SoundEventQueue};
+use engine_core::{SoundEvent, SoundEventQueue, Transform};
+use glam::Vec3;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +38,14 @@ pub struct Birdsong {
     /// The farthest bird's share of a call's volume: each call is scaled
     /// by a factor drawn evenly from `quietest..=1`.
     pub quietest: f32,
+    /// Meters from the entity's `Transform`, `[nearest, farthest]`: when
+    /// set, each call is placed at a random bearing and a distance drawn
+    /// evenly from this range, and the entity's `AudioSpatial` attenuates
+    /// and pans it. Unset, calls are unplaced, heard dead centre.
+    pub distance: Option<[f32; 2]>,
+    /// Meters above the entity's `Transform` a placed call comes from,
+    /// `[lowest, highest]`, drawn evenly (the trees' branches).
+    pub height: [f32; 2],
     /// The tick of the next call. Unset in a scene file: the first tick
     /// draws it.
     pub next_call: Option<u64>,
@@ -57,7 +67,16 @@ struct BirdsongFields {
     #[serde(default = "one")]
     quietest: f32,
     #[serde(default)]
+    distance: Option<[f32; 2]>,
+    #[serde(default)]
+    height: [f32; 2],
+    #[serde(default)]
     next_call: Option<u64>,
+}
+
+/// Whether `[low, high]` is a finite, non-negative, non-empty range.
+fn is_range(r: [f32; 2]) -> bool {
+    r.iter().all(|v| v.is_finite() && *v >= 0.0) && r[0] <= r[1]
 }
 
 impl TryFrom<BirdsongFields> for Birdsong {
@@ -93,11 +112,24 @@ impl TryFrom<BirdsongFields> for Birdsong {
                 f.quietest
             ));
         }
+        if let Some(distance) = f.distance.filter(|d| !is_range(*d)) {
+            return Err(format!(
+                "Birdsong distance must be finite meters with 0 <= nearest <= farthest (got {distance:?})"
+            ));
+        }
+        if !is_range(f.height) {
+            return Err(format!(
+                "Birdsong height must be finite meters with 0 <= lowest <= highest (got {:?})",
+                f.height
+            ));
+        }
         Ok(Self {
             calls: f.calls,
             min_gap: f.min_gap,
             max_gap: f.max_gap,
             quietest: f.quietest,
+            distance: f.distance,
+            height: f.height,
             next_call: f.next_call,
         })
     }
@@ -129,11 +161,31 @@ pub fn birdsong_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             continue;
         }
         let call = &song.calls[args.rng.gen_range(0..song.calls.len())];
-        let distance = args.rng.gen_range(song.quietest..=1.0);
+        let quieter = args.rng.gen_range(song.quietest..=1.0);
+        let position = match song.distance {
+            Some([near, far]) => {
+                let centre = args
+                    .world
+                    .get::<&Transform>(*entity)
+                    .map(|t| t.position)
+                    .map_err(|_| {
+                        SystemError::new(
+                            "BIRDSONG_WITHOUT_TRANSFORM",
+                            "a Birdsong with a distance places its calls around its Transform, and has none",
+                        )
+                    })?;
+                let bearing = args.rng.gen_range(0.0..std::f32::consts::TAU);
+                let r = args.rng.gen_range(near..=far);
+                let up = args.rng.gen_range(song.height[0]..=song.height[1]);
+                Some(centre + Vec3::new(bearing.cos() * r, up, bearing.sin() * r))
+            }
+            None => None,
+        };
         events.push(SoundEvent {
             entity: *entity,
             clip: call.clip.clone(),
-            volume: call.volume * distance,
+            volume: call.volume * quieter,
+            position,
         });
         song.next_call = Some(args.tick + ticks(args.rng.gen_range(song.min_gap..=song.max_gap)));
     }

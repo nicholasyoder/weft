@@ -4280,7 +4280,7 @@ impl RenderContext {
         // pixel is overwritten, so the clear value never shows.
         let params = TonemapParams {
             exposure_scale: tonemap.exposure.exp2(),
-            curve: tonemap.operator.shader_index(),
+            curve: tonemap_shader_index(tonemap.operator),
             encode_srgb: u32::from(!color_format.is_srgb()),
             bloom_strength: tonemap.bloom,
             bloom_scale: 1.0 / bloom_levels.len() as f32,
@@ -5334,6 +5334,15 @@ fn local_shadow(transform: &Transform, light: &Light) -> Option<LocalShadow> {
             }
             Some(LocalShadow { mask, views, cone })
         }
+    }
+}
+
+/// The operator's index as `tonemap_shader.wgsl` switches on it.
+fn tonemap_shader_index(tonemap: Tonemap) -> u32 {
+    match tonemap {
+        Tonemap::Agx => 0,
+        Tonemap::Aces => 1,
+        Tonemap::None => 2,
     }
 }
 

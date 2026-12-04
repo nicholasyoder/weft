@@ -1,9 +1,21 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use kira::Frame;
+use kira::{Decibels, Frame, Panning};
 
+use crate::backend::linear_to_decibels;
 use crate::error::AudioError;
+
+/// A placed voice's gain (in decibels, as kira tweens it) and pan, ramped
+/// from `from` to `to` across the next rendered tick and then held, the
+/// way the live backend's per-tick tweens move the same values (ADR-0062).
+#[derive(Clone, Copy)]
+struct Placement {
+    from_db: f32,
+    to_db: f32,
+    from_pan: f32,
+    to_pan: f32,
+}
 
 struct Voice {
     id: u64,
@@ -16,6 +28,9 @@ struct Voice {
     pos: f64,
     volume: f32,
     looping: bool,
+    /// `Some` for a placed voice (ADR-0062), whose clip `audio_step` has
+    /// already mixed down to mono.
+    placement: Option<Placement>,
 }
 
 /// A deterministic, device-free mixer — the offline half of the
@@ -80,8 +95,54 @@ impl Mixdown {
             pos: 0.0,
             volume,
             looping,
+            placement: None,
         });
         id
+    }
+
+    /// Starts a placed voice (ADR-0062) heard at `gain` (linear) and
+    /// `pan` (`-1` left to `1` right) from its first sample, with no ramp
+    /// in. [`Mixdown::place`] moves it later.
+    pub fn play_placed(
+        &mut self,
+        frames: Arc<[Frame]>,
+        clip_rate: u32,
+        volume: f32,
+        looping: bool,
+        gain: f32,
+        pan: f32,
+    ) -> u64 {
+        let id = self.play(frames, clip_rate, volume, looping);
+        let db = linear_to_decibels(gain).0;
+        self.voices.last_mut().expect("just pushed").placement = Some(Placement {
+            from_db: db,
+            to_db: db,
+            from_pan: pan,
+            to_pan: pan,
+        });
+        id
+    }
+
+    /// Sets where a placed voice is heard by the end of the next rendered
+    /// tick: its gain and pan ramp there across that tick's samples, gain
+    /// in decibels and pan linearly, as the live backend's tweens do. A
+    /// no-op for a finished or unplaced voice.
+    pub fn place(&mut self, id: u64, gain: f32, pan: f32) {
+        if let Some(placement) = self
+            .voices
+            .iter_mut()
+            .find(|voice| voice.id == id)
+            .and_then(|voice| voice.placement.as_mut())
+        {
+            placement.to_db = linear_to_decibels(gain).0;
+            placement.to_pan = pan;
+        }
+    }
+
+    /// Whether voice `id` is still sounding: `false` once a one-shot has
+    /// run out or the voice was stopped.
+    pub fn is_playing(&self, id: u64) -> bool {
+        self.voices.iter().any(|voice| voice.id == id)
     }
 
     /// Ends a voice immediately (no fade — unlike the live backend's
@@ -106,12 +167,22 @@ impl Mixdown {
         self.frame_accum += dt as f64 * self.sample_rate as f64;
         let frame_count = (self.frame_accum + EPSILON).floor() as usize;
         self.frame_accum -= frame_count as f64;
-        for _ in 0..frame_count {
+        for i in 0..frame_count {
+            // How far through this tick's ramp this sample is: the last
+            // sample lands on the target, as a tween over the tick does.
+            let t = (i + 1) as f32 / frame_count as f32;
             let mut mixed = Frame::ZERO;
             self.voices.retain_mut(|voice| {
-                let sample = sample_at(&voice.frames, voice.pos);
-                mixed.left += sample.left * voice.volume;
-                mixed.right += sample.right * voice.volume;
+                let mut sample = sample_at(&voice.frames, voice.pos);
+                let mut volume = voice.volume;
+                if let Some(p) = voice.placement {
+                    let db = p.from_db + (p.to_db - p.from_db) * t;
+                    let pan = p.from_pan + (p.to_pan - p.from_pan) * t;
+                    volume *= Decibels(db).as_amplitude();
+                    sample = sample.panned(Panning(pan));
+                }
+                mixed.left += sample.left * volume;
+                mixed.right += sample.right * volume;
 
                 voice.pos += voice.clip_rate as f64 / self.sample_rate as f64;
                 let len = voice.frames.len() as f64;
@@ -133,6 +204,12 @@ impl Mixdown {
                 mixed.left.clamp(-1.0, 1.0),
                 mixed.right.clamp(-1.0, 1.0),
             ));
+        }
+        if frame_count > 0 {
+            for p in self.voices.iter_mut().filter_map(|v| v.placement.as_mut()) {
+                p.from_db = p.to_db;
+                p.from_pan = p.to_pan;
+            }
         }
     }
 
@@ -289,6 +366,51 @@ mod tests {
             .map(|f| (f.left.to_bits(), f.right.to_bits()))
             .collect();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_placed_voice_pans_with_kiras_law() {
+        let mut mix = Mixdown::new(1000);
+        mix.play_placed(constant_clip(0.5, 4), 1000, 1.0, true, 1.0, 1.0);
+        mix.render(0.002);
+        for s in mix.samples() {
+            assert_eq!(s.left, 0.0, "{s:?}");
+            assert!(
+                (s.right - 0.5 * std::f32::consts::SQRT_2).abs() < 1e-6,
+                "{s:?}"
+            );
+        }
+        let mut centred = Mixdown::new(1000);
+        centred.play_placed(constant_clip(0.5, 4), 1000, 1.0, true, 1.0, 0.0);
+        centred.render(0.002);
+        for s in centred.samples() {
+            assert!((s.left - 0.5).abs() < 1e-6 && (s.right - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_placed_voice_ramps_to_its_new_place_across_one_tick_then_holds() {
+        let mut mix = Mixdown::new(1000);
+        let id = mix.play_placed(constant_clip(1.0, 4), 1000, 1.0, true, 1.0, 0.0);
+        mix.place(id, 0.1, 0.0); // -20 dB
+        mix.render(0.004);
+        mix.render(0.004);
+        let left: Vec<f32> = mix.samples().iter().map(|s| s.left).collect();
+        // -5, -10, -15, -20 dB across the first tick, then held at -20.
+        let expected = [-5.0f32, -10.0, -15.0, -20.0, -20.0, -20.0, -20.0, -20.0]
+            .map(|db| 10f32.powf(db / 20.0));
+        for (got, want) in left.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-5, "{left:?}");
+        }
+    }
+
+    #[test]
+    fn is_playing_ends_with_a_one_shot() {
+        let mut mix = Mixdown::new(1000);
+        let id = mix.play_placed(constant_clip(0.5, 2), 1000, 1.0, false, 1.0, 0.0);
+        assert!(mix.is_playing(id));
+        mix.render(0.004);
+        assert!(!mix.is_playing(id));
     }
 
     /// Regression test for known-issues.md's "no carried fractional

@@ -13,6 +13,13 @@ pub struct SoundEvent {
     pub entity: hecs::Entity,
     pub clip: String,
     pub volume: f32,
+    /// Where in the world the sound plays, if it's placed (ADR-0062).
+    /// `None` plays it at the emitting entity's `Transform` when that
+    /// entity has an `AudioSpatial`, and unplaced (centred, unattenuated)
+    /// otherwise. `Some` places it here, attenuated by the entity's
+    /// `AudioSpatial` (or the default one). A one-shot stays where it
+    /// started; only the listener moves relative to it.
+    pub position: Option<glam::Vec3>,
 }
 
 /// Per-tick queue of `SoundEvent`s, held in a `Sim`'s `Resources` bag.

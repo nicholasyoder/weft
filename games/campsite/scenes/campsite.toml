@@ -331,13 +331,14 @@ size = 28.0
 [entity.components.FirewoodCounter]
 
 # Ambience (assets-src/audio.toml). A 135 s loop of wind in the trees under
-# everything, and birds calling every 4-14 s from somewhere around the
-# clearing. Each call's volume is its loudest, close by; Birdsong scales it
-# down by up to `quietest` for a bird farther off. Levels: the wind's loop
-# peaks at -3 dBFS and sits around -32 dBFS (RMS), so 0.8 keeps it a quiet
-# bed with its gusts still clear; the calls are set so each peaks near
-# -15 dBFS close up. Wind is a loop, so it goes through [audio] music;
-# the birds are one-shots, so they go through sfx.
+# everything, and birds calling every 4-14 s from the trees around the
+# clearing. Levels: the wind's loop peaks at -3 dBFS and sits around
+# -32 dBFS (RMS), so 0.8 keeps it a quiet bed with its gusts still clear;
+# the calls are set so each peaks near -15 dBFS from a bird 8 m away.
+# Wind is a loop, so it goes through [audio] music; the birds are
+# one-shots, so they go through sfx. The wind is everywhere, so it isn't
+# placed; the birds and the crackle are (ADR-0062, P25), heard from the
+# camera.
 [[entity]]
 name = "wind"
 [entity.components.AudioSource]
@@ -345,23 +346,36 @@ clip = "dcc7cbabbdd8e5f09193b350d287194cdbd44451b5a00c7e450c69cf96f74f31"
 volume = 0.8
 
 # The fire's crackle (assets-src/audio.toml), a 25 s loop that starts when
-# the fire is lit (another "music" loop, P26). It peaks at -3 dBFS and sits
-# around -42 dBFS (RMS): a quiet hiss under sharp pops that carry over the
-# wind. A lit minute of the whole mix peaks at -2.8 dBFS, unclipped.
+# the fire is lit (another "music" loop, P26), placed in the pit. It peaks
+# at -3 dBFS and sits around -42 dBFS (RMS): a quiet hiss under sharp pops
+# that carry over the wind. Full volume within 2 m of the pit (where you
+# light it), about -9 dB from the spawn 5 m out, silent past 30 m.
 [[entity]]
 name = "crackle"
+[entity.components.Transform]
+position = [0.0, 0.3, 0.0]
 [entity.components.AudioSource]
 clip = "c0e61ff44252f5a1c4214db6f56c540ddf25d8851e2708ed4250ce6e3049c73e"
 volume = 1.0
 playing = false
+[entity.components.AudioSpatial]
+min_distance = 2.0
+max_distance = 30.0
 [entity.components.FireCrackle]
 
+# Each call comes from a random bearing 8-25 m from the clearing's centre,
+# 3-9 m up in the trees, at full volume within 8 m and fading out by 80 m.
 [[entity]]
 name = "birds"
+[entity.components.Transform]
+[entity.components.AudioSpatial]
+min_distance = 8.0
+max_distance = 80.0
 [entity.components.Birdsong]
 min_gap = 4.0
 max_gap = 14.0
-quietest = 0.35
+distance = [8.0, 25.0]
+height = [3.0, 9.0]
 calls = [
     # great tit, peaks at -7 dBFS
     { clip = "507ac61105d7b6b8c601c57fbf520e11639d5033b93b03b310de2a2aefc6a810", volume = 0.35 },

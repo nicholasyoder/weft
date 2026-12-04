@@ -1443,3 +1443,24 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - Blender writes the .blend's EXR normal and roughness maps as 16-bit PNGs, which is what found the 16-bit gap.
 - A third of the way through a 90° key pair, nlerp is at 29.3° (ADR-0015's accepted trade), which the crossfade test allows for.
 - The fetch of the whole alley manifest takes about seven minutes with a debug `engine`, nearly all of it importing the facade kits.
+
+## Phase 62 — Spatial audio — **done** (2026-12-04)
+
+**Goal**: the fourth engine item blocking alley M3: sound placed in the space (the city through the gate, the aircon units' hum, the lamps' buzz), attenuated by distance and panned for the listener, with `mix` still offline and deterministic (*campsite P25*). See [ADR-0062](decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md).
+
+- **One placement function**: `engine_audio::hear(listener, position, spatial)` gives a placed voice's gain, pan and distance. `audio_step` calls it every tick and both backends apply the result, ramped over the tick (gain in decibels, pan linearly): kira's `set_volume`/`set_panning` tweens in `play`, `Mixdown::play_placed`/`place` with `kira::Frame::panned` in `mix`. kira's spatial tracks weren't used: `mix` couldn't share their math. — **done**
+- **`AudioSpatial`** (`min_distance = 1`, `max_distance = 50`, `rolloff = "inverse" | "linear"`), validated at load: an entity's looping `AudioSource` follows its `Transform`; its one-shots play where it is when they fire and stay there. `SoundEvent.position` places a one-shot anywhere. Placed clips are mixed down to mono (cached). — **done**
+- **The listener** is the scene's one `Camera` (position, facing `target`, +Y up). `Camera`/`Tonemap` moved to `engine-types` so `engine-audio` reads it without the renderer; `engine_render` re-exports them. `AUDIO_NO_LISTENER`, `AUDIO_MULTIPLE_LISTENERS`, `AUDIO_SPATIAL_WITHOUT_TRANSFORM`. — **done**
+- **`AudioHeard { gain, pan, distance }`** on every playing placed `AudioSource`, in every command, so `inspect` shows it and `test` diffs it. — **done**
+- **Campsite** (P25): the crackle in the pit (full within 2 m, silent past 30 m); `Birdsong.distance`/`height` place each call on a ring around `birds` in the trees (8–25 m out, 3–9 m up; `AudioSpatial` 8–80 m), replacing `quietest`'s random level. The wind stays unplaced. An unlit minute of `campsite mix` peaks at −5.3 dBFS, the calls a few dB to one side or the other. — **done**
+
+**Definition of done**:
+- `engine-audio` unit tests: the gain is 1 within `min_distance` and 0 at `max_distance` for both curves, linear is 0.5 halfway, inverse 0.45 at 2 m of a 1–11 m range; the pan is ±1 to the sides, 0 ahead and behind, 1/√2 at 45°, and eases through the centre inside `min_distance`; a camera looking straight down hears everything centred. The mixer pans with kira's law (hard right is √2 in the right channel, nothing in the left), ramps a placed voice −5, −10, −15, −20 dB across a tick toward −20 dB and holds it, and reports a finished one-shot.
+- `engine-cli` `tests/spatial_audio.rs` with `fixtures/scenes/spatial_pass.toml`, `spatial_recede.toml`, `spatial_one_shot.toml` (scripts `pass_left_to_right.lua`, `recede.lua`): a tone passing left to right has 10× more energy in the left channel over its first fifth and in the right over its last, and is loudest mid-pass; a receding one stays exactly centred and falls more than 20×; a placed one-shot 5 m right is silent in the left channel; each mixes byte-identically twice; `inspect` shows the pan at both ends and the linear gain at 18–19 m; a placed source without a camera fails with `AUDIO_NO_LISTENER` and a backwards range with `SCENE_COMPONENT_ERROR`. `mix_demo`'s golden WAV is unchanged.
+- Campsite `tests/birdsong.rs`: placed calls land on the ring and height range, from both sides; a backwards `distance` fails the load.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- `play`'s ramp isn't heard in this sandbox; the live path is the same values through kira's tweens, compiled and exercised only as far as `play --max-ticks` goes without a device.
+- A one-shot fired just before its entity despawns (`engine.play_sound` then `engine.despawn()`) is unplaced: `audio_step` reads its place a tick later.
+- No alley change: placing its sounds is game work.

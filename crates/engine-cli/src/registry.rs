@@ -5,7 +5,7 @@
 //! registrations (see `crate::game` and ADR-0029).
 
 use engine_anim::{animation_step, Animator, JointPalette};
-use engine_audio::{audio_step, AudioSource, SoundsPlayed};
+use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
 };
@@ -102,6 +102,15 @@ impl Named for JointPalette {
 impl Named for AudioSource {
     const NAME: &'static str = "AudioSource";
 }
+/// Places an entity's sounds in the world (ADR-0062).
+impl Named for AudioSpatial {
+    const NAME: &'static str = "AudioSpatial";
+}
+/// `AudioHeard` is computed by `audio_step` every tick (ADR-0062), the same
+/// posture as `SoundsPlayed` below.
+impl Named for AudioHeard {
+    const NAME: &'static str = "AudioHeard";
+}
 /// `SoundsPlayed` is computed by `audio_step` every tick, never
 /// hand-authored — registered with a real loader anyway, same "harmless
 /// scene-authored initial value, overwritten next tick" posture
@@ -143,6 +152,8 @@ pub fn components() -> ComponentRegistry {
     registry.register("JointPalette", load::<JointPalette>, dump::<JointPalette>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
+    registry.register("AudioSpatial", load::<AudioSpatial>, dump::<AudioSpatial>);
+    registry.register("AudioHeard", load::<AudioHeard>, dump::<AudioHeard>);
     registry.register("FirstPerson", load::<FirstPerson>, dump::<FirstPerson>);
     registry.register(
         "FirstPersonCamera",

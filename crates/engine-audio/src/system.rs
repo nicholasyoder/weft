@@ -4,9 +4,10 @@ use std::num::NonZeroUsize;
 
 use engine_assets::{AssetError, AssetStore};
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{AssetsDir, AudioSettings, SoundEventQueue};
+use engine_core::{AssetsDir, AudioSettings, Camera, SoundEventQueue, Transform};
+use glam::Vec3;
 use kira::sound::static_sound::StaticSoundData;
-use kira::Tween;
+use kira::{Frame, Tween};
 use lru::LruCache;
 
 /// Fixed capacity for `AudioCache::clips`, mirroring
@@ -16,8 +17,9 @@ use lru::LruCache;
 const CLIP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 use crate::backend::{AudioBackend, VoiceHandle};
-use crate::components::{AudioSource, SoundsPlayed};
+use crate::components::{AudioSource, AudioSpatial, SoundsPlayed};
 use crate::error::AudioError;
+use crate::spatial::{hear, Listener};
 
 /// Converts an `AssetError` (unresolvable clip hash) into the
 /// `SystemError` `audio_step` returns — can't be a `From` impl
@@ -34,6 +36,23 @@ fn audio_error_to_system_error(e: AudioError) -> SystemError {
     SystemError::new(e.code(), e.to_string())
 }
 
+/// A started `AudioSource`: its voice, if a backend is playing it, and the
+/// volume it started at (`AudioSource.volume` times its groups), which a
+/// placed voice keeps while its gain changes (ADR-0062).
+struct Started {
+    voice: Option<VoiceHandle>,
+    volume: f32,
+}
+
+/// A placed one-shot still sounding: it stays where it fired, and is
+/// re-placed every tick as the listener moves (ADR-0062).
+struct PlacedOneShot {
+    voice: VoiceHandle,
+    position: Vec3,
+    spatial: AudioSpatial,
+    volume: f32,
+}
+
 /// Lazily-decoded audio clips, held alongside per-entity "have I started
 /// this `AudioSource` yet" tracking — the same "cache keyed by content
 /// hash, decoded once, reused every tick" shape `engine-anim`'s
@@ -42,55 +61,73 @@ fn audio_error_to_system_error(e: AudioError) -> SystemError {
 /// never this directly.
 struct AudioCache {
     clips: LruCache<String, StaticSoundData>,
-    /// `None` once started with no handle to stop later (batch commands
-    /// with no backend at all); `Some` for either real backend, since both
-    /// now have a stoppable voice concept (see `VoiceHandle`).
-    started: HashMap<hecs::Entity, Option<VoiceHandle>>,
+    /// The same clips mixed down to mono, for placed voices (ADR-0062):
+    /// panning a stereo recording would drop one of its channels, so a
+    /// placed sound is one point, heard through both ears.
+    mono_clips: LruCache<String, StaticSoundData>,
+    /// `voice` is `None` once started with no handle to stop later (batch
+    /// commands with no backend at all); `Some` for either real backend,
+    /// since both have a stoppable voice concept (see `VoiceHandle`).
+    started: HashMap<hecs::Entity, Started>,
+    one_shots: Vec<PlacedOneShot>,
 }
 
 impl Default for AudioCache {
     fn default() -> Self {
         Self {
             clips: LruCache::new(CLIP_CACHE_CAPACITY),
+            mono_clips: LruCache::new(CLIP_CACHE_CAPACITY),
             started: HashMap::new(),
+            one_shots: Vec::new(),
         }
     }
 }
 
 impl AudioCache {
-    /// Decodes and caches the clip at `hash` if not already cached. An
-    /// unresolvable hash is a structured `SystemError` built from the
-    /// underlying `AssetError`; a resolvable-but-corrupt clip is a
-    /// structured `SystemError` built from a new `AudioError::ClipDecodeFailed`
-    /// — the same posture `AnimCache::ensure_clip`/`ensure_skeleton`
-    /// establish, reused here instead of panicking.
-    fn ensure_clip(&mut self, store: &AssetStore, hash: &str) -> Result<(), SystemError> {
-        if self.clips.contains(hash) {
-            return Ok(());
+    /// The clip at `hash`, decoded (and, for a placed voice, mixed down to
+    /// mono) once and cached. An unresolvable hash is a structured
+    /// `SystemError` built from the underlying `AssetError`; a
+    /// resolvable-but-corrupt clip is a structured `SystemError` built from
+    /// `AudioError::ClipDecodeFailed` — the same posture
+    /// `AnimCache::ensure_clip`/`ensure_skeleton` establish, reused here
+    /// instead of panicking. The returned data shares the cached frames.
+    fn clip(
+        &mut self,
+        store: &AssetStore,
+        hash: &str,
+        mono: bool,
+    ) -> Result<StaticSoundData, SystemError> {
+        if mono {
+            if let Some(clip) = self.mono_clips.get(hash) {
+                return Ok(clip.clone());
+            }
+        } else if let Some(clip) = self.clips.get(hash) {
+            return Ok(clip.clone());
         }
-        let bytes = store.get(hash).map_err(asset_error_to_system_error)?;
-        let decoded = StaticSoundData::from_cursor(Cursor::new(bytes)).map_err(|e| {
-            audio_error_to_system_error(AudioError::ClipDecodeFailed {
-                hash: hash.to_string(),
-                source: e,
-            })
-        })?;
-        self.clips.put(hash.to_string(), decoded);
-        Ok(())
-    }
-
-    fn clip(&mut self, hash: &str) -> &StaticSoundData {
-        self.clips
-            .get(hash)
-            .expect("ensure_clip must be called before clip")
-    }
-
-    fn is_started(&self, entity: hecs::Entity) -> bool {
-        self.started.contains_key(&entity)
-    }
-
-    fn mark_started(&mut self, entity: hecs::Entity, handle: Option<VoiceHandle>) {
-        self.started.insert(entity, handle);
+        let decoded = match self.clips.get(hash) {
+            Some(clip) => clip.clone(),
+            None => {
+                let bytes = store.get(hash).map_err(asset_error_to_system_error)?;
+                let decoded = StaticSoundData::from_cursor(Cursor::new(bytes)).map_err(|e| {
+                    audio_error_to_system_error(AudioError::ClipDecodeFailed {
+                        hash: hash.to_string(),
+                        source: e,
+                    })
+                })?;
+                self.clips.put(hash.to_string(), decoded.clone());
+                decoded
+            }
+        };
+        if !mono {
+            return Ok(decoded);
+        }
+        let frames: Vec<Frame> = decoded.frames.iter().map(|f| f.as_mono()).collect();
+        let mono_clip = StaticSoundData {
+            frames: frames.into(),
+            ..decoded
+        };
+        self.mono_clips.put(hash.to_string(), mono_clip.clone());
+        Ok(mono_clip)
     }
 
     /// Mirrors `engine-physics`'s `evict_despawned`/ADR-0011: stops and
@@ -99,6 +136,7 @@ impl AudioCache {
     /// needs `backend` — a `VoiceHandle::Mix` id only means something
     /// through the live `Mixdown` it was issued from (the live backend's
     /// `StaticSoundHandle` is self-contained and needs no such lookup).
+    /// Placed one-shots that have run out are forgotten too.
     fn evict_despawned(&mut self, world: &hecs::World, backend: Option<&mut AudioBackend>) {
         let mut stale: Vec<hecs::Entity> = self
             .started
@@ -108,12 +146,19 @@ impl AudioCache {
             .collect();
         stale.sort_by_key(|e| e.to_bits());
 
+        if let Some(backend) = backend.as_deref() {
+            self.one_shots
+                .retain(|shot| backend.is_playing(&shot.voice));
+        }
         let mut mixdown = match backend {
             Some(AudioBackend::Mix(mixdown)) => Some(mixdown),
             _ => None,
         };
         for entity in stale {
-            if let Some(Some(voice)) = self.started.remove(&entity) {
+            if let Some(Started {
+                voice: Some(voice), ..
+            }) = self.started.remove(&entity)
+            {
                 match voice {
                     VoiceHandle::Live(mut handle) => handle.stop(Tween::default()),
                     VoiceHandle::Mix(id) => {
@@ -146,16 +191,61 @@ impl AudioState {
     }
 }
 
+/// The listener (ADR-0062): the scene's one `Camera`, found the first time
+/// a placed sound needs it in a tick. Placing a sound in a scene with no
+/// camera, or with several, fails loudly rather than guessing.
+struct ListenerLookup(Option<Listener>);
+
+impl ListenerLookup {
+    fn get(&mut self, world: &hecs::World) -> Result<Listener, SystemError> {
+        if let Some(listener) = self.0 {
+            return Ok(listener);
+        }
+        let mut cameras: Vec<(hecs::Entity, Transform, Camera)> = world
+            .query::<(&Transform, &Camera)>()
+            .iter()
+            .map(|(e, (t, c))| (e, *t, *c))
+            .collect();
+        cameras.sort_by_key(|(e, _, _)| e.to_bits());
+        let listener = match cameras.as_slice() {
+            [(_, transform, camera)] => Listener::from_camera(transform, camera),
+            [] => return Err(audio_error_to_system_error(AudioError::NoListener)),
+            more => {
+                return Err(audio_error_to_system_error(AudioError::MultipleListeners(
+                    more.len(),
+                )))
+            }
+        };
+        self.0 = Some(listener);
+        Ok(listener)
+    }
+}
+
+/// Where a placed `AudioSource` entity is: its `Transform`, which an
+/// `AudioSpatial` needs.
+fn source_position(world: &hecs::World, entity: hecs::Entity) -> Result<Vec3, SystemError> {
+    world
+        .get::<&Transform>(entity)
+        .map(|t| t.position)
+        .map_err(|_| {
+            audio_error_to_system_error(AudioError::SpatialWithoutTransform {
+                entity: format!("{entity:?}"),
+            })
+        })
+}
+
 /// Drains `engine.play_sound` one-shots, starts any not-yet-started
-/// `AudioSource` loop, evicts despawned entities' tracked voices, and (for
-/// the offline `Mix` backend) advances the mixdown by `args.dt`.
-/// Registered into `SystemRegistry` as `"audio"`.
+/// `AudioSource` loop, places every placed voice for the listener
+/// (ADR-0062), evicts despawned entities' tracked voices, and (for the
+/// offline `Mix` backend) advances the mixdown by `args.dt`. Registered
+/// into `SystemRegistry` as `"audio"`.
 ///
-/// Two things happen unconditionally, even with no `AssetsDir`/`AudioState`
-/// at all: draining the event queue (so it never grows unbounded) and
-/// writing a dumpable `SoundsPlayed` snapshot per entity — this is what
-/// lets batch commands observe "which sounds fired" without ever opening a
-/// real device (see ADR-0016).
+/// Three things happen with or without a backend: draining the event
+/// queue (so it never grows unbounded), writing a dumpable `SoundsPlayed`
+/// snapshot per entity, and writing `AudioHeard` on every playing placed
+/// source — this is what lets batch commands observe "which sounds fired"
+/// and "how they're heard" without ever opening a real device (see
+/// ADR-0016, ADR-0062).
 pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     let events = std::mem::take(
         &mut args
@@ -165,12 +255,14 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     );
     apply_sounds_played(args.world, &events);
 
-    let Some(assets_dir) = args.resources.get::<AssetsDir>().map(|a| a.0.clone()) else {
-        return Ok(());
-    };
-    let settings = *args.resources.required::<AudioSettings>();
-    let store = AssetStore::new(assets_dir);
+    let assets_dir = args.resources.get::<AssetsDir>().map(|a| a.0.clone());
+    let settings = args
+        .resources
+        .get::<AudioSettings>()
+        .copied()
+        .unwrap_or_default();
     let state = args.resources.get_or_insert_with(AudioState::default);
+    let mut listener = ListenerLookup(None);
 
     state
         .cache
@@ -182,36 +274,96 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     // the same way meshes and textures are only required by `render`. This
     // keeps `run`/`inspect`/`test` working without a game's fetched asset
     // store, which CI doesn't have.
-    if let Some(backend) = &mut state.backend {
+    let mut playing = match (&mut state.backend, assets_dir) {
+        (Some(backend), Some(dir)) => Some((backend, AssetStore::new(dir))),
+        _ => None,
+    };
+
+    if let Some((backend, store)) = &mut playing {
         for event in &events {
-            state.cache.ensure_clip(&store, &event.clip)?;
-            let clip = state.cache.clip(&event.clip);
-            backend.play_one_shot(clip, event.volume * settings.sfx * settings.master);
+            let spatial = args
+                .world
+                .get::<&AudioSpatial>(event.entity)
+                .ok()
+                .map(|s| *s);
+            let position = match (event.position, spatial) {
+                (Some(position), _) => Some(position),
+                (None, Some(_)) => args
+                    .world
+                    .get::<&Transform>(event.entity)
+                    .ok()
+                    .map(|t| t.position),
+                (None, None) => None,
+            };
+            let spatial = spatial.unwrap_or_default();
+            let heard = match position {
+                Some(position) => Some(hear(&listener.get(args.world)?, position, &spatial)),
+                None => None,
+            };
+            let clip = state.cache.clip(store, &event.clip, heard.is_some())?;
+            let volume = event.volume * settings.sfx * settings.master;
+            if let (Some(voice), Some(position)) =
+                (backend.play_one_shot(&clip, volume, heard), position)
+            {
+                state.cache.one_shots.push(PlacedOneShot {
+                    voice,
+                    position,
+                    spatial,
+                    volume,
+                });
+            }
         }
     }
 
-    let sources: Vec<(hecs::Entity, AudioSource)> = args
+    let mut sources: Vec<(hecs::Entity, AudioSource, Option<AudioSpatial>)> = args
         .world
-        .query::<&AudioSource>()
+        .query::<(&AudioSource, Option<&AudioSpatial>)>()
         .iter()
-        .map(|(e, s)| (e, s.clone()))
+        .map(|(e, (s, spatial))| (e, s.clone(), spatial.copied()))
         .collect();
-    for (entity, source) in sources {
-        if state.cache.is_started(entity) || !source.playing {
+    sources.sort_by_key(|(e, _, _)| e.to_bits());
+    for (entity, source, spatial) in sources {
+        let started = state.cache.started.contains_key(&entity);
+        if !started && !source.playing {
             continue;
         }
-        let Some(backend) = state.backend.as_mut() else {
-            state.cache.mark_started(entity, None);
-            continue;
+        let heard = match spatial {
+            Some(spatial) => {
+                let position = source_position(args.world, entity)?;
+                let heard = hear(&listener.get(args.world)?, position, &spatial);
+                let _ = args.world.insert_one(entity, heard);
+                Some(heard)
+            }
+            None => None,
         };
-        state.cache.ensure_clip(&store, &source.clip)?;
-        let clip = state.cache.clip(&source.clip);
-        let handle = backend.play_source(
-            clip,
-            source.volume * settings.music * settings.master,
-            source.looping,
-        );
-        state.cache.mark_started(entity, handle);
+        if started {
+            if let (Some(heard), Some((backend, _))) = (heard, &mut playing) {
+                let entry = state.cache.started.get_mut(&entity).expect("checked above");
+                if let Some(voice) = &mut entry.voice {
+                    backend.place(voice, entry.volume, heard, args.dt);
+                }
+            }
+            continue;
+        }
+        let volume = source.volume * settings.music * settings.master;
+        let voice = match &mut playing {
+            Some((backend, store)) => {
+                let clip = state.cache.clip(store, &source.clip, heard.is_some())?;
+                backend.play_source(&clip, volume, source.looping, heard)
+            }
+            None => None,
+        };
+        state
+            .cache
+            .started
+            .insert(entity, Started { voice, volume });
+    }
+
+    if let Some((backend, _)) = &mut playing {
+        for shot in &mut state.cache.one_shots {
+            let heard = hear(&listener.get(args.world)?, shot.position, &shot.spatial);
+            backend.place(&mut shot.voice, shot.volume, heard, args.dt);
+        }
     }
 
     if let Some(AudioBackend::Mix(mixdown)) = &mut state.backend {

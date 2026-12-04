@@ -5,8 +5,9 @@ pub mod scheduler;
 pub mod sim;
 
 pub use engine_types::{
-    AssetsDir, AudioSettings, EnvironmentSettings, Input, JointPalette, KeyCode, MouseDelta,
-    SoundEvent, SoundEventQueue, Transform,
+    AssetsDir, AudioSettings, Camera, EnvironmentSettings, Input, JointPalette, KeyCode,
+    MouseDelta, SoundEvent, SoundEventQueue, Tonemap, Transform, DEFAULT_MSAA,
+    DEFAULT_SHADOW_DISTANCE,
 };
 pub use hecs;
 pub use resources::Resources;

@@ -90,6 +90,8 @@ fn call_volumes_stay_between_quietest_and_full() {
         min_gap: 0.1,
         max_gap: 0.2,
         quietest: 0.25,
+        distance: None,
+        height: [0.0, 0.0],
         next_call: None,
     };
     let mut sim = Sim::new(7, 1.0 / 60.0);
@@ -109,6 +111,47 @@ fn call_volumes_stay_between_quietest_and_full() {
     }
 }
 
+/// With `distance`, each call is placed on a ring around the entity, at
+/// a height from `height`.
+#[test]
+fn placed_calls_land_on_the_ring_around_the_birds() {
+    let song = Birdsong {
+        calls: vec![BirdCall {
+            clip: "a".into(),
+            volume: 1.0,
+        }],
+        min_gap: 0.1,
+        max_gap: 0.2,
+        quietest: 1.0,
+        distance: Some([8.0, 20.0]),
+        height: [3.0, 6.0],
+        next_call: None,
+    };
+    let centre = glam::Vec3::new(1.0, 0.5, -2.0);
+    let mut sim = Sim::new(7, 1.0 / 60.0);
+    sim.scheduler_mut().add_system("birdsong", birdsong_system);
+    sim.world.spawn((
+        song,
+        engine_core::Transform {
+            position: centre,
+            ..Default::default()
+        },
+    ));
+    sim.run(600).unwrap();
+    let events = &sim.resources.get::<SoundEventQueue>().unwrap().0;
+    assert!(events.len() > 40, "{} calls", events.len());
+    let (mut left, mut right) = (false, false);
+    for event in events {
+        let offset = event.position.expect("a placed call") - centre;
+        let r = (offset.x * offset.x + offset.z * offset.z).sqrt();
+        assert!((8.0 - 1e-4..=20.0 + 1e-4).contains(&r), "{offset}");
+        assert!((3.0..=6.0).contains(&offset.y), "{offset}");
+        left |= offset.x < 0.0;
+        right |= offset.x > 0.0;
+    }
+    assert!(left && right, "calls should come from all around");
+}
+
 /// A bad `Birdsong` fails the scene load with the structured error, not a
 /// silent or panicking chorus.
 #[test]
@@ -124,6 +167,10 @@ fn a_bad_birdsong_fails_scene_load() {
         (
             "loud",
             "calls = [{ clip = \"a\" }]\nmin_gap = 1.0\nmax_gap = 2.0\nquietest = 2.0",
+        ),
+        (
+            "inside_out",
+            "calls = [{ clip = \"a\" }]\nmin_gap = 1.0\nmax_gap = 2.0\ndistance = [9.0, 3.0]",
         ),
         (
             "typo",

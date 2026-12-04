@@ -1,0 +1,31 @@
+# Spatial audio (ADR-0062): a looping tone, placed by an AudioSpatial,
+# passes the listener (the camera, looking down -Z) from its left to its
+# right, 2 m in front, over the first second. `mix` pans it across the
+# channels and `inspect` shows how it's heard (AudioHeard).
+
+[meta]
+dt = 0.016666667
+
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+position = [0.0, 0.0, 0.0]
+[entity.components.Camera]
+target = [0.0, 0.0, -1.0]
+
+[[entity]]
+name = "tone"
+[entity.components.Transform]
+position = [-10.0, 0.0, -2.0]
+[entity.components.AudioSource]
+clip = "8177c945026317eac5e844ce58204a1e81037b48f8d709a5f3c4ab94cd01b917"
+volume = 0.5
+[entity.components.AudioSpatial]
+min_distance = 2.0
+max_distance = 20.0
+[entity.components.Script]
+path = "tests/fixtures/scripts/pass_left_to_right.lua"
+function = "on_tick"
+
+[[system]]
+name = "audio"

@@ -308,6 +308,7 @@ impl ScriptHost {
                                 entity,
                                 clip,
                                 volume: volume.unwrap_or(1.0) as f32,
+                                position: None,
                             });
                         Ok(())
                     })?;

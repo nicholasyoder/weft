@@ -1,8 +1,12 @@
+use std::time::Duration;
+
 use kira::backend::cpal::CpalBackend;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+use kira::sound::PlaybackState;
 use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels};
+use kira::{AudioManager, AudioManagerSettings, Decibels, Panning, Tween};
 
+use crate::components::AudioHeard;
 use crate::mixdown::Mixdown;
 
 /// Converts a linear volume (`0.0` silent, `1.0` full) into kira's own
@@ -71,42 +75,120 @@ impl AudioBackend {
     /// Fires a one-shot at `volume` — the caller (`audio_step`) has
     /// already pre-multiplied `AudioSettings.master * .sfx` into it, the
     /// same formula for both backends (see this module's doc comment).
-    pub(crate) fn play_one_shot(&mut self, clip: &StaticSoundData, volume: f32) {
+    /// `heard` places it (ADR-0062); only a placed one-shot returns a
+    /// handle, since only it is updated after it starts.
+    pub(crate) fn play_one_shot(
+        &mut self,
+        clip: &StaticSoundData,
+        volume: f32,
+        heard: Option<AudioHeard>,
+    ) -> Option<VoiceHandle> {
         match self {
             AudioBackend::Live(live) => {
-                let sound = clip.clone().volume(linear_to_decibels(volume));
-                let _ = live.sfx_track.play(sound);
+                let sound = placed(clip.clone(), volume, heard);
+                let handle = live.sfx_track.play(sound).ok()?;
+                heard.map(|_| VoiceHandle::Live(handle))
             }
             AudioBackend::Mix(mixdown) => {
-                mixdown.play(clip.frames.clone(), clip.sample_rate, volume, false);
+                let id = play_in_mixdown(mixdown, clip, volume, false, heard);
+                heard.map(|_| VoiceHandle::Mix(id))
             }
         }
     }
 
-    /// Starts a (typically looping) `AudioSource`. Returns a handle for later
-    /// stopping-on-despawn — a live `StaticSoundHandle` for the live
-    /// backend, or a `Mixdown` voice id for the offline one (see
-    /// `VoiceHandle`); `None` only if the underlying start itself failed
-    /// (live backend only — `Mixdown::play` cannot fail).
+    /// Starts a (typically looping) `AudioSource`, placed when `heard` is
+    /// `Some` (ADR-0062). Returns a handle for later stopping-on-despawn
+    /// and placing — a live `StaticSoundHandle` for the live backend, or a
+    /// `Mixdown` voice id for the offline one (see `VoiceHandle`); `None`
+    /// only if the underlying start itself failed (live backend only —
+    /// `Mixdown::play` cannot fail).
     pub(crate) fn play_source(
         &mut self,
         clip: &StaticSoundData,
         volume: f32,
         looping: bool,
+        heard: Option<AudioHeard>,
     ) -> Option<VoiceHandle> {
         match self {
             AudioBackend::Live(live) => {
-                let mut sound = clip.clone().volume(linear_to_decibels(volume));
+                let mut sound = placed(clip.clone(), volume, heard);
                 if looping {
                     sound = sound.loop_region(..);
                 }
                 live.music_track.play(sound).ok().map(VoiceHandle::Live)
             }
             AudioBackend::Mix(mixdown) => {
-                let id = mixdown.play(clip.frames.clone(), clip.sample_rate, volume, looping);
+                let id = play_in_mixdown(mixdown, clip, volume, looping, heard);
                 Some(VoiceHandle::Mix(id))
             }
         }
+    }
+
+    /// Moves a placed voice to where it's heard this tick (ADR-0062),
+    /// ramping over the tick's `dt`: a linear tween of kira's volume (in
+    /// decibels) and panning live, the same ramp `Mixdown::place` renders.
+    pub(crate) fn place(
+        &mut self,
+        voice: &mut VoiceHandle,
+        volume: f32,
+        heard: AudioHeard,
+        dt: f32,
+    ) {
+        match (self, voice) {
+            (AudioBackend::Live(_), VoiceHandle::Live(handle)) => {
+                let tween = Tween {
+                    duration: Duration::from_secs_f32(dt.max(0.0)),
+                    ..Tween::default()
+                };
+                handle.set_volume(linear_to_decibels(volume * heard.gain), tween);
+                handle.set_panning(Panning(heard.pan), tween);
+            }
+            (AudioBackend::Mix(mixdown), VoiceHandle::Mix(id)) => {
+                mixdown.place(*id, heard.gain, heard.pan);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a started voice is still sounding (a one-shot runs out).
+    pub(crate) fn is_playing(&self, voice: &VoiceHandle) -> bool {
+        match (self, voice) {
+            (_, VoiceHandle::Live(handle)) => handle.state() != PlaybackState::Stopped,
+            (AudioBackend::Mix(mixdown), VoiceHandle::Mix(id)) => mixdown.is_playing(*id),
+            (AudioBackend::Live(_), VoiceHandle::Mix(_)) => false,
+        }
+    }
+}
+
+/// A live sound at `volume`, and where it's heard from its first sample if
+/// it's placed.
+fn placed(clip: StaticSoundData, volume: f32, heard: Option<AudioHeard>) -> StaticSoundData {
+    match heard {
+        Some(heard) => clip
+            .volume(linear_to_decibels(volume * heard.gain))
+            .panning(Panning(heard.pan)),
+        None => clip.volume(linear_to_decibels(volume)),
+    }
+}
+
+fn play_in_mixdown(
+    mixdown: &mut Mixdown,
+    clip: &StaticSoundData,
+    volume: f32,
+    looping: bool,
+    heard: Option<AudioHeard>,
+) -> u64 {
+    let frames = clip.frames.clone();
+    match heard {
+        Some(heard) => mixdown.play_placed(
+            frames,
+            clip.sample_rate,
+            volume,
+            looping,
+            heard.gain,
+            heard.pan,
+        ),
+        None => mixdown.play(frames, clip.sample_rate, volume, looping),
     }
 }
 
