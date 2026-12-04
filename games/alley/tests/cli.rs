@@ -222,6 +222,56 @@ fn the_walls_cast_shadows_from_both_sides() {
     assert_eq!(wall_parts, 418);
 }
 
+/// The light probes (ADR-0054, P1): their inner boxes (each box shrunk by
+/// its blend) tile the alley between the walls (x = ±3), from the street
+/// to over the east wall (12 m), from the gate (z = −21) to the mouth
+/// (z = 21), with no gap; every neighbour pair overlaps by its blend, so
+/// the two crossfade.
+#[test]
+fn the_light_probes_fill_the_alley_between_its_walls() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mut inner = Vec::new();
+    for e in entities(&world) {
+        let c = &e["components"];
+        let Some(probe) = c.get("LightProbe") else {
+            continue;
+        };
+        let v = |value: &Value| -> [f64; 3] { std::array::from_fn(|i| value[i].as_f64().unwrap()) };
+        let (p, size, blend) = (
+            v(&c["Transform"]["position"]),
+            v(&probe["size"]),
+            v(&probe["blend_distance"]),
+        );
+        assert_eq!(probe["box_projection"], true);
+        inner.push((
+            std::array::from_fn::<f64, 3, _>(|i| p[i] - size[i] / 2.0 + blend[i]),
+            std::array::from_fn::<f64, 3, _>(|i| p[i] + size[i] / 2.0 - blend[i]),
+        ));
+    }
+    assert_eq!(inner.len(), 8);
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-4;
+    for (min, max) in &inner {
+        assert!(close(min[0], -3.0) && close(max[0], 3.0), "{min:?} {max:?}");
+    }
+    // Every point of the alley's volume is in some probe's inner box or
+    // in the blend band between two.
+    let covered = |x: f64, y: f64, z: f64| {
+        inner.iter().any(|(min, max)| {
+            (min[0] - 1.0..=max[0] + 1.0).contains(&x)
+                && (min[1] - 1.0..=max[1] + 1.0).contains(&y)
+                && (min[2] - 2.0..=max[2] + 2.0).contains(&z)
+        })
+    };
+    for z in (-21..=21).map(f64::from) {
+        for y in (0..=12).map(f64::from) {
+            assert!(covered(0.0, y, z), "({y}, {z})");
+        }
+    }
+    assert!(inner.iter().any(|(min, _)| close(min[1], 0.0)));
+    assert!(inner.iter().any(|(min, _)| close(min[2], -21.0)));
+    assert!(inner.iter().any(|(_, max)| close(max[2], 21.0)));
+}
+
 #[test]
 fn run_and_test_use_the_game_registry() {
     let run = stdout_json(&["run", SCENE, "--ticks", "5", "--format", "json"]);

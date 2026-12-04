@@ -355,7 +355,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f1c03_wl_glass"
 components.Transform = { position = [1.0, -1.0, 0.0] }
 components.MeshRef = { mesh = { asset = "8e8d50014c660464f1645ddef229aef0e1a25d83531801762b3fb6cc71befeb0" }, tangent = "656b307a8f10bc5665beb8b43c7aeb4886ee304a74edbf0bda09d78bd33eacb3", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f1c04_wall_plaster"
@@ -427,7 +427,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f1c07_ws_glass"
 components.Transform = { position = [9.0, -1.0, 0.0] }
 components.MeshRef = { mesh = { asset = "0606e7b35d41c427b15e0ca647f98eb91d0831002c2a520b7c7ccbc7999cdc95" }, tangent = "309e056e7bbf4a93db34afd74b389837ebe6ea5f15c08d80baa7f3cc3b75c690", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f1c08_wall_plaster"
@@ -505,7 +505,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f1c12_ws_glass"
 components.Transform = { position = [24.0, -1.0, 0.0] }
 components.MeshRef = { mesh = { asset = "0606e7b35d41c427b15e0ca647f98eb91d0831002c2a520b7c7ccbc7999cdc95" }, tangent = "309e056e7bbf4a93db34afd74b389837ebe6ea5f15c08d80baa7f3cc3b75c690", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f1c13_wall_plaster"
@@ -541,7 +541,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f2c00_ws_glass"
 components.Transform = { position = [-12.0, 2.0, 0.0] }
 components.MeshRef = { mesh = { asset = "0606e7b35d41c427b15e0ca647f98eb91d0831002c2a520b7c7ccbc7999cdc95" }, tangent = "309e056e7bbf4a93db34afd74b389837ebe6ea5f15c08d80baa7f3cc3b75c690", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f2c01_wall_plaster"
@@ -613,7 +613,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f2c04_wl_glass"
 components.Transform = { position = [4.0, 2.0, 0.0] }
 components.MeshRef = { mesh = { asset = "8e8d50014c660464f1645ddef229aef0e1a25d83531801762b3fb6cc71befeb0" }, tangent = "656b307a8f10bc5665beb8b43c7aeb4886ee304a74edbf0bda09d78bd33eacb3", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f2c05_wall_plaster"
@@ -649,7 +649,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f2c06_wd_glass"
 components.Transform = { position = [2.0, 2.0, 0.0] }
 components.MeshRef = { mesh = { asset = "89032eaae040f0e64ab718fad0f1a0073a5a73549a0429d4564b197a9d0fc3fd" }, tangent = "92191abcc66d4e6de35474e43d662ad20bd57a980efe4ce31b003d1dfe020379", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f2c07_wall_plaster"
@@ -709,7 +709,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "4c172412147065f50210
 name = "f2c10_wo_glass"
 components.Transform = { position = [10.0, 2.0, 0.0] }
 components.MeshRef = { mesh = { asset = "7f95ec3972e18ed18fd05317ffb954c5ed8d1d04e88453731472dc091545d4a0" }, tangent = "309e056e7bbf4a93db34afd74b389837ebe6ea5f15c08d80baa7f3cc3b75c690", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "901571542cb08c34b6b5f7400b220df2c0efc3230e55d012a8b1acaa15d6fe78", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", normal_texture = "40c4a4023513849d69fd13f17651f67c66ab7d12098005907bb67b6f04a0ad65", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "88d997d2bb86c6146502b7b2351222bf6403a2fe479bbc61a2abce570286f516", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.west_facade.part]]
 name = "f2c11_wall_plaster"
@@ -1650,7 +1650,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "b71e25e5d8799a6d1c85
 name = "f2c04_wt_windows_glass"
 components.Transform = { position = [24.0, 2.0, 0.0] }
 components.MeshRef = { mesh = { asset = "317715fb6772cb1f79543076b4ab9ccc94456e603e7d9ea243b2cb75307bc9b5" }, tangent = "f1e423d66c65d4dfa59cf18ab56b98fb5d56cba210fc1ba155b83a8da40b6cec", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "efcbf36acd33d3ca78567334cc371ea61e74181e5748fff35615306866a2c6b3", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", normal_texture = "52dd181c54185a5d65f8e76cbc555d6ae834cefa6b6867738a9896aee8913c85", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "efcbf36acd33d3ca78567334cc371ea61e74181e5748fff35615306866a2c6b3", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", normal_texture = "52dd181c54185a5d65f8e76cbc555d6ae834cefa6b6867738a9896aee8913c85", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.east_facade.part]]
 name = "f2c04_wt_windows"
@@ -1770,7 +1770,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "97b198c94e524c190ade
 name = "f2c08_wd_windows_glass"
 components.Transform = { position = [12.0, 2.0, 0.0] }
 components.MeshRef = { mesh = { asset = "bb6b0488adcc566b3129ac4eaf608b225cbe4ffd9c2c20e62f51150bb48165ce" }, tangent = "f7aba497960418c9616a6678b8a9f3c6581809151cf463e32e7da2f3b5d5f7a1", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "efcbf36acd33d3ca78567334cc371ea61e74181e5748fff35615306866a2c6b3", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", normal_texture = "52dd181c54185a5d65f8e76cbc555d6ae834cefa6b6867738a9896aee8913c85", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "efcbf36acd33d3ca78567334cc371ea61e74181e5748fff35615306866a2c6b3", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", normal_texture = "52dd181c54185a5d65f8e76cbc555d6ae834cefa6b6867738a9896aee8913c85", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.east_facade.part]]
 name = "f2c08_band_windows"
@@ -2214,7 +2214,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "b71e25e5d8799a6d1c85
 name = "f3c10_wt_windows_glass"
 components.Transform = { position = [42.0, 5.0, 0.0] }
 components.MeshRef = { mesh = { asset = "317715fb6772cb1f79543076b4ab9ccc94456e603e7d9ea243b2cb75307bc9b5" }, tangent = "f1e423d66c65d4dfa59cf18ab56b98fb5d56cba210fc1ba155b83a8da40b6cec", two_sided_shadow = true }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "efcbf36acd33d3ca78567334cc371ea61e74181e5748fff35615306866a2c6b3", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", normal_texture = "52dd181c54185a5d65f8e76cbc555d6ae834cefa6b6867738a9896aee8913c85", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", emissive = [1.6, 1.0, 0.45] }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "efcbf36acd33d3ca78567334cc371ea61e74181e5748fff35615306866a2c6b3", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", normal_texture = "52dd181c54185a5d65f8e76cbc555d6ae834cefa6b6867738a9896aee8913c85", normal_scale = 1.0, alpha_mode = "blend", occlusion_texture = "15a5255451f0b1dc0f475209921ca53838522ea1684ab3642de1af64e48489fd", emissive = [7.6, 4.8, 2.1] }
 
 [[prefab.east_facade.part]]
 name = "f3c10_wt_windows"

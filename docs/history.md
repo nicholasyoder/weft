@@ -1052,3 +1052,30 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - Besides the street and the car, the west facade's own south-facing reveals and its plaster's normal-mapped glints went dark too. The moon had reached them only through the wall.
 - A zero-thickness caster leaks a one-texel line of light at its base, through the receiver's depth bias. The same plane facing the light shows the identical line, so the flag doesn't add it. It isn't visible in the alley.
 - Not play-tested in a window here; that's the user's.
+
+## Phase 49 — Local light probes — **done** (2026-12-03)
+
+**Goal**: the last engine item blocking alley M1 (*alley P1*). Image-based lighting saw the whole sky from the bottom of the alley's 6 m street, so the alley was lit like an open square and its sky had to be dimmed to 0.15. Light probes captured inside the scene, placed as boxes and blended by position, light the street and walls from what they see. See [ADR-0054](decisions/0054-local-light-probes.md).
+
+- `LightProbe { size, blend_distance, box_projection }`: an axis-aligned box centred on its entity's position, a blend distance per axis (default none), box projection on by default; at most 16 (`RENDER_TOO_MANY_LIGHT_PROBES`), bad values `RENDER_INVALID_LIGHT_PROBE` (size, blend, rotation, scale, position), unknown keys `SCENE_COMPONENT_ERROR`. Registered in `engine_cli::registry`, so `inspect` shows it and scripts can change it. — **done**
+- Capture on the GPU (six 128² faces a probe, both layers at once through the mesh shaders' new `fs_capture*` entry points, the sun's shadow refitted to the probes), two passes, read back, prefiltered and SH-projected on the CPU by ADR-0031's code, now generic over the channel count (`CubeLevel<N>`), one thread per probe. — **done**
+- Each probe: a local layer (lights, shadows, emission), its sky visibility (alpha) and a bounce layer (lit by a unit sky); two 64² cubes in a cube array (binding 11), SH in a storage buffer (binding 10). Per frame the environment, crossfade and ground included, comes in through the visibility, and the sky's brightness scales the bounce: no capture reads the environment. — **done**
+- The capture cache key (`probe_capture_key`): every input of a capture, compared whole, not the camera or the environment. `MeshRef.in_light_probes` (default `true`) keeps a mesh out of captures. — **done**
+- Shader: `image_based_lighting` split into the environment's inputs, probe gathering (box weights, box projection onto the inner box) behind a uniform `probe_count > 0` branch, and `ibl_apply`; `shade` into `surface_at` and `direct_light`, shared with `shade_capture`. — **done**
+- The alley: eight probes (four along it, low and high), the sky at `map_intensity = 1`, the moon 0.15 → 1.0, exposure +0.5 → −1.75 (the sky 1.4× as bright on screen), the lamps 25 → 150 and the floodlight 45 → 260, their glass and bulbs and the lit windows (`facades.py`'s `LIT`) raised ~4.8× to look as they did. — **done**
+
+**Definition of done**:
+- New goldens (256², reviewed at 512²): `render_light_probes` (a room with a window, seen through its one-sided front wall, lit by its probe; the ground outside by the sky), `render_light_probe_blend` (two probes crossfading), `render_light_probe_parallax` (a polished floor reflecting a glowing panel straight below it). radv and lavapipe agree within budget (at most 10 pixels over 2 levels, one MSAA corner pixel at 43).
+- All 27 existing golden scenes render byte-identically to the previous binary at 64² and 256², on radv and on lavapipe; so do the campsite's `render` and the alley with its previous scene files.
+- New `crates/engine-cli/tests/light_probes.rs`: the room is far darker inside with its probe (back wall, floor, ceiling under 60%), and the ground outside the box is byte-identical to no probe; two probes crossfade (steps under 6 levels across a 30+ level change, where hard-edged boxes step by 30+); the box-projected reflection lands under the panel (within 6 columns), the unprojected one doesn't; two renders are byte-identical; a script growing a probe renders as the authored one; `inspect` shows the defaults; typos, a scalar blend, a missing size, a flat box, a too-wide blend, a rotation and a 17th probe all fail with their codes.
+- New `crates/engine-render/tests/light_probes.rs`: through one reused `RenderContext`, a brighter sky, a dimmer sun, a moved unseen mesh, a smaller probe, no probe and the base again each render byte-identically to a fresh context (dropping the lights from the key makes it fail); the sky's intensity relights a probe with no recapture.
+- Unit tests: cube texels' solid angles sum to 4π; a probe in the open sees visibility 1 and nothing else; a closed one sees its surfaces; sky above and ground below give visibility 1, 0 and ½; clamping; deterministic prefiltering; capture faces line up with the cube once mirrored; the readback mirrors rows; probe volumes, validation, the budget; the capture key holds the probes, seen meshes and lights and not the camera, the environment or unseen meshes.
+- Before/after renders: `games/alley/screenshots/2026-12-03-m1-probes-{start,gate,lamp,flood,long}-{before,after}.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The alley's capture takes ≈ 0.19 s on radv (eight probes, two passes; the CPU prefilter ~45 ms a pass), 2.7 s on lavapipe. A frame goes from 14.57 to 14.73 ms on radv (medians of 30 frames, three runs), 2.28 to 2.37 s on lavapipe.
+- In the alley a low probe sees the sky with visibility ~0.3 straight up and ~0.05 facing a wall.
+- A single blend distance was tried first: a room split into two probes went bright at its side walls, where the weight fell off toward the box's faces. Hence one per axis, and box projection onto the inner box.
+- With the sky at full brightness the alley at dusk still reads as dusk: the probes halve the street's sky fill and the lamps carry the lower street, but the step to night is the fade (game-side).
+- Not play-tested in a window here; that's the user's.

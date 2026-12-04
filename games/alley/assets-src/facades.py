@@ -58,8 +58,10 @@ STOREY = 3.0
 
 # Lit windows glow with this linear radiance (warm tungsten, ~2700 K),
 # times the glass's alpha (~0.5-0.6, the blend stand-in scales emission
-# too, ADR-0048): the glass's own texture isn't an emissive mask.
-LIT = [1.6, 1.0, 0.45]
+# too, ADR-0048): the glass's own texture isn't an emissive mask. Raised
+# from [1.6, 1.0, 0.45] with the exposure's drop from +0.5 to -1.75 once
+# light probes let the sky come back up (P1), so they glow as they did.
+LIT = [7.6, 4.8, 2.1]
 
 # ---------------------------------------------------------------------------
 # Layouts. One string per storey, ground floor first; one token per 3 m

@@ -32,12 +32,9 @@ prefab_files = ["props.toml", "facades.toml"]
 # degrees in the map; map_rotation turns it to the north, so it glows
 # over the end wall, behind the gate.
 #
-# map_intensity is 0.15, far below the map's own brightness: image-based
-# lighting sees the whole sky from the bottom of the alley, so at 1 the
-# street and walls read as overcast day at any exposure and the lamps
-# barely show (P1). Dimming the sky lets the lamps carry the scene, and
-# darkens the visible sky with it. Raise it once local light probes land
-# (alley M1).
+# The sky is the map at its own brightness. Light probes (below,
+# ADR-0054) keep it from lighting the street as if it were open: down
+# there it's a strip overhead (P1; until M1 it was dimmed to 0.15).
 #
 # The map is a "pure sky" with no ground, so ground_albedo stands a lit
 # ground in for its lower half in the lighting (ADR-0045): asphalt_02's
@@ -46,10 +43,11 @@ prefab_files = ["props.toml", "facades.toml"]
 [environment]
 map = "0199bd47862a4e803033faf3b4610c38340479b34dcbd5973abab9cb270ac6a9"
 map_rotation = 135.0
-map_intensity = 0.15
+map_intensity = 1.0
 ground_albedo = [0.11, 0.11, 0.10]
 
-# Moonlight: faint and cool, high in the south-west, so the factory's
+# Moonlight: faint against the sky and cool (raised from 0.15 with the
+# sky in M1, so the two keep their balance), high in the south-west, so the factory's
 # upper storeys catch it and the west wall and the street are mostly in
 # shadow. The lamps and the floodlight cast shadows too (their prefabs'
 # lights, P7, ADR-0051).
@@ -60,7 +58,7 @@ name = "moon"
 type = "directional"
 direction = [0.45, -0.64, -0.62]
 color = [0.7, 0.8, 1.0]
-intensity = 0.15
+intensity = 1.0
 casts_shadow = true
 
 [[entity]]
@@ -75,8 +73,10 @@ shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
 yaw = 0.0
 pitch = 0.05
 
-# Exposure +0.5 against the dimmed sky (P1) and bloom 0.06, the
-# campsite's, so the lamps' glass and bulbs and the lit windows glow.
+# Exposure -1.75 against the sky at full brightness (P1: +0.5 against the
+# dimmed sky until M1), which shows the sky 1.4 times as bright as before,
+# and bloom 0.06, the campsite's, so the lamps' glass and bulbs and the
+# lit windows glow.
 [[entity]]
 name = "camera"
 [entity.components.Transform]
@@ -85,7 +85,7 @@ position = [0.0, 1.665, 17.0]
 target = [0.0, 1.7, 16.0]
 fov_y_degrees = 60.0
 far = 300.0
-exposure = 0.5
+exposure = -1.75
 bloom = 0.06
 [entity.components.FirstPersonCamera]
 
@@ -258,6 +258,79 @@ components.Transform = { position = [2.3, 0.166, -19.15], rotation = [0, 0.38268
 name = "manhole"
 prefab = "manhole"
 components.Transform = { position = [0.4, -0.03, 1.5] }
+
+# Light probes (ADR-0054, P1): eight boxes, four along the alley, each
+# low and high, so the street and the walls are lit by what they see
+# (the walls, the lamps' light on them, a strip of sky) and not by the
+# open sky. Each box reaches 1 m past the walls, under the street and
+# over the east wall's top, with a blend of 1 m across and up and 2 m
+# along the alley, so its inner box (where it alone lights, and what its
+# reflections are projected onto) is the alley between the walls, and
+# neighbouring boxes overlap by their blend and crossfade. The low ones
+# capture at 2 m, the high ones at 9 m, on the alley's axis.
+[[entity]]
+name = "probe_low_1"
+[entity.components.Transform]
+position = [0.0, 2.0, -16.5]
+[entity.components.LightProbe]
+size = [8.0, 6.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_high_1"
+[entity.components.Transform]
+position = [0.0, 9.0, -16.5]
+[entity.components.LightProbe]
+size = [8.0, 10.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_low_2"
+[entity.components.Transform]
+position = [0.0, 2.0, -5.5]
+[entity.components.LightProbe]
+size = [8.0, 6.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_high_2"
+[entity.components.Transform]
+position = [0.0, 9.0, -5.5]
+[entity.components.LightProbe]
+size = [8.0, 10.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_low_3"
+[entity.components.Transform]
+position = [0.0, 2.0, 5.5]
+[entity.components.LightProbe]
+size = [8.0, 6.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_high_3"
+[entity.components.Transform]
+position = [0.0, 9.0, 5.5]
+[entity.components.LightProbe]
+size = [8.0, 10.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_low_4"
+[entity.components.Transform]
+position = [0.0, 2.0, 16.5]
+[entity.components.LightProbe]
+size = [8.0, 6.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
+
+[[entity]]
+name = "probe_high_4"
+[entity.components.Transform]
+position = [0.0, 9.0, 16.5]
+[entity.components.LightProbe]
+size = [8.0, 10.0, 13.0]
+blend_distance = [1.0, 1.0, 2.0]
 
 # Ambience (assets-src/audio.toml): a quiet city night, distant traffic
 # and air-conditioning hum, a 96 s loop. Its loop peaks at -6 dBFS and
