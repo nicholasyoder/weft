@@ -184,7 +184,7 @@ def check_walls(alley, found):
             if not name.startswith(instance + "/") or "MeshRef" not in c:
                 continue
             mesh = found[c["MeshRef"]["mesh"]["asset"]]
-            t = c["Transform"]
+            t = c.get("Transform", {"position": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]})
             if any(abs(r - i) > 1e-6 for r, i in zip(t["rotation"], [0, 0, 0, 1])):
                 sys.exit(f"error: {name} is turned in its wall; this check assumes it isn't")
             tris = triangles(mesh) * np.array(t["scale"]) + np.array(t["position"])
@@ -241,7 +241,7 @@ def check_props(alley, found):
         if "MeshRef" not in c or not isinstance(c["MeshRef"]["mesh"], dict):
             continue
         mesh = found[c["MeshRef"]["mesh"]["asset"]]
-        t = c["Transform"]
+        t = c.get("Transform", {"position": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]})
         lo, hi = np.array(mesh["bounds"]["min"]), np.array(mesh["bounds"]["max"])
         corners = np.array([[a, b, d] for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for d in (lo[2], hi[2])])
         wc = (rotation(t["rotation"]) @ (corners * np.array(t["scale"])).T).T + np.array(t["position"])

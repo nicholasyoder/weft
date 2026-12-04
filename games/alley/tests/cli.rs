@@ -161,7 +161,7 @@ fn the_walls_are_built_from_the_kits_modules() {
         );
         assert_eq!(material["double_sided"], false, "{name}");
     }
-    assert_eq!(pieces, 418);
+    assert_eq!(pieces, 434);
     // A bay is named after its storey and column, its pieces after their
     // role in it, and a multi-material module's leaves after the material.
     let module = |name: &str| named(&world, name)["components"]["ScenePrefab"].clone();
@@ -320,7 +320,7 @@ fn the_walls_cast_shadows_from_both_sides() {
             assert_ne!(c["Material"]["double_sided"], true, "{name}");
         }
     }
-    assert_eq!(wall_parts, 418);
+    assert_eq!(wall_parts, 434);
 }
 
 /// The light probes (ADR-0054, P1): their inner boxes (each box shrunk by
@@ -450,6 +450,71 @@ fn notes_credit_every_fetched_asset() {
             notes.contains(&format!("({source})")),
             "NOTES.md doesn't credit {source}"
         );
+    }
+}
+
+/// The gate's opening in the end wall is framed by a pier each side, the
+/// kit's pier with its pedestal in the dado and its cap in the crown, and
+/// the wall's modules are at their own width (alley P20). Before, each side
+/// was the plain wall module squeezed to half width, whose zero-thickness
+/// edge showed knife-thin at the opening. The pedestals stand 3 m apart,
+/// clear of the gate (2.95 m with its bar).
+#[test]
+fn the_gate_opening_is_framed_by_piers() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let c = |name: &str| named(&world, name)["components"].clone();
+    for side in ["left", "right"] {
+        for (part, module) in [
+            ("pier", "factory_wall_pier_standard_01"),
+            ("pier_base", "factory_dado_pier_pedestal_01"),
+            ("pier_cap", "factory_crown_pier_pedestal_01"),
+        ] {
+            let piece = c(&format!("end_wall/{side}_{part}"));
+            assert_eq!(piece["ScenePrefab"], module, "{side}_{part}");
+            // The pier stands 1.7 m either side of the gate's centre line,
+            // its pedestal (0.4 m wide) reaching the opening's edge at 1.5 m.
+            let x = piece["Transform"]["position"][0].as_f64().unwrap();
+            assert!((x.abs() - 1.7).abs() < 1e-4, "{side}_{part}: {x}");
+            assert_eq!(x < 0.0, side == "left");
+        }
+    }
+    // Nothing in the end wall is squeezed.
+    for e in entities(&world) {
+        let c = &e["components"];
+        let name = c["SceneName"].as_str().unwrap_or_default();
+        if name.starts_with("end_wall/") && c.get("MeshRef").is_some() {
+            assert_eq!(c["Transform"]["scale"], json!([1.0, 1.0, 1.0]), "{name}");
+        }
+    }
+}
+
+/// The walls' trims end in the kit's end caps, not cut faces (alley P20):
+/// at the mouth (z = 21) the dado, cornice and crown, and over the end
+/// wall (z = -21) the cornice and crown. The kit's caps come in mirrored
+/// pairs, "_01" closing a run's start and "_02" its end; the west wall
+/// starts at the mouth and the east wall at the gate.
+#[test]
+fn the_trims_end_in_end_caps() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let caps = [
+        ("west_wall", "mouth", "dado", "apartments_dado_end_01"),
+        ("west_wall", "mouth", "cornice", "apartments_cornice_end_01"),
+        ("west_wall", "mouth", "crown", "apartments_crown_end_01"),
+        ("west_wall", "gate", "cornice", "apartments_cornice_end_02"),
+        ("west_wall", "gate", "crown", "apartments_crown_end_02"),
+        ("east_wall", "mouth", "dado", "factory_dado_end_02"),
+        ("east_wall", "mouth", "cornice", "factory_cornice01_end_02"),
+        ("east_wall", "mouth", "crown", "factory_crown_end_02"),
+        ("east_wall", "gate", "cornice", "factory_cornice01_end_01"),
+        ("east_wall", "gate", "crown", "factory_crown_end_01"),
+    ];
+    for (wall, end, trim, module) in caps {
+        let name = format!("{wall}/{end}_{trim}_end");
+        let c = &named(&world, &name)["components"];
+        assert_eq!(c["ScenePrefab"], module, "{name}");
+        let z = c["Transform"]["position"][2].as_f64().unwrap();
+        let expected = if end == "mouth" { 21.0 } else { -21.0 };
+        assert!((z - expected).abs() < 1e-4, "{name}: z = {z}");
     }
 }
 
