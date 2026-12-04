@@ -186,8 +186,11 @@ impl Game {
             dest: binary_name.clone(),
         });
 
-        // The scene, and its prefab files at the same place relative to it.
-        let scene_dir = scene.parent().unwrap_or(Path::new(""));
+        // The scene, and its prefab files (every library it reaches, through
+        // other libraries too, ADR-0056) at the same place relative to it.
+        // The loader resolves them lexically, so the scene's directory is
+        // compared in the same form.
+        let scene_dir = engine_scene::normalize_path(scene.parent().unwrap_or(Path::new("")));
         let scene_name = scene.file_name().map(PathBuf::from).ok_or_else(|| {
             CliError::package_io(
                 "read",
@@ -205,7 +208,7 @@ impl Game {
         let mut prefab_files = Vec::new();
         for file in &built.prefab_files {
             let relative = file
-                .strip_prefix(scene_dir)
+                .strip_prefix(&scene_dir)
                 .ok()
                 .filter(|r| is_portable(r))
                 .ok_or_else(|| {

@@ -1,0 +1,34 @@
+# Walls built from the kit's modules (ADR-0056): one part per module
+# placement, named f<storey>c<column> as facades.py names them, each
+# placing a module prefab at its column's origin, plus one box collider
+# part behind the face. The front faces +Z and runs along +X from x = 0.
+
+prefab_files = ["modules.toml"]
+
+[[prefab.facade.part]]
+name = "f0c00"
+prefab = "wall_plain"
+components.Transform = { position = [0.0, 0.0, 0.0] }
+
+[[prefab.facade.part]]
+name = "f0c01"
+prefab = "door"
+components.Transform = { position = [3.0, 0.0, 0.0] }
+
+[[prefab.facade.part]]
+name = "f1c00"
+prefab = "window_small"
+components.Transform = { position = [0.0, 3.0, 0.0] }
+# A lit window: the wall overrides its module's glass.
+[prefab.facade.part.parts.glass.components.Material]
+emissive = [2.0, 1.4, 0.8]
+
+[[prefab.facade.part]]
+name = "f1c01"
+prefab = "window_small"
+components.Transform = { position = [3.0, 3.0, 0.0] }
+
+[[prefab.facade.part]]
+name = "collider"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [3.0, 3.0, 0.25] }, offset = [3.0, 3.0, -0.25] }

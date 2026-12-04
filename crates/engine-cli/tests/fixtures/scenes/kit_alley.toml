@@ -1,0 +1,36 @@
+# A two-walled alley built from a kit (ADR-0056): kit/facades.toml defines a
+# wall from module prefabs in kit/modules.toml, which it includes itself.
+# Shaped like games/alley's facades, at toy scale. `inspect` shows each
+# module piece as `<wall>/<part>/<module part>`, its `ScenePrefab` the module.
+
+prefab_files = ["kit/facades.toml"]
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.7, 6.0] }
+components.Camera = { target = [0.0, 3.0, 0.0], fov_y_degrees = 60.0 }
+
+[[entity]]
+name = "moon"
+components.Light = { type = "directional", direction = [-0.3, -0.8, -0.5], color = [0.8, 0.85, 1.0], intensity = 0.6 }
+
+[[entity]]
+name = "ground"
+components.Transform = { scale = [12.0, 1.0, 12.0] }
+components.MeshRef = { mesh = "plane" }
+components.Material = { color = [0.25, 0.25, 0.27], roughness = 0.9 }
+
+# Each wall's front faces +Z and runs along +X from its origin: the west
+# wall turns +90 degrees to face +X, the east wall -90 to face -X.
+[[entity]]
+name = "west"
+prefab = "facade"
+components.Transform = { position = [-3.0, 0.0, 3.0], rotation = [0.0, 0.7071068, 0.0, 0.7071068] }
+# Another lit window, from the scene: an override two levels down.
+[entity.parts."f1c01/glass".components.Material]
+emissive = [2.0, 1.4, 0.8]
+
+[[entity]]
+name = "east"
+prefab = "facade"
+components.Transform = { position = [3.0, 0.0, -3.0], rotation = [0.0, -0.7071068, 0.0, 0.7071068] }

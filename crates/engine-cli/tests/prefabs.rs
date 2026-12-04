@@ -219,3 +219,85 @@ fn prefab_errors_carry_their_context() {
     assert_eq!(component["context"]["prefab"], "mover");
     assert_eq!(component["context"]["component"], "Velocity");
 }
+
+/// Nested prefabs and library includes (ADR-0056) through the CLI: the
+/// facade-shaped kit fixture expands to module entities named by path, and
+/// the new failures carry their chains in `context`.
+#[test]
+fn a_kit_scene_expands_through_the_cli() {
+    let scene = "tests/fixtures/scenes/kit_alley.toml";
+    let world = engine(&["inspect", "--scene", scene, "--ticks", "1"]).unwrap();
+    let names: Vec<&str> = world["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["components"]["SceneName"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 23, "{names:?}");
+    assert_eq!(names[0], "camera");
+    assert!(names.contains(&"west/f1c01/glass"), "{names:?}");
+    let glass = components(&world, "west/f1c01/glass");
+    assert_eq!(glass["ScenePrefab"], "window_small");
+    // The lit window's override, two levels down.
+    assert!(glass["Material"]["emissive"].is_array(), "{glass}");
+    // The wall's own lit window (an override in its definition), and the
+    // east wall's unlit one.
+    assert!(components(&world, "west/f1c00/glass")["Material"]["emissive"][0] == 2.0);
+    assert!(components(&world, "east/f1c01/glass")["Material"]["emissive"][0] == 0.0);
+    assert_eq!(components(&world, "west/collider")["ScenePrefab"], "facade");
+    // The east wall is the same prefab turned to face the other way.
+    let east = components(&world, "east/f0c00");
+    assert_eq!(east["ScenePrefab"], "wall_plain");
+
+    let test = engine(&["test", "--scene", scene]).unwrap();
+    assert_eq!(test["status"], "pass");
+}
+
+#[test]
+fn nested_prefab_errors_carry_their_chain() {
+    let cycle = error(
+        "prefab_files = [\"library.toml\"]\n",
+        "[[prefab.a.part]]\nname = \"x\"\nprefab = \"b\"\n[[prefab.b.part]]\nname = \"y\"\nprefab = \"a\"\n",
+        "SCENE_PREFAB_CYCLE",
+    );
+    assert_eq!(cycle["context"]["chain"], json!(["a", "b", "a"]));
+
+    let unknown = error(
+        "prefab_files = [\"library.toml\"]\n",
+        "[[prefab.a.part]]\nname = \"x\"\nprefab = \"nope\"\n",
+        "SCENE_UNKNOWN_PREFAB",
+    );
+    assert_eq!(unknown["context"]["in_prefab"], "a");
+    assert_eq!(unknown["context"]["part"], "x");
+    assert_eq!(unknown["context"]["prefab"], "nope");
+    assert!(unknown["context"].get("entity").is_none());
+
+    let include_cycle = error(
+        "prefab_files = [\"library.toml\"]\n",
+        "prefab_files = [\"library.toml\"]\n",
+        "SCENE_PREFAB_INCLUDE_CYCLE",
+    );
+    let chain = include_cycle["context"]["chain"].as_array().unwrap();
+    assert_eq!(chain.len(), 2);
+    assert!(chain[0].as_str().unwrap().ends_with("library.toml"));
+
+    let missing = error(
+        "prefab_files = [\"library.toml\"]\n",
+        "prefab_files = [\"deeper.toml\"]\n",
+        "SCENE_PREFAB_READ_ERROR",
+    );
+    assert!(missing["context"]["prefab_file"]
+        .as_str()
+        .unwrap()
+        .ends_with("deeper.toml"));
+    let from = missing["context"]["included_from"].as_array().unwrap();
+    assert!(from[0].as_str().unwrap().ends_with("library.toml"));
+
+    let invalid = error(
+        "prefab_files = [\"library.toml\"]\n",
+        &format!("{LIBRARY}\n[[prefab.w.part]]\nname = \"p\"\nprefab = \"pair\"\n[prefab.w.part.parts.middle.components.Velocity]\nx = 1.0\n"),
+        "SCENE_PREFAB_ERROR",
+    );
+    assert_eq!(invalid["context"]["prefab"], "w");
+    assert_eq!(invalid["context"]["part"], "p/middle");
+}

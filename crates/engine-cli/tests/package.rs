@@ -311,6 +311,96 @@ fn prefab_files_and_notes_are_carried() {
     assert_eq!(dumped["entities"][0]["components"]["SceneName"], "a");
 }
 
+/// Libraries included by other libraries (ADR-0056) are carried too, at
+/// their place relative to the scene, once each, and the packaged binary
+/// expands the nested prefabs the same way.
+#[test]
+fn transitively_included_libraries_are_carried() {
+    let dir = scratch_dir();
+    std::fs::create_dir_all(dir.join("src/lib")).unwrap();
+    std::fs::create_dir_all(dir.join("src/shared")).unwrap();
+    std::fs::write(
+        dir.join("src/shared/modules.toml"),
+        "[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
+    )
+    .unwrap();
+    // `../shared` from the library, which is still inside the scene's
+    // directory once resolved.
+    std::fs::write(
+        dir.join("src/lib/walls.toml"),
+        "prefab_files = [\"../shared/modules.toml\"]\n\n\
+         [[prefab.wall.part]]\nname = \"left\"\nprefab = \"cube\"\n\
+         [[prefab.wall.part]]\nname = \"right\"\nprefab = \"cube\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.toml"),
+        "prefab_files = [\"lib/walls.toml\", \"shared/modules.toml\"]\n\n\
+         [[entity]]\nname = \"w\"\nprefab = \"wall\"\n",
+    )
+    .unwrap();
+    let out = dir.join("pkg");
+    let report = package(&[
+        dir.join("src/main.toml").to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--allow-debug",
+    ])
+    .unwrap();
+    assert_eq!(
+        report["prefab_files"],
+        serde_json::json!(["scenes/lib/walls.toml", "scenes/shared/modules.toml"])
+    );
+    let files = files_under(&out);
+    assert!(files.contains(&"scenes/shared/modules.toml".to_string()));
+
+    let dumped = run_in(&out.join("engine"), &dir, &["inspect", "--format", "json"]).unwrap();
+    let names: Vec<&str> = dumped["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["components"]["SceneName"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["w/left", "w/right"]);
+}
+
+/// A library included from another one is held to the same rule as one the
+/// scene lists: it must sit in the scene's directory or below.
+#[test]
+fn an_included_library_outside_the_scene_directory_is_unportable() {
+    let dir = scratch_dir();
+    std::fs::create_dir_all(dir.join("scenes/lib")).unwrap();
+    std::fs::write(
+        dir.join("outside.toml"),
+        "[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes/lib/kit.toml"),
+        "prefab_files = [\"../../outside.toml\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scenes/main.toml"),
+        "prefab_files = [\"lib/kit.toml\"]\n",
+    )
+    .unwrap();
+    let err = package(&[
+        dir.join("scenes/main.toml").to_str().unwrap(),
+        "--out",
+        dir.join("pkg").to_str().unwrap(),
+        "--allow-debug",
+    ])
+    .unwrap_err();
+    assert_eq!(err["code"], "PACKAGE_UNPORTABLE_PATH", "{err}");
+    assert_eq!(err["context"]["kind"], "prefab_file");
+    assert!(err["context"]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("outside.toml"));
+    assert!(!dir.join("pkg").exists());
+}
+
 #[test]
 fn every_missing_asset_is_reported_at_once() {
     let dir = scratch_dir();

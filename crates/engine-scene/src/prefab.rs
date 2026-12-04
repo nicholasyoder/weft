@@ -1,28 +1,35 @@
-//! Prefab expansion (ADR-0035): turns the scene's `[[entity]]` list, some of
-//! which instantiate a `[prefab.<name>]`, into the flat list of entities to
-//! spawn, before any component is deserialized. Everything here is plain
-//! data in, plain data out, so expansion is deterministic by construction:
-//! entities come out in file order, and an instance's parts in the order
-//! the prefab lists them.
+//! Prefab expansion (ADR-0035, ADR-0056): turns the scene's `[[entity]]`
+//! list, some of which instantiate a `[prefab.<name>]`, into the flat list
+//! of entities to spawn, before any component is deserialized. A prefab's
+//! part can itself place another prefab, to any depth, so a kit is a
+//! library of module prefabs and a wall is a prefab placing them.
+//! Everything here is plain data in, plain data out, so expansion is
+//! deterministic by construction: entities come out in file order, and an
+//! instance's parts (and their nested parts) in the order the prefabs list
+//! them.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 use engine_core::Transform;
 use glam::Quat;
 use serde_json::Value;
 
-use crate::error::SceneError;
-use crate::format::{EntityDef, PrefabDef, PrefabFileDef, SceneDef};
+use crate::error::{PrefabUser, SceneError};
+use crate::format::{EntityDef, PartOverrideDef, PrefabDef, PrefabFileDef, SceneDef};
 
 /// The engine's placement component. Unlike every other component, it's
 /// composed through the prefab layers rather than merged.
 const TRANSFORM: &str = "Transform";
 
+type Components = BTreeMap<String, toml::Value>;
+type PartOverrides = BTreeMap<String, PartOverrideDef>;
+
 /// One entity to spawn, after expansion.
 pub(crate) struct Expanded {
     pub name: String,
-    /// The prefab it came from, if any. Dumped as `ScenePrefab`.
+    /// The prefab that defines it (the innermost one, for a nested part),
+    /// if any. Dumped as `ScenePrefab`.
     pub prefab: Option<String>,
     pub components: BTreeMap<String, Value>,
 }
@@ -30,15 +37,121 @@ pub(crate) struct Expanded {
 /// Every prefab a scene can see, with where each was defined.
 pub(crate) struct Library {
     prefabs: BTreeMap<String, (PrefabDef, String)>,
+    /// Every prefab's leaves: the part paths of the entities an instance of
+    /// it spawns (`""` for a prefab without parts), in spawn order.
+    leaves: BTreeMap<String, Vec<String>>,
+    empty: Components,
+}
+
+/// One entity an instance spawns, before its layers are flattened.
+struct Leaf<'a> {
+    /// Its path below the instance: `""` for a prefab without parts,
+    /// `lid`, or `wall_3/glass` through a nested prefab.
+    path: String,
+    /// The innermost prefab, whose part (or body) this is.
+    prefab: &'a str,
+    /// Every prefab from the instance's down to `prefab`.
+    chain: Vec<&'a str>,
+    /// Component layers, highest precedence first.
+    layers: Vec<&'a Components>,
+    /// `Transform` frames, outermost first.
+    frames: Vec<&'a Components>,
+}
+
+/// `path` with `.` dropped and `..` folded into the component before it,
+/// without touching the filesystem, so one library reached by two relative
+/// routes (`kit/../shared.toml` and `shared.toml`) is one file.
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Reads library files, following their own `prefab_files`.
+struct Includes<'p> {
+    path_str: &'p str,
+    /// Every file read, in first-read order (each once).
+    files: Vec<PathBuf>,
+    /// The scene, then the libraries being read, outermost first.
+    stack: Vec<PathBuf>,
+}
+
+impl Includes<'_> {
+    fn include(
+        &mut self,
+        library: &mut Library,
+        from_dir: &Path,
+        entry: &str,
+    ) -> Result<(), SceneError> {
+        let file = normalize(&from_dir.join(entry));
+        let file_str = file.display().to_string();
+        if self.stack.contains(&file) {
+            let start = self.stack.iter().position(|f| f == &file).unwrap_or(0);
+            let mut chain: Vec<String> = self.stack[start..]
+                .iter()
+                .map(|f| f.display().to_string())
+                .collect();
+            chain.push(file_str);
+            return Err(SceneError::PrefabIncludeCycle {
+                path: self.path_str.to_string(),
+                chain,
+            });
+        }
+        if self.files.contains(&file) {
+            return Ok(()); // a diamond: already read through another library
+        }
+        let included_from: Vec<String> = self.stack[1..]
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect();
+        let text = std::fs::read_to_string(&file).map_err(|e| SceneError::PrefabReadFailed {
+            path: self.path_str.to_string(),
+            file: file_str.clone(),
+            included_from: included_from.clone(),
+            source: e,
+        })?;
+        let parsed: PrefabFileDef =
+            toml::from_str(&text).map_err(|e| SceneError::PrefabParseFailed {
+                path: self.path_str.to_string(),
+                file: file_str.clone(),
+                included_from,
+                source: Box::new(e),
+            })?;
+        for (name, def) in parsed.prefabs {
+            library.insert(self.path_str, name, def, &file_str)?;
+        }
+        self.files.push(file.clone());
+
+        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.stack.push(file);
+        for entry in &parsed.prefab_files {
+            self.include(library, &dir, entry)?;
+        }
+        self.stack.pop();
+        Ok(())
+    }
 }
 
 impl Library {
     /// Collects the scene's own `[prefab.*]` tables, then each
     /// `prefab_files` entry in order, resolved against the scene file's
-    /// directory. Returns the library and the resolved file paths (for
-    /// `--watch`). Every prefab is validated here, used or not, so a broken
-    /// library fails on load rather than on the first scene that uses the
-    /// broken entry.
+    /// directory, and each library's own `prefab_files`, resolved against
+    /// that library's directory. Returns the library and every file read,
+    /// once each (for `--watch` and packaging). Every prefab is validated
+    /// here, used or not, so a broken library fails on load rather than on
+    /// the first scene that uses the broken entry.
     pub(crate) fn gather(
         scene_path: &Path,
         path_str: &str,
@@ -46,38 +159,38 @@ impl Library {
     ) -> Result<(Self, Vec<PathBuf>), SceneError> {
         let mut library = Self {
             prefabs: BTreeMap::new(),
+            leaves: BTreeMap::new(),
+            empty: Components::new(),
         };
         for (name, def) in std::mem::take(&mut scene.prefabs) {
             library.insert(path_str, name, def, path_str)?;
         }
 
-        let dir = scene_path.parent().unwrap_or(Path::new(""));
-        let mut files = Vec::new();
+        let scene_file = normalize(scene_path);
+        let dir = scene_file
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let mut includes = Includes {
+            path_str,
+            files: Vec::new(),
+            stack: vec![scene_file],
+        };
         for entry in &scene.prefab_files {
-            let file = dir.join(entry);
-            let file_str = file.display().to_string();
-            let text =
-                std::fs::read_to_string(&file).map_err(|e| SceneError::PrefabReadFailed {
-                    path: path_str.to_string(),
-                    file: file_str.clone(),
-                    source: e,
-                })?;
-            let parsed: PrefabFileDef =
-                toml::from_str(&text).map_err(|e| SceneError::PrefabParseFailed {
-                    path: path_str.to_string(),
-                    file: file_str.clone(),
-                    source: Box::new(e),
-                })?;
-            for (name, def) in parsed.prefabs {
-                library.insert(path_str, name, def, &file_str)?;
-            }
-            files.push(file);
+            includes.include(&mut library, &dir, entry)?;
         }
 
         for (name, (def, _)) in &library.prefabs {
             validate(path_str, name, def)?;
         }
-        Ok((library, files))
+        library.check_references(path_str)?;
+        library.check_cycles(path_str)?;
+        let names: Vec<String> = library.prefabs.keys().cloned().collect();
+        for name in &names {
+            library.compute_leaves(name);
+        }
+        library.check_nested_overrides(path_str)?;
+        Ok((library, includes.files))
     }
 
     fn insert(
@@ -98,9 +211,251 @@ impl Library {
         Ok(())
     }
 
+    /// Every part's `prefab` names a prefab that exists.
+    fn check_references(&self, path_str: &str) -> Result<(), SceneError> {
+        for (name, (def, _)) in &self.prefabs {
+            for part in &def.parts {
+                if let Some(target) = &part.prefab {
+                    if !self.prefabs.contains_key(target) {
+                        return Err(SceneError::UnknownPrefab {
+                            path: path_str.to_string(),
+                            used_by: PrefabUser::Part {
+                                prefab: name.clone(),
+                                part: part.name.clone(),
+                            },
+                            prefab: target.clone(),
+                            available: self.prefabs.keys().cloned().collect(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// No prefab places itself, directly or through others. A depth-first
+    /// walk in name order, so the cycle reported is always the same one.
+    fn check_cycles(&self, path_str: &str) -> Result<(), SceneError> {
+        fn visit<'a>(
+            library: &'a Library,
+            name: &'a str,
+            stack: &mut Vec<&'a str>,
+            done: &mut BTreeSet<&'a str>,
+        ) -> Result<(), Vec<String>> {
+            if done.contains(name) {
+                return Ok(());
+            }
+            if let Some(start) = stack.iter().position(|n| *n == name) {
+                let mut chain: Vec<String> = stack[start..].iter().map(|n| n.to_string()).collect();
+                chain.push(name.to_string());
+                return Err(chain);
+            }
+            stack.push(name);
+            for part in &library.prefabs[name].0.parts {
+                if let Some(target) = &part.prefab {
+                    visit(library, target, stack, done)?;
+                }
+            }
+            stack.pop();
+            done.insert(name);
+            Ok(())
+        }
+        let mut done = BTreeSet::new();
+        for name in self.prefabs.keys() {
+            visit(self, name, &mut Vec::new(), &mut done).map_err(|chain| {
+                SceneError::PrefabCycle {
+                    path: path_str.to_string(),
+                    chain,
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Fills `leaves` for `name` and everything it places. Only called
+    /// once cycles are ruled out.
+    fn compute_leaves(&mut self, name: &str) -> Vec<String> {
+        if let Some(leaves) = self.leaves.get(name) {
+            return leaves.clone();
+        }
+        let parts: Vec<(String, Option<String>)> = self.prefabs[name]
+            .0
+            .parts
+            .iter()
+            .map(|p| (p.name.clone(), p.prefab.clone()))
+            .collect();
+        let leaves = if parts.is_empty() {
+            vec![String::new()]
+        } else {
+            let mut leaves = Vec::new();
+            for (part, target) in parts {
+                match target {
+                    None => leaves.push(part),
+                    Some(target) => {
+                        for sub in self.compute_leaves(&target) {
+                            leaves.push(join(&part, &sub));
+                        }
+                    }
+                }
+            }
+            leaves
+        };
+        self.leaves.insert(name.to_string(), leaves.clone());
+        leaves
+    }
+
+    /// A part that places another prefab overrides it only the ways an
+    /// `[[entity]]` instance could.
+    fn check_nested_overrides(&self, path_str: &str) -> Result<(), SceneError> {
+        for (name, (def, _)) in &self.prefabs {
+            for part in &def.parts {
+                let Some(target) = &part.prefab else {
+                    continue;
+                };
+                self.check_overrides(
+                    target,
+                    &part.components,
+                    &part.parts,
+                    &format!("[prefab.{name}.part.parts.<part>.components.<Component>]"),
+                )
+                .map_err(|(sub, reason)| SceneError::InvalidPrefab {
+                    path: path_str.to_string(),
+                    prefab: name.clone(),
+                    part: Some(match &sub {
+                        Some(sub) => join(&part.name, sub),
+                        None => part.name.clone(),
+                    }),
+                    reason: format!("part '{}' {reason}", part.name),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks one instance's overrides against the prefab it places: an
+    /// `[[entity]]`'s, or a nested part's. On failure, the part path the
+    /// problem is at (if any) and why, phrased after the instance's name.
+    /// `hint` is the table that would override one part.
+    fn check_overrides(
+        &self,
+        prefab_name: &str,
+        components: &Components,
+        parts: &PartOverrides,
+        hint: &str,
+    ) -> Result<(), (Option<String>, String)> {
+        let (prefab, _) = &self.prefabs[prefab_name];
+        let leaves = &self.leaves[prefab_name];
+        if prefab.parts.is_empty() {
+            if let Some(part) = parts.keys().next() {
+                return Err((
+                    Some(part.clone()),
+                    format!(
+                        "overrides part '{part}', but prefab '{prefab_name}' has no parts; \
+                         override its components with [entity.components.<Component>]"
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        let part_names = || leaves.join(", ");
+        if let Some(component) = components.keys().find(|c| *c != TRANSFORM) {
+            return Err((
+                None,
+                format!(
+                    "overrides `{component}` on multi-part prefab '{prefab_name}'; say which \
+                     part with {} (parts: {})",
+                    hint.replace("<Component>", component),
+                    part_names()
+                ),
+            ));
+        }
+        for (part, overrides) in parts {
+            if !leaves.contains(part) {
+                return Err((
+                    Some(part.clone()),
+                    format!(
+                        "overrides unknown part '{part}' of prefab '{prefab_name}' (parts: {})",
+                        part_names()
+                    ),
+                ));
+            }
+            if overrides.components.contains_key(TRANSFORM) {
+                return Err((
+                    Some(part.clone()),
+                    format!(
+                        "overrides `Transform` on part '{part}'; a part's placement comes from \
+                         the prefab, and the instance's own Transform moves every part"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The entities one instance of `prefab_name` spawns, with the
+    /// instance's own `components` and `parts` overrides layered on, in
+    /// part order. A part that places another prefab contributes that
+    /// prefab's leaves, each under `<part>/`, with this prefab's per-path
+    /// overrides above them and its shared components below them.
+    fn instantiate<'a>(
+        &'a self,
+        prefab_name: &'a str,
+        components: &'a Components,
+        parts: &'a PartOverrides,
+    ) -> Vec<Leaf<'a>> {
+        let (prefab, _) = &self.prefabs[prefab_name];
+        if prefab.parts.is_empty() {
+            return vec![Leaf {
+                path: String::new(),
+                prefab: prefab_name,
+                chain: vec![prefab_name],
+                layers: vec![components, &prefab.components],
+                frames: vec![components, &prefab.components],
+            }];
+        }
+        let overrides = |path: &str| parts.get(path).map_or(&self.empty, |o| &o.components);
+        let mut leaves = Vec::new();
+        for part in &prefab.parts {
+            match &part.prefab {
+                None => leaves.push(Leaf {
+                    path: part.name.clone(),
+                    prefab: prefab_name,
+                    chain: vec![prefab_name],
+                    layers: vec![
+                        components,
+                        overrides(&part.name),
+                        &part.components,
+                        &prefab.components,
+                    ],
+                    frames: vec![components, &prefab.components, &part.components],
+                }),
+                Some(target) => {
+                    for sub in self.instantiate(target, &part.components, &part.parts) {
+                        let path = join(&part.name, &sub.path);
+                        let mut layers = vec![components, overrides(&path)];
+                        layers.extend(sub.layers);
+                        layers.push(&prefab.components);
+                        let mut frames = vec![components, &prefab.components];
+                        frames.extend(sub.frames);
+                        let mut chain = vec![prefab_name];
+                        chain.extend(sub.chain);
+                        leaves.push(Leaf {
+                            path,
+                            prefab: sub.prefab,
+                            chain,
+                            layers,
+                            frames,
+                        });
+                    }
+                }
+            }
+        }
+        leaves
+    }
+
     /// Expands one `[[entity]]` into the entities it spawns: itself, if it
     /// isn't a prefab instance; one entity named after it, for a prefab
-    /// without parts; or one `<entity>/<part>` per part.
+    /// without parts; or one `<entity>/<part path>` per leaf.
     pub(crate) fn expand(
         &self,
         path_str: &str,
@@ -132,150 +487,113 @@ impl Library {
             }]);
         };
 
-        let (prefab, _) =
-            self.prefabs
-                .get(prefab_name)
-                .ok_or_else(|| SceneError::UnknownPrefab {
-                    path: path_str.to_string(),
-                    entity: entity.name.clone(),
-                    prefab: prefab_name.clone(),
-                    available: self.prefabs.keys().cloned().collect(),
-                })?;
-
-        let layered = |name: String,
-                       layers: &[&BTreeMap<String, toml::Value>],
-                       frames: &[&BTreeMap<String, toml::Value>]| {
-            let components = layer(layers, frames).map_err(|reason| match reason {
-                LayerError::Transform(source) => SceneError::ComponentDeserializeFailed {
-                    path: path_str.to_string(),
-                    entity: name.clone(),
-                    prefab: Some(prefab_name.clone()),
-                    component: TRANSFORM.to_string(),
-                    source,
-                },
-                LayerError::Shear => instance_error(
-                    None,
-                    format!(
-                        "places prefab '{prefab_name}' with a non-uniform scale, and the prefab \
-                         rotates a part ('{name}'); the composed Transform would shear, which a \
-                         Transform can't represent. Use a uniform scale, or drop the part's rotation"
-                    ),
-                ),
-            })?;
-            Ok(Expanded {
-                name,
-                prefab: Some(prefab_name.clone()),
-                components,
-            })
-        };
-
-        if prefab.parts.is_empty() {
-            if let Some(part) = entity.parts.keys().next() {
-                return Err(instance_error(
-                    Some(part),
-                    format!(
-                        "overrides part '{part}', but prefab '{prefab_name}' has no parts; \
-                         override its components with [entity.components.<Component>]"
-                    ),
-                ));
-            }
-            return Ok(vec![layered(
-                entity.name.clone(),
-                &[&entity.components, &prefab.components],
-                &[&entity.components, &prefab.components],
-            )?]);
+        if !self.prefabs.contains_key(prefab_name) {
+            return Err(SceneError::UnknownPrefab {
+                path: path_str.to_string(),
+                used_by: PrefabUser::Entity(entity.name.clone()),
+                prefab: prefab_name.clone(),
+                available: self.prefabs.keys().cloned().collect(),
+            });
         }
+        self.check_overrides(
+            prefab_name,
+            &entity.components,
+            &entity.parts,
+            "[entity.parts.<part>.components.<Component>]",
+        )
+        .map_err(|(part, reason)| instance_error(part.as_deref(), reason))?;
 
-        let part_names = || {
-            prefab
-                .parts
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        if let Some(component) = entity.components.keys().find(|c| *c != TRANSFORM) {
-            return Err(instance_error(
-                None,
-                format!(
-                    "overrides `{component}` on multi-part prefab '{prefab_name}'; say which \
-                     part with [entity.parts.<part>.components.{component}] (parts: {})",
-                    part_names()
-                ),
-            ));
-        }
-        for (part, overrides) in &entity.parts {
-            if !prefab.parts.iter().any(|p| &p.name == part) {
-                return Err(instance_error(
-                    Some(part),
-                    format!(
-                        "overrides unknown part '{part}' of prefab '{prefab_name}' (parts: {})",
-                        part_names()
-                    ),
-                ));
-            }
-            if overrides.components.contains_key(TRANSFORM) {
-                return Err(instance_error(
-                    Some(part),
-                    format!(
-                        "overrides `Transform` on part '{part}'; a part's placement comes from \
-                         the prefab, and the instance's own Transform moves every part"
-                    ),
-                ));
-            }
-        }
-
-        let empty = BTreeMap::new();
-        prefab
-            .parts
-            .iter()
-            .map(|part| {
-                let overrides = entity
-                    .parts
-                    .get(&part.name)
-                    .map_or(&empty, |o| &o.components);
-                layered(
-                    format!("{}/{}", entity.name, part.name),
-                    &[
-                        &entity.components,
-                        overrides,
-                        &part.components,
-                        &prefab.components,
-                    ],
-                    &[&entity.components, &prefab.components, &part.components],
-                )
+        self.instantiate(prefab_name, &entity.components, &entity.parts)
+            .into_iter()
+            .map(|leaf| {
+                let name = join(&entity.name, &leaf.path);
+                let components =
+                    layer(&leaf.layers, &leaf.frames).map_err(|reason| match reason {
+                        LayerError::Transform(source) => SceneError::ComponentDeserializeFailed {
+                            path: path_str.to_string(),
+                            entity: name.clone(),
+                            prefab: Some(leaf.prefab.to_string()),
+                            component: TRANSFORM.to_string(),
+                            source,
+                        },
+                        LayerError::Shear => instance_error(
+                            (!leaf.path.is_empty()).then_some(leaf.path.as_str()),
+                            format!(
+                                "places prefab '{prefab_name}' with a non-uniform scale over a \
+                             rotated part ('{name}', through {}); the composed Transform would \
+                             shear, which a Transform can't represent. Use a uniform scale, or \
+                             drop the part's rotation",
+                                leaf.chain.join(" -> ")
+                            ),
+                        ),
+                    })?;
+                Ok(Expanded {
+                    name,
+                    prefab: Some(leaf.prefab.to_string()),
+                    components,
+                })
             })
             .collect()
+    }
+}
+
+/// `<parent>/<child>`, or `parent` alone when `child` is empty (a nested
+/// prefab without parts is one entity, named after the part placing it).
+fn join(parent: &str, child: &str) -> String {
+    if child.is_empty() {
+        parent.to_string()
+    } else {
+        format!("{parent}/{child}")
     }
 }
 
 /// A prefab that couldn't expand into anything sensible. Checked for every
 /// prefab in the library, used or not.
 fn validate(path_str: &str, name: &str, def: &PrefabDef) -> Result<(), SceneError> {
-    let invalid = |reason: String| SceneError::InvalidPrefab {
+    let invalid = |part: Option<&str>, reason: String| SceneError::InvalidPrefab {
         path: path_str.to_string(),
         prefab: name.to_string(),
+        part: part.map(str::to_string),
         reason,
     };
     if def.components.is_empty() && def.parts.is_empty() {
         return Err(invalid(
+            None,
             "defines no components and no parts, so an instance of it would be empty".to_string(),
         ));
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for part in &def.parts {
         if part.name.is_empty() || part.name.contains('/') {
-            return Err(invalid(format!(
-                "has a part named '{}'; part names must be non-empty and contain no '/' (an \
-                 instance's parts are named '<entity>/<part>')",
-                part.name
-            )));
+            return Err(invalid(
+                None,
+                format!(
+                    "has a part named '{}'; part names must be non-empty and contain no '/' (an \
+                     instance's parts are named '<entity>/<part>')",
+                    part.name
+                ),
+            ));
         }
         if !seen.insert(part.name.as_str()) {
-            return Err(invalid(format!(
-                "has two parts named '{}'; part names must be unique",
-                part.name
-            )));
+            return Err(invalid(
+                None,
+                format!(
+                    "has two parts named '{}'; part names must be unique",
+                    part.name
+                ),
+            ));
+        }
+        if part.prefab.is_none() {
+            if let Some(sub) = part.parts.keys().next() {
+                return Err(invalid(
+                    Some(&part.name),
+                    format!(
+                        "part '{}' sets `parts` overrides ('{sub}') without a `prefab` to apply \
+                         them to",
+                        part.name
+                    ),
+                ));
+            }
         }
     }
     Ok(())

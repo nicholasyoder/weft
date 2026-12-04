@@ -8,6 +8,35 @@ fn via(prefab: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
+/// `" (included from 'a.toml' <- 'b.toml')"` for a library reached through
+/// other libraries (ADR-0056), nearest includer first. Empty for a file the
+/// scene lists itself.
+fn included(from: &[String]) -> String {
+    if from.is_empty() {
+        return String::new();
+    }
+    let chain: Vec<String> = from.iter().rev().map(|f| format!("'{f}'")).collect();
+    format!(" (included from {})", chain.join(" <- "))
+}
+
+/// What placed an unknown prefab (ADR-0056).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefabUser {
+    /// An `[[entity]]` with `prefab`.
+    Entity(String),
+    /// A part of another prefab, with `prefab`.
+    Part { prefab: String, part: String },
+}
+
+impl std::fmt::Display for PrefabUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Entity(entity) => write!(f, "entity '{entity}' uses"),
+            Self::Part { prefab, part } => write!(f, "prefab '{prefab}' part '{part}' places"),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SceneError {
     #[error("failed to read scene file '{path}': {source}")]
@@ -49,18 +78,28 @@ pub enum SceneError {
     #[error("scene '{path}': references unknown system '{system}'")]
     UnknownSystem { path: String, system: String },
     /// A `prefab_files` entry that can't be read. `file` is the resolved
-    /// path (relative entries resolve against the scene file's directory).
-    #[error("scene '{path}': failed to read prefab file '{file}': {source}")]
+    /// path (relative entries resolve against the directory of the file
+    /// that lists them). `included_from` is the chain of library files
+    /// that led to it, outermost first; empty when the scene lists it.
+    #[error(
+        "scene '{path}': failed to read prefab file '{file}'{}: {source}",
+        included(.included_from)
+    )]
     PrefabReadFailed {
         path: String,
         file: String,
+        included_from: Vec<String>,
         #[source]
         source: std::io::Error,
     },
-    #[error("scene '{path}': failed to parse prefab file '{file}': {source}")]
+    #[error(
+        "scene '{path}': failed to parse prefab file '{file}'{}: {source}",
+        included(.included_from)
+    )]
     PrefabParseFailed {
         path: String,
         file: String,
+        included_from: Vec<String>,
         /// Boxed: a `toml` error is large, and this variant also carries
         /// the file, which would make every `Result<_, SceneError>` larger.
         #[source]
@@ -77,25 +116,41 @@ pub enum SceneError {
         prefab: String,
         defined_in: [String; 2],
     },
+    /// A `prefab` that names nothing: on an `[[entity]]`, or on a part of
+    /// another prefab (ADR-0056).
     #[error(
-        "scene '{path}': entity '{entity}' uses unknown prefab '{prefab}' (defined: {})",
+        "scene '{path}': {used_by} unknown prefab '{prefab}' (defined: {})",
         if .available.is_empty() { "none".to_string() } else { .available.join(", ") }
     )]
     UnknownPrefab {
         path: String,
-        entity: String,
+        used_by: PrefabUser,
         prefab: String,
         /// Every prefab the scene can see, sorted.
         available: Vec<String>,
     },
-    /// A prefab definition that can't be expanded: it defines nothing, or
-    /// its parts' names are empty, duplicated, or contain `/`.
+    /// A prefab definition that can't be expanded: it defines nothing, its
+    /// parts' names are empty, duplicated, or contain `/`, or a part that
+    /// places another prefab overrides it in a way an instance couldn't
+    /// (`part` names that part, ADR-0056).
     #[error("scene '{path}': prefab '{prefab}' {reason}")]
     InvalidPrefab {
         path: String,
         prefab: String,
+        part: Option<String>,
         reason: String,
     },
+    /// Prefabs that place each other in a loop (ADR-0056). `chain` starts
+    /// and ends with the same prefab.
+    #[error("scene '{path}': prefabs place each other in a cycle: {}", .chain.join(" -> "))]
+    PrefabCycle { path: String, chain: Vec<String> },
+    /// Library files that include each other in a loop (ADR-0056). `chain`
+    /// starts at the scene and ends with the file included a second time.
+    #[error(
+        "scene '{path}': prefab files include each other in a cycle: {}",
+        .chain.join(" -> ")
+    )]
+    PrefabIncludeCycle { path: String, chain: Vec<String> },
     /// An entity that instantiates a prefab in a way that can't be
     /// expanded: overrides on a part that doesn't exist, a non-`Transform`
     /// override on a multi-part instance, `parts` without a prefab, or a
@@ -124,6 +179,8 @@ impl SceneError {
             Self::UnknownPrefab { .. } => "SCENE_UNKNOWN_PREFAB",
             Self::InvalidPrefab { .. } => "SCENE_PREFAB_ERROR",
             Self::InvalidInstance { .. } => "SCENE_PREFAB_INSTANCE_ERROR",
+            Self::PrefabCycle { .. } => "SCENE_PREFAB_CYCLE",
+            Self::PrefabIncludeCycle { .. } => "SCENE_PREFAB_INCLUDE_CYCLE",
         }
     }
 }

@@ -1,0 +1,51 @@
+# A kit as a prefab library (ADR-0056): one prefab per module, modelled on
+# the alley's facade kits (games/alley/assets-src/facades.py). Each module
+# is 3 m wide and 3 m tall with its front facing +Z, origin at its bottom
+# left. Like a Poly Haven kit, the multi-part modules' pieces sit at their
+# catalogue position, and the module's shared Transform cancels it, so a
+# wall places every module at its column's origin. Built-in meshes stand in
+# for the scanned ones.
+
+[prefab.wall_plain.components.Transform]
+position = [1.5, 1.5, -0.05]
+scale = [3.0, 3.0, 0.1]
+[prefab.wall_plain.components.MeshRef]
+mesh = "cube"
+two_sided_shadow = true
+[prefab.wall_plain.components.Material]
+color = [0.7, 0.66, 0.6]
+roughness = 1.0
+
+# A window: the wall around it, its frame, and its glass. Lit windows
+# override the glass's Material.
+[prefab.window_small.components.Transform]
+position = [-12.0, 0.0, 0.0]
+[[prefab.window_small.part]]
+name = "wall"
+components.Transform = { position = [13.5, 1.5, -0.05], scale = [3.0, 3.0, 0.1] }
+components.MeshRef = { mesh = "cube", two_sided_shadow = true }
+components.Material = { color = [0.7, 0.66, 0.6], roughness = 1.0 }
+[[prefab.window_small.part]]
+name = "frame"
+components.Transform = { position = [13.5, 1.6, 0.05], scale = [1.0, 1.4, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.2, 0.22], roughness = 0.6, metallic = 1.0 }
+[[prefab.window_small.part]]
+name = "glass"
+components.Transform = { position = [13.5, 1.6, 0.1], scale = [0.9, 1.3, 0.02] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.4, 0.4, 0.4], roughness = 0.1, metallic = 1.0 }
+
+# A door: the wall around it and the door leaf.
+[prefab.door.components.Transform]
+position = [-24.0, 0.0, 0.0]
+[[prefab.door.part]]
+name = "wall"
+components.Transform = { position = [25.5, 1.5, -0.05], scale = [3.0, 3.0, 0.1] }
+components.MeshRef = { mesh = "cube", two_sided_shadow = true }
+components.Material = { color = [0.7, 0.66, 0.6], roughness = 1.0 }
+[[prefab.door.part]]
+name = "leaf"
+components.Transform = { position = [25.5, 1.1, 0.05], scale = [1.0, 2.2, 0.08] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.12, 0.08], roughness = 0.8 }

@@ -210,6 +210,9 @@ impl CliError {
     /// Prefab errors (ADR-0035) name the prefab, and the entity, part, or
     /// prefab file involved; a component error on an entity expanded from a
     /// prefab names the prefab too, since the bad value may live there.
+    /// Nested prefabs and library includes (ADR-0056) add the chain: a
+    /// cycle's `chain`, a library's `included_from`, and an unknown prefab
+    /// placed by another prefab's part (`in_prefab`, `part`).
     pub fn from_scene_error(path: &std::path::Path, source: &engine_scene::SceneError) -> Self {
         use engine_scene::SceneError;
         let mut context = serde_json::json!({ "path": path.display().to_string() });
@@ -235,9 +238,20 @@ impl CliError {
             SceneError::UnknownSystem { system, .. } => {
                 context["system"] = system.as_str().into();
             }
-            SceneError::PrefabReadFailed { file, .. }
-            | SceneError::PrefabParseFailed { file, .. } => {
+            SceneError::PrefabReadFailed {
+                file,
+                included_from,
+                ..
+            }
+            | SceneError::PrefabParseFailed {
+                file,
+                included_from,
+                ..
+            } => {
                 context["prefab_file"] = file.as_str().into();
+                if !included_from.is_empty() {
+                    context["included_from"] = serde_json::json!(included_from);
+                }
             }
             SceneError::DuplicatePrefab {
                 prefab, defined_in, ..
@@ -246,17 +260,35 @@ impl CliError {
                 context["defined_in"] = serde_json::json!(defined_in);
             }
             SceneError::UnknownPrefab {
-                entity,
+                used_by,
                 prefab,
                 available,
                 ..
             } => {
-                context["entity"] = entity.as_str().into();
+                match used_by {
+                    engine_scene::PrefabUser::Entity(entity) => {
+                        context["entity"] = entity.as_str().into();
+                    }
+                    engine_scene::PrefabUser::Part {
+                        prefab: in_prefab,
+                        part,
+                    } => {
+                        context["in_prefab"] = in_prefab.as_str().into();
+                        context["part"] = part.as_str().into();
+                    }
+                }
                 context["prefab"] = prefab.as_str().into();
                 context["available"] = serde_json::json!(available);
             }
-            SceneError::InvalidPrefab { prefab, .. } => {
+            SceneError::InvalidPrefab { prefab, part, .. } => {
                 context["prefab"] = prefab.as_str().into();
+                if let Some(part) = part {
+                    context["part"] = part.as_str().into();
+                }
+            }
+            SceneError::PrefabCycle { chain, .. }
+            | SceneError::PrefabIncludeCycle { chain, .. } => {
+                context["chain"] = serde_json::json!(chain);
             }
             SceneError::InvalidInstance {
                 entity,

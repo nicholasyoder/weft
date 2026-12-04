@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::inspect::sim_to_json;
 use engine_core::Transform;
-use engine_scene::{ComponentRegistry, SceneError, SystemRegistry};
+use engine_scene::{ComponentRegistry, PrefabUser, SceneError, SystemRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -401,12 +401,12 @@ fn an_unknown_prefab_names_the_ones_that_exist() {
         "'rok'",
     );
     let SceneError::UnknownPrefab {
-        entity, available, ..
+        used_by, available, ..
     } = err
     else {
         panic!("wrong variant: {err:?}")
     };
-    assert_eq!(entity, "r");
+    assert_eq!(used_by, PrefabUser::Entity("r".to_string()));
     assert_eq!(available, ["rock"]);
 }
 
@@ -418,16 +418,16 @@ fn a_prefab_defined_twice_is_an_error_wherever_the_two_are() {
         "SCENE_DUPLICATE_PREFAB",
         "props.toml",
     );
-    let err = assert_fails(
-        "prefab_files = [\"props.toml\", \"props.toml\"]\n",
-        Some(ROCK),
-        "SCENE_DUPLICATE_PREFAB",
-        "'rock'",
+    // A file is read once however many times it's listed (ADR-0056), so
+    // listing it twice is not a second definition.
+    let dir = scratch_dir();
+    write(&dir, "props.toml", ROCK);
+    let scene = write(
+        &dir,
+        "scene.toml",
+        "prefab_files = [\"props.toml\", \"./props.toml\"]\n[[entity]]\nname = \"r\"\nprefab = \"rock\"\n",
     );
-    let SceneError::DuplicatePrefab { defined_in, .. } = err else {
-        panic!("wrong variant: {err:?}")
-    };
-    assert!(defined_in.iter().all(|f| f.ends_with("props.toml")));
+    assert_eq!(load(&scene).len(), 1);
 }
 
 #[test]
@@ -447,14 +447,7 @@ fn prefab_file_errors_name_the_file() {
         "SCENE_PREFAB_PARSE_ERROR",
         "props.toml",
     );
-    // A library holds prefabs only: no entities, and no includes of its
-    // own, so there's no include cycle to chase.
-    assert_fails(
-        "prefab_files = [\"props.toml\"]\n",
-        Some("prefab_files = [\"props.toml\"]\n"),
-        "SCENE_PREFAB_PARSE_ERROR",
-        "prefab_files",
-    );
+    // A library holds prefabs and its own includes only: no entities.
     assert_fails(
         "prefab_files = [\"props.toml\"]\n",
         Some("[[entity]]\nname = \"stray\"\n"),
@@ -489,9 +482,16 @@ fn malformed_prefab_definitions_fail_even_when_unused() {
         "SCENE_PREFAB_ERROR",
         "non-empty",
     );
-    // Parts can't instantiate other prefabs: no nesting, so no recursion.
+    // A part placing a prefab that doesn't exist, used or not (ADR-0056).
     assert_fails(
-        "[[prefab.p.part]]\nname = \"a\"\nprefab = \"p\"\n",
+        "[[prefab.p.part]]\nname = \"a\"\nprefab = \"q\"\n",
+        None,
+        "SCENE_UNKNOWN_PREFAB",
+        "prefab 'p' part 'a' places unknown prefab 'q'",
+    );
+    // A prefab-level `prefab` (a variant) isn't a thing: nesting is by part.
+    assert_fails(
+        "[prefab.p]\nprefab = \"q\"\n",
         None,
         "SCENE_PARSE_ERROR",
         "prefab",
@@ -585,4 +585,452 @@ fn component_errors_on_an_instance_name_the_prefab() {
         "SCENE_COMPONENT_ERROR",
         "entity 'bad' component 'Tag'",
     );
+}
+
+// ---------------------------------------------------------------------
+// Nested prefabs and library includes (ADR-0056): a part that places
+// another prefab, and libraries that list their own `prefab_files`.
+// ---------------------------------------------------------------------
+
+/// A small kit, shaped like the alley's facades: modules (one plain, one
+/// multi-part with a shared frame that cancels its catalogue position),
+/// and a wall placing them per column, plus a plain collider part.
+const MODULES: &str = r#"
+[prefab.plaster.components.Tag]
+label = "plaster"
+[prefab.plaster.components.Transform]
+position = [0.0, -4.0, 0.0]
+
+[prefab.window.components.Transform]
+position = [-12.0, 0.0, 0.0]
+[[prefab.window.part]]
+name = "frame"
+components.Tag = { label = "frame" }
+[[prefab.window.part]]
+name = "glass"
+components.Tag = { label = "glass", weight = 0.5 }
+components.Transform = { position = [0.0, 0.0, 0.25] }
+"#;
+
+const WALL: &str = r#"
+[prefab.wall.components.Tag]
+label = "wall"
+weight = 9.0
+
+[[prefab.wall.part]]
+name = "c0"
+prefab = "plaster"
+components.Transform = { position = [0.0, 0.0, 0.0] }
+
+[[prefab.wall.part]]
+name = "c1"
+prefab = "window"
+components.Transform = { position = [3.0, 0.0, 0.0] }
+
+[[prefab.wall.part]]
+name = "c2"
+prefab = "window"
+components.Transform = { position = [6.0, 0.0, 0.0] }
+[prefab.wall.part.parts.glass.components.Tag]
+label = "lit"
+
+[[prefab.wall.part]]
+name = "collider"
+components.Position = { x = 1.0, y = 2.0 }
+"#;
+
+fn kit_scene(entity: &str) -> PathBuf {
+    let dir = scratch_dir();
+    write(&dir, "kit/modules.toml", MODULES);
+    write(
+        &dir,
+        "kit/walls.toml",
+        &format!("prefab_files = [\"modules.toml\"]\n{WALL}"),
+    );
+    write(
+        &dir,
+        "scene.toml",
+        &format!("prefab_files = [\"kit/walls.toml\"]\n{entity}"),
+    )
+}
+
+fn by_name<'a>(entities: &'a [Value], name: &str) -> &'a Value {
+    entities
+        .iter()
+        .find(|e| e["SceneName"] == name)
+        .unwrap_or_else(|| panic!("no entity {name}"))
+}
+
+fn position(entity: &Value) -> [f32; 3] {
+    let p = &entity["Transform"]["position"];
+    [0, 1, 2].map(|i| p[i].as_f64().unwrap() as f32)
+}
+
+#[test]
+fn nested_parts_expand_in_place_named_by_their_path() {
+    let scene = kit_scene("[[entity]]\nname = \"west\"\nprefab = \"wall\"\n");
+    let entities = load(&scene);
+    assert_eq!(
+        names(&entities),
+        [
+            "west/c0",
+            "west/c1/frame",
+            "west/c1/glass",
+            "west/c2/frame",
+            "west/c2/glass",
+            "west/collider",
+        ]
+    );
+    // `ScenePrefab` is the prefab that defines the entity: the module for
+    // a module's part, the wall for its own.
+    let prefabs: Vec<&str> = entities
+        .iter()
+        .map(|e| e["ScenePrefab"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        prefabs,
+        ["plaster", "window", "window", "window", "window", "wall"]
+    );
+}
+
+#[test]
+fn transforms_compose_through_every_level() {
+    // The wall turned a quarter turn about +Y and doubled: +X becomes -Z.
+    let scene = kit_scene(
+        r#"[[entity]]
+name = "east"
+prefab = "wall"
+components.Transform = { position = [10.0, 0.0, 0.0], rotation = [0.0, 0.70710677, 0.0, 0.70710677], scale = [2.0, 2.0, 2.0] }
+"#,
+    );
+    let entities = load(&scene);
+    // glass in c1: part (0,0,0.25) in the window's frame (-12,0,0), in the
+    // column (3,0,0): (-9, 0, 0.25), doubled (-18, 0, 0.5), turned
+    // (0.5, 0, 18), placed (10.5, 0, 18).
+    let glass = position(by_name(&entities, "east/c1/glass"));
+    for (got, want) in glass.iter().zip([10.5, 0.0, 18.0]) {
+        assert!((got - want).abs() < 1e-4, "{glass:?}");
+    }
+    assert_eq!(
+        by_name(&entities, "east/c1/glass")["Transform"]["scale"],
+        json!([2.0, 2.0, 2.0])
+    );
+    // A single-entity module: column (0,0,0) over the module's (0,-4,0).
+    let plaster = position(by_name(&entities, "east/c0"));
+    for (got, want) in plaster.iter().zip([10.0, -8.0, 0.0]) {
+        assert!((got - want).abs() < 1e-4, "{plaster:?}");
+    }
+}
+
+#[test]
+fn a_nested_kit_loads_like_the_same_entities_written_flat() {
+    // Translations only, so every composed value is exact.
+    let nested = kit_scene(
+        "[[entity]]\nname = \"w\"\nprefab = \"wall\"\ncomponents.Transform = { position = [100.0, 0.0, 0.0] }\n",
+    );
+    let flat = write(
+        &scratch_dir(),
+        "flat.toml",
+        r#"
+[[entity]]
+name = "w/c0"
+components.Tag = { label = "plaster", weight = 9.0 }
+components.Transform = { position = [100.0, -4.0, 0.0] }
+[[entity]]
+name = "w/c1/frame"
+components.Tag = { label = "frame", weight = 9.0 }
+components.Transform = { position = [91.0, 0.0, 0.0] }
+[[entity]]
+name = "w/c1/glass"
+components.Tag = { label = "glass", weight = 0.5 }
+components.Transform = { position = [91.0, 0.0, 0.25] }
+[[entity]]
+name = "w/c2/frame"
+components.Tag = { label = "frame", weight = 9.0 }
+components.Transform = { position = [94.0, 0.0, 0.0] }
+[[entity]]
+name = "w/c2/glass"
+components.Tag = { label = "lit", weight = 0.5 }
+components.Transform = { position = [94.0, 0.0, 0.25] }
+[[entity]]
+name = "w/collider"
+components.Tag = { label = "wall", weight = 9.0 }
+components.Position = { x = 1.0, y = 2.0 }
+components.Transform = { position = [100.0, 0.0, 0.0] }
+"#,
+    );
+    let mut nested = load(&nested);
+    for e in &mut nested {
+        e.as_object_mut().unwrap().remove("ScenePrefab");
+    }
+    assert_eq!(nested, load(&flat));
+}
+
+#[test]
+fn overrides_reach_any_depth_and_the_outermost_wins() {
+    let scene = kit_scene(
+        r#"[[entity]]
+name = "west"
+prefab = "wall"
+[entity.parts."c1/glass".components.Tag]
+label = "tinted"
+[entity.parts."c2/glass".components.Tag]
+weight = 2.0
+[entity.parts.c0.components.Tag]
+weight = 3.0
+"#,
+    );
+    let entities = load(&scene);
+    // The instance's override over the module's part.
+    assert_eq!(
+        by_name(&entities, "west/c1/glass")["Tag"],
+        json!({"label": "tinted", "weight": 0.5})
+    );
+    // The instance's over the wall's own per-part override ("lit"), field
+    // by field.
+    assert_eq!(
+        by_name(&entities, "west/c2/glass")["Tag"],
+        json!({"label": "lit", "weight": 2.0})
+    );
+    // The wall's shared components are the lowest layer: under the module.
+    assert_eq!(
+        by_name(&entities, "west/c1/frame")["Tag"],
+        json!({"label": "frame", "weight": 9.0})
+    );
+    assert_eq!(
+        by_name(&entities, "west/c0")["Tag"],
+        json!({"label": "plaster", "weight": 3.0})
+    );
+}
+
+#[test]
+fn overrides_must_name_an_entity_the_instance_spawns() {
+    let fails = |entity: &str, code: &str, mentions: &str| {
+        let scene = kit_scene(entity);
+        let err = load_err(&scene);
+        assert_eq!(err.code(), code, "{err}");
+        assert!(err.to_string().contains(mentions), "{err}");
+        err
+    };
+    // `c1` is a window, not one entity: name its part.
+    let err = fails(
+        "[[entity]]\nname = \"w\"\nprefab = \"wall\"\n[entity.parts.c1.components.Tag]\nlabel = \"x\"\n",
+        "SCENE_PREFAB_INSTANCE_ERROR",
+        "(parts: c0, c1/frame, c1/glass, c2/frame, c2/glass, collider)",
+    );
+    assert!(matches!(&err, SceneError::InvalidInstance { part: Some(p), .. } if p == "c1"));
+    fails(
+        "[[entity]]\nname = \"w\"\nprefab = \"wall\"\n[entity.parts.\"c1/glass\".components.Transform]\nposition = [0.0, 1.0, 0.0]\n",
+        "SCENE_PREFAB_INSTANCE_ERROR",
+        "`Transform` on part 'c1/glass'",
+    );
+}
+
+/// Writes `MODULES` and a library with `wall` as given, and loads a scene
+/// using it, expecting `code`.
+fn wall_fails(wall: &str, code: &str, mentions: &str) -> SceneError {
+    let dir = scratch_dir();
+    write(&dir, "props.toml", &format!("{MODULES}\n{wall}"));
+    let scene = write(&dir, "scene.toml", "prefab_files = [\"props.toml\"]\n");
+    let err = load_err(&scene);
+    assert_eq!(err.code(), code, "{err}");
+    assert!(err.to_string().contains(mentions), "{err}");
+    err
+}
+
+#[test]
+fn a_nested_part_is_checked_like_an_instance_even_when_unused() {
+    let err = wall_fails(
+        "[[prefab.wall.part]]\nname = \"c1\"\nprefab = \"window\"\ncomponents.Tag = { label = \"x\" }\n",
+        "SCENE_PREFAB_ERROR",
+        "[prefab.wall.part.parts.<part>.components.Tag]",
+    );
+    assert!(
+        matches!(&err, SceneError::InvalidPrefab { prefab, part: Some(p), .. } if prefab == "wall" && p == "c1")
+    );
+    let err = wall_fails(
+        "[[prefab.wall.part]]\nname = \"c1\"\nprefab = \"window\"\n[prefab.wall.part.parts.pane.components.Tag]\nlabel = \"x\"\n",
+        "SCENE_PREFAB_ERROR",
+        "unknown part 'pane' of prefab 'window' (parts: frame, glass)",
+    );
+    assert!(matches!(&err, SceneError::InvalidPrefab { part: Some(p), .. } if p == "c1/pane"));
+    wall_fails(
+        "[[prefab.wall.part]]\nname = \"c1\"\nprefab = \"window\"\n[prefab.wall.part.parts.glass.components.Transform]\nposition = [0.0, 1.0, 0.0]\n",
+        "SCENE_PREFAB_ERROR",
+        "`Transform` on part 'glass'",
+    );
+    wall_fails(
+        "[[prefab.wall.part]]\nname = \"c1\"\ncomponents.Tag = { label = \"x\" }\n[prefab.wall.part.parts.glass.components.Tag]\nlabel = \"x\"\n",
+        "SCENE_PREFAB_ERROR",
+        "without a `prefab`",
+    );
+    let err = wall_fails(
+        "[[prefab.wall.part]]\nname = \"c1\"\nprefab = \"windw\"\n",
+        "SCENE_UNKNOWN_PREFAB",
+        "prefab 'wall' part 'c1' places unknown prefab 'windw'",
+    );
+    let SceneError::UnknownPrefab { used_by, .. } = err else {
+        panic!("wrong variant")
+    };
+    assert_eq!(
+        used_by,
+        PrefabUser::Part {
+            prefab: "wall".to_string(),
+            part: "c1".to_string()
+        }
+    );
+}
+
+#[test]
+fn prefabs_that_place_each_other_are_a_cycle_even_when_unused() {
+    let err = assert_fails(
+        "[[prefab.a.part]]\nname = \"x\"\nprefab = \"b\"\n[[prefab.b.part]]\nname = \"y\"\nprefab = \"c\"\n[[prefab.c.part]]\nname = \"z\"\nprefab = \"a\"\n",
+        None,
+        "SCENE_PREFAB_CYCLE",
+        "a -> b -> c -> a",
+    );
+    let SceneError::PrefabCycle { chain, .. } = err else {
+        panic!("wrong variant")
+    };
+    assert_eq!(chain, ["a", "b", "c", "a"]);
+    assert_fails(
+        "[[prefab.a.part]]\nname = \"me\"\nprefab = \"a\"\n",
+        None,
+        "SCENE_PREFAB_CYCLE",
+        "a -> a",
+    );
+}
+
+#[test]
+fn a_shear_deep_in_a_kit_names_the_chain() {
+    // A non-uniform column scale over the window's rotated glass.
+    let rotated = MODULES.replace(
+        "components.Transform = { position = [0.0, 0.0, 0.25] }",
+        "components.Transform = { position = [0.0, 0.0, 0.25], rotation = [0.0, 0.0, 0.6, 0.8] }",
+    );
+    let dir = scratch_dir();
+    write(
+        &dir,
+        "props.toml",
+        &format!("{rotated}\n[[prefab.wall.part]]\nname = \"c1\"\nprefab = \"window\"\ncomponents.Transform = {{ scale = [1.0, 2.0, 1.0] }}\n"),
+    );
+    let scene = write(
+        &dir,
+        "scene.toml",
+        "prefab_files = [\"props.toml\"]\n[[entity]]\nname = \"w\"\nprefab = \"wall\"\n",
+    );
+    let err = load_err(&scene);
+    assert_eq!(err.code(), "SCENE_PREFAB_INSTANCE_ERROR");
+    assert!(err.to_string().contains("wall -> window"), "{err}");
+    assert!(matches!(&err, SceneError::InvalidInstance { part: Some(p), .. } if p == "c1/glass"));
+}
+
+#[test]
+fn libraries_include_libraries_relative_to_themselves_once_each() {
+    let dir = scratch_dir();
+    // scene -> kit/walls.toml -> kit/modules.toml and ../shared.toml;
+    // the scene lists shared.toml itself too (a diamond).
+    write(&dir, "kit/modules.toml", MODULES);
+    write(
+        &dir,
+        "kit/walls.toml",
+        &format!("prefab_files = [\"modules.toml\", \"../shared.toml\"]\n{WALL}"),
+    );
+    write(&dir, "shared.toml", ROCK);
+    let scene = write(
+        &dir,
+        "scene.toml",
+        "prefab_files = [\"shared.toml\", \"kit/walls.toml\"]\n[[entity]]\nname = \"w\"\nprefab = \"wall\"\n[[entity]]\nname = \"r\"\nprefab = \"rock\"\n",
+    );
+    let (components, systems) = registries();
+    let (_, _, files) = engine_scene::load_with_files(&scene, 1, &components, &systems).unwrap();
+    assert_eq!(
+        files,
+        [
+            dir.join("shared.toml"),
+            dir.join("kit/walls.toml"),
+            dir.join("kit/modules.toml"),
+        ]
+    );
+    assert_eq!(load(&scene).len(), 7);
+}
+
+#[test]
+fn include_errors_name_the_chain() {
+    let dir = scratch_dir();
+    write(
+        &dir,
+        "kit/walls.toml",
+        "prefab_files = [\"modules.toml\"]\n",
+    );
+    let scene = write(&dir, "scene.toml", "prefab_files = [\"kit/walls.toml\"]\n");
+    let err = load_err(&scene);
+    assert_eq!(err.code(), "SCENE_PREFAB_READ_ERROR");
+    let SceneError::PrefabReadFailed {
+        ref file,
+        ref included_from,
+        ..
+    } = err
+    else {
+        panic!("wrong variant: {err:?}")
+    };
+    assert_eq!(file, &dir.join("kit/modules.toml").display().to_string());
+    assert_eq!(
+        included_from,
+        &[dir.join("kit/walls.toml").display().to_string()]
+    );
+    assert!(err.to_string().contains("included from"), "{err}");
+
+    // A parse error two levels down.
+    write(&dir, "kit/modules.toml", "[prefab.x\n");
+    let err = load_err(&scene);
+    assert!(
+        matches!(&err, SceneError::PrefabParseFailed { included_from, .. } if included_from.len() == 1),
+        "{err:?}"
+    );
+
+    // A library defining a name another library already did.
+    write(&dir, "kit/modules.toml", ROCK);
+    write(
+        &dir,
+        "kit/walls.toml",
+        &format!("prefab_files = [\"modules.toml\"]\n{ROCK}"),
+    );
+    let err = load_err(&scene);
+    assert_eq!(err.code(), "SCENE_DUPLICATE_PREFAB");
+}
+
+#[test]
+fn libraries_that_include_each_other_are_a_cycle() {
+    let dir = scratch_dir();
+    write(&dir, "a.toml", "prefab_files = [\"lib/b.toml\"]\n");
+    write(&dir, "lib/b.toml", "prefab_files = [\"../a.toml\"]\n");
+    let scene = write(&dir, "scene.toml", "prefab_files = [\"a.toml\"]\n");
+    let err = load_err(&scene);
+    assert_eq!(err.code(), "SCENE_PREFAB_INCLUDE_CYCLE");
+    let SceneError::PrefabIncludeCycle { chain, .. } = err else {
+        panic!("wrong variant")
+    };
+    let a = dir.join("a.toml").display().to_string();
+    let b = dir.join("lib/b.toml").display().to_string();
+    assert_eq!(chain, [a.clone(), b, a]);
+
+    // A library that includes itself, or the scene that lists it.
+    write(&dir, "a.toml", "prefab_files = [\"a.toml\"]\n");
+    assert_eq!(load_err(&scene).code(), "SCENE_PREFAB_INCLUDE_CYCLE");
+    write(&dir, "a.toml", "prefab_files = [\"scene.toml\"]\n");
+    let err = load_err(&scene);
+    let SceneError::PrefabIncludeCycle { chain, .. } = err else {
+        panic!("wrong variant")
+    };
+    assert_eq!(chain.first(), chain.last());
+    assert!(chain[0].ends_with("scene.toml"));
+}
+
+#[test]
+fn nested_expansion_is_deterministic() {
+    let scene = kit_scene(
+        "[[entity]]\nname = \"a\"\nprefab = \"wall\"\n[[entity]]\nname = \"b\"\nprefab = \"window\"\n",
+    );
+    assert_eq!(load(&scene), load(&scene));
 }

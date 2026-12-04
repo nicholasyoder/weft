@@ -1139,3 +1139,41 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - Lavapipe barely moves: it's bound by fill, not draws.
 - Material factors are uniform because of WGSL uniformity, not for speed: read per instance, they would make the `textureSample`s and `fwidth` under branches on them non-uniform, which naga rejects. Decided up front; not tried.
 - Not play-tested in a window here; that's the user's (P12's "is the frame rate smooth").
+
+## Phase 52 — Nested prefabs (kits) and library includes — **done** (2026-12-04)
+
+**Goal**: the second engine item blocking alley M2 (*alley P3*). Prefabs were flat ([ADR-0035](decisions/0035-load-time-prefabs.md)): a part couldn't place another prefab, and a library couldn't include another. So the alley's walls are single prefabs with one part per module piece, each part repeating its piece's mesh and material hashes: 422 parts holding 58 distinct pieces, in a 2,578-line generated `facades.toml`. A kit should be a prefab library, one prefab per module, and a wall a prefab placing modules. See [ADR-0056](decisions/0056-nested-prefabs-and-library-includes.md).
+
+- A part with `prefab = "<name>"` places that prefab. Its `components` and `parts` are overrides on it, under the same rules as an `[[entity]]` instance, to any depth. There's no prefab-level `prefab` (no variants). — **done**
+- Entities are named by path (`<instance>/<part>/<subpart>`), depth first in part order. A nested prefab without parts is one entity named after the part. Overrides address any leaf with `[entity.parts."<path>".components.<C>]`, which also works in a part's `parts` inside a definition. A path must name a spawned entity, and the error lists every valid one. — **done**
+- Precedence at every level: the instance, its per-path override, the nested part's overrides, the placed prefab's layers, and the outer prefab's shared components last. `Transform` composes through every level, outermost first. A shear names the leaf and the prefab chain. — **done**
+- `ScenePrefab` is the innermost prefab (where the mesh and material are defined). — **done**
+- A library's own `prefab_files` resolve against that library's directory, normalized lexically. Each file is read once per scene, so diamonds work and a file listed twice is no longer a duplicate. `load_with_files` returns every file read, once each. — **done**
+- New `SCENE_PREFAB_CYCLE` and `SCENE_PREFAB_INCLUDE_CYCLE` (`context.chain`). `SCENE_UNKNOWN_PREFAB` from a nested part carries `in_prefab`/`part`, `SCENE_PREFAB_ERROR` carries `part` (a path), and the read/parse errors for an included library carry `included_from`. Every prefab is checked at load, used or not: nested references, cycles, nested overrides. — **done**
+- `run --watch` watches every included library. `package` copies them, with the scene's directory compared in the same normalized form, so a library's `../` that stays inside the scene's directory packages and one that escapes is `PACKAGE_UNPORTABLE_PATH`. — **done**
+
+**Definition of done**:
+- Every existing scene dumps byte-identically before and after (`inspect --format json`): all 51 fixture scenes (error outputs included), the sandbox, the campsite at 1 and 30 ticks, and the alley.
+- New fixture `crates/engine-cli/tests/fixtures/scenes/kit_alley.toml`, modelled on the alley's facades. `kit/modules.toml` has three modules whose shared `Transform` cancels a catalogue position. `kit/facades.toml` includes it and defines a wall placing a module per storey and column, plus a collider part, with one window lit by an override in the definition. The scene places the wall twice, turned to face each other, and lights another window from the scene. That's 23 entities, and the headless render shows both walls, their doors, three lit windows and one unlit one, in 6 instanced draws.
+- `crates/engine-scene/tests/prefabs.rs`, 12 new tests:
+  - path naming and `ScenePrefab`;
+  - `Transform` through three levels with a rotation and scale;
+  - a nested kit dumping identically to the same entities written flat;
+  - overrides at depth and their precedence;
+  - override paths that aren't leaves;
+  - nested-part checks on unused prefabs;
+  - prefab cycles (three-long and self);
+  - a shear deep in a kit;
+  - includes relative to the including file, with a `../` and a diamond;
+  - include errors with their chain, and duplicates across includes;
+  - include cycles (two files, self, the scene);
+  - determinism.
+
+  Three older tests changed with the rules: a file listed twice now loads, a library's `prefab_files` is no longer a parse error, and a part's `prefab` is no longer a parse error (an unknown one is `SCENE_UNKNOWN_PREFAB`).
+- `crates/engine-cli/tests/prefabs.rs`: the kit fixture through `inspect` and `test`, and the new error envelopes (`chain`, `in_prefab`/`part`, `included_from`, a nested part's path). `watch.rs`: editing a library two includes deep reruns the scene, and an edit that makes an include cycle is reported while watching continues. `package.rs`: transitively included libraries are carried (one reached by `../` inside the scene's directory), and the packaged binary expands the nesting. A library escaping the scene's directory is `PACKAGE_UNPORTABLE_PATH`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- Expansion collects layer references per leaf (`Leaf { path, prefab, chain, layers, frames }`) and flattens once at the end with the unchanged `layer`/`compose`. A flat instance builds exactly the layer and frame lists it did before, which is why the dumps are identical by construction, not just by test.
+- Every prefab's leaf paths are computed once at load, after the cycle check. They drive both override validation and the error's list of valid paths.
+- Converting the alley's facades (and `facades.py`) to a kit is game-side M2 work, after the import names parts after their glTF nodes (*alley P2*).

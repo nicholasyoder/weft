@@ -229,7 +229,8 @@ pub(crate) struct EntityDef {
     pub prefab: Option<String>,
     #[serde(default)]
     pub components: BTreeMap<String, toml::Value>,
-    /// Per-part overrides for a multi-part prefab instance, by part name.
+    /// Per-part overrides for a multi-part prefab instance, by part path:
+    /// `lid`, or `<part>/<subpart>` through a nested prefab (ADR-0056).
     #[serde(default)]
     pub parts: BTreeMap<String, PartOverrideDef>,
 }
@@ -242,8 +243,9 @@ pub(crate) struct PartOverrideDef {
 }
 
 /// One `[prefab.<name>]` (ADR-0035). `components` alone is a one-entity
-/// prefab. With `[[prefab.<name>.part]]`s, each part is one entity, and
-/// `components` is shared by every part.
+/// prefab. With `[[prefab.<name>.part]]`s, each part is one entity (or,
+/// for a part that places another prefab, that prefab's entities;
+/// ADR-0056), and `components` is shared by every part.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PrefabDef {
@@ -253,12 +255,20 @@ pub(crate) struct PrefabDef {
     pub parts: Vec<PartDef>,
 }
 
+/// One `[[prefab.<name>.part]]`. With `prefab`, the part is an instance of
+/// that prefab (ADR-0056): `components` and `parts` are overrides on it,
+/// exactly as on an `[[entity]]` instance. Without, `components` is the
+/// part.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PartDef {
     pub name: String,
+    pub prefab: Option<String>,
     #[serde(default)]
     pub components: BTreeMap<String, toml::Value>,
+    /// Overrides on the placed prefab's parts, by part path.
+    #[serde(default)]
+    pub parts: BTreeMap<String, PartOverrideDef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,12 +297,14 @@ pub(crate) struct SceneDef {
     pub systems: Vec<SystemDef>,
 }
 
-/// A prefab library file: `[prefab.<name>]` tables and nothing else. In
-/// particular no `prefab_files`, so libraries can't include each other and
-/// there are no include cycles to detect (ADR-0035).
+/// A prefab library file: `[prefab.<name>]` tables, and the other
+/// libraries it includes, resolved against its own directory (ADR-0056).
+/// No entities, systems or settings.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PrefabFileDef {
+    #[serde(default)]
+    pub prefab_files: Vec<String>,
     #[serde(default, rename = "prefab")]
     pub prefabs: BTreeMap<String, PrefabDef>,
 }

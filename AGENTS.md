@@ -137,10 +137,23 @@ components.Material = { roughness = 0.6 }      # optional per-field override
 
 - An instance's components override the prefab's one field at a time. A field is replaced whole, and a component the prefab lacks is added. `Transform` composes instead: instance, then prefab, then part.
 - A multi-part prefab (`[[prefab.<name>.part]]`, each with a `name`) expands to `<instance>/<part>` entities, in part order. Its top-level `components` are shared by every part. To override one part, write `[entity.parts.<part>.components.<C>]`.
-- Expansion happens at load. `inspect` shows plain entities, each carrying a `ScenePrefab` next to its `SceneName`. `run --watch` also reruns when a library file changes.
-- Failures: `SCENE_UNKNOWN_PREFAB` (`context.available` lists the defined prefabs), `SCENE_DUPLICATE_PREFAB`, `SCENE_PREFAB_READ_ERROR`/`SCENE_PREFAB_PARSE_ERROR` (`context.prefab_file`), `SCENE_PREFAB_ERROR` (a bad definition), and `SCENE_PREFAB_INSTANCE_ERROR` (a bad instance or override; `context.entity`/`part`). Unknown keys in `[[entity]]` and prefab tables are `SCENE_PARSE_ERROR`.
+- **Kits (nested prefabs, [ADR-0056](docs/decisions/0056-nested-prefabs-and-library-includes.md)).** A part can place another prefab with `prefab = "<module>"`. Its `components` (the `Transform` is where the module sits) and `parts` then override that module, like an instance's do. This nests to any depth, and names are paths: `<instance>/<part>/<subpart>`. A module without parts is one entity, named after the part. To override one leaf at any depth, quote its path, which is its `inspect` name minus the instance: `[entity.parts."f1c01/glass".components.Material]`. A path must name an entity that spawns, and the error lists the valid ones. Precedence goes outermost first, with the outer prefab's shared components last. `Transform` composes through every level.
 
-`games/campsite/scenes/props.toml` is a working library.
+  ```toml
+  # kit/facades.toml
+  prefab_files = ["modules.toml"]               # relative to this file
+  [[prefab.wall.part]]
+  name = "f1c00"
+  prefab = "window_small"                       # defined in modules.toml
+  components.Transform = { position = [0.0, 3.0, 0.0] }
+  [prefab.wall.part.parts.glass.components.Material]
+  emissive = [2.0, 1.4, 0.8]
+  ```
+- A library file holds `[prefab.*]` tables and its own `prefab_files`, resolved against that file's directory. Each file is read once per scene, so diamond includes are fine. Prefab names are one namespace across all files.
+- Expansion happens at load. `inspect` shows plain entities, each carrying a `ScenePrefab` next to its `SceneName`. For a nested part, `ScenePrefab` is the innermost prefab, the one that defines its mesh and material. `run --watch` also reruns when any library changes, including those reached through other libraries, and `package` carries them all (each must sit in the scene's directory or below).
+- Failures: `SCENE_UNKNOWN_PREFAB` (`context.available` lists the defined prefabs; `context.entity`, or `in_prefab`/`part` for a nested part), `SCENE_DUPLICATE_PREFAB`, `SCENE_PREFAB_READ_ERROR`/`SCENE_PREFAB_PARSE_ERROR` (`context.prefab_file`, plus `included_from` for a library reached through others), `SCENE_PREFAB_ERROR` (a bad definition, checked even when unused; `context.part` for a nested part's override path), `SCENE_PREFAB_INSTANCE_ERROR` (a bad instance or override; `context.entity`/`part`), `SCENE_PREFAB_CYCLE` (prefabs placing each other; `context.chain`), and `SCENE_PREFAB_INCLUDE_CYCLE` (libraries including each other; `context.chain` of files). Unknown keys in `[[entity]]` and prefab tables are `SCENE_PARSE_ERROR`.
+
+`games/campsite/scenes/props.toml` is a working library. `crates/engine-cli/tests/fixtures/scenes/kit_alley.toml` (with `kit/`) is a small kit: module prefabs, a wall library including them, and overrides at depth.
 
 ## Determinism
 

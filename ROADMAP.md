@@ -52,7 +52,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 
 - [ ] **Alley M2 blockers** (walkable and scaled), in order:
   - [x] **Frustum culling + instanced drawing.** Every view culls to its own frustum (now the camera's too), and drawables sharing a mesh, material and pipeline are one instanced draw; `engine render --format json` reports the counts as `stats`. The alley: 479 → 89 main draws, 2,395 → 859 shadow draws, 15.3 → 10.4 ms a frame on radv. *alley P12.* → [ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md), [history](docs/history.md#phase-51--frustum-culling--instanced-drawing--done-2026-12-04)
-  - [ ] **Nested prefabs (kits)**: prefabs that place other prefabs, and libraries that include libraries, so a kit is a prefab library and a wall is built from module prefabs. *alley P3.* → [ADR-0035](docs/decisions/0035-load-time-prefabs.md)
+  - [x] **Nested prefabs (kits)**: a prefab part can place another prefab (`prefab = "<module>"`, to any depth, entities named by path, overrides addressed by `parts."<part>/<subpart>"`), and a library can list its own `prefab_files`, read once each. So a kit is a prefab library and a wall is built from module prefabs. Watch and package follow the includes. The alley's facades aren't converted yet (game-side, after P2). *alley P3.* → [ADR-0056](docs/decisions/0056-nested-prefabs-and-library-includes.md), [history](docs/history.md#phase-52--nested-prefabs-kits-and-library-includes--done-2026-12-04)
   - [ ] **Import names parts after their glTF nodes** (and materials), not `imported_<n>`, so a kit's modules can be found without walking the glTF by hand. *alley P2.*
   - [ ] Compound colliders (and a collider rotation offset), only if per-module boxes turn out not to be enough for doors and sills. *campsite P18.*
 
@@ -115,7 +115,8 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 ## Scene format backlog
 
 - [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.* The renderer's errors name entities by id too (`RENDER_INVALID_LIGHT`, `RENDER_SHADOW_BUDGET_EXCEEDED`'s casters). *alley P30.*
-- [ ] Removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). Nested prefabs moved to Now for alley M2.
+- [ ] Removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)), or a nested prefab's part from one placement. Nested prefabs and library includes are done ([ADR-0056](docs/decisions/0056-nested-prefabs-and-library-includes.md)).
+- [ ] A repeat/array construct for kits (a row of windows, a gutter run), so a wall isn't one part per module placement, if a converted kit shows it's needed ([ADR-0056](docs/decisions/0056-nested-prefabs-and-library-includes.md)).
 
 ## Gameplay & engine backlog
 

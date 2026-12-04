@@ -241,6 +241,66 @@ fn prefab_file_edit_takes_effect_without_restarting() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A library reached only through another library (ADR-0056) is in the
+/// watch set too: editing it reruns the scene.
+#[test]
+fn transitively_included_prefab_file_edit_takes_effect() {
+    let dir = scratch_dir("prefab-include-reload");
+    std::fs::create_dir_all(dir.join("kit")).unwrap();
+    let modules = "[prefab.mover.components.Position]\nx = 0.0\ny = 0.0\nz = 0.0\n[prefab.mover.components.Velocity]\nx = 1.0\ny = 0.0\nz = 0.0\n";
+    let modules_path = dir.join("kit/modules.toml");
+    std::fs::write(&modules_path, modules).unwrap();
+    std::fs::write(
+        dir.join("kit/walls.toml"),
+        "prefab_files = [\"modules.toml\"]\n[[prefab.pair.part]]\nname = \"a\"\nprefab = \"mover\"\n",
+    )
+    .unwrap();
+    let scene_path = dir.join("scene.toml");
+    std::fs::write(
+        &scene_path,
+        "prefab_files = [\"kit/walls.toml\"]\n\n[[entity]]\nname = \"p\"\nprefab = \"pair\"\n\n[[system]]\nname = \"movement\"\n",
+    )
+    .unwrap();
+
+    let mut proc = WatchProcess::spawn(&scene_path);
+    let first = proc.next_event(TIMEOUT);
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(
+        first["world"]["entities"][0]["components"]["SceneName"],
+        "p/a"
+    );
+    let watching = proc.next_event(TIMEOUT);
+    assert_eq!(watching["event"], "watching");
+    let canonical = std::fs::canonicalize(&modules_path).unwrap();
+    assert!(
+        watching["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == canonical.to_str().unwrap()),
+        "the included library should be in the watch set: {watching}"
+    );
+
+    std::fs::write(&modules_path, modules.replace("x = 1.0", "x = 7.0")).unwrap();
+    let second = next_run_until(&mut proc, |run| {
+        run["status"] == "ok" && run["world"] != first["world"]
+    });
+    assert_eq!(second["status"], "ok", "{second}");
+
+    // An include cycle introduced by an edit is reported, and the process
+    // keeps watching.
+    std::fs::write(
+        &modules_path,
+        format!("prefab_files = [\"walls.toml\"]\n{modules}"),
+    )
+    .unwrap();
+    let broken = next_run_until(&mut proc, |run| run["status"] != "ok");
+    assert_eq!(broken["code"], "SCENE_PREFAB_INCLUDE_CYCLE", "{broken}");
+    assert!(proc.is_alive());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Reads `proc`'s events until a rerun matching `done` arrives, skipping
 /// `watching` lines and reruns that don't match yet. Bounded by a total of
 /// `TIMEOUT` per event read, so a rerun that never comes still fails.

@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
 
-pub use error::SceneError;
+pub use error::{PrefabUser, SceneError};
+/// How the loader resolves `prefab_files` entries (ADR-0056): lexically,
+/// `.` dropped and `..` folded, without touching the filesystem. Exposed so
+/// packaging compares paths the same way.
+pub use prefab::normalize as normalize_path;
 pub use registry::{ComponentLoader, ComponentRegistry, SystemRegistry};
 
 /// Every entity spawned from a scene file carries this so `engine inspect`
@@ -48,6 +52,9 @@ pub fn load(
 
 /// Like [`load`], but also returns the prefab files the scene read, as
 /// resolved paths, so `engine run --watch` can rerun on edits to them too.
+/// That's every library the scene reached, through other libraries' own
+/// `prefab_files` too (ADR-0056), once each, in the order they were first
+/// read.
 pub fn load_with_files(
     path: &Path,
     seed: u64,
