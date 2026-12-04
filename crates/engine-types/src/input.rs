@@ -60,7 +60,20 @@ pub enum KeyCode {
     RightAlt,
 }
 
-/// Which keys are held as of the most recent live-loop poll. Not an ECS
+/// A mouse button (ADR-0063). Like `KeyCode`, a plain enum with no
+/// windowing-crate dependency; the live loop maps winit's buttons onto it.
+/// `Back`/`Forward` are the thumb buttons; anything else winit reports
+/// is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+/// Which keys and mouse buttons are held this tick. Not an ECS
 /// component (one per `Sim`, like `rng`/a physics resource, not per-entity)
 /// and never scene-authored or `engine inspect`-dumped — input is wall-clock
 /// live state, not simulation state. Lives in `Resources` (see ADR-0008)
@@ -69,6 +82,7 @@ pub enum KeyCode {
 #[derive(Debug, Default, Clone)]
 pub struct Input {
     held: HashSet<KeyCode>,
+    buttons: HashSet<MouseButton>,
 }
 
 impl Input {
@@ -81,6 +95,32 @@ impl Input {
             self.held.insert(key);
         } else {
             self.held.remove(&key);
+        }
+    }
+
+    /// Whether `button` is held this tick. Same shape as `is_held`: there
+    /// are no press/release edges here, a system that wants one compares
+    /// with the previous tick (ADR-0063).
+    pub fn is_button_held(&self, button: MouseButton) -> bool {
+        self.buttons.contains(&button)
+    }
+
+    pub fn set_button_held(&mut self, button: MouseButton, held: bool) {
+        if held {
+            self.buttons.insert(button);
+        } else {
+            self.buttons.remove(&button);
+        }
+    }
+
+    /// Everything held in `self` or in `other`. The live loop hands a tick
+    /// the keys and buttons held now plus any pressed since the last tick,
+    /// so a press and release between two ticks (a touchpad tap) still
+    /// reaches one tick (ADR-0063).
+    pub fn union(&self, other: &Input) -> Input {
+        Input {
+            held: self.held.union(&other.held).copied().collect(),
+            buttons: self.buttons.union(&other.buttons).copied().collect(),
         }
     }
 }
@@ -102,5 +142,30 @@ mod tests {
         assert!(input.is_held(KeyCode::W));
         input.set_held(KeyCode::W, false);
         assert!(!input.is_held(KeyCode::W));
+    }
+
+    #[test]
+    fn buttons_start_unheld_and_toggle() {
+        let mut input = Input::default();
+        assert!(!input.is_button_held(MouseButton::Left));
+        input.set_button_held(MouseButton::Left, true);
+        assert!(input.is_button_held(MouseButton::Left));
+        assert!(!input.is_button_held(MouseButton::Right));
+        input.set_button_held(MouseButton::Left, false);
+        assert!(!input.is_button_held(MouseButton::Left));
+    }
+
+    #[test]
+    fn union_holds_what_either_holds() {
+        let mut a = Input::default();
+        a.set_held(KeyCode::W, true);
+        let mut b = Input::default();
+        b.set_held(KeyCode::E, true);
+        b.set_button_held(MouseButton::Left, true);
+        let both = a.union(&b);
+        assert!(both.is_held(KeyCode::W));
+        assert!(both.is_held(KeyCode::E));
+        assert!(both.is_button_held(MouseButton::Left));
+        assert!(!both.is_button_held(MouseButton::Right));
     }
 }

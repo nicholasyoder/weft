@@ -1464,3 +1464,23 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - `play`'s ramp isn't heard in this sandbox; the live path is the same values through kira's tweens, compiled and exercised only as far as `play --max-ticks` goes without a device.
 - A one-shot fired just before its entity despawns (`engine.play_sound` then `engine.despawn()`) is unplaced: `audio_step` reads its place a tick later.
 - No alley change: placing its sounds is game work.
+
+## Phase 63 — Mouse buttons — **done** (2026-12-04)
+
+**Goal**: the last engine item blocking alley M3: the errand's key pickup and the gate or shutter open on a left click, so the engine needs mouse buttons (*campsite P13*). See [ADR-0063](decisions/0063-mouse-buttons-in-input-and-presses-latched-to-a-tick.md).
+
+- **`MouseButton { Left, Right, Middle, Back, Forward }`** in `engine-types`, re-exported from `engine_core`. `Input` holds buttons beside keys: `is_button_held`/`set_button_held`, held-only like keys (edges stay game-side). — **done**
+- **`engine.mouse_held(name)`** in Lua, beside `engine.key_held`, exact variant names; an unknown name is a runtime error listing the valid ones. — **done**
+- **`engine play`** maps winit's `WindowEvent::MouseInput` (`Other(n)` ignored). `LiveInput` holds what's down, what was pressed since the last tick, and the pending `MouseDelta`; `run_due_ticks` builds each tick's `Input` as held ∪ pressed and inserts it with that tick's motion, and hands the same `Input` to script dispatch. A key or button pressed and released between two ticks (a touchpad tap) is held for exactly the next tick. — **done**
+- **Mouse scroll** left out: nothing needs it yet and it needs a unit decision (lines vs pixels); it stays in the backlog. — **deferred**
+
+**Definition of done**:
+- `engine-types` unit tests: buttons start unheld and toggle; `Input::union` holds what either side holds.
+- `engine-cli` `live::tests::a_press_between_ticks_reaches_one_tick`: a left-click tap and a Space tap inside one frame with no tick reach the next tick only, a right button still down stays held, and the `Input` in `Resources` matches the one handed to `step`. `mouse_motion_reaches_exactly_one_tick` still holds.
+- `engine-script` `tests/host.rs`: `engine.mouse_held` sees Left and Middle held (and not a held key) in the `Input` a script is dispatched with; `engine.mouse_held("left")` fails with `SCRIPT_RUNTIME_ERROR` naming the bad name.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- `Input` is now inserted per tick rather than per frame; nothing reads it between ticks.
+- The latch applies to keys too, so a key tap shorter than a tick no longer vanishes.
+- No alley change: the key, its pickup on a left click and the errand are game work.

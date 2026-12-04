@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use engine_core::inspect::ComponentDumper;
 use engine_core::rng::EngineRng;
-use engine_core::{Input, KeyCode, Resources, SoundEvent, SoundEventQueue};
+use engine_core::{Input, KeyCode, MouseButton, Resources, SoundEvent, SoundEventQueue};
 use engine_scene::ComponentRegistry;
 use mlua::{Lua, LuaOptions, LuaSerdeExt, StdLib};
 use rand::Rng;
@@ -298,6 +298,17 @@ impl ScriptHost {
                 })?;
                 engine_table.set("key_held", key_held_fn)?;
 
+                let mouse_held_fn = scope.create_function(|_, name: String| {
+                    let button = parse_mouse_button_name(&name).ok_or_else(|| {
+                        mlua::Error::RuntimeError(format!(
+                            "engine.mouse_held: '{name}' is not a recognized mouse button name \
+                             (Left, Right, Middle, Back, Forward)"
+                        ))
+                    })?;
+                    Ok(input.is_button_held(button))
+                })?;
+                engine_table.set("mouse_held", mouse_held_fn)?;
+
                 let play_sound_fn =
                     scope.create_function(|_, (clip, volume): (String, Option<f64>)| {
                         resources_cell
@@ -466,6 +477,19 @@ fn parse_key_name(name: &str) -> Option<KeyCode> {
         "RightControl" => RightControl,
         "LeftAlt" => LeftAlt,
         "RightAlt" => RightAlt,
+        _ => return None,
+    })
+}
+
+/// Parses an `engine.mouse_held` argument against `MouseButton`'s variant
+/// names, exact case like `parse_key_name` (ADR-0063).
+fn parse_mouse_button_name(name: &str) -> Option<MouseButton> {
+    Some(match name {
+        "Left" => MouseButton::Left,
+        "Right" => MouseButton::Right,
+        "Middle" => MouseButton::Middle,
+        "Back" => MouseButton::Back,
+        "Forward" => MouseButton::Forward,
         _ => return None,
     })
 }

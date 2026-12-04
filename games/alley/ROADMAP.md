@@ -21,7 +21,7 @@ The same loop as the campsite's ([`games/README.md`](../README.md), [ADR-0027](.
 
 ## Milestones
 
-**Now:** M3. M2 was signed off on 2026-12-04 after a play-test: the walls built from the kits, the fitted collision, the fire escape, gutters and poles, the cross street at the mouth and the frame rate in a window all looked and felt right, and every open look question in its list was kept as built. M3's engine items are in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section (pulled 2026-12-04; moving doors, ADR-0059, the visibility switch, ADR-0060, and the animated rat, ADR-0061, done). M1 was signed off on 2026-12-04 after its play-test (the floodlight fixed first, P35); M0 before it.
+**Now:** M3. M2 was signed off on 2026-12-04 after a play-test: the walls built from the kits, the fitted collision, the fire escape, gutters and poles, the cross street at the mouth and the frame rate in a window all looked and felt right, and every open look question in its list was kept as built. M3's engine blockers are all done (2026-12-04: moving doors, ADR-0059, the visibility switch, ADR-0060, the animated rat, ADR-0061, spatial audio, ADR-0062, mouse buttons, ADR-0063); the game-side work is next: the key and its left-click pickup, the errand's state, the door movers, the rat's path and the placed sounds. M1 was signed off on 2026-12-04 after its play-test (the floodlight fixed first, P35); M0 before it.
 
 ### M0 — Scaffold ✅
 
@@ -183,9 +183,11 @@ Unblocked when (engine, in [`/ROADMAP.md`](../../ROADMAP.md) Now, pulled 2026-12
 - [x] **A visibility switch for drawables** (campsite P33; engine done 2026-12-04, [ADR-0060](../../docs/decisions/0060-a-visibility-switch-for-drawables.md): write `MeshRef.visible = false` to hide a mesh from the camera, the shadows and the probes; leave `in_light_probes = false` on the key so picking it up doesn't recapture): the key disappearing when picked up, the shutter's curtain once rolled away
 - [x] **An animated rat** (P16; engine and assets done 2026-12-04, [ADR-0061](../../docs/decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md): place `prefab = "rat"` from `scenes/kit/rat.toml`, move its `Transform`, and write `Animator.clip` to the `scurry` or `sniff` hash listed there, with `fade` set to blend): the 1K glTF has no rig or clip; the rig rebuilt from the .blend's skin weights and two clips authored, in the manifest's Blender conversion step. Screenshots: `screenshots/2026-12-04-m3-rat-poses.jpg` (two scurry poses and a sniff), `2026-12-04-m3-rat-alley.jpg` (scurrying by the west wall at dusk, exposure raised for the shot)
 - [x] **Spatial audio** (campsite P25; engine done 2026-12-04, [ADR-0062](../../docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md): give a sound's entity a `Transform` and an `AudioSpatial` with `min_distance`/`max_distance`/`rolloff`, and it's heard from the camera, attenuated and panned; `AudioHeard` in `inspect` shows how): the city through the gate, the aircon units' hum, the lamps' buzz, placed and attenuated
-- [ ] Mouse buttons (campsite P13), only if picking up the key wants a click rather than a key press
+- [x] **Mouse buttons** (campsite P13; engine done 2026-12-04, [ADR-0063](../../docs/decisions/0063-mouse-buttons-in-input-and-presses-latched-to-a-tick.md): `input.is_button_held(MouseButton::Left)` in a system, `engine.mouse_held("Left")` in a script, held-only like keys, so edge-track it like the campsite's E; a tap between two ticks still reaches one): the key pickup and opening the gate or shutter are a left click
 
-Game-side: the key and its pickup (a sensor and an interact key), the errand's state, the rat's path along the wall, the sounds' sources and placements, maybe the car at the mouth (kept out of the probes).
+M3's engine blockers are all done (2026-12-04). Next is the game side below.
+
+Game-side, next: the key and its pickup (a sensor and a left click), the errand's state, the door movers (shutter and gate), the rat's path along the wall, the sounds' sources and placements, maybe the car at the mouth (kept out of the probes).
 
 Open look questions for the M3 play-test:
 - The rat's size: Poly Haven's scan is 15 cm nose to tail tip (a mouse's size; its body is 7 cm). The screenshots scale it 2.5×, to a 37 cm brown rat. The prefab is unscaled, so the placement picks it.

@@ -14,12 +14,14 @@ use std::time::Instant;
 
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
-use engine_core::{Input, KeyCode, MouseDelta};
+use engine_core::{Input, KeyCode, MouseButton, MouseDelta};
 use engine_render::WindowRenderer;
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::ScriptHost;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton as WinitMouseButton, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -62,8 +64,7 @@ pub fn play(
         backends,
         window: None,
         renderer: None,
-        input: Input::default(),
-        mouse_delta: MouseDelta::default(),
+        input: LiveInput::default(),
         accumulator: 0.0,
         last_instant: None,
         max_ticks,
@@ -142,12 +143,7 @@ struct App<'a> {
     backends: wgpu::Backends,
     window: Option<Arc<Window>>,
     renderer: Option<WindowRenderer>,
-    input: Input,
-    /// Raw mouse motion accumulated since the last sim tick consumed it —
-    /// handed to the next tick whole, then reset (see `run_due_ticks`), so
-    /// no motion is lost on a frame that runs no tick or applied twice on a
-    /// frame that runs several.
-    mouse_delta: MouseDelta,
+    input: LiveInput,
     /// Wall-clock seconds accumulated but not yet consumed by a fixed
     /// `sim.dt`-sized `Sim::step()` — the standard fixed-timestep
     /// accumulator pattern, which keeps the simulation's own determinism
@@ -157,6 +153,57 @@ struct App<'a> {
     last_instant: Option<Instant>,
     max_ticks: Option<u64>,
     error: Option<CliError>,
+}
+
+/// Live input gathered from window and device events between sim ticks.
+#[derive(Debug, Default)]
+struct LiveInput {
+    /// Keys and buttons down right now.
+    held: Input,
+    /// Keys and buttons pressed since the last tick, even if already
+    /// released: the next tick sees them held, so a press and release
+    /// between two ticks (a touchpad tap, a quick click on a fast display)
+    /// isn't lost (ADR-0063).
+    pressed: Input,
+    /// Raw mouse motion accumulated since the last sim tick consumed it —
+    /// handed to the next tick whole, then reset (see `run_due_ticks`), so
+    /// no motion is lost on a frame that runs no tick or applied twice on a
+    /// frame that runs several.
+    mouse_delta: MouseDelta,
+}
+
+impl LiveInput {
+    fn set_key(&mut self, key: KeyCode, down: bool) {
+        self.held.set_held(key, down);
+        if down {
+            self.pressed.set_held(key, true);
+        }
+    }
+
+    fn set_button(&mut self, button: MouseButton, down: bool) {
+        self.held.set_button_held(button, down);
+        if down {
+            self.pressed.set_button_held(button, true);
+        }
+    }
+
+    /// What the next tick sees: held now or pressed since the last tick.
+    /// Clears the presses and the motion, which belong to that tick only.
+    fn take_tick(&mut self) -> (Input, MouseDelta) {
+        let input = self.held.union(&std::mem::take(&mut self.pressed));
+        (input, std::mem::take(&mut self.mouse_delta))
+    }
+}
+
+fn map_mouse_button(button: WinitMouseButton) -> Option<MouseButton> {
+    match button {
+        WinitMouseButton::Left => Some(MouseButton::Left),
+        WinitMouseButton::Right => Some(MouseButton::Right),
+        WinitMouseButton::Middle => Some(MouseButton::Middle),
+        WinitMouseButton::Back => Some(MouseButton::Back),
+        WinitMouseButton::Forward => Some(MouseButton::Forward),
+        WinitMouseButton::Other(_) => None,
+    }
 }
 
 fn map_key(code: WinitKeyCode) -> Option<KeyCode> {
@@ -224,10 +271,14 @@ enum DueTicks {
 
 /// Runs every whole `sim.dt` the accumulator has banked, through `step`.
 ///
-/// Mouse motion is a delta, so it goes to exactly one tick: all the motion
-/// gathered since the last tick is inserted as `MouseDelta` before the
-/// next tick, and the following ticks in the same frame see zero. A frame
-/// that banks no whole tick keeps its motion for the next one. Inserting
+/// Each tick gets its own `Input` and `MouseDelta` from `LiveInput::
+/// take_tick`, inserted into `Resources` and handed to `step` (which
+/// passes it on to scripts). Mouse motion is a delta, so it goes to
+/// exactly one tick: all the motion gathered since the last tick goes to
+/// the next tick, and the following ticks in the same frame see zero. A
+/// frame that banks no whole tick keeps its motion for the next one. A key
+/// or button pressed since the last tick is held for the next tick even if
+/// it was already released, the same idea for presses (ADR-0063). Inserting
 /// one snapshot per *frame* instead (the old behavior) dropped the motion
 /// of every frame that ran no tick (most frames, on a display faster than
 /// the 60 Hz sim) and applied it twice on a frame that ran two, so mouse
@@ -235,13 +286,15 @@ enum DueTicks {
 fn run_due_ticks(
     sim: &mut Sim,
     accumulator: &mut f32,
-    mouse_delta: &mut MouseDelta,
+    live: &mut LiveInput,
     max_ticks: Option<u64>,
-    mut step: impl FnMut(&mut Sim) -> Result<(), CliError>,
+    mut step: impl FnMut(&mut Sim, &Input) -> Result<(), CliError>,
 ) -> Result<DueTicks, CliError> {
     while *accumulator >= sim.dt {
-        sim.resources.insert(std::mem::take(mouse_delta));
-        step(sim)?;
+        let (input, mouse_delta) = live.take_tick();
+        sim.resources.insert(input.clone());
+        sim.resources.insert(mouse_delta);
+        step(sim, &input)?;
         *accumulator -= sim.dt;
         if max_ticks.is_some_and(|m| sim.tick >= m) {
             return Ok(DueTicks::ReachedMaxTicks);
@@ -293,7 +346,7 @@ impl ApplicationHandler for App<'_> {
         window.set_cursor_visible(false);
         // Discard any synthetic motion the grab call itself may have
         // generated before the first real frame.
-        self.mouse_delta = MouseDelta::default();
+        self.input.mouse_delta = MouseDelta::default();
 
         self.window = Some(window);
         self.last_instant = Some(Instant::now());
@@ -306,8 +359,8 @@ impl ApplicationHandler for App<'_> {
         event: DeviceEvent,
     ) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            self.mouse_delta.dx += dx as f32;
-            self.mouse_delta.dy += dy as f32;
+            self.input.mouse_delta.dx += dx as f32;
+            self.input.mouse_delta.dy += dy as f32;
         }
     }
 
@@ -328,7 +381,13 @@ impl ApplicationHandler for App<'_> {
                     return;
                 }
                 if let Some(key) = map_key(code) {
-                    self.input.set_held(key, state == ElementState::Pressed);
+                    self.input.set_key(key, state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(button) = map_mouse_button(button) {
+                    self.input
+                        .set_button(button, state == ElementState::Pressed);
                 }
             }
             WindowEvent::Resized(size) => {
@@ -353,15 +412,14 @@ impl ApplicationHandler for App<'_> {
         // down than to run an unbounded number of sim ticks in one go.
         self.accumulator += elapsed.min(0.25);
 
-        self.sim.resources.insert(self.input.clone());
-        let (dumpers, components, input) = (&self.dumpers, self.components, &self.input);
+        let (dumpers, components) = (&self.dumpers, self.components);
         let host = &mut self.host;
         match run_due_ticks(
             &mut self.sim,
             &mut self.accumulator,
-            &mut self.mouse_delta,
+            &mut self.input,
             self.max_ticks,
-            |sim| {
+            |sim, input| {
                 crate::step_and_dispatch_with_input(sim, dumpers, host.as_mut(), components, input)
             },
         ) {
@@ -448,10 +506,10 @@ mod tests {
         let mut sim = basic_sim();
         let dt = sim.dt;
         let mut accumulator = 0.0;
-        let mut pending = MouseDelta::default();
+        let mut pending = LiveInput::default();
         let mut seen = Vec::new();
-        let mut frame = |sim: &mut Sim, accumulator: &mut f32, pending: &mut MouseDelta| {
-            run_due_ticks(sim, accumulator, pending, None, |sim| {
+        let mut frame = |sim: &mut Sim, accumulator: &mut f32, pending: &mut LiveInput| {
+            run_due_ticks(sim, accumulator, pending, None, |sim, _| {
                 seen.push(*sim.resources.get::<MouseDelta>().unwrap());
                 sim.step()
                     .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
@@ -462,7 +520,7 @@ mod tests {
         // Two fast frames that bank less than a tick: nothing runs, and
         // their motion waits.
         for dx in [3.0, 4.0] {
-            pending.dx += dx;
+            pending.mouse_delta.dx += dx;
             accumulator += dt * 0.4;
             assert_eq!(
                 frame(&mut sim, &mut accumulator, &mut pending),
@@ -473,8 +531,8 @@ mod tests {
 
         // A slow frame that banks two ticks: the first gets all the
         // motion so far, the second none.
-        pending.dx += 5.0;
-        pending.dy -= 1.0;
+        pending.mouse_delta.dx += 5.0;
+        pending.mouse_delta.dy -= 1.0;
         accumulator += dt * 1.7;
         frame(&mut sim, &mut accumulator, &mut pending);
         assert_eq!(sim.tick, 2);
@@ -482,18 +540,72 @@ mod tests {
             seen,
             [MouseDelta { dx: 12.0, dy: -1.0 }, MouseDelta::default()]
         );
-        assert_eq!(pending, MouseDelta::default());
+        assert_eq!(pending.mouse_delta, MouseDelta::default());
+    }
+
+    /// ADR-0063: a click (or key tap) pressed and released between two
+    /// ticks is held for exactly the next tick; a button still down stays
+    /// held; the tick's `Input` is both in `Resources` and handed to
+    /// `step` (which gives it to scripts).
+    #[test]
+    fn a_press_between_ticks_reaches_one_tick() {
+        let mut sim = basic_sim();
+        let dt = sim.dt;
+        let mut accumulator = 0.0;
+        let mut live = LiveInput::default();
+        let mut seen = Vec::new();
+        let mut frame = |sim: &mut Sim, accumulator: &mut f32, live: &mut LiveInput| {
+            run_due_ticks(sim, accumulator, live, None, |sim, input| {
+                let resource = sim.resources.get::<Input>().unwrap();
+                assert_eq!(
+                    resource.is_button_held(MouseButton::Left),
+                    input.is_button_held(MouseButton::Left)
+                );
+                seen.push((
+                    input.is_button_held(MouseButton::Left),
+                    input.is_button_held(MouseButton::Right),
+                    input.is_held(KeyCode::Space),
+                ));
+                sim.step()
+                    .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
+            })
+            .unwrap()
+        };
+
+        // A tap of the left button and of Space inside one frame, with no
+        // tick in between; Right goes down and stays down.
+        live.set_button(MouseButton::Left, true);
+        live.set_button(MouseButton::Left, false);
+        live.set_key(KeyCode::Space, true);
+        live.set_key(KeyCode::Space, false);
+        live.set_button(MouseButton::Right, true);
+        accumulator += dt * 0.5;
+        frame(&mut sim, &mut accumulator, &mut live);
+        assert_eq!(sim.tick, 0);
+
+        // The next frame banks two ticks: the taps reach the first only.
+        accumulator += dt * 1.6;
+        frame(&mut sim, &mut accumulator, &mut live);
+        assert_eq!(seen, [(true, true, true), (false, true, false)]);
+        assert!(!live.held.is_button_held(MouseButton::Left));
+        assert!(live.held.is_button_held(MouseButton::Right));
     }
 
     #[test]
     fn run_due_ticks_stops_at_max_ticks() {
         let mut sim = basic_sim();
         let mut accumulator = sim.dt * 5.0;
-        let mut pending = MouseDelta::default();
-        let ran = run_due_ticks(&mut sim, &mut accumulator, &mut pending, Some(2), |sim| {
-            sim.step()
-                .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
-        });
+        let mut pending = LiveInput::default();
+        let ran = run_due_ticks(
+            &mut sim,
+            &mut accumulator,
+            &mut pending,
+            Some(2),
+            |sim, _| {
+                sim.step()
+                    .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
+            },
+        );
         assert_eq!(ran.unwrap(), DueTicks::ReachedMaxTicks);
         assert_eq!(sim.tick, 2);
     }

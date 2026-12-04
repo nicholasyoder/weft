@@ -667,6 +667,85 @@ fn engine_raycast_reports_a_hit_and_always_excludes_the_caller() {
 }
 
 #[test]
+fn engine_mouse_held_observes_the_buttons_a_script_is_dispatched_with() {
+    // ADR-0063: `engine.mouse_held` reads the same `Input` as
+    // `engine.key_held`, one button at a time.
+    let dir = std::env::temp_dir().join(format!(
+        "engine-script-test-mouseheld-{}",
+        std::process::id()
+    ));
+    let path = write_script(
+        &dir,
+        "reads_buttons.lua",
+        "function on_tick(components, tick, dt)\n  local v = 0\n  if engine.mouse_held(\"Left\") then v = v + 1 end\n  if engine.mouse_held(\"Right\") then v = v + 2 end\n  if engine.mouse_held(\"Middle\") then v = v + 4 end\n  return { Counter = { value = v } }\nend\n",
+    );
+
+    let mut world = hecs::World::new();
+    let entity = world.spawn((
+        Counter { value: 0 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+    ));
+
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut rng = engine_core::rng::seeded(1);
+
+    let released = engine_core::Input::default();
+    let errors = dispatch_once_with_input(&mut world, &registry, &mut rng, &mut host, 0, &released);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(world.get::<&Counter>(entity).unwrap().value, 0);
+
+    let mut clicked = engine_core::Input::default();
+    clicked.set_button_held(engine_core::MouseButton::Left, true);
+    clicked.set_button_held(engine_core::MouseButton::Middle, true);
+    // A held key isn't a held button.
+    clicked.set_held(engine_core::KeyCode::E, true);
+    let errors = dispatch_once_with_input(&mut world, &registry, &mut rng, &mut host, 1, &clicked);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(world.get::<&Counter>(entity).unwrap().value, 5);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn engine_mouse_held_rejects_an_unrecognized_button_name() {
+    let dir = std::env::temp_dir().join(format!(
+        "engine-script-test-mouseheld-bad-{}",
+        std::process::id()
+    ));
+    let path = write_script(
+        &dir,
+        "bad_button_name.lua",
+        "function on_tick(components, tick, dt)\n  return { Counter = { value = engine.mouse_held(\"left\") and 1 or 0 } }\nend\n",
+    );
+
+    let mut world = hecs::World::new();
+    world.spawn((
+        Counter { value: 0 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+    ));
+
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut rng = engine_core::rng::seeded(1);
+    let errors = dispatch_once(&mut world, &registry, &mut rng, &mut host, 0);
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(errors[0].1, ScriptError::RuntimeFailed { .. }));
+    let message = errors[0].1.to_string();
+    assert!(message.contains("engine.mouse_held: 'left'"), "{message}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn engine_key_held_rejects_an_unrecognized_key_name() {
     let dir = std::env::temp_dir().join(format!(
         "engine-script-test-keyheld-bad-{}",
