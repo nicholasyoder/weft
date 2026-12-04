@@ -20,6 +20,14 @@ id = "qwantani_dusk_2_puresky"
 kind = "hdri"
 res = "2k"
 
+# The night it fades to (the dusk-to-night fade, M1): a clear night over
+# the same Qwantani plateau as the dusk sky, so the two horizons match, a
+# deep blue sky with stars and the full moon high. Also a "pure sky".
+[[asset]]
+id = "qwantani_moon_noon_puresky"
+kind = "hdri"
+res = "2k"
+
 # The street: cracked grey asphalt, a ~3 m scan.
 [[asset]]
 id = "asphalt_02"

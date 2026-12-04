@@ -61,6 +61,7 @@ dependencies = [
  "glam 0.33.6",
  "hecs",
  "rmcp",
+ "serde",
  "serde_json",
  "tokio",
 ]

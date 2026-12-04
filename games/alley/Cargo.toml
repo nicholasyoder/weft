@@ -12,17 +12,18 @@ name = "alley"
 path = "src/main.rs"
 
 [dependencies]
+engine-core = { path = "../../crates/engine-core" }
+engine-render = { path = "../../crates/engine-render" }
+serde.workspace = true
+hecs.workspace = true
 engine-scene = { path = "../../crates/engine-scene" }
 engine-cli = { path = "../../crates/engine-cli" }
 engine-mcp = { path = "../../crates/engine-mcp" }
 
 [dev-dependencies]
-engine-core = { path = "../../crates/engine-core" }
 engine-physics = { path = "../../crates/engine-physics" }
-engine-render = { path = "../../crates/engine-render" }
 engine-controller = { path = "../../crates/engine-controller" }
 glam.workspace = true
-hecs.workspace = true
 assert_cmd.workspace = true
 serde_json.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }

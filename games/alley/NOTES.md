@@ -1,6 +1,6 @@
 # Alley
 
-A back alley at dusk between an apartment block and an old brick factory, walked in first person. The street lamps are coming on, a few windows are lit, and the iron gate at the far end is shut. There's nothing to do yet: this is the slice's first build, for looking around.
+A back alley at dusk between an apartment block and an old brick factory, walked in first person. A few windows are lit and the iron gate at the far end is shut. The street lamps come on in the first seconds, and over about three minutes dusk fades to night, then stays night. There's nothing to do yet: this is the slice's first build, for looking around.
 
 ## Controls
 
@@ -20,7 +20,7 @@ Built with the Weft engine. Every asset is CC0 (public domain); no attribution i
 
 Most are from Poly Haven's "Hidden Alley" collection.
 
-- Sky: [Qwantani Dusk 2 (Pure Sky)](https://polyhaven.com/a/qwantani_dusk_2_puresky) by Greg Zaal and Jarod Guest
+- Skies: [Qwantani Dusk 2 (Pure Sky)](https://polyhaven.com/a/qwantani_dusk_2_puresky) and [Qwantani Moon Noon (Pure Sky)](https://polyhaven.com/a/qwantani_moon_noon_puresky) by Greg Zaal and Jarod Guest
 - Street: [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel
 - The walls: [Modular Urban Apartments Facade](https://polyhaven.com/a/modular_urban_apartments_facade) and [Modular Factory Facade](https://polyhaven.com/a/modular_factory_facade) by James Ray Cock
 - Lamps: [Street Lamp 01](https://polyhaven.com/a/street_lamp_01) and [Street Lamp 02](https://polyhaven.com/a/street_lamp_02) by Josh Dean, [Security Light](https://polyhaven.com/a/security_light) by Maximilian Schuster

@@ -55,6 +55,26 @@ fn inspect_defaults_to_the_alley_and_uses_the_shared_controller() {
     assert!(world["environment"]["ground_albedo"].is_array());
 }
 
+/// The dusk-to-night fade shows in `inspect`: its progress on the moon,
+/// and the sky's crossfade in the dump's `environment`.
+#[test]
+fn inspect_shows_dusk_turning_to_night() {
+    let early = stdout_json(&["inspect", "--ticks", "5", "--format", "json"]);
+    let later = stdout_json(&["inspect", "--ticks", "5400", "--format", "json"]);
+    let fade = |world: &Value| named(world, "moon")["components"]["Nightfall"].clone();
+    let (p0, p1) = (
+        fade(&early)["progress"].as_f64().unwrap(),
+        fade(&later)["progress"].as_f64().unwrap(),
+    );
+    assert!(p0 < 0.001 && (p1 - 0.5).abs() < 1e-4, "{p0} {p1}");
+    let blend = |world: &Value| world["environment"]["map_blend"].as_f64().unwrap();
+    assert!(blend(&early) < 0.01, "{}", blend(&early));
+    // Halfway in stops from the dusk sky to the night sky (0.08 of it).
+    let expected = (1.0 - 0.08f64.sqrt()) / (1.0 - 0.08);
+    assert!((blend(&later) - expected).abs() < 1e-3, "{}", blend(&later));
+    assert!(early["environment"]["map_b"].is_string());
+}
+
 /// Every meshed thing but the street is a prefab instance (ADR-0035): the
 /// three generated walls (facades.toml) and the props (props.toml).
 #[test]

@@ -5,25 +5,33 @@
 //! The binary is the engine's shared CLI over [`game`] (ADR-0029): `alley`
 //! plays, and `alley run|test|inspect|replay|render|mix|import|package|mcp`
 //! are the documented `engine` subcommands and MCP tools, over this game's
-//! registry. At M0 the game has no components or systems of its own: the
-//! first-person controller and camera are the engine's (engine-controller,
-//! ADR-0046), and everything else is scene data.
+//! registry. The first-person controller and camera are the engine's
+//! (engine-controller, ADR-0046); the game's own are the dusk-to-night
+//! fade ([`nightfall`]) and, from M3, the errand's.
+
+pub mod nightfall;
 
 use std::path::Path;
 
+use engine_cli::registry::{dump, load};
 use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
+use nightfall::{LightsOn, Nightfall};
 
 /// Engine-cli's base components, which include the first-person
-/// controller. The game's own (the errand's doors and key, the rat) go
-/// here from M3.
+/// controller, plus the fade's.
 pub fn components() -> ComponentRegistry {
-    engine_cli::registry::components()
+    let mut components = engine_cli::registry::components();
+    components.register("Nightfall", load::<Nightfall>, dump::<Nightfall>);
+    components.register("LightsOn", load::<LightsOn>, dump::<LightsOn>);
+    components
 }
 
-/// Engine-cli's base systems.
+/// Engine-cli's base systems plus the fade's.
 pub fn systems() -> SystemRegistry {
-    engine_cli::registry::systems()
+    let mut systems = engine_cli::registry::systems();
+    systems.register("nightfall", nightfall::nightfall_system);
+    systems
 }
 
 /// Both registries, for code that loads a scene directly.

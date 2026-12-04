@@ -1079,3 +1079,27 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - A single blend distance was tried first: a room split into two probes went bright at its side walls, where the weight fell off toward the box's faces. Hence one per axis, and box projection onto the inner box.
 - With the sky at full brightness the alley at dusk still reads as dusk: the probes halve the street's sky fill and the lamps carry the lower street, but the step to night is the fade (game-side).
 - Not play-tested in a window here; that's the user's.
+
+## Phase 50 — Alley night sky and the dusk-to-night fade — **done** (2026-12-03)
+
+**Goal**: the last game-side piece of alley M1. A night HDRI, and a fade from dusk to night over a few minutes from the start that the light probes (ADR-0054) can follow without recapturing every frame (*alley P32*).
+
+- Night sky: `qwantani_moon_noon_puresky` (2K, CC0), the same plateau as the dusk map, a clear night with stars and the full moon; `[environment] map_b`, `map_b_intensity = 0.08`, `map_b_rotation = -89.5` (its moon at the moon `Light`'s azimuth, 126°). Fetched by `assets-src/polyhaven.toml`, credited in the alley's `NOTES.md`. — **done**
+- `Nightfall` (alley, `src/nightfall.rs`, on the moon; system `nightfall`): `duration` 180 s, `start`, `exposure` −1.75 → −1.5 (linear), `moon_color`/`moon_intensity` 1.0 → 0.4 in `moon_steps` (3) discrete steps, evenly in stops; `map_blend` so the sky's brightness falls evenly in stops from `map_intensity` to `map_b_intensity` (`(1 − r^p)/(1 − r)`); `elapsed`/`progress` dumped. A pure function of the tick, like the campsite's `DayCycle`. — **done**
+- `LightsOn { at }` (alley): an entity's `Light` and glow are off until `at` seconds into the fade, then as authored (kept the first tick). On every part of the lamp prefabs: the pole lamp at 6 s, the wall lamps at 10 s. — **done**
+
+**Decision — not an engine built-in.** The brief allowed moving the campsite's `DayCycle` into the engine, as the first-person controller was (ADR-0046). It isn't, so no ADR: the two share progress from the tick, a crossfade and an exposure ramp, a few lines; the campsite moves its sun every tick and drives its fire's glow, while the alley must hold its light still for the probes, steps it, and switches lamps. A built-in now would be a keyframe format generalized from two unlike cases. Logged as *alley P34* (accepted), to revisit when a third game wants one.
+
+**Definition of done**:
+- `games/alley/tests/nightfall.rs`: night at exactly 10 800 ticks and held, progress, exposure and `map_blend` monotonic; every `Light` and glow (the capture key's inputs the fade touches) changes only at ticks 360, 600, 3600, 7200 and 10 800; lamps off before their time and on at their authored values after; the middle (sky halfway in stops, the moon one step down); two runs identical; bad `Nightfall` values fail with `SCENE_COMPONENT_ERROR`. `tests/cli.rs`: `inspect --ticks 5400` shows `progress` 0.5 and the expected `map_blend`.
+- Renders of the start, gate and lamp views at 1, 12, 90 and 180 s: `games/alley/screenshots/2026-12-03-m1-night-{start,gate,lamp}-{dusk,lampson,middle,night}.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- Probe recaptures (ADR-0054's key holds the lights and every seen mesh's emissive, not the environment or the camera): the first frame, then five in the whole fade, each ~0.2 s on radv. `map_blend` and the exposure move every tick and cost nothing.
+- The night map's moon is 61° up, the scene's moon `Light` 40°; the map's moon and its aureole are taken out of the sky (ADR-0042) and the disc drawn at the light, so only azimuth needed matching. Moving the light up to 61° would have moonlit half the street.
+- Measured on the 2K maps (irradiance on an upward plane over π): dusk ≈ 1.1, night ≈ 1.6 (a long exposure), so the night's darkness is `map_b_intensity`.
+- Tuned by eye: an end exposure of −1.0 lit the walls brighter than dusk; −1.75 left the sky black. −1.5 with the night sky at 0.08 keeps a deep blue strip with stars.
+- The default `alley render` (tick 60) is now dusk with the lamps not yet on.
+- Not play-tested in a window here; that's the user's.
+

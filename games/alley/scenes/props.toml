@@ -31,6 +31,12 @@
 # 4.8 times in M1, with the exposure's drop when light probes let the sky
 # come back up (P1, P27), so the lamps look as bright as they did; the
 # street around their pools is darker now, lit by a strip of sky.
+# The lamps come on together 10 s into the dusk-to-night fade (LightsOn,
+# src/nightfall.rs): shared by every part, so the light and the glass's
+# and bulb's glow switch in the same tick, one probe recapture (P32).
+
+[prefab.wall_lamp.components.LightsOn]
+at = 10.0
 
 [[prefab.wall_lamp.part]]
 name = "body"
@@ -55,7 +61,11 @@ components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_deg
 # A street lamp on a 3.9 m pole (street_lamp_01), its base at the origin.
 # The light is a part at the bulb, 3.26 m up: a spot straight down under
 # the lantern's cap, casting shadows, as the wall lamp's; its lantern and
-# pole cast none from it or the moon.
+# pole cast none from it or the moon. It comes on first, 6 s into the
+# dusk-to-night fade, by the player at the start.
+
+[prefab.pole_lamp.components.LightsOn]
+at = 6.0
 
 [[prefab.pole_lamp.part]]
 name = "body"

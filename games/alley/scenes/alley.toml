@@ -40,10 +40,21 @@ prefab_files = ["props.toml", "facades.toml"]
 # ground in for its lower half in the lighting (ADR-0045): asphalt_02's
 # mean linear albedo (measured from its texture, 0.11/0.11/0.10). The
 # visible sky below the horizon is still the map's haze (P9).
+#
+# Night is map_b, qwantani_moon_noon_puresky: a clear night over the same
+# plateau as the dusk map, so their horizons match, with the full moon
+# 61 degrees up at atan2(z, x) = 36.5 in the map. map_b_rotation turns it
+# to the moon Light's azimuth (126 degrees, south-west); its disc is
+# clamped out of the sky and drawn at the Light (ADR-0042). The moon's
+# Nightfall fades map_blend to it (ADR-0040; below).
 [environment]
 map = "0199bd47862a4e803033faf3b4610c38340479b34dcbd5973abab9cb270ac6a9"
 map_rotation = 135.0
 map_intensity = 1.0
+map_b = "08e11a5cdea2c7bc5bdb5ba496f09130a2c3cfebae96c3deeb4d7a3dd3e85d77"
+map_b_rotation = -89.5
+map_b_intensity = 0.08
+map_blend = 0.0
 ground_albedo = [0.11, 0.11, 0.10]
 
 # Moonlight: faint against the sky and cool (raised from 0.15 with the
@@ -60,6 +71,19 @@ direction = [0.45, -0.64, -0.62]
 color = [0.7, 0.8, 1.0]
 intensity = 1.0
 casts_shadow = true
+# Dusk to night (src/nightfall.rs) over three minutes, then held: the sky
+# crossfades to the night map, falling evenly in stops from map_intensity
+# to map_b_intensity; the exposure rises; the moon dims and cools in
+# moon_steps steps, not every tick, since a changed Light recaptures the
+# light probes (~0.2 s, P32). The lamps come on 6 and 10 s in (LightsOn
+# in props.toml). `render --ticks N` shows the fade N/60 s in; set
+# `start` (seconds) to begin partway.
+[entity.components.Nightfall]
+duration = 180.0
+exposure = [-1.75, -1.5]
+moon_color = [[0.7, 0.8, 1.0], [0.6, 0.72, 1.0]]
+moon_intensity = [1.0, 0.4]
+moon_steps = 3
 
 [[entity]]
 name = "player"
@@ -342,6 +366,8 @@ name = "city"
 clip = "5022f43453b7b056f9679979a1c61816cca5b28e61cdc4c952d17e38b135fb17"
 volume = 0.35
 
+[[system]]
+name = "nightfall"
 [[system]]
 name = "first_person"
 [[system]]
