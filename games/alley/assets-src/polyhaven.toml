@@ -181,3 +181,24 @@ kind = "model"
 [[asset]]
 id = "covered_car"
 kind = "model"
+
+# The rat (M3's ambient life, alley P16). Poly Haven calls it "rigged",
+# but none of its files has an armature, and none has a clip: only the
+# .blend's mesh keeps the Rigify skin weights. So the .blend is converted
+# in Blender by a hook that rebuilds a 17-joint rig from those weights and
+# authors two looping clips, `scurry` and `sniff` (ADR-0061). It's written
+# as a one-prefab library, scenes/kit/rat.toml, kept out of the light
+# probes since it moves (ADR-0059). Its source is a 15 cm mouse-sized rat,
+# nose +Z; a scene scales it up.
+[[asset]]
+id = "street_rat"
+kind = "model"
+md5 = "6ed997d70a2aed6181f9e74f3be1147d"
+[asset.convert]
+from = "blend"
+hook = "../../../tools/asset-fetch/rigs/street_rat.py"
+[asset.prefab]
+out = "../scenes/kit/rat.toml"
+name = "rat"
+[asset.prefab.components.MeshRef]
+in_light_probes = false

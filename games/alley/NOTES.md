@@ -37,9 +37,10 @@ Most are from Poly Haven's "Hidden Alley" collection.
 - [Modular Fire Escape](https://polyhaven.com/a/modular_fire_escape) by Juniix
 - [Modular Metal Gutter](https://polyhaven.com/a/modular_metal_gutter) by Maxim Domnin
 - [Modular Electricity Poles](https://polyhaven.com/a/modular_electricity_poles) by James Ray Cock
+- [Street Rat](https://polyhaven.com/a/street_rat) by Sean Buckley
 
 ### Sound: [Freesound](https://freesound.org) (CC0)
 
 - City at night: [AMB-Night,Quiet,DistantTraffic,Lisbon,Portugal](https://freesound.org/people/soundandmelodies/sounds/776263/) by soundandmelodies
 
-The sound is Freesound's public preview encoding, cut into a seamless loop and levelled; the models are re-encoded into the engine's asset store, the facade kits' modules are reassembled into walls, the fire escape, gutters and poles are assembled from their kits' pieces, and the wires between the poles are the game's own. None of that changes their licence.
+The sound is Freesound's public preview encoding, cut into a seamless loop and levelled; the models are re-encoded into the engine's asset store, the facade kits' modules are reassembled into walls, the fire escape, gutters and poles are assembled from their kits' pieces, the wires between the poles are the game's own, and the rat's skeleton and its two animations were rebuilt from its skin weights and authored for the game. None of that changes their licence.

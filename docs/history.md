@@ -1418,3 +1418,28 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - `stats.drawables` counts hidden meshes; `stats.main`'s candidates don't, so a hidden mesh isn't counted as culled.
 - A hidden mesh is still validated and its assets loaded and packaged: it's in the scene, and showing it is immediate.
 - No alley change: the key and the errand are game work.
+
+## Phase 61 — An animated rat — **done** (2026-12-04)
+
+**Goal**: the third engine item blocking alley M3: the rat scurrying along the wall (*alley P16*), with whatever the animation pipeline (ADR-0015) was missing for it. See [ADR-0061](decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md).
+
+- **What Poly Haven ships**: `street_rat`'s glTF and FBX have no armature, no skin weights and no animation; its .blend has no armature or action either, but the mesh keeps 186 Rigify `DEF-*` vertex groups, and every vertex is weighted. No clip exists in any format. — **found**
+- **Conversion**: `tools/asset-fetch/blender_convert.py` opens a .blend, FBX, OBJ or glTF in headless Blender, runs an optional `apply(context)` hook, and exports a glTF with skins and every NLA track as a named animation. `polyhaven.py` gained `[asset.convert]` (`from = "blend" | "fbx"`, `hook`) and `[asset.prefab]` (a one-prefab library with component settings merged in and the clips' hashes listed), and `--blender`. — **done**
+- **The rat's hook** (`tools/asset-fetch/rigs/street_rat.py`): the groups merged into 17 joints by their Rigify names, four influences a vertex; each joint placed where its vertices meet its parent's; two looping in-place clips authored procedurally, `scurry` (a 0.3 s half-bound) and `sniff` (2 s); fur and subdivision dropped; the material rebuilt from the .blend's own maps, one-sided. — **done**
+- **Import**: every animation is a clip (`ImportedAsset.clips`, `clips` in the JSON, named and deduplicated like parts, `clip_hash` the first; the fragment lists the rest in a comment). A root joint's non-joint ancestors are folded into its rest pose and tracks (a similarity only; otherwise `ASSET_GLTF_UNSUPPORTED`). `STEP` and `CUBICSPLINE` channels fail loudly. 16-bit images import, rounded to 8 bits. — **done**
+- **Crossfades**: `Animator.fade`; `animation_step` writes `sampled` and `fading` on the component, and blends the outgoing clip's pose into the new one in local space by a smoothstep. `fade = 0` cuts, as before. — **done**
+- **The alley**: `games/alley/assets-src/polyhaven.toml` has the rat (pinned by the .blend's md5), and the fetch writes `scenes/kit/rat.toml` with `in_light_probes = false`. Not placed in the alley yet: its path is game work. — **done**
+
+**Definition of done**:
+- `engine-assets` `tests/import_animation.rs`: three animations become `walk_cycle`, `walk_cycle_2`, `clip_2` with the first as `clip_hash`; a one-animation file imports as before; a root under a translated, rotated, uniformly scaled armature node has that node's transform as its rest pose and in its keys; an identity armature node changes no hash; a non-uniform one, `STEP` and `CUBICSPLINE` fail with `ASSET_GLTF_UNSUPPORTED`; a 16-bit PNG imports rounded.
+- `engine-anim` `tests/crossfade.rs`: a clip change cuts without `fade`; with one, the first tick is the documented blend, the middle is between the two clips, and after `fade` seconds the new clip plays alone with `fading` cleared; the same switch twice gives identical palettes; writing the same clip again doesn't fade. A unit test: a blend at weights 0 and 1 is its ends.
+- `engine-cli`: `fixtures/scenes/animation_crossfade.toml` with `scripts/switch_clip.lua` (a second clip, `wave`, added to the fixture store): the dump shows "bend" at 45° at tick 30, the fade from tick 31, between the two at 37, "wave" alone at 50, and `engine test` passes. `tests/import.rs`: a two-animation file's JSON `clips` and fragment, which loads as a scene.
+- `engine-render` `tests/light_probes.rs`: a skinned mesh posed three times through one context recaptures the probes every frame when it's in them and never when it isn't, each frame equal to a fresh context's.
+- The rat: the fetch converts and imports it, twice to the same hashes; `alley test` on a stage scene with it passes; renders in `games/alley/screenshots/2026-12-04-m3-rat-*.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The first rat renders hid most of its tail under the floor: the tail rests on the ground in the bind pose, and the clip's per-joint downward tilt took the tip 6 mm below it. The tail's keys now lift it a little.
+- Blender writes the .blend's EXR normal and roughness maps as 16-bit PNGs, which is what found the 16-bit gap.
+- A third of the way through a 90° key pair, nlerp is at 29.3° (ADR-0015's accepted trade), which the crossfade test allows for.
+- The fetch of the whole alley manifest takes about seven minutes with a debug `engine`, nearly all of it importing the facade kits.
