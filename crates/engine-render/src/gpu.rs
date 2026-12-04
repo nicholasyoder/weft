@@ -3209,14 +3209,16 @@ impl RenderContext {
                 .expect("prepared before the tables");
             let interned = &mut cache.interned;
             let material = interned.materials.id(bytemuck::cast(d.material_uniform()));
-            let main = interned.main.id(DrawKey {
-                pipeline: main_pipeline(main_pipelines, d, p.joints.is_some()).clone(),
-                vertex: p.vertex.clone(),
-                index: p.index.clone(),
-                count: p.count,
-                textures: Some(p.textures.clone()),
-                joints: p.joints.clone(),
-                material,
+            let main = d.visible.then(|| {
+                interned.main.id(DrawKey {
+                    pipeline: main_pipeline(main_pipelines, d, p.joints.is_some()).clone(),
+                    vertex: p.vertex.clone(),
+                    index: p.index.clone(),
+                    count: p.count,
+                    textures: Some(p.textures.clone()),
+                    joints: p.joints.clone(),
+                    material,
+                })
             });
             let shadow = self
                 .shadow_key(d, p, material, NO_MATERIAL)
@@ -3243,15 +3245,16 @@ impl RenderContext {
                     let words = interned.materials.keys[ids.material as usize];
                     *offset = template.material(bytemuck::cast(words));
                 }
-                let class = &mut main_number[ids.main as usize];
+                let main = ids.main? as usize;
+                let class = &mut main_number[main];
                 if *class == u32::MAX {
                     *class = main_keys.len() as u32;
                     main_keys.push(DrawKey {
                         material: *offset,
-                        ..interned.main.keys[ids.main as usize].clone()
+                        ..interned.main.keys[main].clone()
                     });
                 }
-                *class
+                Some(*class)
             })
             .collect();
         let mut shadow_number = vec![u32::MAX; interned.shadow.keys.len()];
@@ -4017,7 +4020,7 @@ impl RenderContext {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, msaa as f32],
         });
-        let main_class = |i: usize| Some(tables.main_class[i]);
+        let main_class = |i: usize| tables.main_class[i];
         let main_input = CullInput {
             cache_structure: *structure,
             cache_list: *list,
@@ -4041,9 +4044,9 @@ impl RenderContext {
             |b| b.in_frustum(&planes),
             &mut frame,
         );
-        self.stats
-            .main
-            .add_view(&main_batches, tables.bounds.len() as u32);
+        // Hidden drawables (ADR-0060) aren't candidates, so aren't culled.
+        let shown = tables.main_class.iter().flatten().count() as u32;
+        self.stats.main.add_view(&main_batches, shown);
         let shadow_views = shadow_view_batches(
             &tables.bounds,
             &tables.shadow_class,
@@ -5396,9 +5399,11 @@ fn extract_scene(
             uv_transform: validate_uv_transform(e, mat)?,
             uv_rotation: validate_uv_rotation(e, mat)?,
             double_sided: mat.double_sided,
-            casts_shadow: m.casts_shadow,
+            // A hidden mesh (ADR-0060) is drawn by no pass.
+            visible: m.visible,
+            casts_shadow: m.visible && m.casts_shadow,
             two_sided_shadow: m.two_sided_shadow,
-            in_light_probes: m.in_light_probes,
+            in_light_probes: m.visible && m.in_light_probes,
             alpha_mode: mat.alpha_mode,
             alpha: validate_alpha(e, "alpha", mat.alpha)?,
             alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
@@ -6899,6 +6904,7 @@ mod tests {
                     casts_shadow: true,
                     two_sided_shadow: false,
                     in_light_probes: true,
+                    visible: true,
                 },
                 Material::default(),
             )
@@ -7864,6 +7870,7 @@ mod tests {
                     casts_shadow: true,
                     two_sided_shadow: false,
                     in_light_probes,
+                    visible: true,
                 },
                 Material::default(),
             )
@@ -7941,6 +7948,42 @@ mod tests {
                 "the probe",
                 true,
                 Box::new(move |w| position(w, probe_entity, Vec3::Y)),
+            ),
+            // A hidden mesh (ADR-0060) is seen by nothing: hiding or
+            // showing one the probes see recaptures them, and nothing done
+            // to it while hidden, or to an unseen one, does.
+            (
+                "an unseen mesh hidden",
+                false,
+                Box::new(move |w| {
+                    w.get::<&mut MeshRef>(unseen).unwrap().visible = false;
+                }),
+            ),
+            (
+                "and shown",
+                false,
+                Box::new(move |w| {
+                    w.get::<&mut MeshRef>(unseen).unwrap().visible = true;
+                }),
+            ),
+            (
+                "a seen mesh hidden",
+                true,
+                Box::new(move |w| {
+                    w.get::<&mut MeshRef>(seen).unwrap().visible = false;
+                }),
+            ),
+            (
+                "the hidden mesh moved",
+                false,
+                Box::new(move |w| position(w, seen, Vec3::Z)),
+            ),
+            (
+                "and shown",
+                true,
+                Box::new(move |w| {
+                    w.get::<&mut MeshRef>(seen).unwrap().visible = true;
+                }),
             ),
             (
                 "a seen mesh leaving the probes",

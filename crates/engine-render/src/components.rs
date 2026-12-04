@@ -172,6 +172,20 @@ pub struct MeshRef {
     /// them as usual.
     #[serde(default = "default_in_light_probes")]
     pub in_light_probes: bool,
+    /// Whether this mesh is drawn at all (ADR-0060). `true` by default.
+    /// `false` hides it from every pass: the camera's view, every shadow
+    /// view and the light probes, whatever `casts_shadow` and
+    /// `in_light_probes` say, while the entity keeps its `MeshRef` (a key
+    /// picked up, a curtain rolled away). A system or a script shows it
+    /// again by writing `true`. Hiding or showing a mesh the probes see
+    /// recaptures them, as any change to it does; one they don't see
+    /// (`in_light_probes = false`) never does.
+    #[serde(default = "default_visible")]
+    pub visible: bool,
+}
+
+fn default_visible() -> bool {
+    true
 }
 
 fn default_casts_shadow() -> bool {
@@ -881,6 +895,22 @@ mod tests {
         assert_eq!(back["casts_shadow"], false);
         let typo = serde_json::json!({ "mesh": "cube", "cast_shadow": false });
         assert!(serde_json::from_value::<MeshRef>(typo).is_err());
+    }
+
+    /// `MeshRef.visible` (ADR-0060) defaults to `true`, so every existing
+    /// scene's meshes keep drawing; it round-trips and shows in a dump.
+    #[test]
+    fn mesh_ref_visible_defaults_to_true_and_round_trips() {
+        let mesh: MeshRef = serde_json::from_value(serde_json::json!({ "mesh": "cube" })).unwrap();
+        assert!(mesh.visible);
+        assert_eq!(serde_json::to_value(&mesh).unwrap()["visible"], true);
+        let hidden: MeshRef =
+            serde_json::from_value(serde_json::json!({ "mesh": "cube", "visible": false }))
+                .unwrap();
+        assert!(!hidden.visible);
+        assert_eq!(serde_json::to_value(&hidden).unwrap()["visible"], false);
+        let not_bool = serde_json::json!({ "mesh": "cube", "visible": "no" });
+        assert!(serde_json::from_value::<MeshRef>(not_bool).is_err());
     }
 
     /// `MeshRef.two_sided_shadow` (ADR-0053) defaults to `false`, so every

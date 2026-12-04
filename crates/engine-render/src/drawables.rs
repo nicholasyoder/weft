@@ -71,14 +71,19 @@ pub(crate) struct Drawable {
     /// glTF's `doubleSided` (ADR-0049): drawn with no culling in both
     /// passes, back faces lit with the normal reversed.
     pub double_sided: bool,
-    /// `MeshRef.casts_shadow` (ADR-0051): drawn into every shadow view, or
-    /// into none.
+    /// `MeshRef.visible` (ADR-0060): drawn in the camera's view. A hidden
+    /// mesh also has `casts_shadow` and `in_light_probes` cleared, so it's
+    /// drawn nowhere, but it stays in the list (and prepared), so hiding
+    /// or showing it changes one drawable, not the list's structure.
+    pub visible: bool,
+    /// `MeshRef.casts_shadow` (ADR-0051), and visible: drawn into every
+    /// shadow view, or into none.
     pub casts_shadow: bool,
     /// `MeshRef.two_sided_shadow` (ADR-0053): drawn into the shadow views
     /// with no culling, as a double-sided material is.
     pub two_sided_shadow: bool,
-    /// `MeshRef.in_light_probes` (ADR-0054): seen by the light probes'
-    /// captures, and casting shadows in them.
+    /// `MeshRef.in_light_probes` (ADR-0054), and visible: seen by the
+    /// light probes' captures, and casting shadows in them.
     pub in_light_probes: bool,
     /// How the base color's alpha is used (ADR-0048), and the material's
     /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
@@ -497,7 +502,8 @@ impl DrawableCache {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DrawIds {
     pub material: u32,
-    pub main: u32,
+    /// `None` for a hidden drawable (ADR-0060).
+    pub main: Option<u32>,
     /// `None` for a drawable that casts no shadow.
     pub shadow: Option<u32>,
 }
@@ -570,7 +576,8 @@ pub(crate) struct FrameTables {
     /// The frame's group 0 before any view: models and materials.
     pub template: FrameDraws,
     pub main_keys: Vec<DrawKey>,
-    pub main_class: Vec<u32>,
+    /// `None` for a hidden drawable (ADR-0060).
+    pub main_class: Vec<Option<u32>>,
     pub shadow_keys: Vec<DrawKey>,
     /// `None` for a drawable that casts no shadow.
     pub shadow_class: Vec<Option<u32>>,

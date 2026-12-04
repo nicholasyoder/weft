@@ -38,6 +38,7 @@ fn mesh(mesh: MeshKind) -> MeshRef {
         casts_shadow: true,
         two_sided_shadow: false,
         in_light_probes: true,
+        visible: true,
     }
 }
 
@@ -153,6 +154,24 @@ fn a_reused_context_draws_every_changed_frame_as_a_fresh_one_does() {
             "a cube stops casting",
             Box::new(move |w| {
                 w.get::<&mut MeshRef>(cube(6)).unwrap().casts_shadow = false;
+            }),
+        ),
+        (
+            "a cube hidden (ADR-0060), and its shadow with it",
+            Box::new(move |w| {
+                w.get::<&mut MeshRef>(cube(2)).unwrap().visible = false;
+            }),
+        ),
+        (
+            "the hidden cube moved",
+            Box::new(move |w| {
+                w.get::<&mut Transform>(cube(2)).unwrap().position.x += 0.4;
+            }),
+        ),
+        (
+            "and shown again where it is now",
+            Box::new(move |w| {
+                w.get::<&mut MeshRef>(cube(2)).unwrap().visible = true;
             }),
         ),
         (
@@ -279,4 +298,38 @@ fn an_invalid_drawable_fails_every_frame_until_fixed() {
     let reused = render(&mut ctx, &world).unwrap();
     let fresh = render_scene(&world, SIZE, SIZE, Path::new("."), environment.clone()).unwrap();
     assert!(reused == fresh);
+}
+
+/// A hidden mesh (`MeshRef.visible = false`, ADR-0060) is drawn by no
+/// pass: the frame is the one drawn with it despawned, its shadow gone
+/// too, and it isn't a candidate for the camera's culling.
+#[test]
+fn a_hidden_mesh_draws_what_the_scene_without_it_draws() {
+    let environment = EnvironmentSettings::default();
+    let render = |world: &hecs::World| {
+        let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+        let image = render_scene_with_context(
+            &mut ctx,
+            world,
+            SIZE,
+            SIZE,
+            Path::new("."),
+            environment.clone(),
+        )
+        .unwrap();
+        (image, ctx.last_stats())
+    };
+    let (world, cubes) = scene();
+    let (shown, shown_stats) = render(&world);
+    // The red cube, in front: hidden, then despawned.
+    world.get::<&mut MeshRef>(cubes[6]).unwrap().visible = false;
+    let (hidden, hidden_stats) = render(&world);
+    let (mut without, _) = scene();
+    without.despawn(cubes[6]).unwrap();
+    let (despawned, despawned_stats) = render(&without);
+    assert!(hidden != shown, "hiding the red cube changed nothing");
+    assert!(hidden == despawned, "a hidden mesh still draws something");
+    assert_eq!(hidden_stats.drawables, shown_stats.drawables);
+    assert_eq!(hidden_stats.main, despawned_stats.main);
+    assert_eq!(hidden_stats.shadow, despawned_stats.shadow);
 }

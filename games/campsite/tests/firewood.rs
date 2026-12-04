@@ -195,6 +195,7 @@ fn e_picks_up_the_log_in_view_once_per_press() {
         .world
         .query::<(&EmberLog, &MeshRef)>()
         .iter()
+        .filter(|(_, (_, mesh))| mesh.visible)
         .map(|(_, (log, _))| log.slot)
         .collect();
     assert_eq!(in_pit, [0]);

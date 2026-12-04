@@ -235,7 +235,8 @@ impl PassStats {
 /// are a few fixed draws of their own): `engine render`'s `stats`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct RenderStats {
-    /// Entities with a `MeshRef` drawn this frame, before culling.
+    /// Entities with a `MeshRef`, before culling, hidden ones (ADR-0060)
+    /// included; `main`'s candidates leave those out.
     pub drawables: u32,
     /// The camera's view.
     pub main: PassStats,

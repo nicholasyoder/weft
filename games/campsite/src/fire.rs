@@ -253,16 +253,15 @@ impl engine_cli::registry::Named for FireCrackle {
     const NAME: &'static str = "FireCrackle";
 }
 
-/// A log in the pit. It shows (gets its `MeshRef`) once `slot` logs have
-/// been gathered before it, so the pit fills as the player gathers, and
-/// its `Material.emissive` glows once the fire is lit. The engine has no
-/// visibility switch, so the mesh waits here until then (P33).
+/// A log in the pit. Its `MeshRef` starts hidden and shows
+/// (`MeshRef.visible`, ADR-0060) once `slot` logs have been gathered
+/// before it, so the pit fills as the player gathers, and its
+/// `Material.emissive` glows once the fire is lit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmberLog {
     /// 0 for the first log gathered, 1 for the second, ...
     pub slot: u32,
-    pub mesh: MeshRef,
 }
 
 impl engine_cli::registry::Named for EmberLog {
@@ -426,22 +425,16 @@ pub fn fire_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let shown = if fire.lit { u32::MAX } else { gathered };
     let emissive = fire.ember_emissive(tick, dt);
     let color = fire.ember_color(tick, dt);
-    let mut appearing = Vec::new();
-    for (entity, (log, material, mesh)) in args
+    for (_, (log, material, mesh)) in args
         .world
-        .query::<(&EmberLog, &mut Material, Option<&MeshRef>)>()
+        .query::<(&EmberLog, &mut Material, &mut MeshRef)>()
         .iter()
     {
         material.emissive = emissive;
         material.color = color;
-        if log.slot < shown && mesh.is_none() {
-            appearing.push((entity, log.mesh.clone()));
+        if log.slot < shown {
+            mesh.visible = true;
         }
-    }
-    for (entity, mesh) in appearing {
-        args.world
-            .insert_one(entity, mesh)
-            .map_err(|e| SystemError::new("FIRE_EMBER_LOG", e.to_string()))?;
     }
 
     if let Ok(mut f) = args.world.get::<&mut Fire>(pit) {

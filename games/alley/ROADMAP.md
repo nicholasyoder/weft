@@ -180,7 +180,7 @@ A small errand (find a key, then open the roller shutter or the iron gate), the 
 
 Unblocked when (engine, in [`/ROADMAP.md`](../../ROADMAP.md) Now, pulled 2026-12-04):
 - [x] **Moving doors** (engine done 2026-12-04, [ADR-0059](../../docs/decisions/0059-moving-doors-kinematic-bodies-follow-their-transform.md): write a kinematic body's `Transform` and its collider follows; set the moving meshes' `in_light_probes = false`): the shutter's curtain rolling up and the gate's leaves swinging, their colliders moving with them (kinematic bodies driven by their `Transform`), without a light-probe recapture hitch every frame they move (P32; or the movers kept out of the probes)
-- [ ] **A visibility switch for drawables** (campsite P33): the key disappearing when picked up, the shutter's curtain once rolled away
+- [x] **A visibility switch for drawables** (campsite P33; engine done 2026-12-04, [ADR-0060](../../docs/decisions/0060-a-visibility-switch-for-drawables.md): write `MeshRef.visible = false` to hide a mesh from the camera, the shadows and the probes; leave `in_light_probes = false` on the key so picking it up doesn't recapture): the key disappearing when picked up, the shutter's curtain once rolled away
 - [ ] **An animated rat** (P16): the 1K glTF has no rig or clip; the FBX converted with a rig and a clip (FBX → glTF helper), or another rigged and animated CC0 source
 - [ ] **Spatial audio** (campsite P25): the city through the gate, the aircon units' hum, the lamps' buzz, placed and attenuated
 - [ ] Mouse buttons (campsite P13), only if picking up the key wants a click rather than a key press

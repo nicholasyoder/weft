@@ -104,7 +104,7 @@ dist/campsite/campsite render --to shot.png               # every headless subco
 ```json
 {"status": "ok", "scene": "...", "seed": 1, "ticks": 60, "world": {"tick": 60, "seed": 1, "entities": [...]}}
 ```
-`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them.
+`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass.
 
 A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot) always has the same five keys ([ADR-0041](docs/decisions/0041-scene-settings-in-the-world-dump.md)):
 ```json

@@ -83,7 +83,8 @@ fn inspect_shows_the_day_turning_to_dusk() {
 
 /// Every prop is placed from `scenes/props.toml` (ADR-0035): each meshed
 /// entity but the ground is a prefab instance, and the crate expands to its
-/// three parts.
+/// three parts. The logs in the fire pit are there too, hidden until
+/// they're gathered (ADR-0060).
 #[test]
 fn props_are_prefab_instances() {
     let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
@@ -116,6 +117,10 @@ fn props_are_prefab_instances() {
             ("firewood_2", "firewood"),
             ("firewood_3", "firewood"),
             ("firewood_4", "firewood"),
+            ("ember_log", "ember_log"),
+            ("ember_log_2", "ember_log"),
+            ("ember_log_3", "ember_log"),
+            ("ember_log_4", "ember_log"),
         ]
     );
 }

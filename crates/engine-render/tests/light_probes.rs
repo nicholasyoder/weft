@@ -35,6 +35,7 @@ fn mesh(
             casts_shadow: true,
             two_sided_shadow: false,
             in_light_probes,
+            visible: true,
         },
         Material {
             color,
@@ -233,4 +234,71 @@ fn the_environment_relights_a_probe_without_a_recapture() {
     };
     let (dark, bright) = (mean(&dark), mean(&bright));
     assert!(bright > 1.2 * dark && dark > 2.0, "{dark} → {bright}");
+}
+
+/// Hiding a mesh (ADR-0060) the probes don't see doesn't recapture them;
+/// hiding one they see does, and the probes then see the room without
+/// it. Either way the frame is a fresh context's.
+#[test]
+fn hiding_a_mesh_recaptures_only_when_the_probes_see_it() {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let (world, environment) = room(BASE);
+    let mut render = |world: &hecs::World| {
+        let reused = render_scene_with_context(
+            &mut ctx,
+            world,
+            SIZE,
+            SIZE,
+            Path::new("."),
+            environment.clone(),
+        )
+        .unwrap();
+        let fresh = render_scene(world, SIZE, SIZE, Path::new("."), environment.clone()).unwrap();
+        assert!(reused == fresh, "the reused context differs");
+        (reused, ctx.last_stats().probes.views > 0)
+    };
+    let (_, captured) = render(&world);
+    assert!(captured, "the first frame captures");
+    let find = |world: &hecs::World, seen: bool| {
+        world
+            .query::<&MeshRef>()
+            .iter()
+            .find(|(_, m)| m.in_light_probes == seen && m.mesh == MeshKind::Cube)
+            .map(|(e, _)| e)
+            .unwrap()
+    };
+    let unseen = find(&world, false);
+    world.get::<&mut MeshRef>(unseen).unwrap().visible = false;
+    let (_, captured) = render(&world);
+    assert!(
+        !captured,
+        "hiding a mesh the probes don't see recaptured them"
+    );
+    world.get::<&mut MeshRef>(unseen).unwrap().visible = true;
+    let (_, captured) = render(&world);
+    assert!(
+        !captured,
+        "showing a mesh the probes don't see recaptured them"
+    );
+
+    // A wall the probes see: hidden, the room is lit as if it weren't
+    // there (the probes recaptured), which is what despawning it draws.
+    let wall = find(&world, true);
+    world.get::<&mut MeshRef>(wall).unwrap().visible = false;
+    let (hidden, captured) = render(&world);
+    assert!(
+        captured,
+        "hiding a mesh the probes see didn't recapture them"
+    );
+    let (_, captured) = render(&world);
+    assert!(!captured, "a still hidden mesh recaptured them again");
+    let (mut without, _) = room(BASE);
+    without.despawn(wall).unwrap();
+    let despawned =
+        render_scene(&without, SIZE, SIZE, Path::new("."), environment.clone()).unwrap();
+    assert!(hidden == despawned, "a hidden mesh is still in the probes");
+    world.get::<&mut MeshRef>(wall).unwrap().visible = true;
+    let (shown, captured) = render(&world);
+    assert!(captured, "showing it didn't recapture them");
+    assert!(shown != hidden);
 }

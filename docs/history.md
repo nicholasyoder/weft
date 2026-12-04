@@ -1398,3 +1398,23 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - A script runs after every system, so the step after its tick takes its pose: the collider is a tick behind the mesh for the frame in between.
 - A door hinges at its entity's origin, and its mesh needs the same origin. A prefab's parts are separate entities, so a multi-part door writes each part. Parenting is in the ADR's revisit list.
 - No game-side change: the alley's shutter and gate are still fixed, and the errand is game work.
+
+## Phase 60 — A visibility switch for drawables — **done** (2026-12-04)
+
+**Goal**: the second engine item blocking alley M3. A game shows and hides a mesh without removing its `MeshRef`: the key picked up, the curtain rolled away, the campsite's pit logs appearing as they're gathered (*campsite P33*). See [ADR-0060](decisions/0060-a-visibility-switch-for-drawables.md).
+
+- **`MeshRef.visible`**, `true` by default. `false` hides the mesh from the camera, every shadow view and the light probes, whatever `casts_shadow` and `in_light_probes` say; those stay per-pass opt-outs under it. A camera-only opt-out (ADR-0059's probe-only stand-in) wasn't added; it would be one more flag under the same switch. — **done**
+- **Scripts and systems** write it like any other field; the dump shows it on every `MeshRef`. A marker component was ruled out: scripts can't add or remove components. — **done**
+- **The drawable cache** (ADR-0058): a hidden drawable stays in the list, prepared, with no class in any pass (`FrameTables::main_class` is now `Option`). Toggling it rebuilds that one drawable: each view re-tests only it, only the shadow layers that see it redraw, and the probes recapture only if it's in them (`casts_shadow` and `in_light_probes` are built as `visible &&` each). — **done**
+- **Campsite**: `EmberLog` lost its `mesh` field; the pit's logs carry a hidden `MeshRef`, and `fire_system` sets `visible` when their slot comes. — **done**
+
+**Definition of done**:
+- `crates/engine-cli/tests/fixtures/scenes/visibility.toml` with `scripts/pick_up_key.lua` and `scripts/show_curtain.lua`. `tests/visibility.rs`: the dump shows the key hidden from tick 30 and the curtain shown from tick 60; render stats count 2, 1, 2 meshes in the camera's view and in each cascade at ticks 10, 40, 70, with `drawables` 3 throughout; `engine test` passes.
+- `engine-render` tests: a hidden mesh renders byte-identically to the scene with it despawned, shadow included, with the same main and shadow stats; a reused context's frames equal a fresh context's through hiding a cube, moving it hidden and showing it; hiding a mesh the probes don't see doesn't recapture, hiding one they see does (once) and renders as despawned; the capture key changes exactly when a seen mesh is hidden or shown.
+- Campsite's tests pass on the converted pit logs, which now show up in `props_are_prefab_instances`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- `stats.drawables` counts hidden meshes; `stats.main`'s candidates don't, so a hidden mesh isn't counted as culled.
+- A hidden mesh is still validated and its assets loaded and packaged: it's in the scene, and showing it is immediate.
+- No alley change: the key and the errand are game work.

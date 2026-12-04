@@ -74,9 +74,9 @@ fn crackle(sim: &Sim) -> AudioSource {
 fn ember_logs(sim: &Sim) -> Vec<(u32, bool, [f32; 3], [f32; 3])> {
     let mut logs: Vec<_> = sim
         .world
-        .query::<(&EmberLog, &Material, Option<&MeshRef>)>()
+        .query::<(&EmberLog, &Material, &MeshRef)>()
         .iter()
-        .map(|(_, (log, m, mesh))| (log.slot, mesh.is_some(), m.emissive, m.color))
+        .map(|(_, (log, m, mesh))| (log.slot, mesh.visible, m.emissive, m.color))
         .collect();
     logs.sort_by_key(|l| l.0);
     logs

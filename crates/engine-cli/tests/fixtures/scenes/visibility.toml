@@ -1,0 +1,62 @@
+# A visibility switch for drawables (ADR-0060): `MeshRef.visible`. A key
+# on the ground is hidden by its script at tick 30 (picked up), and a
+# curtain that starts hidden is shown by its script at tick 60. Both keep
+# their MeshRef throughout; hidden, a mesh draws nowhere, its shadow
+# included.
+
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+position = [2.5, 2.0, 4.0]
+[entity.components.Camera]
+target = [0.0, 0.3, 0.0]
+fov_y_degrees = 45.0
+
+[[entity]]
+name = "ground"
+[entity.components.Transform]
+scale = [4.0, 1.0, 4.0]
+[entity.components.MeshRef]
+mesh = "plane"
+[entity.components.Material]
+color = [0.6, 0.6, 0.65]
+
+[[entity]]
+name = "key"
+[entity.components.Transform]
+position = [0.0, 0.05, 0.0]
+scale = [0.3, 0.1, 0.1]
+[entity.components.MeshRef]
+mesh = "cube"
+[entity.components.Material]
+color = [0.8, 0.65, 0.2]
+metallic = 1.0
+roughness = 0.3
+[entity.components.Script]
+path = "tests/fixtures/scripts/pick_up_key.lua"
+function = "on_tick"
+
+[[entity]]
+name = "curtain"
+[entity.components.Transform]
+position = [-0.8, 0.6, -0.8]
+scale = [1.0, 1.2, 0.05]
+[entity.components.MeshRef]
+mesh = "cube"
+visible = false
+in_light_probes = false
+[entity.components.Material]
+color = [0.5, 0.15, 0.15]
+[entity.components.Script]
+path = "tests/fixtures/scripts/show_curtain.lua"
+function = "on_tick"
+
+[[entity]]
+name = "sun"
+[entity.components.Transform]
+[entity.components.Light]
+type = "directional"
+direction = [-0.6, -0.6, -0.3]
+color = [1.0, 1.0, 1.0]
+intensity = 1.0
+casts_shadow = true
