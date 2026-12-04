@@ -1,0 +1,57 @@
+# Moving doors (ADR-0059): a kinematic body follows its Transform. Two
+# scripts write a pose each tick and the colliders go with them: a gate
+# leaf swings 90 degrees open about its hinge, through where the player
+# stands, and a roller shutter's curtain rolls up out of its doorway. Both
+# move from tick 30 to tick 90. The player (the shared first-person
+# controller, no input) is swept aside by the leaf.
+
+[[entity]]
+name = "ground"
+[entity.components.Transform]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "half_space" }
+
+[[entity]]
+name = "player"
+[entity.components.Transform]
+position = [0.5, 1.0, 0.0]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.FirstPerson]
+
+# The entity's origin is the hinge; the 2 m leaf lies along its +X.
+[[entity]]
+name = "gate_leaf"
+[entity.components.Transform]
+position = [-0.5, 0.0, 0.6]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [1.0, 1.0, 0.05] }
+offset = [1.0, 1.0, 0.0]
+[entity.components.Script]
+path = "tests/fixtures/scripts/swing_gate.lua"
+function = "on_tick"
+
+# The curtain's origin is its bottom edge; it rolls up 2.2 m.
+[[entity]]
+name = "shutter_curtain"
+[entity.components.Transform]
+position = [4.0, 0.0, 0.0]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [0.5, 1.1, 0.01] }
+offset = [0.0, 1.1, 0.0]
+[entity.components.Script]
+path = "tests/fixtures/scripts/roll_shutter.lua"
+function = "on_tick"
+
+[[system]]
+name = "first_person"
+[[system]]
+name = "physics"

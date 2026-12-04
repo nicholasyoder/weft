@@ -1373,3 +1373,28 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - A static frame now costs ~0.75 ms of CPU and no shadow pass. Moving the camera redraws the cascades its snapped centres moved (1.5 ms GPU) and re-culls the camera and cascades (0.3 ms). What's left is the main pass (2.6 ms) and, offscreen only, the readback (4.5 ms). In a window the start view should take ~4 ms still and ~6–7 ms walking.
 - `stats` is unchanged in meaning: a kept shadow view still counts its batches.
 - Not play-tested in a window here. P12 and P46 close at the M2 play-test.
+
+## Phase 59 — Moving doors: kinematic bodies follow their Transform — **done** (2026-12-04)
+
+**Goal**: the first engine item blocking alley M3. The shutter's curtain rolls up and the gate's leaves swing with their colliders, the first-person player collides with them while they move, and a big mover doesn't recapture the light probes every frame (*alley P32*). See [ADR-0059](decisions/0059-moving-doors-kinematic-bodies-follow-their-transform.md).
+
+- **What `kinematic_position_based` gave** (ADR-0018): bodies moved only through `PhysicsState` from a Rust system before `physics`. A written `Transform` was overwritten by the write-back next tick, so scripts couldn't move one at all. A fixed body's written `Transform` moved its mesh and left its collider. — **checked**
+- **A kinematic body follows its `Transform`.** Before each step `physics_step` compares every body's `Transform` (position and rotation, by bits) with its rapier pose. A kinematic body that differs takes the written pose as its target for the step, so rapier moves it with a velocity, pushing dynamic bodies. A fixed or dynamic one fails with `PHYSICS_BODY_NOT_KINEMATIC`. A body also given a target through `PhysicsState` that tick fails with `PHYSICS_POSE_CONFLICT`, and a non-finite or zero rotation or a non-finite position with `PHYSICS_INVALID_POSE`. — **done**
+- **The character against a mover**: rapier's controller already moves the character by a kinematic body's velocity at their contact. That covers a slab pushing a standing player, a door swinging into one, and walking into a door that moves either way, and it doesn't push the player through a wall. A depenetration pass of our own was written, found never to fire, and removed. Tests pin the behaviour. — **done**
+- **Light probes: movers stay out** (`MeshRef.in_light_probes = false`). Decided against incremental recapture, which would make a frame depend on the frames before it. — **done**
+
+**Definition of done**:
+- `crates/engine-cli/tests/fixtures/scenes/moving_doors.toml` with `scripts/swing_gate.lua` and `scripts/roll_shutter.lua`: two scripts swing a gate leaf 90° about its hinge and roll a curtain up 2.2 m, through where a first-person player stands. `tests/moving_doors.rs`: the poses are as written, and the player is swept round in front of the leaf, 0.36 m from its middle plane (5 cm half-thickness plus the 0.3 m radius). `engine test` passes. A fixed leaf fails with `PHYSICS_BODY_NOT_KINEMATIC` through the CLI.
+- `engine-physics` tests:
+  - a written pose moves the body, and its collider's offset turns with it;
+  - a door written open pushes a dynamic ball, and a swinging door is deterministic;
+  - the three errors;
+  - the character is pushed ahead of a moving slab, held against a wall by it rather than pushed through, stopped at the face of a slab moving toward or away from it, and swept aside by a swinging door.
+- Every existing test passes unchanged.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- Measured on the alley (radv, RX 9060 XT, 1280×720, a reused context, offscreen with readback, release, medians of 15 frames; a temporary bench, deleted), with the shutter's mesh moving 2 cm a frame: out of the probes, 8.5 ms still → 10.7 ms moving; seen by the probes, 185 ms a frame moving, a recapture every frame.
+- A script runs after every system, so the step after its tick takes its pose: the collider is a tick behind the mesh for the frame in between.
+- A door hinges at its entity's origin, and its mesh needs the same origin. A prefab's parts are separate entities, so a multi-part door writes each part. Parenting is in the ADR's revisit list.
+- No game-side change: the alley's shutter and gate are still fixed, and the errand is game work.

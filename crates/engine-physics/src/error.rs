@@ -8,12 +8,37 @@ pub enum PhysicsError {
     /// rejects it as `SCENE_COMPONENT_ERROR`): built in Rust, say.
     #[error("entity {entity} has an invalid Collider: {reason}")]
     InvalidCollider { entity: String, reason: String },
+    /// A `fixed` or `dynamic` body's `Transform` moved or turned since
+    /// physics last wrote it. Only a `kinematic_position_based` body
+    /// follows its `Transform` (ADR-0059); a fixed body's collider would
+    /// stay behind its mesh, and a dynamic body's pose is physics' own.
+    #[error(
+        "entity {entity}'s Transform was moved, but its RigidBody is {body_type}: \
+         only a kinematic_position_based body follows its Transform"
+    )]
+    BodyNotKinematic { entity: String, body_type: String },
+    /// A kinematic body whose `Transform` was written and which was also
+    /// given a target through `PhysicsState` (`move_character`,
+    /// `set_kinematic_translation`, `set_character_rotation`) in the same
+    /// tick: two writers for one pose.
+    #[error(
+        "entity {entity}'s Transform was written and it was also moved through \
+         PhysicsState in the same tick: use one or the other"
+    )]
+    PoseConflict { entity: String },
+    /// A kinematic body's `Transform` was written with a pose physics can't
+    /// take: a non-finite position or rotation, or a zero rotation.
+    #[error("entity {entity}'s Transform is not a valid pose: {reason}")]
+    InvalidPose { entity: String, reason: String },
 }
 
 impl PhysicsError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidCollider { .. } => "PHYSICS_INVALID_COLLIDER",
+            Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
+            Self::PoseConflict { .. } => "PHYSICS_POSE_CONFLICT",
+            Self::InvalidPose { .. } => "PHYSICS_INVALID_POSE",
         }
     }
 }

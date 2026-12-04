@@ -3,14 +3,19 @@ use serde::{Deserialize, Serialize};
 
 /// How a rigid body behaves under simulation.
 ///
-/// `KinematicPositionBased` is driven externally: some other system (not
-/// physics itself — see `PhysicsState::set_kinematic_translation`) decides
-/// an entity's next pose each tick, calling it before "physics" runs.
-/// Rapier applies that pose exactly — gravity/forces never touch a
+/// `KinematicPositionBased` is driven externally: some other system or a
+/// script (not physics itself) decides an entity's next pose, either by
+/// writing its `Transform` (ADR-0059: a door, a curtain, a platform) or
+/// through `PhysicsState` (`set_kinematic_translation`, `move_character`)
+/// before "physics" runs; not both in one tick. Rapier moves the body to
+/// that pose exactly over the step, pushing dynamic bodies and carrying a
+/// character controller touching it — gravity/forces never touch a
 /// non-dynamic body (see `RigidBody::add_force`'s dynamic-only guard) — and
-/// `physics_step`'s pose write-back treats it like a dynamic body: whatever
-/// pose was set gets copied back into `Transform` every tick, so other
-/// systems (camera follow, rendering, …) see the current position.
+/// `physics_step`'s pose write-back copies it into `Transform` every tick,
+/// so other systems (camera follow, rendering, …) see the current pose.
+///
+/// A `Fixed` or `Dynamic` body's `Transform` is physics' own: moving one
+/// after its first step fails with `PHYSICS_BODY_NOT_KINEMATIC`.
 ///
 /// Only position-based kinematics are offered. Rapier also has a
 /// velocity-based kinematic mode, but every concrete consumer here (moving

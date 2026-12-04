@@ -168,19 +168,17 @@ impl PhysicsState {
             .bodies
             .get_mut(body_handle)?
             .set_next_kinematic_translation(next_translation);
+        self.staged.insert(entity);
         Some(move_result)
     }
 
     /// Drives `entity`'s kinematic body toward `rotation` via rapier's own
     /// `set_next_kinematic_rotation` — rapier interpolates smoothly toward
     /// it, the same as `set_next_kinematic_translation` already does for
-    /// movement. This is the only correct way to change a physics-driven
-    /// entity's facing: `physics_step`'s pose write-back
-    /// (`transform.rotation = *body.rotation()`) runs unconditionally for
-    /// every non-fixed body every tick, so writing `Transform.rotation`
-    /// directly from game code would be silently overwritten the very
-    /// same tick. Silent no-op if `entity` has no registered body yet,
-    /// matching `move_character`/`apply_force`'s convention.
+    /// movement. Writing the body's `Transform.rotation` does the same
+    /// (ADR-0059), but not both in one tick: that fails the step with
+    /// `PHYSICS_POSE_CONFLICT`. Silent no-op if `entity` has no registered
+    /// body yet, matching `move_character`/`apply_force`'s convention.
     pub fn set_character_rotation(&mut self, entity: hecs::Entity, rotation: glam::Quat) {
         let Some(&body_handle) = self.bodies.get(&entity) else {
             return;
@@ -189,6 +187,7 @@ impl PhysicsState {
             return;
         };
         body.set_next_kinematic_rotation(rotation);
+        self.staged.insert(entity);
     }
 }
 
@@ -676,5 +675,145 @@ mod tests {
         let mut state = PhysicsState::default();
         // Should not panic even though `character` has no registered body.
         state.set_character_rotation(character, glam::Quat::IDENTITY);
+    }
+
+    /// A kinematic slab 0.1 m thick and 2 m tall, standing on the floor
+    /// with its centre at `x` (ADR-0059: moved by writing its `Transform`).
+    fn spawn_slab(sim: &mut Sim, x: f32) -> hecs::Entity {
+        let mut slab = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(0.05, 1.0, 2.0),
+        });
+        slab.offset = Vec3::new(0.0, 1.0, 0.0);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::KinematicPositionBased,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            slab,
+            Transform::from_position(Vec3::new(x, 0.1, 0.0)),
+        ))
+    }
+
+    /// One tick as a first-person controller drives it: the character's
+    /// move under a little gravity (it's never zero), the slab written
+    /// `dx` along X, then physics.
+    fn tick_with_slab(
+        sim: &mut Sim,
+        character: hecs::Entity,
+        walk: Vec3,
+        slab: hecs::Entity,
+        dx: f32,
+    ) {
+        move_once(sim, character, walk + Vec3::new(0.0, -0.01, 0.0));
+        sim.world.get::<&mut Transform>(slab).unwrap().position.x += dx;
+        sim.step().unwrap();
+    }
+
+    fn settled_beside_a_slab(slab_x: f32) -> (Sim, hecs::Entity, hecs::Entity) {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+        let slab = spawn_slab(&mut sim, slab_x);
+        sim.step().unwrap();
+        for _ in 0..30 {
+            tick_with_slab(&mut sim, character, Vec3::ZERO, slab, 0.0);
+        }
+        (sim, character, slab)
+    }
+
+    fn x_of(sim: &Sim, entity: hecs::Entity) -> f32 {
+        sim.world.get::<&Transform>(entity).unwrap().position.x
+    }
+
+    #[test]
+    fn a_mover_pushes_a_standing_character_ahead_of_it() {
+        let (mut sim, character, slab) = settled_beside_a_slab(1.0);
+        // 2 cm a tick (1.2 m/s) toward the character, then 1.5 m past it.
+        for _ in 0..100 {
+            tick_with_slab(&mut sim, character, Vec3::ZERO, slab, -0.02);
+        }
+        let (body, mover) = (x_of(&sim, character), x_of(&sim, slab));
+        assert!((mover + 1.0).abs() < 1e-4, "{mover}");
+        // Ahead of the slab's face by the radius, give or take a tick's move.
+        let gap = (mover - 0.05) - (body + 0.3);
+        assert!(
+            (-0.025..0.045).contains(&gap),
+            "body {body}, slab {mover}, gap {gap}"
+        );
+        let y = sim.world.get::<&Transform>(character).unwrap().position.y;
+        assert!(
+            (y - 0.9).abs() < 0.03,
+            "still standing on the floor, at {y}"
+        );
+    }
+
+    #[test]
+    fn a_mover_cant_push_a_character_through_a_wall() {
+        let (mut sim, character, slab) = settled_beside_a_slab(1.0);
+        spawn_wall(&mut sim, -1.0);
+        sim.step().unwrap();
+        for _ in 0..150 {
+            tick_with_slab(&mut sim, character, Vec3::ZERO, slab, -0.02);
+        }
+        // The wall's face is at -0.9; the slab has passed into the body.
+        let body = x_of(&sim, character);
+        assert!(body > -0.9 + 0.3 - 0.02, "pushed into the wall, at {body}");
+    }
+
+    #[test]
+    fn walking_into_a_receding_mover_and_an_approaching_one_both_stop_at_its_face() {
+        for dx in [0.005, -0.005] {
+            let (mut sim, character, slab) = settled_beside_a_slab(1.5);
+            for _ in 0..90 {
+                tick_with_slab(&mut sim, character, Vec3::new(0.025, 0.0, 0.0), slab, dx);
+            }
+            let (body, mover) = (x_of(&sim, character), x_of(&sim, slab));
+            let gap = (mover - 0.05) - (body + 0.3);
+            assert!(
+                (-0.03..0.045).contains(&gap),
+                "dx {dx}: body {body}, slab {mover}, gap {gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_door_swung_into_a_standing_character_sweeps_it_aside() {
+        let (mut sim, character, _) = settled_beside_a_slab(30.0);
+        // A 2 m leaf hinged at x=-1, lying along +X, swung 90° about +Y in
+        // a second: its face sweeps toward -Z through where the body is.
+        let mut leaf = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(1.0, 1.0, 0.05),
+        });
+        leaf.offset = Vec3::new(1.0, 1.0, 0.0);
+        let hinge = Vec3::new(-1.0, 0.1, 0.6);
+        let door = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::KinematicPositionBased,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            leaf,
+            Transform::from_position(hinge),
+        ));
+        sim.step().unwrap();
+        for _ in 0..60 {
+            move_once(&mut sim, character, Vec3::new(0.0, -0.01, 0.0));
+            let mut transform = sim.world.get::<&mut Transform>(door).unwrap();
+            transform.rotation = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 / 60.0)
+                * transform.rotation;
+            drop(transform);
+            sim.step().unwrap();
+        }
+        let rotation = sim.world.get::<&Transform>(door).unwrap().rotation;
+        let body = sim.world.get::<&Transform>(character).unwrap().position;
+        let local = rotation.inverse() * (body - hinge);
+        assert!(
+            !(0.0..2.0).contains(&local.x) || local.z.abs() > 0.05 + 0.3 - 0.02,
+            "the body ended up inside the leaf: {body}, {local} in its frame"
+        );
+        assert!(body.z < -0.3, "swept toward -Z, at {body}");
     }
 }

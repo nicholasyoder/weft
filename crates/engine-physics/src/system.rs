@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::Transform;
@@ -26,6 +26,13 @@ pub struct PhysicsState {
     /// The reverse of `colliders` — a raycast/overlap hit only gives back a
     /// `ColliderHandle`; this is what resolves it to the owning `Entity`.
     pub(crate) entity_by_collider: HashMap<rp::ColliderHandle, hecs::Entity>,
+    /// Kinematic bodies given a target through this API
+    /// (`set_kinematic_translation`, `set_character_rotation`,
+    /// `move_character*`) since the last step. A body in here whose
+    /// `Transform` was also written is two writers disagreeing about one
+    /// pose: `physics_step` fails with `PHYSICS_POSE_CONFLICT` (ADR-0059).
+    /// Only membership is read, so its iteration order never matters.
+    pub(crate) staged: HashSet<hecs::Entity>,
 }
 
 impl PhysicsState {
@@ -80,6 +87,7 @@ impl PhysicsState {
             return false;
         };
         body.set_next_kinematic_translation(translation);
+        self.staged.insert(entity);
         true
     }
 }
@@ -146,6 +154,81 @@ fn evict_despawned(state: &mut PhysicsState, world: &hecs::World) {
     }
 }
 
+/// Gives every kinematic body whose `Transform` was written since the last
+/// step that pose as its target for this step (ADR-0059), so a system or a
+/// script moves a door, a curtain or a platform by writing its `Transform`
+/// and the collider follows. A write is found by comparing, not marking:
+/// `physics_step` leaves each moving body's `Transform` equal to its rapier
+/// pose bit for bit, so a position or rotation that differs from the
+/// body's pose was written by someone else. Scale is never compared;
+/// colliders don't scale.
+///
+/// Fails, before changing anything, when a written pose is invalid
+/// (`PHYSICS_INVALID_POSE`), when the body is fixed or dynamic
+/// (`PHYSICS_BODY_NOT_KINEMATIC`), or when the same body was also given a
+/// target through `PhysicsState` this tick (`PHYSICS_POSE_CONFLICT`).
+fn follow_written_transforms(
+    state: &mut PhysicsState,
+    world: &hecs::World,
+) -> Result<(), PhysicsError> {
+    let mut bodies: Vec<(hecs::Entity, rp::RigidBodyHandle)> =
+        state.bodies.iter().map(|(&e, &h)| (e, h)).collect();
+    bodies.sort_by_key(|(e, _)| e.to_bits());
+
+    let mut targets = Vec::new();
+    for (entity, handle) in bodies {
+        let Some(body) = state.world.bodies.get(handle) else {
+            continue;
+        };
+        let Ok(transform) = world.get::<&Transform>(entity) else {
+            continue;
+        };
+        let same_bits =
+            |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+        if same_bits(
+            &transform.position.to_array(),
+            &body.translation().to_array(),
+        ) && same_bits(&transform.rotation.to_array(), &body.rotation().to_array())
+        {
+            continue;
+        }
+        let label = format!("{entity:?}");
+        if !body.is_kinematic() {
+            return Err(PhysicsError::BodyNotKinematic {
+                entity: label,
+                body_type: if body.is_fixed() { "fixed" } else { "dynamic" }.to_string(),
+            });
+        }
+        if state.staged.contains(&entity) {
+            return Err(PhysicsError::PoseConflict { entity: label });
+        }
+        if !transform.position.is_finite() {
+            return Err(PhysicsError::InvalidPose {
+                entity: label,
+                reason: format!("position {} is not finite", transform.position),
+            });
+        }
+        let rotation = transform.rotation;
+        let length = rotation.length();
+        if !rotation.is_finite() || !length.is_normal() {
+            return Err(PhysicsError::InvalidPose {
+                entity: label,
+                reason: format!("rotation {rotation} is not finite and non-zero"),
+            });
+        }
+        targets.push((
+            handle,
+            rp::Pose::from_parts(transform.position, rotation / length),
+        ));
+    }
+    for (handle, pose) in targets {
+        if let Some(body) = state.world.bodies.get_mut(handle) {
+            body.set_next_kinematic_position(pose);
+        }
+    }
+    Ok(())
+}
+
 /// Steps physics by one tick: evicts any despawned entity's body first
 /// (see `evict_despawned`/ADR-0011), validates and lazily registers
 /// newly-spawned `(RigidBody, Collider, Transform)` entities into the
@@ -202,6 +285,9 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         state.colliders.insert(entity, collider_handle);
         state.entity_by_collider.insert(collider_handle, entity);
     }
+
+    follow_written_transforms(state, args.world)?;
+    state.staged.clear();
 
     state.world.integration_parameters.dt = args.dt;
     state.world.step();
@@ -979,6 +1065,202 @@ mod tests {
             position
         };
 
+        assert_eq!(run(), run());
+    }
+
+    /// A system that swings `door` open about +Y by `rate` radians a tick,
+    /// by writing its `Transform` (ADR-0059).
+    fn swing(sim: &mut Sim, door: hecs::Entity, rate: f32) {
+        let mut transform = sim.world.get::<&mut Transform>(door).unwrap();
+        transform.rotation = glam::Quat::from_rotation_y(rate) * transform.rotation;
+    }
+
+    #[test]
+    fn a_kinematic_body_follows_its_written_transform_and_its_collider_with_it() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        // A 2 m leaf hinged at its origin, its box offset half a leaf along +X.
+        let mut collider = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(1.0, 1.0, 0.05),
+        });
+        collider.offset = Vec3::new(1.0, 1.0, 0.0);
+        let door = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::KinematicPositionBased,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            collider,
+            Transform::from_position(Vec3::new(0.0, 0.0, 0.0)),
+        ));
+        sim.step().unwrap();
+        assert!(
+            (collider_world_translation(&sim, door) - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-5
+        );
+
+        // Written after physics ran, as a script would be: the next step
+        // takes it, and leaves the Transform exactly as written.
+        let quarter = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let written = Transform {
+            position: Vec3::new(0.5, 0.0, 0.0),
+            rotation: quarter,
+            scale: Vec3::ONE,
+        };
+        *sim.world.get::<&mut Transform>(door).unwrap() = written;
+        sim.step().unwrap();
+        let after = *sim.world.get::<&Transform>(door).unwrap();
+        assert_eq!(after.position, written.position);
+        assert!(
+            after.rotation.dot(quarter).abs() > 1.0 - 1e-6,
+            "{}",
+            after.rotation
+        );
+        // +X turned a quarter about +Y is -Z.
+        let center = collider_world_translation(&sim, door);
+        assert!(
+            (center - Vec3::new(0.5, 1.0, -1.0)).length() < 1e-5,
+            "{center}"
+        );
+
+        // Nothing written: it stays.
+        sim.run(10).unwrap();
+        assert_eq!(
+            sim.world.get::<&Transform>(door).unwrap().position,
+            written.position
+        );
+        assert!((collider_world_translation(&sim, door) - center).length() < 1e-5);
+    }
+
+    #[test]
+    fn a_door_written_open_pushes_a_dynamic_ball_out_of_its_way() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        spawn_ground(&mut sim);
+        let mut collider = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(1.0, 1.0, 0.05),
+        });
+        collider.offset = Vec3::new(1.0, 1.0, 0.0);
+        let door = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::KinematicPositionBased,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            collider,
+            Transform::from_position(Vec3::new(0.0, 0.1, 0.0)),
+        ));
+        // A ball resting 0.7 m behind the leaf's middle, in the swing's path.
+        let ball = spawn_ball(&mut sim, 0.6);
+        sim.world.get::<&mut Transform>(ball).unwrap().position = Vec3::new(1.0, 0.6, -0.7);
+        sim.run(30).unwrap();
+        let before = sim.world.get::<&Transform>(ball).unwrap().position;
+
+        for _ in 0..60 {
+            swing(&mut sim, door, std::f32::consts::FRAC_PI_2 / 60.0);
+            sim.step().unwrap();
+        }
+        let after = sim.world.get::<&Transform>(ball).unwrap().position;
+        assert!(
+            (after - before).length() > 0.3,
+            "the ball should have been swept along, it went from {before} to {after}"
+        );
+    }
+
+    #[test]
+    fn moving_a_fixed_or_dynamic_body_by_its_transform_fails_the_tick() {
+        for body_type in [BodyType::Fixed, BodyType::Dynamic] {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut().add_system("physics", physics_step);
+            let entity = sim.world.spawn((
+                RigidBody {
+                    body_type,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                Collider::new(ColliderShape::Sphere { radius: 0.5 }),
+                Transform::from_position(Vec3::new(0.0, 5.0, 0.0)),
+            ));
+            sim.step().unwrap();
+            // Scale alone isn't a move: colliders don't scale.
+            sim.world.get::<&mut Transform>(entity).unwrap().scale = Vec3::splat(2.0);
+            sim.step().unwrap();
+
+            sim.world.get::<&mut Transform>(entity).unwrap().position.x += 1.0;
+            let (system, error) = sim.step().unwrap_err();
+            assert_eq!(system, "physics");
+            assert_eq!(error.code, "PHYSICS_BODY_NOT_KINEMATIC");
+            assert!(
+                error.message.contains("kinematic_position_based"),
+                "{}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_transform_written_and_a_target_staged_in_one_tick_conflict() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        let mover = spawn_kinematic(&mut sim, Vec3::new(0.0, 2.0, 0.0));
+        sim.step().unwrap();
+
+        // Either on its own is fine.
+        sim.resources
+            .get_mut::<PhysicsState>()
+            .unwrap()
+            .set_kinematic_translation(mover, Vec3::new(1.0, 2.0, 0.0));
+        sim.step().unwrap();
+        sim.world.get::<&mut Transform>(mover).unwrap().position.x = 2.0;
+        sim.step().unwrap();
+        assert_eq!(
+            sim.world.get::<&Transform>(mover).unwrap().position,
+            Vec3::new(2.0, 2.0, 0.0)
+        );
+
+        sim.world.get::<&mut Transform>(mover).unwrap().position.x = 3.0;
+        sim.resources
+            .get_mut::<PhysicsState>()
+            .unwrap()
+            .set_kinematic_translation(mover, Vec3::new(4.0, 2.0, 0.0));
+        let (_, error) = sim.step().unwrap_err();
+        assert_eq!(error.code, "PHYSICS_POSE_CONFLICT");
+    }
+
+    #[test]
+    fn an_invalid_written_pose_fails_the_tick() {
+        for bad in [
+            Transform::from_position(Vec3::new(f32::NAN, 0.0, 0.0)),
+            Transform {
+                rotation: glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+                ..Transform::default()
+            },
+        ] {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut().add_system("physics", physics_step);
+            let mover = spawn_kinematic(&mut sim, Vec3::new(0.0, 2.0, 0.0));
+            sim.step().unwrap();
+            *sim.world.get::<&mut Transform>(mover).unwrap() = bad;
+            let (_, error) = sim.step().unwrap_err();
+            assert_eq!(error.code, "PHYSICS_INVALID_POSE");
+        }
+    }
+
+    #[test]
+    fn a_swinging_door_is_deterministic() {
+        let run = || {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut().add_system("physics", physics_step);
+            spawn_ground(&mut sim);
+            let door = spawn_kinematic(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+            let ball = spawn_ball(&mut sim, 3.0);
+            for _ in 0..120 {
+                swing(&mut sim, door, 0.01);
+                sim.step().unwrap();
+            }
+            let door = *sim.world.get::<&Transform>(door).unwrap();
+            let ball = *sim.world.get::<&Transform>(ball).unwrap();
+            (door.rotation.to_array(), ball.position.to_array())
+        };
         assert_eq!(run(), run());
     }
 }

@@ -162,6 +162,13 @@ components.Material = { roughness = 0.6 }      # optional per-field override
 
 `games/campsite/scenes/props.toml` is a working library. `crates/engine-cli/tests/fixtures/scenes/kit_alley.toml` (with `kit/`) is a small kit: module prefabs, a wall library including them, and overrides at depth.
 
+## Moving bodies (doors, curtains, platforms)
+
+A `kinematic_position_based` body follows its `Transform` ([ADR-0059](docs/decisions/0059-moving-doors-kinematic-bodies-follow-their-transform.md)). To move a door, write its `Transform` from a system or a script (return `Transform` from the script's function). Physics moves the collider to that pose over the next step, so it pushes dynamic bodies and a first-person player in its way. The entity's origin is the pivot: put a gate leaf's origin at its hinge, and its `Collider.offset` beside it. A script's write is picked up the tick after (scripts run after every system). `crates/engine-cli/tests/fixtures/scenes/moving_doors.toml` is a working example.
+
+- Failures: `PHYSICS_BODY_NOT_KINEMATIC` (a `fixed` or `dynamic` body's `Transform` moved after its first tick), `PHYSICS_POSE_CONFLICT` (written and also moved through `PhysicsState` in one tick), `PHYSICS_INVALID_POSE` (a non-finite position or a non-finite or zero rotation).
+- Give a moving mesh `MeshRef.in_light_probes = false`. A mesh the light probes see recaptures them on every frame it moves (~0.2 s on the alley, shown as `stats.probes` in `render`'s output).
+
 ## Determinism
 
 Every operation is a pure function of `(seed, scene-or-scenario, referenced .lua scripts)` — same seed, same output, byte-for-byte. `engine test`/`weft_test` exist specifically to assert this: they run the same source twice and diff the JSON. If you're debugging "why did this scene produce X," reproduce it with `inspect`/`weft_inspect` at a fixed seed rather than assuming any hidden state.
