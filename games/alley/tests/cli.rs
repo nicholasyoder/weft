@@ -641,8 +641,9 @@ fn wall_fixtures_hang_on_plain_wall() {
             let prefix = format!("{wall}/f{storey}c{column:02}/");
             for name in names.iter().filter(|n| n.starts_with(&prefix)) {
                 let role = name[prefix.len()..].split('/').next().unwrap();
+                // A plain wall and its dado, and their solids.
                 assert!(
-                    ["wall", "dado", "band"].contains(&role),
+                    ["wall", "dado", "band", "wall_solid", "dado_solid"].contains(&role),
                     "{instance} hangs over {name}"
                 );
             }

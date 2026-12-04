@@ -1,0 +1,222 @@
+# The alley's collision, module by module: what the player's capsule is
+# stopped by, fitted to what the kits' modules show (alley M2). Each
+# prefab here is the collision for one module (or a wall-with-a-hole
+# module and the door that fills it), in the module's own frame, as
+# scenes/kit/ places it: bottom-right corner at the origin, front +Z, the
+# wall plane at z = 0. A bay in walls.toml places a module and its solid
+# at the same spot, so a wall gets collision by composition.
+#
+# Every solid is a fixed box, one collider per entity: a part with no
+# mesh. Boxes reach back to z = -0.5 (deeper than every recess) and are
+# sized from the modules' surfaces, read off the glTFs' front-facing
+# triangles: a front face is the module's front-most surface over the
+# box's span, to the nearest centimetre. Only the ground storey (0-3 m)
+# is modelled: the player's capsule reaches 2.2 m at a jump's top (2.5 m
+# from the tyres), so each wall's upper storeys are one box at the wall
+# plane (walls.toml). `assets-src/check_layout.py` measures the fit:
+# where the capsule is stopped against what's seen.
+#
+# What isn't modelled: the factory's walls behind its 10 cm dado, which
+# holds the capsule off whatever is flatter above it: their frames and
+# window reveals only count in the dado's gaps. Relief within 3 cm of a
+# box's face (the check's tolerance), and steps under 9 cm at the
+# street, which the capsule rides over.
+#
+# Written once from the measured profiles and kept by hand: a module
+# placed somewhere new (the fire escape's kit, a ground-floor module not
+# used yet) gets its solid here, sized the same way, and the check run.
+
+# A plain apartments wall module, or one with a window's hole (the window's
+# solid fills it): its plane.
+[prefab.apartments_wall_solid]
+part = [
+  { name = "wall", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.5, 1.5, 0.25] }, offset = [-1.5, 1.5, -0.25] } },
+]
+
+# apartments_dado_standard_standard_01: the ground floor's band, 0.5 m
+# tall: its face is 2 cm proud (its bevelled top 4 cm).
+[prefab.apartments_dado_solid]
+part = [
+  { name = "dado", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.5, 0.25, 0.26] }, offset = [-1.5, 0.25, -0.24] } },
+]
+
+# apartments_dado_door_centered_small_01: the band with a cut from x = -2.15 to -0.85
+# for a door, or a ground-floor window's apron (P19).
+[prefab.apartments_dado_door_small_solid]
+part = [
+  { name = "dado_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.425, 0.25, 0.26] }, offset = [-2.575, 0.25, -0.24] } },
+  { name = "dado_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.425, 0.25, 0.26] }, offset = [-0.425, 0.25, -0.24] } },
+]
+
+# apartments_dado_door_centered_large_01: the band with a cut from x = -2.45 to -0.55
+# for a door, or a ground-floor window's apron (P19).
+[prefab.apartments_dado_door_large_solid]
+part = [
+  { name = "dado_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.275, 0.25, 0.26] }, offset = [-2.725, 0.25, -0.24] } },
+  { name = "dado_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.275, 0.25, 0.26] }, offset = [-0.275, 0.25, -0.24] } },
+]
+
+# apartments_dado_door_offset_small_01: the band with a cut from x = -1.35 to -0.15
+# for a door, or a ground-floor window's apron (P19).
+[prefab.apartments_dado_door_offset_solid]
+part = [
+  { name = "dado_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.825, 0.25, 0.26] }, offset = [-2.175, 0.25, -0.24] } },
+  { name = "dado_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.075, 0.25, 0.26] }, offset = [-0.075, 0.25, -0.24] } },
+]
+
+# apartments_dado_door_window_small_01: the band with a cut from x = -2.85 to -0.15
+# for a door, or a ground-floor window's apron (P19).
+[prefab.apartments_dado_door_window_solid]
+part = [
+  { name = "dado_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.075, 0.25, 0.26] }, offset = [-2.925, 0.25, -0.24] } },
+  { name = "dado_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.075, 0.25, 0.26] }, offset = [-0.075, 0.25, -0.24] } },
+]
+
+# apartments_window_centered_small_01 on the ground floor: its frame, sill
+# and apron down to the street, which the capsule meets at the sill (8 cm
+# proud, 0.45 m up), and its head trim from 2 m (10 cm within a jump's
+# reach, 15 cm at its top). The glass is recessed, but the sill keeps the
+# capsule out of it.
+[prefab.apartments_window_small_solid]
+part = [
+  { name = "body", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.505, 1.0, 0.29] }, offset = [-1.495, 1.0, -0.21] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.565, 0.15, 0.3] }, offset = [-1.495, 2.15, -0.2] } },
+]
+
+# apartments_window_centered_large_01, as the small one.
+[prefab.apartments_window_large_solid]
+part = [
+  { name = "body", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.01, 1.0, 0.29] }, offset = [-1.5, 1.0, -0.21] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.06, 0.15, 0.3] }, offset = [-1.5, 2.15, -0.2] } },
+]
+
+# apartments_window_centered_double_01: two windows with 45 cm of wall
+# between them, a niche the capsule can reach the back of.
+[prefab.apartments_window_double_solid]
+part = [
+  { name = "body_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.525, 1.0, 0.29] }, offset = [-2.235, 1.0, -0.21] } },
+  { name = "head_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.575, 0.15, 0.3] }, offset = [-2.235, 2.15, -0.2] } },
+  { name = "body_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.525, 1.0, 0.29] }, offset = [-0.735, 1.0, -0.21] } },
+  { name = "head_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.575, 0.15, 0.3] }, offset = [-0.735, 2.15, -0.2] } },
+]
+
+# apartments_wall_door_centered_small_01 and the door in its hole
+# (apartments_door_centered_small_01): the wall either side, the jambs
+# (5 cm proud), the leaf in its 0.98 m opening 15 cm back from the wall,
+# so the capsule steps into the doorway, its handle (5 cm off the leaf),
+# and the pediment over it.
+[prefab.apartments_door_small_solid]
+part = [
+  { name = "wall_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.44, 1.5, 0.25] }, offset = [-2.56, 1.5, -0.25] } },
+  { name = "jamb_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.065, 1.15, 0.275] }, offset = [-2.055, 1.15, -0.225] } },
+  { name = "leaf", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.49, 1.15, 0.175] }, offset = [-1.5, 1.15, -0.325] } },
+  { name = "handle", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.07, 0.03, 0.2] }, offset = [-1.17, 1.05, -0.3] } },
+  { name = "jamb_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.065, 1.15, 0.275] }, offset = [-0.945, 1.15, -0.225] } },
+  { name = "wall_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.44, 1.5, 0.25] }, offset = [-0.44, 1.5, -0.25] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.74, 0.35, 0.35] }, offset = [-1.5, 2.65, -0.15] } },
+]
+
+# apartments_wall_door_centered_large_01 and its door, as the small one,
+# with a 1.58 m opening: double doors, a handle on each leaf.
+[prefab.apartments_door_large_solid]
+part = [
+  { name = "wall_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.29, 1.5, 0.25] }, offset = [-2.71, 1.5, -0.25] } },
+  { name = "jamb_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.065, 1.15, 0.275] }, offset = [-2.355, 1.15, -0.225] } },
+  { name = "leaf", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.79, 1.15, 0.175] }, offset = [-1.5, 1.15, -0.325] } },
+  { name = "handle_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.07, 0.03, 0.2] }, offset = [-1.63, 1.05, -0.3] } },
+  { name = "handle_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.07, 0.03, 0.2] }, offset = [-1.37, 1.05, -0.3] } },
+  { name = "jamb_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.065, 1.15, 0.275] }, offset = [-0.645, 1.15, -0.225] } },
+  { name = "wall_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.29, 1.5, 0.25] }, offset = [-0.29, 1.5, -0.25] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.04, 0.35, 0.35] }, offset = [-1.5, 2.65, -0.15] } },
+]
+
+# apartments_wall_door_offset_small_01 and its door: a plain frame (3 cm)
+# round a 0.97 m opening, the leaf 15 cm back, with its handle.
+[prefab.apartments_door_offset_solid]
+part = [
+  { name = "wall_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.845, 1.5, 0.25] }, offset = [-2.155, 1.5, -0.25] } },
+  { name = "jamb_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.035, 1.13, 0.265] }, offset = [-1.275, 1.13, -0.235] } },
+  { name = "leaf", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.485, 1.1, 0.175] }, offset = [-0.755, 1.1, -0.325] } },
+  { name = "handle", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.07, 0.03, 0.2] }, offset = [-0.42, 1.05, -0.3] } },
+  { name = "jamb_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.04, 1.13, 0.265] }, offset = [-0.23, 1.13, -0.235] } },
+  { name = "wall_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.095, 1.5, 0.25] }, offset = [-0.095, 1.5, -0.25] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.485, 0.4, 0.265] }, offset = [-0.755, 2.6, -0.235] } },
+]
+
+# A plain factory wall module, or one with a window's hole (the windows sit
+# above the dado and no further out than it): its plane.
+[prefab.factory_wall_solid]
+part = [
+  { name = "wall", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.5, 1.5, 0.25] }, offset = [-1.5, 1.5, -0.25] } },
+]
+
+# factory_dado_standard_standard_01: the ground floor's band, 10 cm proud
+# and 0.55 m tall.
+[prefab.factory_dado_solid]
+part = [
+  { name = "dado", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.5, 0.275, 0.3] }, offset = [-1.5, 0.275, -0.2] } },
+]
+
+# factory_dado_door_centered_small_01: the band with a 1 m gap for a door.
+[prefab.factory_dado_door_solid]
+part = [
+  { name = "dado_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.275, 0.3] }, offset = [-2.5, 0.275, -0.2] } },
+  { name = "dado_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.275, 0.3] }, offset = [-0.5, 0.275, -0.2] } },
+]
+
+# factory_wall_door_centered_small_01 and its door
+# (factory_door_centered_small_01): the wall and the door's frame (3 cm),
+# and the leaf in its 0.95 m opening 8 cm back, in the dado's gap: the
+# capsule steps 18 cm into the doorway from the dado's face.
+[prefab.factory_door_small_solid]
+part = [
+  { name = "wall_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.51, 1.5, 0.265] }, offset = [-2.49, 1.5, -0.235] } },
+  { name = "leaf", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.475, 1.075, 0.21] }, offset = [-1.505, 1.075, -0.29] } },
+  { name = "wall_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.515, 1.5, 0.265] }, offset = [-0.515, 1.5, -0.235] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.475, 0.425, 0.265] }, offset = [-1.505, 2.575, -0.235] } },
+]
+
+# factory_wall_door_centered_small_01 with nothing in its 1.0 x 2.2 m
+# hole: the scene's roller shutter covers it, with its own collider. The
+# back closes the hole 20 cm in, behind the shutter.
+[prefab.factory_shutter_opening_solid]
+part = [
+  { name = "wall_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.5, 0.25] }, offset = [-2.5, 1.5, -0.25] } },
+  { name = "back", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.1, 0.15] }, offset = [-1.5, 1.1, -0.35] } },
+  { name = "wall_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.5, 0.25] }, offset = [-0.5, 1.5, -0.25] } },
+  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.4, 0.25] }, offset = [-1.5, 2.6, -0.25] } },
+]
+
+# factory_wall_door_garage_door_01 and its doors (factory_door_garage_door_01),
+# 6 m wide: a pedestrian door (1.07 m, 0.29 m back) and the roller door
+# (3.1 m, 0.31 m back, between 6 cm reveals at 0.26), each in a gap of the
+# dado. Leaves split the difference with their reveals. The door's
+# frame (17 cm back) shows under its lintel up to 2.3 m, in a jump's reach.
+[prefab.factory_garage_solid]
+part = [
+  { name = "pier_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.23, 1.5, 0.25] }, offset = [-5.77, 1.5, -0.25] } },
+  { name = "door", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.535, 1.075, 0.11] }, offset = [-5.005, 1.075, -0.39] } },
+  { name = "door_frame", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.535, 0.075, 0.165] }, offset = [-5.005, 2.225, -0.335] } },
+  { name = "door_head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.535, 0.35, 0.25] }, offset = [-5.005, 2.65, -0.25] } },
+  { name = "pier_middle", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.46, 1.5, 0.25] }, offset = [-4.01, 1.5, -0.25] } },
+  { name = "garage", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.555, 1.29, 0.105] }, offset = [-1.995, 1.29, -0.395] } },
+  { name = "garage_head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.555, 0.21, 0.265] }, offset = [-1.995, 2.79, -0.235] } },
+  { name = "pier_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.22, 1.5, 0.25] }, offset = [-0.22, 1.5, -0.25] } },
+]
+
+# factory_dado_garage_door_01: the band, 6 m, with gaps for both doors.
+[prefab.factory_dado_garage_solid]
+part = [
+  { name = "dado_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.25, 0.275, 0.3] }, offset = [-5.75, 0.275, -0.2] } },
+  { name = "dado_middle", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.275, 0.3] }, offset = [-4.0, 0.275, -0.2] } },
+  { name = "dado_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.25, 0.275, 0.3] }, offset = [-0.25, 0.275, -0.2] } },
+]
+
+# factory_wall_pier_standard_01, the brick pilaster framing the gate's
+# opening (8 cm proud), and its pedestal in the dado
+# (factory_dado_pier_pedestal_01, 13 cm proud, 0.75 m tall).
+[prefab.factory_pier_solid]
+part = [
+  { name = "pier", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.15, 1.5, 0.29] }, offset = [0.0, 1.5, -0.21] } },
+  { name = "pedestal", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.2, 0.375, 0.315] }, offset = [0.0, 0.375, -0.185] } },
+]

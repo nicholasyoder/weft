@@ -11,7 +11,7 @@ mesh's space, and the glTF node and material it came from. The kits are
 imported with `--kit`, as the fetch imports them, so their meshes are in
 their nodes' own space, as the walls place them.
 
-Two checks, both reported, neither fixing anything (alley P19):
+Three checks, all reported, none fixing anything (alley P19, P39):
 
 1. Walls: places each wall prefab of scenes/walls.toml at the origin in
    a scratch scene, so `alley inspect` gives every piece in its wall's
@@ -26,6 +26,19 @@ Two checks, both reported, neither fixing anything (alley P19):
    sill, a surround, a dado: boxes are loose, so read each hit against a
    render), and each prop instance's lowest point when it isn't on the
    street.
+3. Collision (`--only collision`, about a minute): where the player's
+   capsule is stopped, against what's seen. Top-down on a 1 cm grid over
+   the alley, in slabs of the capsule's height (its round ends narrower,
+   nothing under the 9 cm it rides over), standing and at a jump's top:
+   the visible footprint (every mesh's surface) and the physical one
+   (every static collider), the area the capsule can reach from the
+   start, and where in it the body would be inside a visible surface, or
+   is stopped short of one (an invisible wall), by over 3, 5, 10 and 20
+   cm, named after the nearest mesh or collider. scenes/solids.toml was
+   fitted with it.
+
+`--only walls|props|collision` runs one check; `--scene` checks a scratch
+copy of the scene instead of the real one.
 """
 
 import argparse
@@ -117,11 +130,33 @@ def triangles(mesh):
     for prim in g["meshes"][node["mesh"]]["primitives"]:
         if g["materials"][prim["material"]]["name"] != mesh["material"]:
             continue
-        v = accessor(prim["attributes"]["POSITION"], np.float32, 3)
+        v = accessor(prim["attributes"]["POSITION"], np.float32, 3).astype(np.float64)
+        if not mesh["kit"]:
+            # A plain import bakes the node's global transform into the
+            # mesh (ADR-0005); a kit keeps node space (ADR-0057).
+            m = node_matrix(g, mesh["node_index"])
+            v = v @ m[:3, :3].T + m[:3, 3]
         ct = g["accessors"][prim["indices"]]["componentType"]
         idx = accessor(prim["indices"], {5121: np.uint8, 5123: np.uint16, 5125: np.uint32}[ct], 1).reshape(-1, 3)
-        return v[idx].astype(np.float64)
+        return v[idx]
     sys.exit(f"error: no primitive with material {mesh['material']} on node {mesh['node']}")
+
+
+def node_matrix(g, index):
+    """A glTF node's global transform."""
+    parents = {c: i for i, n in enumerate(g["nodes"]) for c in n.get("children", [])}
+    m = np.eye(4)
+    while index is not None:
+        n = g["nodes"][index]
+        if "matrix" in n:
+            local = np.array(n["matrix"]).reshape(4, 4).T
+        else:
+            local = np.eye(4)
+            local[:3, :3] = rotation(n.get("rotation", [0, 0, 0, 1])) * np.array(n.get("scale", [1, 1, 1]))
+            local[:3, 3] = n.get("translation", [0, 0, 0])
+        m = local @ m
+        index = parents.get(index)
+    return m
 
 
 # --- 1. walls: overlapping surfaces ------------------------------------------------
@@ -233,8 +268,8 @@ def rotation(q):
     )
 
 
-def check_props(alley, found):
-    world = run(alley, "inspect", "--scene", SCENE, "--ticks", "1", "--format", "json")
+def check_props(alley, found, scene):
+    world = run(alley, "inspect", "--scene", scene, "--ticks", "1", "--format", "json")
     ents = []
     for e in world["entities"]:
         c = e["components"]
@@ -285,9 +320,244 @@ def check_props(alley, found):
             print(f"  {i}: lowest point y = {m:.3f}")
 
 
+# --- 3. collision: what the player feels against what they see ----------------------
+
+GRID = 0.01
+X0, X1, Z0, Z1 = -3.8, 3.8, -22.0, 22.0
+RADIUS, HALF_HEIGHT = 0.3, 0.6  # the player's capsule
+BOTTOM = 0.015  # its lowest point standing on the street (rapier's skin)
+JUMP = 0.4  # engine-controller's jump height
+RIDE = 0.09  # it rides over anything lower (no step-up)
+START = (0.0, 17.0)
+DELTAS = (0.03, 0.05, 0.1, 0.2)
+
+
+def capsule_slices(bottom):
+    """The capsule with its tip at `bottom` as (y0, y1, radius) slabs: its
+    round ends in three slabs each, at each slab's widest; nothing below
+    RIDE."""
+    r, c0 = RADIUS, bottom + RADIUS
+    c1 = c0 + 2 * HALF_HEIGHT
+    out = []
+    for a, b in itertools.pairwise([bottom, bottom + 0.1, bottom + 0.2, c0]):
+        a = max(a, RIDE)
+        if b > a:
+            out.append((a, b, np.sqrt(max(r * r - (c0 - b) ** 2, 0.0))))
+    out.append((max(c0, RIDE), c1, r))
+    for a, b in itertools.pairwise([c1, c1 + 0.1, c1 + 0.2, c1 + r]):
+        out.append((a, b, np.sqrt(max(r * r - (a - c1) ** 2, 0.0))))
+    return out
+
+
+SHAPE = (int(round((X1 - X0) / GRID)), int(round((Z1 - Z0) / GRID)))
+
+
+def surface_points(tris, spacing=0.015):
+    """Points over each triangle, about `spacing` apart."""
+    e = np.max(np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2), axis=1)
+    k = np.ceil(e / spacing).astype(int) + 1
+    out = []
+    for n in np.unique(k):
+        sel = tris[k == n]
+        u, v = np.meshgrid(np.linspace(0, 1, n), np.linspace(0, 1, n))
+        m = (u + v) <= 1 + 1e-9
+        u, v = u[m][None, :, None], v[m][None, :, None]
+        for chunk in range(0, len(sel), max(1, 2_000_000 // len(u[0]))):
+            t = sel[chunk : chunk + max(1, 2_000_000 // len(u[0]))]
+            pts = t[:, None, 0] + u * (t[:, None, 1] - t[:, None, 0]) + v * (t[:, None, 2] - t[:, None, 0])
+            out.append(pts.reshape(-1, 3))
+    return np.concatenate(out)
+
+
+def cells(x, z):
+    return ((x - X0) / GRID).astype(int), ((z - Z0) / GRID).astype(int)
+
+
+def dilate(mask, radius):
+    """`mask` grown by a disc of `radius` metres."""
+    rc = radius / GRID
+    if rc <= 0:
+        return mask.copy()
+    out = np.zeros_like(mask)
+    c = np.pad(np.cumsum(mask, axis=0, dtype=np.int32), ((1, 0), (0, 0)))
+    n = mask.shape[0]
+    idx = np.arange(n)
+    for dz in range(-int(rc), int(rc) + 1):
+        w = int(np.sqrt(max(rc * rc - dz * dz, 0.0)))
+        row = (c[np.minimum(idx + w + 1, n)] - c[np.maximum(idx - w, 0)]) > 0
+        if dz >= 0:
+            out[:, dz:] |= row[:, : mask.shape[1] - dz]
+        else:
+            out[:, :dz] |= row[:, -dz:]
+    return out
+
+
+def flood(free, seed):
+    """The 4-connected component of `free` holding `seed`, by sweeping
+    whole runs along each axis until nothing changes."""
+    reach = np.zeros_like(free)
+    reach[seed] = free[seed]
+    while True:
+        before = reach.sum()
+        for axis in (0, 1):
+            f = np.moveaxis(free, axis, 0)
+            r = np.moveaxis(reach, axis, 0)
+            starts = np.vstack([f[:1], f[1:] & ~f[:-1]])
+            label = np.cumsum(starts, axis=0) * f
+            hit = np.zeros((label.max() + 1, f.shape[1]), bool)
+            cols = np.broadcast_to(np.arange(f.shape[1]), f.shape)
+            hit[label[r], cols[r]] = True
+            hit[0] = False
+            r |= hit[label, cols]
+        if reach.sum() == before:
+            return reach
+
+
+def check_collision(alley, found, scene):
+    world = run(alley, "inspect", "--scene", scene, "--ticks", "1", "--format", "json")
+    standing, jumping = capsule_slices(BOTTOM), capsule_slices(BOTTOM + JUMP)
+    slabs = standing + jumping
+    vis = [np.zeros(SHAPE, bool) for _ in slabs]
+    col = [np.zeros(SHAPE, bool) for _ in slabs]
+    vis_owner = np.full(SHAPE, -1, np.int32)
+    col_owner = np.full(SHAPE, -1, np.int32)
+    names = []
+    top = slabs[-1][1]
+    for e in world["entities"]:
+        c = e["components"]
+        t = c.get("Transform", {"position": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]})
+        R, pos = rotation(t["rotation"]), np.array(t["position"])
+        if "MeshRef" in c and isinstance(c["MeshRef"]["mesh"], dict):
+            tris = triangles(found[c["MeshRef"]["mesh"]["asset"]])
+            tris = (tris * np.array(t["scale"])) @ R.T + pos
+            y = tris[:, :, 1]
+            tris = tris[(y.max(1) >= RIDE) & (y.min(1) <= top)]
+            if len(tris):
+                names.append(c["SceneName"])
+                p = surface_points(tris)
+                i, k = cells(p[:, 0], p[:, 2])
+                ok = (i >= 0) & (i < SHAPE[0]) & (k >= 0) & (k < SHAPE[1])
+                for s, (y0, y1, _) in enumerate(slabs):
+                    m = ok & (p[:, 1] >= y0) & (p[:, 1] <= y1)
+                    vis[s][i[m], k[m]] = True
+                    vis_owner[i[m], k[m]] = len(names) - 1
+        shape = c.get("Collider", {}).get("shape")
+        if shape is None or shape["kind"] == "half_space" or "FirstPerson" in c:
+            continue
+        if abs(R[1, 1] - 1) > 1e-6:
+            sys.exit(f"error: {c['SceneName']}'s collider is tilted; this check assumes turns about Y")
+        names.append(c["SceneName"])
+        centre = R @ np.array(c["Collider"]["offset"]) + pos
+        kind = shape["kind"]
+        if kind == "box":
+            half = np.array(shape["half_extents"])
+        elif kind in ("cylinder", "capsule"):
+            hh = shape["half_height"] + (shape["radius"] if kind == "capsule" else 0)
+            half = np.array([shape["radius"], hh, shape["radius"]])
+        else:
+            sys.exit(f"error: {c['SceneName']}: no rasterizer for a {kind} collider")
+        reach = np.linalg.norm(half[[0, 2]])
+        i0, k0 = cells(np.array([centre[0] - reach]), np.array([centre[2] - reach]))
+        i1, k1 = cells(np.array([centre[0] + reach]), np.array([centre[2] + reach]))
+        i0, k0 = max(i0[0], 0), max(k0[0], 0)
+        i1, k1 = min(i1[0] + 2, SHAPE[0]), min(k1[0] + 2, SHAPE[1])
+        if i1 <= i0 or k1 <= k0:
+            continue
+        X, Z = np.meshgrid(X0 + (np.arange(i0, i1) + 0.5) * GRID, Z0 + (np.arange(k0, k1) + 0.5) * GRID, indexing="ij")
+        dx, dz = X - centre[0], Z - centre[2]
+        lx, lz = R[0, 0] * dx + R[2, 0] * dz, R[0, 2] * dx + R[2, 2] * dz
+        if kind == "box":
+            inside = (np.abs(lx) <= half[0]) & (np.abs(lz) <= half[2])
+        else:
+            inside = lx * lx + lz * lz <= half[0] ** 2
+        for s, (y0, y1, _) in enumerate(slabs):
+            if centre[1] - half[1] <= y1 and centre[1] + half[1] >= y0:
+                col[s][i0:i1, k0:k1] |= inside
+        col_owner[i0:i1, k0:k1][inside] = len(names) - 1
+
+    def grown(masks, which, delta):
+        out = np.zeros(SHAPE, bool)
+        for s in which:
+            out |= dilate(masks[s], slabs[s][2] + delta)
+        return out
+
+    S, J = range(len(standing)), range(len(standing), len(slabs))
+    blocked = grown(col, S, 0.0)
+    seed = tuple(int(v) for v in np.concatenate(cells(np.array([START[0]]), np.array([START[1]]))))
+    area = flood(~blocked, seed)
+    ii, kk = np.nonzero(area)
+    print("== collision: where the player's capsule is stopped, against what's seen")
+    print(
+        f"  the player can stand on {area.sum() * GRID * GRID:.1f} m2: "
+        f"x {X0 + ii.min() * GRID:.2f}..{X0 + (ii.max() + 1) * GRID:.2f}, "
+        f"z {Z0 + kk.min() * GRID:.2f}..{Z0 + (kk.max() + 1) * GRID:.2f}"
+    )
+
+    def touching(region, wall):
+        """Cells of `region` with a 4-neighbour in `wall`."""
+        n = np.zeros(SHAPE, bool)
+        n[1:] |= wall[:-1]
+        n[:-1] |= wall[1:]
+        n[:, 1:] |= wall[:, :-1]
+        n[:, :-1] |= wall[:, 1:]
+        return region & n
+
+    def owner_near(grid, i, k, within):
+        w = int(within / GRID) + 1
+        sub = grid[max(i - w, 0) : i + w + 1, max(k - w, 0) : k + w + 1]
+        hits = np.argwhere(sub >= 0)
+        if len(hits) == 0:
+            return "?"
+        d = np.linalg.norm(hits - [min(i, w), min(k, w)], axis=1)
+        return names[sub[tuple(hits[d.argmin()])]]
+
+    def report(title, levels, grid, within):
+        """levels: cell -> how many DELTAS it exceeds (0 = fine)."""
+        print(f"  {title}:")
+        found_any = {}
+        for i, k in np.argwhere(levels > 0):
+            key = (owner_near(grid, i, k, within), i // 10, k // 10)
+            found_any[key] = max(found_any.get(key, 0), levels[i, k])
+        by_owner = {}
+        for (name, bi, bk), lv in found_any.items():
+            o = by_owner.setdefault(name, [0, [], []])
+            o[0] = max(o[0], lv)
+            o[1].append(X0 + bi * 10 * GRID)
+            o[2].append(Z0 + bk * 10 * GRID)
+        if not by_owner:
+            print(f"    none over {DELTAS[0] * 100:.0f} cm")
+        for name, (lv, xs, zs) in sorted(by_owner.items()):
+            print(
+                f"    {name}: over {DELTAS[lv - 1] * 100:.0f} cm, "
+                f"x {min(xs):.1f}..{max(xs) + 0.2:.1f}, z {min(zs):.1f}..{max(zs) + 0.2:.1f}"
+            )
+
+    for label, which, region, stop in (
+        ("standing", S, area, blocked),
+        ("at a jump's top", J, None, None),
+    ):
+        if region is None:
+            stop = grown(col, which, 0.0)
+            region = area & ~stop
+            wall = area & stop
+        else:
+            wall = ~region
+        clip = np.zeros(SHAPE, np.int8)
+        gap = np.zeros(SHAPE, np.int8)
+        edge = touching(region, wall)
+        for n, d in enumerate(DELTAS, 1):
+            clip[region & grown(vis, which, -d)] = n
+            gap[edge & ~grown(vis, which, d)] = n
+        print(f" {label} (capsule {slabs[which[0]][0]:.2f}..{slabs[which[-1]][1]:.2f} m):")
+        report("the body inside what's seen by", clip, vis_owner, RADIUS)
+        report("stopped short of what's seen by (an invisible wall)", gap, col_owner, RADIUS + 0.05)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--profile", default="debug", help="the cargo profile the binaries were built with")
+    p.add_argument("--only", choices=["walls", "props", "collision"], help="run one check")
+    p.add_argument("--scene", default=SCENE, help="the scene for the props and collision checks")
     args = p.parse_args()
     target = os.path.join(REPO, "target", args.profile)
     engine, alley = os.path.join(target, "engine"), os.path.join(target, "alley")
@@ -296,9 +566,13 @@ def main():
             sys.exit(f"error: {binary} not found; cargo build -p engine-cli --bin engine && cargo build -p alley")
     np.seterr(invalid="ignore")
     found = meshes(engine)
-    print("== walls: surfaces z-fighting")
-    check_walls(alley, found)
-    check_props(alley, found)
+    if args.only in (None, "walls"):
+        print("== walls: surfaces z-fighting")
+        check_walls(alley, found)
+    if args.only in (None, "props"):
+        check_props(alley, found, args.scene)
+    if args.only in (None, "collision"):
+        check_collision(alley, found, args.scene)
 
 
 if __name__ == "__main__":

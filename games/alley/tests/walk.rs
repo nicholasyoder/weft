@@ -97,22 +97,214 @@ fn the_street_is_clear_to_the_gate_and_the_gate_is_shut() {
     assert!((end.y - STANDING).abs() < 0.01, "{end}");
 }
 
-/// Jogging straight at either wall, at both ends and the middle, the
-/// capsule stops at the wall's face (x = ±2.95, sills and frames a few cm
-/// proud of it) and never gets through.
+/// Where a jog square at a wall (x = ±3) stops: the capsule's side at the
+/// wall's front-most surface there, `proud` metres in front of its plane
+/// (negative in a recess).
+fn stop_short_of(proud: f32) -> f32 {
+    3.0 - proud - RADIUS
+}
+
+/// Jogs from the street's middle at `z` square at the wall on `side`
+/// (-1 west, 1 east) and checks the capsule stops at the surface the
+/// player sees there, `proud` of the wall's plane: not short of it (an
+/// invisible wall) and not into it.
+fn assert_stops_at(z: f32, side: f32, proud: f32, what: &str) {
+    let mut sim = standing_at(Vec2::new(0.0, z), Vec2::new(side * 10.0, z));
+    let end = jog(&mut sim, 120);
+    let reached = end.x * side;
+    let expected = stop_short_of(proud);
+    assert!(
+        reached <= expected + 0.005 && reached > expected - 0.03,
+        "{what} (z = {z}): stopped {reached:.3} m out toward x = {}, expected {expected:.3}",
+        side * 3.0
+    );
+    assert!((end.z - z).abs() < 0.02, "{what}: slid to {end}");
+}
+
+/// Jogging straight at a plain stretch of either wall, the capsule stops
+/// at its dado: the apartments' 2 cm proud of the wall, the factory's
+/// 10 cm (alley M2: the walls' colliders are their modules', not one box
+/// a few cm proud of the wall plane).
 #[test]
-fn the_walls_hold_the_player_in() {
-    for z in [16.0, 1.5, -14.5] {
+fn the_walls_stop_the_player_at_their_dado() {
+    for (z, side, proud, what) in [
+        (16.5, -1.0, 0.02, "west f0c01, plain"),
+        (-4.5, -1.0, 0.02, "west f0c08, plain"),
+        (-13.5, -1.0, 0.02, "west f0c11, plain"),
+        (-1.5, -1.0, 0.08, "west f0c07, a window's sill"),
+        (16.5, 1.0, 0.10, "east f0c12, under a window"),
+        (-4.5, 1.0, 0.10, "east f0c05, under a window"),
+        (-1.5, 1.0, 0.10, "east f0c06, plain"),
+    ] {
+        assert_stops_at(z, side, proud, what);
+    }
+}
+
+/// The doors stand in recesses, and the player steps into them up to the
+/// leaf: the apartments' doors are 15 cm behind the wall (their handles 5
+/// cm off it; the double door's meet in its middle), the factory's 8 cm
+/// behind it (18 cm behind its dado), and its garage's doors 28-29 cm.
+/// The old one-box walls stopped the player 5 cm in front of all of them.
+#[test]
+fn the_player_steps_into_doorways() {
+    for (z, side, proud, what) in [
+        (13.5, -1.0, -0.15, "west f0c02, the small door"),
+        (
+            1.5,
+            -1.0,
+            -0.10,
+            "west f0c06, the double door, at its handles",
+        ),
+        (-11.1, -1.0, -0.15, "west f0c10, the offset door"),
+        (1.5, 1.0, -0.08, "east f0c07, the door"),
+        (-17.0, 1.0, -0.28, "east f0c01, the garage's side door"),
+        (-14.0, 1.0, -0.29, "east f0c01, the roller garage door"),
+    ] {
+        assert_stops_at(z, side, proud, what);
+    }
+}
+
+/// A doorway is as wide as it looks: the small door's opening is 0.98 m
+/// between its jambs (z 13.01 to 13.99), its handle at z 13.10-13.24.
+/// Jogging at the wall reaches the leaf where the capsule clears the
+/// jambs and the handle, and stops at the jambs' faces either side of it.
+/// (The handle is closer to its jamb than the capsule's radius, so a jog
+/// at it glances off the jamb's corner first.)
+#[test]
+fn a_doorway_is_as_wide_as_it_looks() {
+    for (z, proud, what) in [
+        (13.67, -0.15, "the small door's leaf, clear of its handle"),
+        (14.055, 0.05, "the small door's left jamb"),
+        (12.945, 0.05, "the small door's right jamb"),
+    ] {
+        assert_stops_at(z, -1.0, proud, what);
+    }
+}
+
+/// Walking along a wall with a hand on it, heading 10 degrees into it, past
+/// windows' sills (6 cm prouder than the apartments' dado), and the seams
+/// between the modules' boxes every 3 m: the player keeps the pace they'd
+/// keep in the open, so no edge between boxes catches a sliding capsule,
+/// and stays against the wall.
+#[test]
+fn walking_along_the_walls_nothing_snags() {
+    // (side, from z, to z, the closest the wall lets the capsule's axis):
+    // stretches with no doorway or prop on them.
+    for (side, from, to, closest) in [
+        (-1.0f32, 11.6f32, 6.4f32, stop_short_of(0.08)),
+        (-1.0, -0.4, -8.6, stop_short_of(0.08)),
+        (-1.0, 14.3, 17.8, stop_short_of(0.02)),
+        (1.0, -5.6, -0.4, stop_short_of(0.10)),
+        (1.0, 15.4, 18.6, stop_short_of(0.10)),
+    ] {
+        let along = (to - from).signum();
+        let heading = Vec2::new(
+            side * 10f32.to_radians().sin(),
+            along * 10f32.to_radians().cos(),
+        );
+        let start = Vec2::new(side * (closest - 0.2), from);
+        let ticks = ((to - from).abs() / 3.5 * 60.0) as u64;
+        // The same walk in the open, for the pace.
+        let mut open = standing_at(Vec2::new(0.0, from), Vec2::new(0.0, from) + heading);
+        let free = (jog(&mut open, ticks).z - from).abs();
+        let mut sim = standing_at(start, start + heading);
+        let end = jog(&mut sim, ticks);
+        let went = (end.z - from) * along;
+        assert!(
+            went > free * 0.97,
+            "along x = {} from z = {from}: went {went:.2} m of the {free:.2} it would in the open, ended at {end}",
+            side * 3.0
+        );
+        assert!(
+            (end.x * side - closest).abs() < 0.03,
+            "along x = {} from z = {from}: ended at {end}, not against the wall ({closest:.3})",
+            side * 3.0
+        );
+    }
+}
+
+/// The far end: the gate's piers' pedestals (13 cm proud), the gate (5 cm
+/// in front of the end wall, its bars and rails 7 cm thick) and the end
+/// wall's dado (10 cm) each stop the player at their faces.
+#[test]
+fn the_gate_and_its_piers_stop_the_player_at_their_faces() {
+    for (x, face, what) in [
+        (-2.4f32, -21.0 + 0.10, "the end wall's dado"),
+        (-1.7, -21.0 + 0.13, "the left pier's pedestal"),
+        (0.0, -20.95 + 0.035, "the gate"),
+        (1.0, -20.95 + 0.035, "the gate's right leaf"),
+        (1.7, -21.0 + 0.13, "the right pier's pedestal"),
+    ] {
+        let mut sim = standing_at(Vec2::new(x, -17.0), Vec2::new(x, -30.0));
+        let end = jog(&mut sim, 150);
+        let expected = face + RADIUS;
+        assert!(
+            end.z >= expected - 0.005 && end.z < expected + 0.03 && (end.x - x).abs() < 0.02,
+            "{what}: ended at {end}, expected z = {expected:.3}"
+        );
+    }
+}
+
+/// The props along the walls are solid where they're seen: jogging at
+/// each from the street's middle stops at its side.
+#[test]
+fn the_props_stop_the_player_at_their_sides() {
+    // (z, side, where the capsule's axis stops along x, what)
+    for (z, side, stop, what) in [
+        (4.2f32, -1.0f32, -2.224 + RADIUS, "the bin"),
+        (3.4, -1.0, -2.158 + RADIUS, "the rusty bin"),
+        (7.5, 1.0, 2.68 - 0.222 - RADIUS, "the cabinet"),
+        (-7.5, 1.0, 3.0 - 0.02 - RADIUS, "the shutter's curtain"),
+    ] {
+        let mut sim = standing_at(Vec2::new(0.0, z), Vec2::new(side * 10.0, z));
+        let end = jog(&mut sim, 120);
+        assert!(
+            (end.x - stop).abs() < 0.04,
+            "{what}: ended at {end}, expected x = {stop:.3}"
+        );
+    }
+}
+
+/// The stacked tyres are round: jogging at them, the capsule glances off
+/// and slides round them, but never into them.
+#[test]
+fn the_tyres_are_solid() {
+    let mut sim = standing_at(Vec2::new(0.0, -19.2), Vec2::new(10.0, -19.2));
+    hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift]);
+    let mut closest = f32::MAX;
+    for _ in 0..120 {
+        sim.run(1).unwrap();
+        let p = body(&sim);
+        closest = closest.min(Vec2::new(p.x - 2.3, p.z + 19.15).length());
+    }
+    // The upper tyre's edge (0.3 m round its centre) and the capsule's.
+    assert!(
+        closest > 0.3 + RADIUS - 0.03,
+        "came within {closest} of the tyres' middle"
+    );
+}
+
+/// Nothing lets the player out: jogging into the walls at a slant every
+/// 1.5 m from end to end, both ways along them, the capsule never gets
+/// further than the deepest door recess (the garage's, 0.29 m behind the
+/// wall plane).
+#[test]
+fn the_walls_have_no_gaps() {
+    let mut z = -19.5f32;
+    while z <= 19.5 {
         for side in [-1.0f32, 1.0] {
-            let mut sim = standing_at(Vec2::new(0.0, z), Vec2::new(side * 10.0, z));
-            let end = jog(&mut sim, 120);
-            let limit = 2.95 - RADIUS;
-            assert!(
-                end.x * side <= limit + 0.03 && end.x * side > limit - 0.1,
-                "at z = {z}, jogging toward x = {}: ended at {end}",
-                side * 3.0
-            );
+            for along in [-1.0f32, 1.0] {
+                let at = Vec2::new(0.0, z);
+                let mut sim = standing_at(at, at + Vec2::new(side, along * 0.5));
+                let end = jog(&mut sim, 100);
+                assert!(
+                    end.x * side <= stop_short_of(-0.29) + 0.005,
+                    "from z = {z}, toward x = {} heading {along}: got to {end}",
+                    side * 3.0
+                );
+            }
         }
+        z += 1.5;
     }
 }
 
@@ -134,9 +326,9 @@ fn the_mouth_is_closed() {
 fn the_car_blocks_the_player() {
     let mut sim = standing_at(Vec2::new(-1.0, 12.0), Vec2::new(5.0, 12.0));
     let end = jog(&mut sim, 120);
-    // The car's box: centred at x = 1.897, 0.9 wide each side.
+    // The car's widest box, 1.75 m wide between the wheel arches.
     assert!(
-        end.x < 0.997 - RADIUS + 0.03 && end.x > 0.5,
+        end.x < 1.02 - RADIUS + 0.03 && end.x > 0.5,
         "ended at {end}"
     );
 }

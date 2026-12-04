@@ -129,6 +129,19 @@ name = "light"
 components.Transform = { position = [0.0, -0.16, 0.222] }
 components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [0.85, 0.92, 1.0], intensity = 200.0, range = 14.0, casts_shadow = true }
 
+# Solid where it's seen: mounted 2.55 m up, its glass's rim is at 2.19 m,
+# in reach of a jump's top (2.2 m). The cap and plate are a box, the glass
+# a cylinder.
+[[prefab.security_light.part]]
+name = "cap"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.1615, 0.1705, 0.2085] }, offset = [-0.0005, 0.0015, 0.1775] }
+
+[[prefab.security_light.part]]
+name = "glass_solid"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "cylinder", half_height = 0.0965, radius = 0.151 }, offset = [0.001, -0.2625, 0.223] }
+
 # The gate at the alley's end (large_iron_gate): two 1.43 m leaves and a
 # bar, 2.95 m wide and 2.92 m tall, centred on x = 0 in the z = 0 plane.
 # Its collider is the closed gate. M3's errand opens it.
@@ -156,12 +169,14 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c
 [[prefab.iron_gate.part]]
 name = "collider"
 components.RigidBody = { body_type = "fixed" }
-components.Collider = { shape = { kind = "box", half_extents = [1.475, 1.46, 0.05] }, offset = [0.0, 1.46, 0.0] }
+components.Collider = { shape = { kind = "box", half_extents = [1.475, 1.46, 0.035] }, offset = [0.0, 1.46, 0.0] }
 
 # A pedestrian roller shutter, sprayed with graffiti (rollershutter_door's
 # second variant, recentred by its part's Transform), 1.08 m wide and 2.4 m
-# tall, centred on x = 0, its back at z = 0 and its box 0.3 m proud. It
-# covers the factory's 1.0 x 2.2 m door hole. M3's errand rolls it up.
+# tall, centred on x = 0, its back at z = 0: a curtain 2 cm proud up to
+# 2.08 m and the roller's box over it, 0.3 m proud (its rounded bottom
+# from 2.05 m). It covers the factory's 1.0 x 2.2 m door hole. M3's
+# errand rolls it up.
 [[prefab.roller_shutter.part]]
 name = "shutter"
 components.Transform = { position = [-2.0, 0.0, 0.0] }
@@ -169,9 +184,14 @@ components.MeshRef = { mesh = { asset = "484f7bb4f4a4d6f156773a5c1570f65ce4b2d4e
 components.Material = { color = [1.0, 1.0, 1.0], texture = "bfa8404768ee4520b15d7e771523bb29721fc18578986ebff190123f9f50cae0", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245", normal_texture = "7bee8b2ec704a4cb590f5f4f101b8e00ab8da37febd088b7bb0e0252f2cf99b2", normal_scale = 1.0, occlusion_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245" }
 
 [[prefab.roller_shutter.part]]
-name = "collider"
+name = "curtain"
 components.RigidBody = { body_type = "fixed" }
-components.Collider = { shape = { kind = "box", half_extents = [0.54, 1.2, 0.15] }, offset = [0.0, 1.2, 0.15] }
+components.Collider = { shape = { kind = "box", half_extents = [0.54, 1.04, 0.01] }, offset = [0.0, 1.04, 0.01] }
+
+[[prefab.roller_shutter.part]]
+name = "roller"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.54, 0.16, 0.15] }, offset = [0.0, 2.24, 0.15] }
 
 # The chain-link fence across the alley's mouth (modular_chainlink_fence,
 # alley P4), replacing M0's invisible box. Its origin is the middle of the
@@ -254,24 +274,23 @@ components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "box", half_extents = [2.95, 1.5, 0.1] }, offset = [0.0, 1.5, 0.0] }
 
 # A concrete road barrier (concrete_road_barrier_02), 1.57 m long, 1.11 m
-# tall, 0.44 m thick, its base at the origin.
-[prefab.barrier.components.RigidBody]
-body_type = "fixed"
-[prefab.barrier.components.Collider]
-shape = { kind = "box", half_extents = [0.78, 0.555, 0.22] }
-offset = [0.006, 0.555, -0.033]
-[prefab.barrier.components.MeshRef]
-mesh = { asset = "19229eace866117e7f152fbba1921183b2d04d7b9ed280c3be96922d3e9fc9f4" }
-tangent = "344a24e223641444e103b865b0addfa9a86cceffbfb10ea1c94c80f7fd3fc14b"
-[prefab.barrier.components.Material]
-color = [1.0, 1.0, 1.0]
-texture = "585d4669415852c38f3aedfe97776eb2796ce5e5ee9a95416a72c7e33f9c1ebd"
-roughness = 1.0
-metallic = 0.0
-metallic_roughness_texture = "cc2728fb20c9de65fe40dc849e098f56d303191adda78d9878dba102c0ef0cea"
-normal_texture = "2fc796021120a0a62b7d3392f36cdfd832c78418834a202d383b333a18973dff"
-normal_scale = 1.0
-occlusion_texture = "cc2728fb20c9de65fe40dc849e098f56d303191adda78d9878dba102c0ef0cea"
+# tall, its base at the origin: a Jersey barrier, 0.44 m thick at its
+# foot (to 0.2 m) and narrowing up its sloped sides, so it's two boxes,
+# the foot and the body above it.
+[[prefab.barrier.part]]
+name = "barrier"
+components.MeshRef = { mesh = { asset = "19229eace866117e7f152fbba1921183b2d04d7b9ed280c3be96922d3e9fc9f4" }, tangent = "344a24e223641444e103b865b0addfa9a86cceffbfb10ea1c94c80f7fd3fc14b" }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "585d4669415852c38f3aedfe97776eb2796ce5e5ee9a95416a72c7e33f9c1ebd", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "cc2728fb20c9de65fe40dc849e098f56d303191adda78d9878dba102c0ef0cea", normal_texture = "2fc796021120a0a62b7d3392f36cdfd832c78418834a202d383b333a18973dff", normal_scale = 1.0, occlusion_texture = "cc2728fb20c9de65fe40dc849e098f56d303191adda78d9878dba102c0ef0cea" }
+
+[[prefab.barrier.part]]
+name = "foot"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.7825, 0.1, 0.221] }, offset = [0.0065, 0.1, -0.033] }
+
+[[prefab.barrier.part]]
+name = "body"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.7825, 0.4545, 0.185] }, offset = [0.0065, 0.6545, -0.015] }
 
 # A galvanised bin with its lid off, leaning on its side (metal_trash_can,
 # the clean one), recentred so the bin stands at the origin.
@@ -303,6 +322,19 @@ name = "collider"
 components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "cylinder", half_height = 0.453, radius = 0.3 }, offset = [0.5, 0.453, 0.0] }
 
+# The lid leans on the bin, a disc 0.55 m across seen edge-on from the
+# street: two upright boxes, a cross over its footprint, its full width
+# through its middle and a narrower one its full height.
+[[prefab.trash_can.part]]
+name = "lid_solid"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.092, 0.14, 0.278] }, offset = [0.139, 0.278, 0.0] }
+
+[[prefab.trash_can.part]]
+name = "lid_solid_upright"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.092, 0.27, 0.15] }, offset = [0.139, 0.278, 0.0] }
+
 # The rusty bin from the same scan (metal_trash_can_rust), lid off,
 # recentred.
 [prefab.rusty_trash_can.components.Transform]
@@ -333,6 +365,19 @@ name = "collider"
 components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "cylinder", half_height = 0.453, radius = 0.3 }, offset = [-0.5, 0.453, 0.0] }
 
+# The lid leans on the bin, a disc 0.55 m across seen edge-on from the
+# street: two upright boxes, a cross over its footprint, its full width
+# through its middle and a narrower one its full height.
+[[prefab.rusty_trash_can.part]]
+name = "lid_solid"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.092, 0.14, 0.275] }, offset = [-0.861, 0.278, 0.0] }
+
+[[prefab.rusty_trash_can.part]]
+name = "lid_solid_upright"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.092, 0.27, 0.15] }, offset = [-0.861, 0.278, 0.0] }
+
 # A grey electrical cabinet (utility_box_01), 0.52 x 0.43 m, 1.12 m tall,
 # its base at the origin, back at z = -0.21.
 [prefab.utility_box.components.RigidBody]
@@ -354,8 +399,10 @@ normal_scale = 1.0
 occlusion_texture = "a2e17e306646699c894d659c4cf17fb3d0a950a5fbbbddff552b729a340ab217"
 
 # An air-conditioning unit (exterior_aircon_unit, the clean one), its back
-# against a wall at z = 0 once recentred, facing +Z. Hung on walls, out of
-# reach, so no collider.
+# against a wall at z = 0 once recentred, facing +Z. Hung on walls 1.9 m
+# up, which is where its cable hangs to: the unit's feet are at 2.19 m,
+# at the top of a jump's reach (2.2 m), so the unit is a box from there
+# up (M2).
 [prefab.aircon.components.Transform]
 position = [0.493, 0.32, 0.216]
 
@@ -372,6 +419,11 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "7782fa83095bceedec3c
 name = "grille"
 components.MeshRef = { mesh = { asset = "d4d5f944d7338f571dfa42e3e98bed18f70672ed642a9aec36d5fb8d75416f81" }, tangent = "4e00cbd3040e65836c589df04d5d06734445ddd8cd8ec41fd092c02fe443f234" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "5c7da0ed2edabb2623b5a88404d656902beca3b0bc1c70e4a8b633c214a70a4f", alpha_mode = "mask", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f63cc23f50dc108fb00cbb34dedb6cea803b0c4d17f35adca79afec567661daf", normal_texture = "592aba8ecbea2e34004af8db51e86fda2ad5057027a58e467545039e99a4bccf", normal_scale = 1.0, occlusion_texture = "f63cc23f50dc108fb00cbb34dedb6cea803b0c4d17f35adca79afec567661daf" }
+
+[[prefab.aircon.part]]
+name = "collider"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.4, 0.319, 0.187] }, offset = [-0.493, 0.289, -0.029] }
 
 # An old tyre lying flat (old_tyre, turned onto its side), 0.6 m across
 # and 0.17 m tall.
@@ -429,7 +481,20 @@ name = "wheel_4"
 components.MeshRef = { mesh = { asset = "cc4a0e001176a788f911fd2d19e66f12858c59a323cfd20f86242d28456fea51" }, tangent = "6a6c9daf1d84076406b6129e8175b671aecf630e30f24da3980a3e2973713f61" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "286a893cb8e91e44090f19b8834e87976fa9eec82d960ab8e86ef7e28263df0b", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "373af0586342d140c86aafa981af4e1401900d88d69e3c63ebff9721e997d691", normal_texture = "27ac070c479fd38491a3975b76f7ef78b5d9494cc1e38161c35f5bbe45811c5c", normal_scale = 1.0, occlusion_texture = "373af0586342d140c86aafa981af4e1401900d88d69e3c63ebff9721e997d691" }
 
+# Its plan is rounded at the corners, narrowing to 1.5 m at the tail and
+# 1.1 m at the nose: three boxes, the full width between the bumpers'
+# corners, the bumpers' width the full length, and the nose.
 [[prefab.covered_car.part]]
 name = "collider"
 components.RigidBody = { body_type = "fixed" }
-components.Collider = { shape = { kind = "box", half_extents = [0.9, 0.7, 2.19] }, offset = [0.047, 0.7, 0.024] }
+components.Collider = { shape = { kind = "box", half_extents = [0.855, 0.5, 1.95] }, offset = [0.055, 0.5, 0.0] }
+
+[[prefab.covered_car.part]]
+name = "collider_ends"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.74, 0.705, 2.133] }, offset = [0.04, 0.705, -0.033] }
+
+[[prefab.covered_car.part]]
+name = "collider_nose"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.475, 0.45, 0.04] }, offset = [0.025, 0.45, 2.14] }

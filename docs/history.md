@@ -1224,3 +1224,34 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - An entity with no `Transform` in any layer has none in the dump (it renders at the origin). The check script defaults it, and walls.toml writes every placement's `Transform`.
 - The factory's sill band has no end piece in the kit and stays cut at the mouth (*alley P38*, accepted).
 - Not play-tested in a window here; that's the user's.
+
+## Phase 55 — Alley colliders that fit: per-module solids by composition — **done** (2026-12-04)
+
+**Goal**: game-side alley M2 work, "colliders that fit the shapes (doors and sills, not one box per wall)", and settle the last alley M2 engine item, compound colliders and a collider rotation offset, which were to be built only if per-module boxes weren't enough. Each wall was one box 5 cm in front of its plane, and each prop one shape. No tool said how far either was from what's seen.
+
+- **A fit check.** `games/alley/assets-src/check_layout.py --only collision` rasterizes, top-down on a 1 cm grid, every mesh's surface and every static collider in slabs of the player's capsule (its round ends narrower, nothing under the 9 cm it rides over). It does this standing and at a jump's top (2.2 m). It floods the area the capsule can reach from the start, then reports where in it the body is inside a visible surface, or stopped short of one, by over 3/5/10/20 cm. On the old scene it found invisible walls 10-20 cm out over every door recess, the garages, the shutter's curtain and the car's corners. It also found the body 5 cm into the factory's dado and the gate's pier pedestals and 10 cm into the bins' leaning lids, and the head in the floodlight's glass at a jump's top. — **done**
+- **Per-module solids.** New `games/alley/scenes/solids.toml`: 20 prefabs of collider-only box parts (65 boxes), one per module (or wall-with-a-hole module and its door), in the module's frame, each front at the module's front-most surface over the box's span, measured off the glTFs' triangles. Each ground-storey bay in `walls.toml` places its modules' solids next to its modules, so a wall's collision comes from what it's built of; the storeys above 3 m, out of reach, are one box per wall. The generated kit libraries are untouched. — **done**
+- **Props refitted.** The shutter is now its curtain and roller box (it was the roller's 0.3 m depth all the way down). The car is three boxes following its rounded plan, the barriers a foot and a sloped-side body, the bins' leaning lids a cross of two boxes, and the gate its bars' 7 cm. The aircon units (feet at 2.19 m) and the floodlight (glass rim at 2.19 m) are new. — **done**
+- **No engine change.** Compound colliders and a collider rotation offset are not built: per-module boxes fit within 3 cm, a static shape of several boxes is several collider-only parts, and a part's own `Transform` already turns its box. They go back to the physics backlog, for a moving body of several shapes, with convex hulls for rounded props (*campsite P18; alley P40, P41*). — **done**
+
+**Definition of done**:
+- The fit check, after: standing, no body-in-surface or invisible wall over 3 cm on the walls; 3-5 cm at the car's tapered ends and the bins' lids, the rounded props boxes can't follow (*alley P41*). At a jump's top, 3 cm at the window heads, plus the shutter's roller and aircon units, which the head reaches only in the jump's last 2-6 cm. The reachable area is 201.7 → 202.8 m² (the recesses), still within x -2.85..2.99, z -20.62..20.06.
+- `games/alley/tests/walk.rs`, driving the shared first-person controller headless, each within 3 cm:
+  - plain walls stop the player at their dado;
+  - the player steps into every kind of doorway to its leaf, or the double door's handles;
+  - a door's jambs bound its opening;
+  - walking along both walls with a hand on them, past sills and the boxes' seams, keeps the open-street pace (no ghost edges between boxes);
+  - the gate, its pier pedestals and the end wall's dado stop the player at their faces;
+  - the bins, cabinet and shutter at their sides, and the round tyres deflect the capsule but never let it in;
+  - slanted jogs every 1.5 m along both walls never get further than the garage's door (0.29 m behind the wall plane).
+
+  The street-to-gate, mouth and car tests still pass. `the_walls_hold_the_player_in` became `the_walls_stop_the_player_at_their_dado`, since its z = 1.5 points are doorways now.
+- Cost: 19 → 160 colliders (130 for the walls) and 526 → 670 entities. A jogging player's tick goes 33 → 79 µs, and pressing a wall 45 → 108 µs (release, all systems, ~0.5% of a 60 Hz frame); `alley run` with no input goes 7 → 17 µs a tick. Skipping fixed bodies in `physics_step`'s pose write-back saves only ~5 µs of that, so most of it is rapier's step (*alley P42*).
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The solids are hand-written beside the generated libraries, not generated from them. A module's collision is a judgement about what's in reach and what the capsule notices: the factory's 10 cm dado holds it off every frame flatter than that above it, and the apartments' window sill (8 cm, 0.45 m up) keeps it out of the recessed glass. Mesh bounds alone get it wrong: a door module's bounds box fills its recess, and the aircon's reaches down its cable (*alley P40*).
+- A capsule of radius 0.3 can't get into a 20 cm doorway past its jamb's corner. Jogging along inside one glances off the jamb and slides out, and a handle within a radius of its jamb can't be met square. The walk tests aim at spans the capsule can actually reach.
+- One fixed rapier body per collider entity, 159 of them, is fine here; whether one fixed body per wall would be cheaper is the open question for the other kits (*alley P42*).
+- The shutter's collider is now two parts. M3's rolling shutter moves only its curtain.
+- Not play-tested in a window here; that's the user's (questions in the alley roadmap's M2 notes).
