@@ -142,30 +142,42 @@ fn every_lamp_has_its_light_and_every_light_casts_shadows() {
     for (name, light) in &lights {
         assert_eq!(light["casts_shadow"], true, "{name}");
         if *name != "moon" {
-            // Spot lights (ADR-0050, P6): the lamps throw down under their
-            // caps, the floodlight down and out from its wall.
+            // Spot lights (ADR-0050, P6): every lamp, the floodlight too,
+            // throws straight down under its cap.
             assert_eq!(light["type"], "spot", "{name}");
             let direction = &light["direction"];
             assert!(direction[1].as_f64().unwrap() < 0.0, "{name}: {direction}");
         }
     }
-    // The floodlight's direction is in its prefab's frame (+Z, out of the
-    // wall), and its instance turns it to face the alley (-X).
+    // The floodlight's light hangs at its bulb, inside the glass under the
+    // cap, ~0.22 m off the wall (its instance turns +Z to face the alley,
+    // -X), and throws straight down with a cone wide enough to light the
+    // wall beside it as well as the street (M1 play-test).
     let flood = named(&world, "floodlight/light");
     let direction = &flood["components"]["Light"]["direction"];
     assert_eq!(
-        (direction[0].as_f64(), direction[1].as_f64()),
-        (Some(0.0), Some(-1.0))
-    );
-    assert!(
-        (direction[2].as_f64().unwrap() - 1.2).abs() < 1e-6,
-        "{direction}"
+        (
+            direction[0].as_f64(),
+            direction[1].as_f64(),
+            direction[2].as_f64()
+        ),
+        (Some(0.0), Some(-1.0), Some(0.0))
     );
     let rotation = &flood["components"]["Transform"]["rotation"];
     assert!(
         (rotation[1].as_f64().unwrap() + std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-3,
         "{rotation}"
     );
+    let p = &flood["components"]["Transform"]["position"];
+    let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+    assert!((y - 2.39).abs() < 0.01 && (x - 2.778).abs() < 0.01, "{p}");
+    // Its glass is an open-bottomed tube, so every part is double-sided
+    // (as its glTF says): seen from below, the tube's inside shows rather
+    // than the wall behind it.
+    for part in ["body", "bulb", "glass"] {
+        let material = &named(&world, &format!("floodlight/{part}"))["components"]["Material"];
+        assert_eq!(material["double_sided"], true, "floodlight/{part}");
+    }
     // A wall lamp's light hangs at its bulb, ~3.6 m up and 0.6 m off the wall.
     let lamp = named(&world, "lamp_west/light");
     let p = &lamp["components"]["Transform"]["position"];
@@ -175,8 +187,7 @@ fn every_lamp_has_its_light_and_every_light_casts_shadows() {
 
 /// The lamps' shadows (P7, ADR-0051) fit the local shadow budget: each
 /// street lamp is a wide spot (outer 85 degrees) straight down, which takes
-/// the five cube faces its cone reaches, and the floodlight's 60-degree
-/// spot one view, 26 of 32. A lamp's own lantern (its frame, glass and
+/// the five cube faces its cone reaches, the floodlight too, 30 of 32. A lamp's own lantern (its frame, glass and
 /// bulb) surrounds its light, so it opts out of casting: its bars would
 /// throw hard wedges across the street, and the glass would shadow
 /// everything. The floodlight's glass and bulb opt out the same way.
@@ -206,7 +217,7 @@ fn the_lamps_shadows_fit_the_budget_and_their_lanterns_cast_none() {
             assert_eq!(mesh["casts_shadow"], !opts_out, "{name}");
         }
     }
-    assert_eq!(views, 26);
+    assert_eq!(views, 30);
     // Everything else casts.
     assert_eq!(
         named(&world, "car/body")["components"]["MeshRef"]["casts_shadow"],
