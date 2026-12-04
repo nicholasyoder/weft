@@ -68,6 +68,13 @@ const CUTOUT_LOCAL_SHADOW_GOLDEN: &str =
     "tests/fixtures/scenes/render_cutout_local_shadow.golden.png";
 const ONE_SIDED_SHADOW_SCENE: &str = "tests/fixtures/scenes/render_one_sided_shadow.toml";
 const ONE_SIDED_SHADOW_GOLDEN: &str = "tests/fixtures/scenes/render_one_sided_shadow.golden.png";
+const LIGHT_PROBES_SCENE: &str = "tests/fixtures/scenes/render_light_probes.toml";
+const LIGHT_PROBES_GOLDEN: &str = "tests/fixtures/scenes/render_light_probes.golden.png";
+const LIGHT_PROBE_BLEND_SCENE: &str = "tests/fixtures/scenes/render_light_probe_blend.toml";
+const LIGHT_PROBE_BLEND_GOLDEN: &str = "tests/fixtures/scenes/render_light_probe_blend.golden.png";
+const LIGHT_PROBE_PARALLAX_SCENE: &str = "tests/fixtures/scenes/render_light_probe_parallax.toml";
+const LIGHT_PROBE_PARALLAX_GOLDEN: &str =
+    "tests/fixtures/scenes/render_light_probe_parallax.golden.png";
 
 /// Per-channel tolerance for the golden-image comparison. Not blind byte
 /// equality: `lavapipe`/Mesa version drift across machines can shift
@@ -1224,4 +1231,27 @@ fn render_of_cutouts_in_local_light_shadows_matches_golden_image_within_toleranc
 #[test]
 fn render_of_two_sided_shadows_from_one_sided_walls_matches_golden_image_within_tolerance() {
     assert_matches_golden_256(ONE_SIDED_SHADOW_SCENE, ONE_SIDED_SHADOW_GOLDEN);
+}
+
+/// Light probes (ADR-0054): a room with a window, seen through its front
+/// wall, lit inside by one probe (the sky through the window, the sunlit
+/// patch on the floor and the walls' bounce), the ground outside by the
+/// open sky.
+#[test]
+fn render_of_a_room_lit_by_a_light_probe_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(LIGHT_PROBES_SCENE, LIGHT_PROBES_GOLDEN);
+}
+
+/// Two light probes splitting the room, crossfading across their overlap
+/// (ADR-0054).
+#[test]
+fn render_of_two_blended_light_probes_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(LIGHT_PROBE_BLEND_SCENE, LIGHT_PROBE_BLEND_GOLDEN);
+}
+
+/// A box-projected probe reflection (ADR-0054): the room's polished floor
+/// reflects the glowing panel on its back wall straight below it.
+#[test]
+fn render_of_a_box_projected_light_probe_matches_golden_image_within_tolerance() {
+    assert_matches_golden_256(LIGHT_PROBE_PARALLAX_SCENE, LIGHT_PROBE_PARALLAX_GOLDEN);
 }

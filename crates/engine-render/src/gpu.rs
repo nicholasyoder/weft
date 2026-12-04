@@ -7,7 +7,7 @@ use lru::LruCache;
 use wgpu::util::DeviceExt;
 
 use crate::components::{
-    AlphaMode, Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap,
+    AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Text, Tonemap,
 };
 use crate::error::RenderError;
 use crate::ibl;
@@ -124,6 +124,81 @@ const LOCAL_SHADOW_DEPTH_BIAS_TEXELS: f32 = 1.5;
 /// Near plane of a local shadow view, in meters, or half the light's range
 /// if that's shorter. Geometry nearer the light than this casts nothing.
 const LOCAL_SHADOW_NEAR: f32 = 0.05;
+/// The most `LightProbe`s a scene may have (ADR-0054). Each is two
+/// 64² cubes of `Rgba16Float` (0.5 MiB with mips) and two captures of the
+/// scene, six faces each, at load; every fragment tests every probe's box.
+/// More is `RenderError::TooManyLightProbes`.
+pub const MAX_LIGHT_PROBES: usize = 16;
+/// How many times the probes are captured, each pass lit by the previous
+/// one's probes (ADR-0054). The first sees the scene's surfaces lit by its
+/// lights and emission alone; the second adds one bounce of the sky and of
+/// that light, which in a street between walls is what lights the walls'
+/// shadowed sides and the ground under them.
+const PROBE_CAPTURE_PASSES: usize = 2;
+/// A capture's faces' near and far planes, in meters.
+const PROBE_CAPTURE_NEAR: f32 = 0.05;
+const PROBE_CAPTURE_FAR: f32 = 1000.0;
+/// The sun's shadow in a capture is one orthographic view (ADR-0054),
+/// fitted to the sphere around every probe's box widened by this much:
+/// the surfaces a probe sees that are lit by the sun are near it.
+/// Further out, the sun lights a capture unshadowed.
+const PROBE_SHADOW_MARGIN: f32 = 20.0;
+/// The capture targets' format: HDR radiance, and in the local layer's
+/// alpha how much of a texel geometry covers.
+const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// One light probe as `probes` holds it (binding 10 of the lighting group,
+/// ADR-0054): `GpuProbe` in the shaders.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuProbe {
+    /// xyz: the box's least corner. w: 1 for box projection.
+    box_min: [f32; 4],
+    /// xyz: the box's greatest corner. w: zero.
+    box_max: [f32; 4],
+    /// xyz: the capture point, the box's centre. w: zero.
+    position: [f32; 4],
+    /// xyz: the blend distance along each axis. w: zero.
+    blend: [f32; 4],
+    /// `ibl::ProbeIbl::sh_local`: local radiance (rgb), sky visibility (w).
+    sh_local: [[f32; 4]; 9],
+    /// `ibl::ProbeIbl::sh_bounce`.
+    sh_bounce: [[f32; 4]; 9],
+}
+
+/// A validated `LightProbe` (ADR-0054), in entity order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ProbeVolume {
+    /// The capture point and the box's centre.
+    center: Vec3,
+    /// Half the box's size.
+    half: Vec3,
+    /// Per axis.
+    blend_distance: Vec3,
+    box_projection: bool,
+}
+
+impl ProbeVolume {
+    /// The probe as the shader reads it, with its SH zeroed.
+    fn gpu(&self) -> GpuProbe {
+        let min = self.center - self.half;
+        let max = self.center + self.half;
+        GpuProbe {
+            box_min: [
+                min.x,
+                min.y,
+                min.z,
+                f32::from(u8::from(self.box_projection)),
+            ],
+            box_max: [max.x, max.y, max.z, 0.0],
+            position: [self.center.x, self.center.y, self.center.z, 0.0],
+            blend: self.blend_distance.extend(0.0).to_array(),
+            sh_local: [[0.0; 4]; 9],
+            sh_bounce: [[0.0; 4]; 9],
+        }
+    }
+}
+
 /// Angular radius of a cube face's region, around its axis: the angle to a
 /// corner, `acos(1 / √3)`, in degrees. A cone reaches a face when its axis
 /// is within its outer angle plus this of the face's axis.
@@ -218,6 +293,12 @@ struct LightingUniforms {
     /// `ibl::ground_lobe()`, four entries per vec4: the share of each
     /// prefiltered level's lobe below the horizon. Zero without a ground.
     ground_lobe: [[f32; 4]; GROUND_LOBE_VEC4S],
+    /// Light probes (ADR-0054). x: how many of `probes` are live; at 0
+    /// the shader reads nothing of them. y, z, w: zero.
+    probe_count: [f32; 4],
+    /// rgb: the scale on the probes' bounce layer, the sky's irradiance
+    /// on an upward plane over π (`sky_irradiance`). w: zero.
+    probe_bounce: [f32; 4],
 }
 
 /// `ground_lobe`'s length in vec4s.
@@ -366,6 +447,9 @@ struct Drawable {
     /// `MeshRef.two_sided_shadow` (ADR-0053): drawn into the shadow views
     /// with no culling, as a double-sided material is.
     two_sided_shadow: bool,
+    /// `MeshRef.in_light_probes` (ADR-0054): seen by the light probes'
+    /// captures, and casting shadows in them.
+    in_light_probes: bool,
     /// How the base color's alpha is used (ADR-0048), and the material's
     /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
     alpha_mode: AlphaMode,
@@ -972,6 +1056,25 @@ pub struct RenderContext {
     ibl_source_b: Option<IblSource>,
     ibl_irradiance_sh_b: [[f32; 4]; 9],
     ibl_sky_up_b: [f32; 3],
+    // Light probes (ADR-0054). `probe_buffer` (binding 10) holds every
+    // probe's box and SH, allocated once at `MAX_LIGHT_PROBES`;
+    // `probe_cubes` (binding 11) is a cube array, two cubes per probe,
+    // grown (never shrunk) to a power of two of probes, a 1x1 placeholder
+    // until a scene has one, which rebuilds the lighting bind group.
+    // `probe_key` is everything the last capture saw, byte for byte; a
+    // frame whose probes would see anything else recaptures them, so a
+    // reused context renders exactly what a fresh one would.
+    probe_buffer: wgpu::Buffer,
+    probe_cubes: wgpu::Texture,
+    probe_capacity: usize,
+    probe_key: Option<Vec<u8>>,
+    // The capture's pipelines: the mesh shaders' `fs_capture*` entry
+    // points into two `PROBE_FORMAT` targets, with group 0 the shadow
+    // passes' dynamic-offset uniforms. Keyed by alpha mode, skinning and
+    // double-sidedness, and built on first use.
+    capture_pipeline_layout: wgpu::PipelineLayout,
+    skinned_capture_pipeline_layout: wgpu::PipelineLayout,
+    capture_pipelines: HashMap<(AlphaMode, bool, bool), wgpu::RenderPipeline>,
     targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
@@ -1197,6 +1300,8 @@ struct LightsBindings<'a> {
     ibl_specular_b: &'a wgpu::Texture,
     local_shadow_maps: &'a wgpu::TextureView,
     shadow_views_buffer: &'a wgpu::Buffer,
+    probe_buffer: &'a wgpu::Buffer,
+    probe_cubes: &'a wgpu::Texture,
 }
 
 fn build_lights_bind_group(
@@ -1254,7 +1359,44 @@ fn build_lights_bind_group(
                 binding: 9,
                 resource: b.shadow_views_buffer.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: b.probe_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(&b.probe_cubes.create_view(
+                    &wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::CubeArray),
+                        ..Default::default()
+                    },
+                )),
+            },
         ],
+    })
+}
+
+/// The light probes' cube array (ADR-0054) for `probes` probes, two cubes
+/// each, `PROBE_SIZE`² with every prefiltered level; zero probes is the
+/// 1x1, one-cube placeholder bound until a scene has one.
+fn probe_cube_array(device: &wgpu::Device, probes: usize) -> wgpu::Texture {
+    let (size, levels, layers) = match probes {
+        0 => (1, 1, 6),
+        n => (ibl::PROBE_SIZE, ibl::SPECULAR_LEVELS, 12 * n as u32),
+    };
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("weft-probe-cubes"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: PROBE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
     })
 }
 
@@ -1484,6 +1626,7 @@ impl RenderContext {
         //   6  IBL filtering sampler (ADR-0031; irradiance is SH in 0)
         //   7  `map_b`'s specular cube (ADR-0040)
         //   8  local shadow maps (depth array)   9  their views (ADR-0051)
+        //  10  light probes (storage)  11  their cubes (cube array, ADR-0054)
         let lights_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("weft-lights-layout"),
@@ -1581,6 +1724,28 @@ impl RenderContext {
                             min_binding_size: wgpu::BufferSize::new(
                                 std::mem::size_of::<GpuShadowView>() as u64,
                             ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 10,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                std::mem::size_of::<GpuProbe>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 11,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::CubeArray,
+                            multisampled: false,
                         },
                         count: None,
                     },
@@ -1904,6 +2069,13 @@ impl RenderContext {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let probe_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-light-probes"),
+            size: (MAX_LIGHT_PROBES * std::mem::size_of::<GpuProbe>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let probe_cubes = probe_cube_array(device, 0);
         let lights_bind_group = build_lights_bind_group(
             device,
             &lights_bind_group_layout,
@@ -1918,8 +2090,34 @@ impl RenderContext {
                 ibl_specular_b: &ibl_specular_b,
                 local_shadow_maps: &local_shadow_array_view,
                 shadow_views_buffer: &shadow_views_buffer,
+                probe_buffer: &probe_buffer,
+                probe_cubes: &probe_cubes,
             },
         );
+        // A probe's capture (ADR-0054) draws with the mesh shaders, but its
+        // per-draw uniforms are bound at dynamic offsets into one buffer,
+        // like the shadow passes': six faces of every probe draw the scene.
+        let capture_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-capture-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&shadow_uniform_layout),
+                    Some(&texture_bind_group_layout),
+                    Some(&lights_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
+        let skinned_capture_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-skinned-capture-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&shadow_uniform_layout),
+                    Some(&texture_bind_group_layout),
+                    Some(&joint_bind_group_layout),
+                    Some(&lights_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
 
         let tonemap_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-tonemap-shader"),
@@ -2288,6 +2486,13 @@ impl RenderContext {
             ibl_source_b: None,
             ibl_irradiance_sh_b: [[0.0; 4]; 9],
             ibl_sky_up_b: [0.0; 3],
+            probe_buffer,
+            probe_cubes,
+            probe_capacity: 0,
+            probe_key: None,
+            capture_pipeline_layout,
+            skinned_capture_pipeline_layout,
+            capture_pipelines: HashMap::new(),
             targets: None,
             core,
         })
@@ -2928,6 +3133,25 @@ impl RenderContext {
         let (array, targets) = local_shadow_maps(&self.core.device, layers);
         self.local_shadow_array_view = array;
         self.local_shadow_layers = targets;
+        self.rebuild_lights_bind_group();
+    }
+
+    /// Grows the light probes' cube array (ADR-0054) to hold `probes`
+    /// probes, if it doesn't yet (to the next power of two), and rebuilds
+    /// the lighting bind group around it. Never shrinks it.
+    fn ensure_probe_capacity(&mut self, probes: usize) {
+        if probes <= self.probe_capacity {
+            return;
+        }
+        let capacity = probes.next_power_of_two().min(MAX_LIGHT_PROBES);
+        self.probe_cubes = probe_cube_array(&self.core.device, capacity);
+        self.probe_capacity = capacity;
+        self.rebuild_lights_bind_group();
+    }
+
+    /// Rebuilds the lighting bind group around this context's current
+    /// resources, after one of them was replaced.
+    fn rebuild_lights_bind_group(&mut self) {
         self.lights_bind_group = build_lights_bind_group(
             &self.core.device,
             &self.lights_bind_group_layout,
@@ -2942,6 +3166,8 @@ impl RenderContext {
                 ibl_specular_b: &self.ibl_specular_b,
                 local_shadow_maps: &self.local_shadow_array_view,
                 shadow_views_buffer: &self.shadow_views_buffer,
+                probe_buffer: &self.probe_buffer,
+                probe_cubes: &self.probe_cubes,
             },
         );
     }
@@ -2986,17 +3212,97 @@ impl RenderContext {
         self.shadow_uniforms.as_ref().unwrap().bind_group.clone()
     }
 
+    /// A drawable's vertex and index buffers, index count and bounds in its
+    /// own space (`MeshBuffers`), loading its mesh on first use, plus a
+    /// skinned mesh's joint matrices, written into the entity's pooled
+    /// joint buffer.
+    #[allow(clippy::type_complexity)]
+    fn mesh_buffers_for(
+        &mut self,
+        drawable: &Drawable,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<
+        (
+            wgpu::Buffer,
+            wgpu::Buffer,
+            u32,
+            Option<(Vec3, f32)>,
+            Option<wgpu::BindGroup>,
+        ),
+        RenderError,
+    > {
+        Ok(
+            match (&drawable.mesh, &drawable.skin, &drawable.joint_matrices) {
+                (MeshKind::Asset(mesh_hash), Some(skin_hash), Some(matrices)) => {
+                    let key = (
+                        mesh_hash.clone(),
+                        skin_hash.clone(),
+                        drawable.tangent.clone(),
+                    );
+                    if !self.skin_cache.contains(&key) {
+                        let buffers = load_skinned_mesh_buffers(
+                            &key.0,
+                            &key.1,
+                            key.2.as_deref(),
+                            &self.core.device,
+                            asset_store,
+                        )?;
+                        self.skin_cache.put(key.clone(), buffers);
+                    }
+                    let (vb, ib, count, bounds) = self.skin_cache.get(&key).unwrap().clone();
+                    // Shared with the main pass (Phase 6): both fill
+                    // the same entity's slot from the identical
+                    // `matrices`, so whichever runs first creates it
+                    // and the other rewrites it.
+                    let joints = write_pooled_buffer(
+                        &self.core.device,
+                        &self.core.queue,
+                        &self.joint_bind_group_layout,
+                        &mut self.joint_pool,
+                        drawable.entity,
+                        "weft-joint-matrices",
+                        bytemuck::cast_slice(matrices.as_slice()),
+                        wgpu::BufferUsages::STORAGE,
+                    )
+                    .clone();
+                    (vb, ib, count, bounds, Some(joints))
+                }
+                (mesh, _, _) => {
+                    let (vb, ib, count, bounds) = match mesh {
+                        MeshKind::Cube => self.cube_buffers.clone(),
+                        MeshKind::Plane => self.plane_buffers.clone(),
+                        MeshKind::Sphere => self.sphere_buffers.clone(),
+                        MeshKind::Asset(hash) => {
+                            let key = (hash.clone(), drawable.tangent.clone());
+                            if !self.mesh_cache.contains(&key) {
+                                let buffers = load_mesh_buffers(
+                                    hash,
+                                    drawable.tangent.as_deref(),
+                                    &self.core.device,
+                                    asset_store,
+                                )?;
+                                self.mesh_cache.put(key.clone(), buffers);
+                            }
+                            self.mesh_cache.get(&key).unwrap().clone()
+                        }
+                    };
+                    (vb, ib, count, bounds, None)
+                }
+            },
+        )
+    }
+
     /// Everything a shadow view needs to draw each shadow-casting drawable
     /// (ADR-0051): its buffers, loaded once whatever the number of views,
     /// a cutout's material textures, a skinned mesh's joints, and its
     /// bounds in the world for culling.
-    fn shadow_draws(
+    fn shadow_draws<'d>(
         &mut self,
-        drawables: &[Drawable],
+        drawables: impl IntoIterator<Item = &'d Drawable>,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<Vec<ShadowDraw>, RenderError> {
         let mut draws = Vec::new();
-        for drawable in drawables.iter().filter(|d| d.casts_shadow) {
+        for drawable in drawables.into_iter().filter(|d| d.casts_shadow) {
             let textures = match drawable.alpha_mode == AlphaMode::Mask {
                 true => Some(material_bind_group(
                     drawable,
@@ -3013,63 +3319,7 @@ impl RenderContext {
                 false => None,
             };
             let (vertex, index, count, bounds, joints) =
-                match (&drawable.mesh, &drawable.skin, &drawable.joint_matrices) {
-                    (MeshKind::Asset(mesh_hash), Some(skin_hash), Some(matrices)) => {
-                        let key = (
-                            mesh_hash.clone(),
-                            skin_hash.clone(),
-                            drawable.tangent.clone(),
-                        );
-                        if !self.skin_cache.contains(&key) {
-                            let buffers = load_skinned_mesh_buffers(
-                                &key.0,
-                                &key.1,
-                                key.2.as_deref(),
-                                &self.core.device,
-                                asset_store,
-                            )?;
-                            self.skin_cache.put(key.clone(), buffers);
-                        }
-                        let (vb, ib, count, bounds) = self.skin_cache.get(&key).unwrap().clone();
-                        // Shared with the main pass (Phase 6): both fill
-                        // the same entity's slot from the identical
-                        // `matrices`, so whichever runs first creates it
-                        // and the other rewrites it.
-                        let joints = write_pooled_buffer(
-                            &self.core.device,
-                            &self.core.queue,
-                            &self.joint_bind_group_layout,
-                            &mut self.joint_pool,
-                            drawable.entity,
-                            "weft-joint-matrices",
-                            bytemuck::cast_slice(matrices.as_slice()),
-                            wgpu::BufferUsages::STORAGE,
-                        )
-                        .clone();
-                        (vb, ib, count, bounds, Some(joints))
-                    }
-                    (mesh, _, _) => {
-                        let (vb, ib, count, bounds) = match mesh {
-                            MeshKind::Cube => self.cube_buffers.clone(),
-                            MeshKind::Plane => self.plane_buffers.clone(),
-                            MeshKind::Sphere => self.sphere_buffers.clone(),
-                            MeshKind::Asset(hash) => {
-                                let key = (hash.clone(), drawable.tangent.clone());
-                                if !self.mesh_cache.contains(&key) {
-                                    let buffers = load_mesh_buffers(
-                                        hash,
-                                        drawable.tangent.as_deref(),
-                                        &self.core.device,
-                                        asset_store,
-                                    )?;
-                                    self.mesh_cache.put(key.clone(), buffers);
-                                }
-                                self.mesh_cache.get(&key).unwrap().clone()
-                            }
-                        };
-                        (vb, ib, count, bounds, None)
-                    }
-                };
+                self.mesh_buffers_for(drawable, asset_store)?;
             let model = drawable.transform.to_matrix();
             draws.push(ShadowDraw {
                 model,
@@ -3089,107 +3339,148 @@ impl RenderContext {
         Ok(draws)
     }
 
-    /// Records one frame into `encoder`: the shadow pass, the main 3D pass
-    /// into the cached HDR target, the tone-map pass from there into
-    /// `color_view` (of `color_format`), then the UI pass on top. Doesn't
-    /// submit or present — that's the caller's job, since the offscreen
-    /// path needs to append a copy-to-buffer step to the same encoder
-    /// before submitting, while the windowed path just submits and
-    /// presents.
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        drawables: &[Drawable],
-        texts: &[TextDrawable],
-        view_proj: Mat4,
-        camera_pos: Vec3,
-        lights: &Lights,
-        ibl_source: &IblSource,
-        ibl_source_b: Option<&IblSource>,
-        sky: Option<&SkySettings>,
-        particles: &ExtractedParticles,
-        tonemap: TonemapSettings,
-        msaa: u32,
-        color_view: &wgpu::TextureView,
-        color_format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        assets_dir: &Path,
-    ) -> Result<(), RenderError> {
-        check_msaa_supported(msaa, &self.msaa_supported)?;
-        let main_pipelines = self.main_pipelines_for_drawables(msaa, drawables);
-        let ui_pipeline = self.ui_pipeline_for(color_format);
-        let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
-        let (depth_view, msaa_view, hdr_view, tonemap_bind_group, bloom_chain) = {
-            let targets = self.targets_for(width, height, msaa);
+    /// The capture pipeline (ADR-0054) for an alpha mode, skinned or not,
+    /// double-sided or not, built on first use.
+    fn capture_pipeline(&mut self, key: (AlphaMode, bool, bool)) -> wgpu::RenderPipeline {
+        if let Some(pipeline) = self.capture_pipelines.get(&key) {
+            return pipeline.clone();
+        }
+        let (alpha_mode, skinned, two_sided) = key;
+        let entry_point = match alpha_mode {
+            AlphaMode::Opaque => "fs_capture",
+            AlphaMode::Mask => "fs_capture_mask",
+            AlphaMode::Blend => "fs_capture_blend",
+        };
+        let (layout, shader, vertex_layout) = if skinned {
             (
-                targets.depth_view.clone(),
-                targets.msaa_view.clone(),
-                targets.hdr_view.clone(),
-                targets.tonemap_bind_group.clone(),
-                (
-                    targets.bloom_levels.clone(),
-                    targets.bloom_down.clone(),
-                    targets.bloom_up.clone(),
-                ),
+                &self.skinned_capture_pipeline_layout,
+                &self.skinned_shader,
+                skinned_vertex_layout(),
             )
-        };
-        let asset_store = engine_assets::AssetStore::new(assets_dir);
-        let sky_bind_group = match sky {
-            Some(sky) => {
-                let bind_group =
-                    self.sky_bind_group_for(&sky.map, sky.map_b.as_ref(), &asset_store)?;
-                self.core.queue.write_buffer(
-                    &self.sky_params_buffer,
-                    0,
-                    bytemuck::bytes_of(&sky.params),
-                );
-                Some(bind_group)
-            }
-            None => None,
-        };
-
-        // Shadow passes (Phase 5, ADR-0051, ADR-0052) — recorded first, so
-        // the main pass below can sample them. The sun's cascades are drawn
-        // only when the scene has a directional caster, each into its own
-        // layer; each local light's view then gets its own layer of the
-        // local shadow maps. Every view draws only the casters whose bounds
-        // reach its frustum.
-        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
-        self.ensure_local_shadow_capacity(lights.shadow_views.len());
-        let shadow_draws = if sun_casts || !lights.shadow_views.is_empty() {
-            self.shadow_draws(drawables, &asset_store)?
         } else {
-            Vec::new()
+            (&self.capture_pipeline_layout, &self.shader, vertex_layout())
         };
-        if !lights.shadow_views.is_empty() {
-            self.core.queue.write_buffer(
-                &self.shadow_views_buffer,
-                0,
-                bytemuck::cast_slice(&lights.shadow_views),
+        let target = Some(wgpu::ColorTargetState {
+            format: PROBE_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let pipeline = self
+            .core
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("weft-capture-pipeline"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(vertex_layout)],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry_point),
+                    targets: &[target.clone(), target],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: (!two_sided).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        self.capture_pipelines.insert(key, pipeline.clone());
+        pipeline
+    }
+
+    /// Makes the light probes (ADR-0054) match this frame: a no-op when
+    /// everything they see is what they saw last (`probe_capture_key`),
+    /// otherwise a full capture, which blocks until it's done.
+    ///
+    /// The probes are zeroed, so the first pass's surfaces get no light
+    /// from them, then captured `PROBE_CAPTURE_PASSES` times, each pass lit
+    /// by the previous one's: the shadow maps (the sun's fitted to the
+    /// probes, `capture_shadow_view`, and every local light's), then six
+    /// faces of each probe into two layers, read back, prefiltered on the
+    /// CPU (`ibl::from_capture`, one thread per probe) and uploaded. Only
+    /// the meshes with `in_light_probes` are drawn or cast shadows. The
+    /// main pass then rewrites every buffer the capture used.
+    fn ensure_probes(
+        &mut self,
+        probes: &[ProbeVolume],
+        drawables: &[Drawable],
+        lights: &Lights,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<(), RenderError> {
+        let key = probe_capture_key(probes, drawables, lights);
+        if self.probe_key.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        // Until this capture is complete, nothing is.
+        self.probe_key = None;
+        self.ensure_probe_capacity(probes.len());
+        let mut gpu_probes: Vec<GpuProbe> = probes.iter().map(ProbeVolume::gpu).collect();
+        self.core
+            .queue
+            .write_buffer(&self.probe_buffer, 0, bytemuck::cast_slice(&gpu_probes));
+        for level in 0..ibl::SPECULAR_LEVELS {
+            let size = ibl::PROBE_SIZE >> level;
+            let zeros = vec![0u8; (size * size * 8 * 12) as usize * probes.len()];
+            self.core.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.probe_cubes,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &zeros,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(8 * size),
+                    rows_per_image: Some(size),
+                },
+                wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 12 * probes.len() as u32,
+                },
             );
         }
-        // The sun's cascades (ADR-0052), drawn only when there's a
-        // directional caster (without one the shader never reads them),
-        // then the local views (ADR-0051).
+
+        // The lights as the capture sees them: the sun's one view (no
+        // cascades: with `shadow_forward` zero every receiver's depth is 0,
+        // inside the first, which never ends or blends), and the probes.
+        let seen: Vec<&Drawable> = drawables.iter().filter(|d| d.in_light_probes).collect();
+        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
+        let mut uniforms = LightingUniforms {
+            shadow_forward: [0.0; 4],
+            cascade_blend: [f32::MAX; 4],
+            probe_count: [probes.len() as f32, 0.0, 0.0, 0.0],
+            ..lights.uniforms
+        };
         let mut shadow_targets: Vec<(wgpu::TextureView, Mat4, Option<SpotCone>)> = Vec::new();
         if sun_casts {
-            shadow_targets.extend(
-                lights
-                    .uniforms
-                    .cascades
-                    .iter()
-                    .zip(&self.cascade_layers)
-                    .map(|(view, layer)| {
-                        (
-                            layer.clone(),
-                            Mat4::from_cols_array_2d(&view.view_proj),
-                            None,
-                        )
-                    }),
-            );
+            let sun = lights.list[lights.uniforms.shadow_caster_index as usize];
+            let view = capture_shadow_view(Vec3::from_slice(&sun.pos_or_dir[..3]), probes);
+            uniforms.cascades = [view; SHADOW_CASCADES];
+            shadow_targets.push((
+                self.cascade_layers[0].clone(),
+                Mat4::from_cols_array_2d(&view.view_proj),
+                None,
+            ));
         }
+        self.ensure_local_shadow_capacity(lights.shadow_views.len());
         shadow_targets.extend(
             lights
                 .shadow_views
@@ -3204,13 +3495,352 @@ impl RenderContext {
                     )
                 }),
         );
-        // Cull every view's casters first, laying each surviving draw's
-        // uniforms out in one buffer (ADR-0052), then record the passes,
-        // each draw bound at its own offset.
+        self.core
+            .queue
+            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(&uniforms));
+        self.core.queue.write_buffer(
+            &self.light_list_buffer,
+            0,
+            bytemuck::cast_slice(&lights.list),
+        );
+        if !lights.shadow_views.is_empty() {
+            self.core.queue.write_buffer(
+                &self.shadow_views_buffer,
+                0,
+                bytemuck::cast_slice(&lights.shadow_views),
+            );
+        }
+        let shadow_draws = if shadow_targets.is_empty() {
+            Vec::new()
+        } else {
+            self.shadow_draws(seen.iter().copied(), asset_store)?
+        };
+
+        // Every face's draws, culled to the face, their uniforms in one
+        // buffer at dynamic offsets. The same for every pass.
+        struct CaptureDraw {
+            pipeline: wgpu::RenderPipeline,
+            vertex: wgpu::Buffer,
+            index: wgpu::Buffer,
+            count: u32,
+            textures: wgpu::BindGroup,
+            joints: Option<wgpu::BindGroup>,
+            offset: u32,
+        }
+        let mut meshes = Vec::with_capacity(seen.len());
+        for drawable in &seen {
+            let (vertex, index, count, bounds, joints) =
+                self.mesh_buffers_for(drawable, asset_store)?;
+            let textures = material_bind_group(
+                drawable,
+                &mut self.texture_cache,
+                &self.core.device,
+                &self.core.queue,
+                asset_store,
+                &self.texture_bind_group_layout,
+                &self.sampler,
+                &self.white_view,
+                &self.flat_normal_view,
+                &self.white_bind_group,
+            )?;
+            let key = (drawable.alpha_mode, joints.is_some(), drawable.double_sided);
+            let pipeline = self.capture_pipeline(key);
+            let model = drawable.transform.to_matrix();
+            let sphere = bounds.map(|b| world_sphere(model, b));
+            meshes.push((
+                drawable,
+                model,
+                sphere,
+                (pipeline, vertex, index, count, textures, joints),
+            ));
+        }
+        let stride = self.shadow_uniform_stride as usize;
+        let mut uniform_bytes: Vec<u8> = Vec::new();
+        let mut face_draws: Vec<Vec<CaptureDraw>> = Vec::with_capacity(6 * probes.len());
+        for probe in probes {
+            for face in 0..6 {
+                let view_proj = capture_face_view_proj(probe.center, face);
+                let planes = frustum_planes(view_proj);
+                let mut draws = Vec::new();
+                for (drawable, model, sphere, mesh) in &meshes {
+                    if sphere.is_some_and(|sphere| !sphere_in_frustum(&planes, sphere)) {
+                        continue;
+                    }
+                    let uniforms = Uniforms {
+                        view_proj: view_proj.to_cols_array_2d(),
+                        model: model.to_cols_array_2d(),
+                        color: [
+                            drawable.color[0],
+                            drawable.color[1],
+                            drawable.color[2],
+                            drawable.alpha,
+                        ],
+                        material: [
+                            drawable.roughness,
+                            drawable.metallic,
+                            drawable.normal_scale,
+                            drawable.occlusion_strength,
+                        ],
+                        camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
+                        uv_transform: drawable.uv_transform,
+                        emissive: [
+                            drawable.emissive[0],
+                            drawable.emissive[1],
+                            drawable.emissive[2],
+                            drawable.alpha_cutoff,
+                        ],
+                        uv_rotation: drawable.uv_rotation_uniform(),
+                    };
+                    let offset = uniform_bytes.len() as u32;
+                    uniform_bytes.extend_from_slice(bytemuck::bytes_of(&uniforms));
+                    uniform_bytes.resize(offset as usize + stride, 0);
+                    let (pipeline, vertex, index, count, textures, joints) = mesh;
+                    draws.push(CaptureDraw {
+                        pipeline: pipeline.clone(),
+                        vertex: vertex.clone(),
+                        index: index.clone(),
+                        count: *count,
+                        textures: textures.clone(),
+                        joints: joints.clone(),
+                        offset,
+                    });
+                }
+                face_draws.push(draws);
+            }
+        }
+        uniform_bytes.resize(uniform_bytes.len().max(stride), 0);
+        let device = &self.core.device;
+        let capture_uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("weft-capture-uniforms"),
+            contents: &uniform_bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let capture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weft-capture-uniforms"),
+            layout: &self.shadow_uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &capture_uniforms,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                }),
+            }],
+        });
+
+        // Render targets for one probe's six faces, reused probe by probe
+        // (each probe's faces are copied out before the next one draws),
+        // and the buffer every probe's faces are read back into.
+        let size = ibl::PROBE_CAPTURE_SIZE;
+        let layer_target = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: PROBE_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let local_target = layer_target("weft-capture-local");
+        let bounce_target = layer_target("weft-capture-bounce");
+        let depth_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("weft-capture-depth"),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let face_view = |texture: &wgpu::Texture, face: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: face,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let local_faces: Vec<_> = (0..6).map(|f| face_view(&local_target, f)).collect();
+        let bounce_faces: Vec<_> = (0..6).map(|f| face_view(&bounce_target, f)).collect();
+        let face_bytes = (size * size * 8) as u64;
+        let probe_bytes = 12 * face_bytes;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-capture-readback"),
+            size: probe_bytes * probes.len() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        for pass in 0..PROBE_CAPTURE_PASSES {
+            let mut encoder =
+                self.core
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("weft-capture-encoder"),
+                    });
+            if pass == 0 {
+                self.encode_shadow_passes(&mut encoder, &shadow_draws, &shadow_targets);
+            }
+            for (i, faces) in face_draws.chunks(6).enumerate() {
+                for (face, draws) in faces.iter().enumerate() {
+                    let clear = wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    };
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("weft-capture-pass"),
+                        color_attachments: &[
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: &local_faces[face],
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: clear,
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: &bounce_faces[face],
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: clear,
+                            }),
+                        ],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    for draw in draws {
+                        pass.set_pipeline(&draw.pipeline);
+                        pass.set_bind_group(0, &capture_bind_group, &[draw.offset]);
+                        pass.set_bind_group(1, &draw.textures, &[]);
+                        match &draw.joints {
+                            Some(joints) => {
+                                pass.set_bind_group(2, joints, &[]);
+                                pass.set_bind_group(3, &self.lights_bind_group, &[]);
+                            }
+                            None => pass.set_bind_group(2, &self.lights_bind_group, &[]),
+                        }
+                        pass.set_vertex_buffer(0, draw.vertex.slice(..));
+                        pass.set_index_buffer(draw.index.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..draw.count, 0, 0..1);
+                    }
+                }
+                for (layer, target) in [&local_target, &bounce_target].into_iter().enumerate() {
+                    encoder.copy_texture_to_buffer(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: target,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &readback,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: i as u64 * probe_bytes + layer as u64 * 6 * face_bytes,
+                                bytes_per_row: Some(size * 8),
+                                rows_per_image: Some(size),
+                            },
+                        },
+                        wgpu::Extent3d {
+                            width: size,
+                            height: size,
+                            depth_or_array_layers: 6,
+                        },
+                    );
+                }
+            }
+            self.core.queue.submit(std::iter::once(encoder.finish()));
+            let captured = map_readback(&self.core.device, &readback)?;
+            let filtered: Vec<ibl::ProbeIbl> = std::thread::scope(|scope| {
+                let handles: Vec<_> = captured
+                    .chunks(probe_bytes as usize)
+                    .map(|bytes| {
+                        scope.spawn(move || {
+                            let (local, bounce) = bytes.split_at(6 * face_bytes as usize);
+                            ibl::from_capture(read_capture(local, size), read_capture(bounce, size))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("a probe's prefilter panicked"))
+                    .collect()
+            });
+            for (i, probe) in filtered.iter().enumerate() {
+                gpu_probes[i].sh_local = probe.sh_local;
+                gpu_probes[i].sh_bounce = probe.sh_bounce;
+                for (cube, levels) in [&probe.local, &probe.bounce].into_iter().enumerate() {
+                    for (level, texels) in levels.iter().enumerate() {
+                        let size = ibl::PROBE_SIZE >> level;
+                        self.core.queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &self.probe_cubes,
+                                mip_level: level as u32,
+                                origin: wgpu::Origin3d {
+                                    x: 0,
+                                    y: 0,
+                                    z: 6 * (2 * i + cube) as u32,
+                                },
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            bytemuck::cast_slice(texels),
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(8 * size),
+                                rows_per_image: Some(size),
+                            },
+                            wgpu::Extent3d {
+                                width: size,
+                                height: size,
+                                depth_or_array_layers: 6,
+                            },
+                        );
+                    }
+                }
+            }
+            self.core
+                .queue
+                .write_buffer(&self.probe_buffer, 0, bytemuck::cast_slice(&gpu_probes));
+        }
+        self.probe_key = Some(key);
+        Ok(())
+    }
+
+    /// Records one depth pass per shadow view (ADR-0051, ADR-0052): each
+    /// target with its view-projection and, for a spot's view, its cone.
+    /// Every view's casters are culled first, each surviving draw's
+    /// uniforms laid out in one buffer, then the passes are recorded, each
+    /// draw bound at its own offset.
+    fn encode_shadow_passes(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        shadow_draws: &[ShadowDraw],
+        shadow_targets: &[(wgpu::TextureView, Mat4, Option<SpotCone>)],
+    ) {
         let stride = self.shadow_uniform_stride as usize;
         let mut uniform_bytes: Vec<u8> = Vec::new();
         let mut view_draws: Vec<Vec<&ShadowDraw>> = Vec::with_capacity(shadow_targets.len());
-        for (_, view_proj, cone) in &shadow_targets {
+        for (_, view_proj, cone) in shadow_targets {
             let planes = frustum_planes(*view_proj);
             let draws: Vec<&ShadowDraw> = shadow_draws
                 .iter()
@@ -3288,6 +3918,131 @@ impl RenderContext {
                 pass.draw_indexed(0..draw.count, 0, 0..1);
             }
         }
+    }
+
+    /// Records one frame into `encoder`: the shadow pass, the main 3D pass
+    /// into the cached HDR target, the tone-map pass from there into
+    /// `color_view` (of `color_format`), then the UI pass on top. Doesn't
+    /// submit or present — that's the caller's job, since the offscreen
+    /// path needs to append a copy-to-buffer step to the same encoder
+    /// before submitting, while the windowed path just submits and
+    /// presents.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawables: &[Drawable],
+        texts: &[TextDrawable],
+        view_proj: Mat4,
+        camera_pos: Vec3,
+        lights: &Lights,
+        ibl_source: &IblSource,
+        ibl_source_b: Option<&IblSource>,
+        sky: Option<&SkySettings>,
+        particles: &ExtractedParticles,
+        tonemap: TonemapSettings,
+        msaa: u32,
+        probes: &[ProbeVolume],
+        color_view: &wgpu::TextureView,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        assets_dir: &Path,
+    ) -> Result<(), RenderError> {
+        check_msaa_supported(msaa, &self.msaa_supported)?;
+        let asset_store = engine_assets::AssetStore::new(assets_dir);
+        // Light probes first (ADR-0054): a capture renders with this
+        // context's shadow maps and lighting buffers, which the frame
+        // below then rewrites.
+        if !probes.is_empty() {
+            self.ensure_probes(probes, drawables, lights, &asset_store)?;
+        }
+        let main_pipelines = self.main_pipelines_for_drawables(msaa, drawables);
+        let ui_pipeline = self.ui_pipeline_for(color_format);
+        let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
+        let (depth_view, msaa_view, hdr_view, tonemap_bind_group, bloom_chain) = {
+            let targets = self.targets_for(width, height, msaa);
+            (
+                targets.depth_view.clone(),
+                targets.msaa_view.clone(),
+                targets.hdr_view.clone(),
+                targets.tonemap_bind_group.clone(),
+                (
+                    targets.bloom_levels.clone(),
+                    targets.bloom_down.clone(),
+                    targets.bloom_up.clone(),
+                ),
+            )
+        };
+        let sky_bind_group = match sky {
+            Some(sky) => {
+                let bind_group =
+                    self.sky_bind_group_for(&sky.map, sky.map_b.as_ref(), &asset_store)?;
+                self.core.queue.write_buffer(
+                    &self.sky_params_buffer,
+                    0,
+                    bytemuck::bytes_of(&sky.params),
+                );
+                Some(bind_group)
+            }
+            None => None,
+        };
+
+        // Shadow passes (Phase 5, ADR-0051, ADR-0052) — recorded first, so
+        // the main pass below can sample them. The sun's cascades are drawn
+        // only when the scene has a directional caster, each into its own
+        // layer; each local light's view then gets its own layer of the
+        // local shadow maps. Every view draws only the casters whose bounds
+        // reach its frustum.
+        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
+        self.ensure_local_shadow_capacity(lights.shadow_views.len());
+        let shadow_draws = if sun_casts || !lights.shadow_views.is_empty() {
+            self.shadow_draws(drawables, &asset_store)?
+        } else {
+            Vec::new()
+        };
+        if !lights.shadow_views.is_empty() {
+            self.core.queue.write_buffer(
+                &self.shadow_views_buffer,
+                0,
+                bytemuck::cast_slice(&lights.shadow_views),
+            );
+        }
+        // The sun's cascades (ADR-0052), drawn only when there's a
+        // directional caster (without one the shader never reads them),
+        // then the local views (ADR-0051).
+        let mut shadow_targets: Vec<(wgpu::TextureView, Mat4, Option<SpotCone>)> = Vec::new();
+        if sun_casts {
+            shadow_targets.extend(
+                lights
+                    .uniforms
+                    .cascades
+                    .iter()
+                    .zip(&self.cascade_layers)
+                    .map(|(view, layer)| {
+                        (
+                            layer.clone(),
+                            Mat4::from_cols_array_2d(&view.view_proj),
+                            None,
+                        )
+                    }),
+            );
+        }
+        shadow_targets.extend(
+            lights
+                .shadow_views
+                .iter()
+                .zip(&lights.shadow_cones)
+                .zip(&self.local_shadow_layers)
+                .map(|((view, cone), layer)| {
+                    (
+                        layer.clone(),
+                        Mat4::from_cols_array_2d(&view.view_proj),
+                        *cone,
+                    )
+                }),
+        );
+        self.encode_shadow_passes(encoder, &shadow_draws, &shadow_targets);
 
         // `lights_buffer`/`lights_bind_group` are both built once in
         // `from_core`, not per `draw()` call (Phase 6) — only the buffer's
@@ -3309,11 +4064,23 @@ impl RenderContext {
                 )
             }
         };
+        // The probes' bounce layer is lit by a unit sky (ADR-0054); this
+        // frame's sky scales it.
+        let (probe_count, probe_bounce) = match probes.len() {
+            0 => ([0.0; 4], [0.0; 4]),
+            n => {
+                let [r, g, b] =
+                    sky_irradiance(&lights.uniforms, self.ibl_sky_up, self.ibl_sky_up_b);
+                ([n as f32, 0.0, 0.0, 0.0], [r, g, b, 0.0])
+            }
+        };
         let uniforms = LightingUniforms {
             irradiance_sh: self.ibl_irradiance_sh,
             irradiance_sh_b: self.ibl_irradiance_sh_b,
             ground,
             ground_lobe,
+            probe_count,
+            probe_bounce,
             ..lights.uniforms
         };
         self.core
@@ -3813,6 +4580,8 @@ struct ExtractedScene {
     particles: ExtractedParticles,
     tonemap: TonemapSettings,
     msaa: u32,
+    /// The scene's light probes (ADR-0054), validated, in entity order.
+    probes: Vec<ProbeVolume>,
 }
 
 /// The camera's view as the sun's cascades are fitted to it (ADR-0052).
@@ -4073,15 +4842,8 @@ fn ground_radiance(
     sky_up: [f32; 3],
     sky_up_b: [f32; 3],
 ) -> [f32; 3] {
-    let blend = uniforms.ibl_b[3];
-    std::array::from_fn(|i| {
-        let sky = if blend > 0.0 {
-            sky_up[i] * uniforms.ibl[0] * (1.0 - blend) + sky_up_b[i] * uniforms.ibl_b[0] * blend
-        } else {
-            sky_up[i] * uniforms.ibl[0]
-        };
-        ground.albedo[i] * (ground.direct[i] + sky)
-    })
+    let sky = sky_irradiance(uniforms, sky_up, sky_up_b);
+    std::array::from_fn(|i| ground.albedo[i] * (ground.direct[i] + sky[i]))
 }
 
 /// Validates one environment map's settings (`map` or `map_b`, named by
@@ -4589,6 +5351,7 @@ fn extract_scene(
                     double_sided: mat.double_sided,
                     casts_shadow: m.casts_shadow,
                     two_sided_shadow: m.two_sided_shadow,
+                    in_light_probes: m.in_light_probes,
                     alpha_mode: mat.alpha_mode,
                     alpha: validate_alpha(e, "alpha", mat.alpha)?,
                     alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
@@ -4777,6 +5540,8 @@ fn extract_scene(
         irradiance_sh_b: [[0.0; 4]; 9],
         ground: [0.0; 4],
         ground_lobe: [[0.0; 4]; GROUND_LOBE_VEC4S],
+        probe_count: [0.0; 4],
+        probe_bounce: [0.0; 4],
     };
     let ground = environment_lighting
         .ground_albedo
@@ -4829,6 +5594,7 @@ fn extract_scene(
     };
 
     let particles = extract_particles(world, view)?;
+    let probes = extract_probes(world)?;
 
     Ok(ExtractedScene {
         view_proj,
@@ -4846,6 +5612,246 @@ fn extract_scene(
             bloom: camera.bloom,
         },
         msaa,
+        probes,
+    })
+}
+
+/// Every `LightProbe` on an entity with a `Transform` (ADR-0054), in entity
+/// order, validated: at most `MAX_LIGHT_PROBES`, each with an axis-aligned,
+/// unscaled box of finite, positive size, and a blend distance that fits it.
+fn extract_probes(world: &hecs::World) -> Result<Vec<ProbeVolume>, RenderError> {
+    let mut probes: Vec<_> = world
+        .query::<(&Transform, &LightProbe)>()
+        .iter()
+        .map(|(e, (t, p))| (e, *t, *p))
+        .collect();
+    probes.sort_by_key(|(e, _, _)| e.to_bits());
+    if probes.len() > MAX_LIGHT_PROBES {
+        return Err(RenderError::TooManyLightProbes(probes.len()));
+    }
+    probes
+        .iter()
+        .map(|(entity, transform, probe)| validate_probe(*entity, transform, probe))
+        .collect()
+}
+
+fn validate_probe(
+    entity: hecs::Entity,
+    transform: &Transform,
+    probe: &LightProbe,
+) -> Result<ProbeVolume, RenderError> {
+    let invalid = |reason: String| {
+        Err(RenderError::InvalidLightProbe {
+            entity: format!("{entity:?}"),
+            reason,
+        })
+    };
+    if !transform.position.is_finite() {
+        return invalid(format!(
+            "its Transform's position must be finite (got {})",
+            transform.position
+        ));
+    }
+    if transform.rotation != glam::Quat::IDENTITY {
+        return invalid(format!(
+            "a probe's box is axis-aligned, so its Transform's rotation must be the identity \
+             [0, 0, 0, 1] (got {:?})",
+            transform.rotation.to_array()
+        ));
+    }
+    if transform.scale != Vec3::ONE {
+        return invalid(format!(
+            "`size` sets a probe's box, so its Transform's scale must be [1, 1, 1] (got {:?})",
+            transform.scale.to_array()
+        ));
+    }
+    let size = probe.size;
+    if !(size.is_finite() && size.min_element() > 0.0) {
+        return invalid(format!(
+            "size must be three finite, positive extents in meters (got {:?})",
+            size.to_array()
+        ));
+    }
+    let blend = probe.blend_distance;
+    let most = 0.5 * size;
+    if !(blend.is_finite() && blend.cmpge(Vec3::ZERO).all() && blend.cmple(most).all()) {
+        return invalid(format!(
+            "blend_distance must be three finite distances, each from 0 to half the box's side \
+             along its axis ({:?}) (got {:?})",
+            most.to_array(),
+            blend.to_array()
+        ));
+    }
+    Ok(ProbeVolume {
+        center: transform.position,
+        half: size * 0.5,
+        blend_distance: blend,
+        box_projection: probe.box_projection,
+    })
+}
+
+/// Everything a light probe capture depends on (ADR-0054), byte for byte:
+/// the probes, every mesh they see (each one's every rendering input), and
+/// the lights (their list and local shadow views, neither of which
+/// depends on the camera). The environment isn't in it: a capture never
+/// reads the environment map, which the main pass applies through the
+/// probes' sky visibility and bounce scale every frame. Compared whole,
+/// not hashed, so two different scenes can never share a capture.
+fn probe_capture_key(probes: &[ProbeVolume], drawables: &[Drawable], lights: &Lights) -> Vec<u8> {
+    let mut key = Vec::new();
+    let floats = |key: &mut Vec<u8>, values: &[f32]| {
+        for v in values {
+            key.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+    };
+    let text = |key: &mut Vec<u8>, value: Option<&str>| match value {
+        None => key.push(0),
+        Some(value) => {
+            key.push(1);
+            key.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            key.extend_from_slice(value.as_bytes());
+        }
+    };
+    key.extend_from_slice(&(probes.len() as u64).to_le_bytes());
+    for probe in probes {
+        key.extend_from_slice(bytemuck::bytes_of(&probe.gpu()));
+    }
+    for d in drawables.iter().filter(|d| d.in_light_probes) {
+        key.extend_from_slice(&d.entity.to_bits().get().to_le_bytes());
+        floats(&mut key, &d.transform.position.to_array());
+        floats(&mut key, &d.transform.rotation.to_array());
+        floats(&mut key, &d.transform.scale.to_array());
+        match &d.mesh {
+            MeshKind::Cube => key.push(0),
+            MeshKind::Plane => key.push(1),
+            MeshKind::Sphere => key.push(2),
+            MeshKind::Asset(hash) => {
+                key.push(3);
+                text(&mut key, Some(hash));
+            }
+        }
+        floats(&mut key, &d.color);
+        floats(&mut key, &[d.roughness, d.metallic, d.normal_scale]);
+        for texture in [
+            &d.texture,
+            &d.metallic_roughness_texture,
+            &d.normal_texture,
+            &d.emissive_texture,
+            &d.occlusion_texture,
+            &d.skin,
+            &d.tangent,
+        ] {
+            text(&mut key, texture.as_deref());
+        }
+        floats(&mut key, &d.emissive);
+        floats(&mut key, &[d.occlusion_strength, d.alpha, d.alpha_cutoff]);
+        floats(&mut key, &d.uv_transform);
+        floats(&mut key, &d.uv_rotation);
+        key.extend_from_slice(&[
+            u8::from(d.double_sided),
+            u8::from(d.casts_shadow),
+            u8::from(d.two_sided_shadow),
+            d.alpha_mode as u8,
+        ]);
+        match &d.joint_matrices {
+            None => key.push(0),
+            Some(matrices) => {
+                key.push(1);
+                key.extend_from_slice(&(matrices.len() as u64).to_le_bytes());
+                key.extend_from_slice(bytemuck::cast_slice(matrices.as_slice()));
+            }
+        }
+    }
+    key.push(0xff);
+    key.extend_from_slice(&lights.uniforms.count.to_le_bytes());
+    key.extend_from_slice(&lights.uniforms.shadow_caster_index.to_le_bytes());
+    key.extend_from_slice(bytemuck::cast_slice(&lights.list));
+    key.extend_from_slice(bytemuck::cast_slice(&lights.shadow_views));
+    key
+}
+
+/// The orthographic view that shadows the sun in a probe capture
+/// (ADR-0054), one cascade's worth fitted to the sphere around every
+/// probe's box, widened by `PROBE_SHADOW_MARGIN`, with the cascades' own
+/// biases and guard band. Its far end is unbounded, so every receiver
+/// looks it up (the capture's `shadow_forward` is zero).
+fn capture_shadow_view(direction: Vec3, probes: &[ProbeVolume]) -> GpuShadowView {
+    let min = probes
+        .iter()
+        .map(|p| p.center - p.half)
+        .fold(Vec3::splat(f32::INFINITY), Vec3::min);
+    let max = probes
+        .iter()
+        .map(|p| p.center + p.half)
+        .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+    let center = 0.5 * (min + max);
+    let radius = 0.5 * (max - min).length() + PROBE_SHADOW_MARGIN;
+    let dir = direction.normalize();
+    let up = if dir.dot(Vec3::Y).abs() > 0.99 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let rotation = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, dir, up);
+    let size = SHADOW_MAP_SIZE as f32;
+    let half = radius * size / (size - 2.0 * SHADOW_CASCADE_GUARD_TEXELS);
+    let texel = 2.0 * half / size;
+    let reach = radius + SHADOW_CASTER_REACH;
+    let light_view =
+        Mat4::from_translation(-(rotation.transform_point3(center) + Vec3::Z * reach)) * rotation;
+    let proj = glam::camera::rh::proj::directx::orthographic(
+        -half,
+        half,
+        -half,
+        half,
+        0.0,
+        reach + radius,
+    );
+    GpuShadowView {
+        view_proj: (proj * light_view).to_cols_array_2d(),
+        params: [
+            texel,
+            SHADOW_NORMAL_OFFSET_TEXELS,
+            SHADOW_DEPTH_BIAS_TEXELS,
+            f32::MAX,
+        ],
+    }
+}
+
+/// The view-projection of face `face` of a capture at `center`, in the
+/// cube's face order, and as a right-handed view: so it comes out mirrored
+/// left to right against the cube's own (left-handed) texel layout, which
+/// `read_capture` undoes.
+fn capture_face_view_proj(center: Vec3, face: usize) -> Mat4 {
+    let (forward, up) = match face {
+        0 => (Vec3::X, Vec3::Y),
+        1 => (Vec3::NEG_X, Vec3::Y),
+        2 => (Vec3::Y, Vec3::NEG_Z),
+        3 => (Vec3::NEG_Y, Vec3::Z),
+        4 => (Vec3::Z, Vec3::Y),
+        _ => (Vec3::NEG_Z, Vec3::Y),
+    };
+    let projection = glam::camera::rh::proj::directx::perspective(
+        std::f32::consts::FRAC_PI_2,
+        1.0,
+        PROBE_CAPTURE_NEAR,
+        PROBE_CAPTURE_FAR,
+    );
+    projection * glam::camera::rh::view::look_at_mat4(center, center + forward, up)
+}
+
+/// The sky's irradiance over π on an upward-facing plane this frame
+/// (ADR-0045, ADR-0054): each map's (or the gradient's) `sky_up`, weighted
+/// exactly as the shader weights the two maps' lighting (each map's
+/// intensity, and `map_blend` when it's above 0).
+fn sky_irradiance(uniforms: &LightingUniforms, sky_up: [f32; 3], sky_up_b: [f32; 3]) -> [f32; 3] {
+    let blend = uniforms.ibl_b[3];
+    std::array::from_fn(|i| {
+        if blend > 0.0 {
+            sky_up[i] * uniforms.ibl[0] * (1.0 - blend) + sky_up_b[i] * uniforms.ibl_b[0] * blend
+        } else {
+            sky_up[i] * uniforms.ibl[0]
+        }
     })
 }
 
@@ -4971,6 +5977,7 @@ pub fn render_scene_with_context(
         &scene.particles,
         scene.tonemap,
         scene.msaa,
+        &scene.probes,
         &color_view,
         COLOR_FORMAT,
         width,
@@ -5019,6 +6026,7 @@ pub(crate) fn draw_to_surface(
         &scene.particles,
         scene.tonemap,
         scene.msaa,
+        &scene.probes,
         color_view,
         color_format,
         width,
@@ -5530,6 +6538,48 @@ fn material_bind_group(
     )?;
     cache.put(key, bind_group.clone());
     Ok(bind_group)
+}
+
+/// Maps `buffer` after the work that fills it has been submitted, waits,
+/// and copies its contents out.
+fn map_readback(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, RenderError> {
+    let slice = buffer.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?;
+    rx.recv()
+        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?
+        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?;
+    let bytes = slice
+        .get_mapped_range()
+        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?
+        .to_vec();
+    buffer.unmap();
+    Ok(bytes)
+}
+
+/// Six captured `Rgba16Float` faces of `size`² (ADR-0054) as a cube level
+/// in the cube's own texel layout: each face is rendered as a right-handed
+/// view (`capture_face_view_proj`), mirrored left to right against it.
+fn read_capture(bytes: &[u8], size: u32) -> ibl::CubeLevel<4> {
+    let size_us = size as usize;
+    let mut texels = Vec::with_capacity(6 * size_us * size_us);
+    for face in 0..6 {
+        for y in 0..size_us {
+            for x in 0..size_us {
+                let at = 8 * ((face * size_us + y) * size_us + (size_us - 1 - x));
+                texels.push(std::array::from_fn(|c| {
+                    let bits = u16::from_le_bytes([bytes[at + 2 * c], bytes[at + 2 * c + 1]]);
+                    half::f16::from_bits(bits).to_f32()
+                }));
+            }
+        }
+    }
+    ibl::CubeLevel { size, texels }
 }
 
 fn read_back(
@@ -6635,5 +7685,274 @@ mod tests {
             .unwrap()
             .lights;
         assert_eq!(lights.uniforms.shadow_caster_index, -1);
+    }
+
+    fn probe(size: Vec3, blend: Vec3) -> LightProbe {
+        LightProbe {
+            size,
+            blend_distance: blend,
+            box_projection: true,
+        }
+    }
+
+    /// Each capture face (ADR-0054) looks along its cube face's axis, and
+    /// a texel's direction lands where `read_capture` reads that texel
+    /// from: mirrored left to right, rows top-down.
+    #[test]
+    fn capture_faces_line_up_with_the_cube_once_mirrored() {
+        let center = Vec3::new(1.0, 2.0, -3.0);
+        for face in 0..6 {
+            let view_proj = capture_face_view_proj(center, face);
+            for (s, t) in [(0.5, 0.5), (0.2, 0.3), (0.9, 0.15), (0.35, 0.8)] {
+                let dir = Vec3::from_array(ibl::face_direction(face, s, t));
+                let clip = view_proj * (center + dir).extend(1.0);
+                let ndc = clip.truncate() / clip.w;
+                assert!(clip.w > 0.0, "face {face}");
+                // Pixel column x reads texel size − 1 − x.
+                assert!((ndc.x - (1.0 - 2.0 * s)).abs() < 1e-5, "face {face}: {ndc}");
+                assert!((ndc.y - (1.0 - 2.0 * t)).abs() < 1e-5, "face {face}: {ndc}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_capture_mirrors_each_row() {
+        let size = 4u32;
+        let mut bytes = vec![0u8; (6 * size * size * 8) as usize];
+        // Face 1, row 2, pixel column 0: red 1.0.
+        let at = 8 * ((size * size) + 2 * size) as usize;
+        bytes[at..at + 2].copy_from_slice(&half::f16::from_f32(1.0).to_bits().to_le_bytes());
+        let cube = read_capture(&bytes, size);
+        let texel = (size * size + 2 * size + size - 1) as usize;
+        assert_eq!(cube.texels[texel], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(cube.texels.iter().filter(|t| t[0] != 0.0).count(), 1);
+    }
+
+    #[test]
+    fn a_probe_volume_is_its_box_around_its_position() {
+        let mut world = hecs::World::new();
+        world.spawn((
+            Transform::from_position(Vec3::new(1.0, 2.0, 3.0)),
+            probe(Vec3::new(4.0, 2.0, 6.0), Vec3::new(0.5, 0.0, 3.0)),
+        ));
+        let probes = extract_probes(&world).unwrap();
+        assert_eq!(
+            probes,
+            vec![ProbeVolume {
+                center: Vec3::new(1.0, 2.0, 3.0),
+                half: Vec3::new(2.0, 1.0, 3.0),
+                blend_distance: Vec3::new(0.5, 0.0, 3.0),
+                box_projection: true,
+            }]
+        );
+        let gpu = probes[0].gpu();
+        assert_eq!(gpu.box_min, [-1.0, 1.0, 0.0, 1.0]);
+        assert_eq!(gpu.box_max, [3.0, 3.0, 6.0, 0.0]);
+    }
+
+    #[test]
+    fn invalid_light_probes_are_structured_errors() {
+        let ok = probe(Vec3::splat(2.0), Vec3::splat(0.5));
+        let turned = Transform {
+            rotation: glam::Quat::from_rotation_y(0.5),
+            ..Transform::default()
+        };
+        let scaled = Transform {
+            scale: Vec3::splat(2.0),
+            ..Transform::default()
+        };
+        let cases = [
+            (
+                Transform::default(),
+                probe(Vec3::new(2.0, 0.0, 2.0), Vec3::ZERO),
+                "size",
+            ),
+            (
+                Transform::default(),
+                probe(Vec3::new(2.0, -1.0, 2.0), Vec3::ZERO),
+                "size",
+            ),
+            (
+                Transform::default(),
+                probe(Vec3::new(f32::NAN, 1.0, 1.0), Vec3::ZERO),
+                "size",
+            ),
+            (
+                Transform::default(),
+                probe(Vec3::splat(2.0), Vec3::new(0.0, -0.1, 0.0)),
+                "blend_distance",
+            ),
+            (
+                Transform::default(),
+                probe(Vec3::splat(2.0), Vec3::new(0.0, 0.0, 1.5)),
+                "blend_distance",
+            ),
+            (
+                Transform::default(),
+                probe(Vec3::splat(2.0), Vec3::splat(f32::INFINITY)),
+                "blend_distance",
+            ),
+            (turned, ok, "rotation"),
+            (scaled, ok, "scale"),
+            (
+                Transform::from_position(Vec3::new(f32::NAN, 0.0, 0.0)),
+                ok,
+                "position",
+            ),
+        ];
+        for (transform, probe, field) in cases {
+            let mut world = hecs::World::new();
+            world.spawn((transform, probe));
+            match extract_probes(&world) {
+                Err(e @ RenderError::InvalidLightProbe { .. }) => {
+                    assert_eq!(e.code(), "RENDER_INVALID_LIGHT_PROBE");
+                    assert!(e.to_string().contains(field), "{e}");
+                }
+                other => panic!("{probe:?} at {transform:?}: {other:?}"),
+            }
+        }
+        // Half the side is allowed; so is a box with no blend.
+        let mut world = hecs::World::new();
+        world.spawn((
+            Transform::default(),
+            probe(Vec3::splat(2.0), Vec3::splat(1.0)),
+        ));
+        world.spawn((Transform::default(), probe(Vec3::splat(0.01), Vec3::ZERO)));
+        assert_eq!(extract_probes(&world).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn more_than_max_light_probes_is_a_structured_error() {
+        let mut world = hecs::World::new();
+        for i in 0..MAX_LIGHT_PROBES {
+            world.spawn((
+                Transform::from_position(Vec3::new(i as f32, 0.0, 0.0)),
+                probe(Vec3::ONE, Vec3::ZERO),
+            ));
+        }
+        assert_eq!(extract_probes(&world).unwrap().len(), MAX_LIGHT_PROBES);
+        world.spawn((Transform::default(), probe(Vec3::ONE, Vec3::ZERO)));
+        let error = extract_probes(&world).unwrap_err();
+        assert!(
+            matches!(error, RenderError::TooManyLightProbes(17)),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), "RENDER_TOO_MANY_LIGHT_PROBES");
+    }
+
+    /// What a probe capture depends on (ADR-0054): the probes, the meshes
+    /// they see and the lights. Not the camera, the environment, or a mesh
+    /// they don't see.
+    #[test]
+    fn the_capture_key_holds_everything_a_capture_sees_and_nothing_else() {
+        let mesh = |position: Vec3, in_light_probes: bool| {
+            (
+                Transform::from_position(position),
+                MeshRef {
+                    mesh: MeshKind::Cube,
+                    skin: None,
+                    tangent: None,
+                    casts_shadow: true,
+                    two_sided_shadow: false,
+                    in_light_probes,
+                },
+                Material::default(),
+            )
+        };
+        let key = |camera: Vec3,
+                   seen: Vec3,
+                   unseen: Vec3,
+                   light: f32,
+                   probe_at: Vec3,
+                   environment: EnvironmentSettings| {
+            let mut world = hecs::World::new();
+            world.spawn(camera_at(camera));
+            world.spawn(mesh(seen, true));
+            world.spawn(mesh(unseen, false));
+            world.spawn((
+                Transform::default(),
+                Light {
+                    kind: LightKind::Point { range: 10.0 },
+                    color: [1.0; 3],
+                    intensity: light,
+                    casts_shadow: true,
+                },
+            ));
+            world.spawn((
+                Transform::from_position(probe_at),
+                probe(Vec3::splat(4.0), Vec3::ZERO),
+            ));
+            let scene = extract_scene(&world, 64, 64, environment).unwrap();
+            probe_capture_key(&scene.probes, &scene.drawables, &scene.lights)
+        };
+        let (a, b, z) = (Vec3::X, Vec3::Y, Vec3::ZERO);
+        let base = key(
+            Vec3::splat(5.0),
+            a,
+            b,
+            1.0,
+            z,
+            EnvironmentSettings::default(),
+        );
+        let brighter = EnvironmentSettings {
+            intensity: 3.0,
+            ..EnvironmentSettings::default()
+        };
+        assert_eq!(base, key(Vec3::splat(5.0), a, b, 1.0, z, brighter));
+        assert_eq!(
+            base,
+            key(
+                Vec3::new(9.0, 1.0, 2.0),
+                a,
+                b,
+                1.0,
+                z,
+                EnvironmentSettings::default()
+            )
+        );
+        assert_eq!(
+            base,
+            key(
+                Vec3::splat(5.0),
+                a,
+                a,
+                1.0,
+                z,
+                EnvironmentSettings::default()
+            )
+        );
+        assert_ne!(
+            base,
+            key(
+                Vec3::splat(5.0),
+                b,
+                b,
+                1.0,
+                z,
+                EnvironmentSettings::default()
+            )
+        );
+        assert_ne!(
+            base,
+            key(
+                Vec3::splat(5.0),
+                a,
+                b,
+                2.0,
+                z,
+                EnvironmentSettings::default()
+            )
+        );
+        assert_ne!(
+            base,
+            key(
+                Vec3::splat(5.0),
+                a,
+                b,
+                1.0,
+                b,
+                EnvironmentSettings::default()
+            )
+        );
     }
 }

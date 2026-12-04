@@ -66,7 +66,8 @@ Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done
 - **Done:** occlusion maps and specular occlusion ([ADR-0043](../decisions/0043-occlusion-maps-and-specular-occlusion.md)). See [Occlusion](#occlusion) below.
 - **Done:** a ground for maps with none in them ([ADR-0045](../decisions/0045-ground-occluded-lower-hemisphere.md)). See [Ground](#ground) below.
 - Consider switching the sky to sample the cubemap, which would also allow a blurred background via a roughness mip.
-- Later: local reflection probes, and screen-space reflections for content the environment map can't capture.
+- **Done:** local light probes ([ADR-0054](../decisions/0054-local-light-probes.md)), for enclosed spaces (*alley P1*). See [Light probes](#light-probes) below.
+- Later: screen-space reflections for what probes can't capture (moving things, sharp mirrors); an SH irradiance volume for open or cluttered spaces.
 
 ### 4. Clustered lighting
 
@@ -142,6 +143,16 @@ Campsite M4's third blocker (P37): the campsite's "puresky" HDRIs have no ground
 - **Shader:** after the crossfade, behind a uniform `ground.w > 0` branch, the ground adds `(1 − n.y) / 2` of its radiance to the diffuse (the exact plane-horizon share) and `lobe(y, lod)` of it to the specular. The lobe is `ibl::ground_lobe()`: the share of each prefiltered level's lobe below the horizon, measured once per process through the same equirect → cube → GGX path (6 levels × 64 entries at `y = sign(s)·s²`, in the lighting uniform), interpolated like the cube's trilinear lookup. Sky plus ground is seamless to within 4% at every level. Occlusion, specular occlusion and horizon fading apply to it as to the sky.
 - **The visible sky is unchanged**: the sky pass still draws the map's lower half, which a scene's ground geometry normally hides.
 - **Later:** drawing the ground in the sky too, for scenes that show below the horizon; occluded ground (canopy, canyon) and terrain-varying ground, via probes or GI; blending a map's own photographed ground with the albedo term.
+
+#### Light probes
+
+Alley M1's last blocker (P1): image-based lighting saw the whole sky from the bottom of a 6 m street between 9–12 m walls.
+
+- **Done** ([ADR-0054](../decisions/0054-local-light-probes.md)). `LightProbe { size, blend_distance (per axis, default 0), box_projection (default true) }` on an entity whose `Transform` only places it: an axis-aligned box centred on its capture point. At most 16. Weight per axis ramps from 0 at a face to 1 at its blend distance; the least axis wins; weights add, normalize past 1, and leave the rest to the environment. A box reaches past the surfaces it lights by its blend; box projection uses the inner box.
+- **Data:** two 64² × 6-level `Rgba16Float` cubes a probe in one cube array (binding 11) and SH in a storage buffer (binding 10). Local layer: surfaces lit by the lights and emission (shadowed), sky black; its alpha is sky visibility. Bounce layer: surfaces lit by a unit sky through their probes. Per frame: `environment × visibility + local + sky_up × bounce`, diffuse by SH and specular by box-projected cube lookups, behind a uniform `probe_count > 0` branch, before `ibl_apply` (BRDF, horizon fade, occlusion).
+- **Capture:** on the GPU at 128², six faces per probe into both layers at once (`fs_capture*`, MRT), the sun's shadow one view fitted to the probes, two passes (the second lit by the first, one bounce), read back, clamped at 16, prefiltered and SH-projected on the CPU by ADR-0031's code, a thread per probe. Recaptured only when `probe_capture_key` (probes, every seen mesh's rendering inputs, lights; not the camera or environment) changes, compared whole. `MeshRef.in_light_probes = false` keeps a mesh out. ~0.19 s for the alley's eight probes on radv; +0.15 ms a frame.
+- **Day cycle:** the environment is never captured, so a crossfade, intensities, rotation and the ground relight probes every frame for free. Lights are captured: a moving sun or a changing light recaptures each frame it changes.
+- **Later:** time-sliced or GPU-prefiltered recapture for moving lights, clustered probe lookup, per-face blend distances, per-probe resolution, an irradiance volume.
 
 #### Alpha
 

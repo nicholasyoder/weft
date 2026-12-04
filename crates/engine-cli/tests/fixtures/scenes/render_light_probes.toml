@@ -1,0 +1,193 @@
+# Light probes (ADR-0054): a room lit from inside by a probe rather than
+# the open sky.
+# A room with a window, seen through its front wall (a one-sided plane
+# facing in: culled from outside, but it shuts the room for the probe and
+# the sun). The left wall's window lets in the sky and the sun, which
+# lays a patch on the floor. The hemisphere sky (no map) lights the
+# ground outside as it always has.
+# One probe fills the room, its box reaching 0.2 m past every inside
+# surface with a 0.2 m blend, so they're fully inside it. Inside, the
+# environment reaches only through the window; the sunlit patch and the
+# walls light the rest. Outside the box, the ground is the environment's.
+
+[environment]
+sky_color = [0.55, 0.7, 1.0]
+ground_color = [0.3, 0.25, 0.2]
+intensity = 1.0
+
+[[entity]]
+name = "camera"
+
+[entity.components.Transform]
+position = [0.6, 1.9, 6.2]
+
+[entity.components.Camera]
+target = [-0.2, 1.0, 0.0]
+fov_y_degrees = 60.0
+
+[[entity]]
+name = "sun"
+
+[entity.components.Transform]
+
+[entity.components.Light]
+type = "directional"
+direction = [0.75, -0.6, -0.3]
+color = [1.0, 0.95, 0.85]
+intensity = 3.0
+casts_shadow = true
+
+[[entity]]
+name = "ground"
+
+[entity.components.Transform]
+position = [0, 0, 0]
+scale = [5, 1, 5]
+
+[entity.components.MeshRef]
+mesh = "plane"
+
+[entity.components.Material]
+color = [0.6, 0.6, 0.6]
+
+[[entity]]
+name = "back_wall"
+
+[entity.components.Transform]
+position = [0, 1.5, -3.1]
+scale = [6.4, 3.0, 0.2]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "right_wall"
+
+[entity.components.Transform]
+position = [3.1, 1.5, 0]
+scale = [0.2, 3.0, 6.4]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "left_wall_low"
+
+[entity.components.Transform]
+position = [-3.1, 0.4, 0]
+scale = [0.2, 0.8, 6.4]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "left_wall_high"
+
+[entity.components.Transform]
+position = [-3.1, 2.7, 0]
+scale = [0.2, 0.6, 6.4]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "left_wall_back"
+
+[entity.components.Transform]
+position = [-3.1, 1.6, -2.6]
+scale = [0.2, 1.6, 1.2]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "left_wall_front"
+
+[entity.components.Transform]
+position = [-3.1, 1.6, 2.1]
+scale = [0.2, 1.6, 2.2]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "ceiling"
+
+[entity.components.Transform]
+position = [0, 3.1, 0]
+scale = [6.4, 0.2, 6.4]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "front_wall"
+
+[entity.components.Transform]
+position = [0, 1.5, 3.0]
+rotation = [-0.7071068, 0.0, 0.0, 0.7071068]
+scale = [1.6, 1.0, 0.8]
+
+[entity.components.MeshRef]
+mesh = "plane"
+two_sided_shadow = true
+[entity.components.Material]
+color = [0.75, 0.72, 0.68]
+
+[[entity]]
+name = "sphere"
+
+[entity.components.Transform]
+position = [1.3, 0.6, -1.2]
+scale = [1.2, 1.2, 1.2]
+
+[entity.components.MeshRef]
+mesh = "sphere"
+
+[entity.components.Material]
+color = [0.8, 0.3, 0.25]
+roughness = 0.35
+[[entity]]
+name = "block"
+
+[entity.components.Transform]
+position = [-1.2, 0.5, -1.9]
+scale = [1, 1, 1]
+
+[entity.components.MeshRef]
+mesh = "cube"
+
+[entity.components.Material]
+color = [0.3, 0.5, 0.75]
+
+[[entity]]
+name = "probe"
+
+[entity.components.Transform]
+position = [0, 1.5, 0]
+
+[entity.components.LightProbe]
+size = [6.4, 3.4, 6.4]
+blend_distance = [0.2, 0.2, 0.2]
+

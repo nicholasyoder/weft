@@ -164,9 +164,21 @@ pub struct MeshRef {
     /// Only matters while `casts_shadow` is `true`.
     #[serde(default)]
     pub two_sided_shadow: bool,
+    /// Whether light probes (ADR-0054) see this mesh when they capture the
+    /// scene. `true` by default. A probe is recaptured whenever anything
+    /// it sees changes, so a mesh that moves or animates every frame (a
+    /// door swinging, a creature walking) sets it to `false` to keep the
+    /// probes from recapturing every frame; it's still drawn and lit by
+    /// them as usual.
+    #[serde(default = "default_in_light_probes")]
+    pub in_light_probes: bool,
 }
 
 fn default_casts_shadow() -> bool {
+    true
+}
+
+fn default_in_light_probes() -> bool {
     true
 }
 
@@ -522,6 +534,50 @@ impl TryFrom<LightFields> for Light {
             casts_shadow: f.casts_shadow,
         })
     }
+}
+
+/// A light probe (ADR-0054): image-based lighting captured from inside the
+/// scene, at its entity's `Transform.position`, for the surfaces inside its
+/// box. The probe renders the scene around it (its lights, shadows and
+/// emission, and the sky where the scene doesn't hide it) into a cubemap,
+/// prefiltered like the environment map, and inside its box it lights
+/// surfaces instead of the open sky: a street between walls sees the walls
+/// and a strip of sky. Outside every probe, the environment lights as
+/// before.
+///
+/// The box is axis-aligned in the world and centred on the probe, `size`
+/// meters along each axis, so the entity's `Transform` may only move it:
+/// its rotation and scale must be the identity. Within `blend_distance` of
+/// the box's faces the probe fades out toward its neighbours or the
+/// environment; two boxes that overlap by their blend distance crossfade
+/// evenly across the overlap. With `box_projection` (the default), a
+/// reflection is looked up where its ray leaves the box rather than in
+/// its direction from the probe's centre, so a room's or a street's walls
+/// are reflected where they are.
+///
+/// At most `MAX_LIGHT_PROBES` (16) a scene. Bad values are
+/// `RenderError::InvalidLightProbe`, and unknown keys fail to load.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightProbe {
+    /// The box's extent along x, y and z, in meters.
+    pub size: Vec3,
+    /// How far inside the box's faces, in meters, along x, y and z, its
+    /// influence fades in from 0 at a face to 1: the same distance at both
+    /// faces of an axis. Each is at most half the box's side along its
+    /// axis; 0 (the default) is a hard edge. A box reaches this far past
+    /// the surfaces it should light fully, so a street's probe blends into
+    /// its neighbours along the street and ends at its walls.
+    #[serde(default)]
+    pub blend_distance: Vec3,
+    /// Parallax-corrected reflections: each reflection ray is intersected
+    /// with the box, and the probe looked up toward where it leaves.
+    #[serde(default = "default_box_projection")]
+    pub box_projection: bool,
+}
+
+fn default_box_projection() -> bool {
+    true
 }
 
 /// Screen-space HUD text — no `Transform`, since this is 2D UI, not a 3D

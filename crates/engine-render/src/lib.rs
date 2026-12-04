@@ -12,13 +12,13 @@ mod window;
 use std::path::Path;
 
 pub use components::{
-    AlphaMode, Camera, Light, LightKind, Material, MeshKind, MeshRef, Text, Tonemap, DEFAULT_MSAA,
-    DEFAULT_SHADOW_DISTANCE,
+    AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Text, Tonemap,
+    DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE,
 };
 pub use engine_core::EnvironmentSettings;
 pub use error::RenderError;
 pub use gpu::{
-    render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE,
+    render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE, MAX_LIGHT_PROBES,
     MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
 };
 pub use particles::{particles_step, EmitterShape, ParticleEmitter, MAX_PARTICLES};

@@ -11,7 +11,9 @@ use engine_controller::{
 };
 use engine_core::Transform;
 use engine_physics::{physics_step, Collider, RigidBody};
-use engine_render::{particles_step, Camera, Light, Material, MeshRef, ParticleEmitter, Text};
+use engine_render::{
+    particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
+};
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::Script;
 
@@ -70,6 +72,9 @@ impl Named for Text {
 impl Named for Light {
     const NAME: &'static str = "Light";
 }
+impl Named for LightProbe {
+    const NAME: &'static str = "LightProbe";
+}
 impl Named for ParticleEmitter {
     const NAME: &'static str = "ParticleEmitter";
 }
@@ -123,6 +128,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("Material", load::<Material>, dump::<Material>);
     registry.register("Text", load::<Text>, dump::<Text>);
     registry.register("Light", load::<Light>, dump::<Light>);
+    registry.register("LightProbe", load::<LightProbe>, dump::<LightProbe>);
     registry.register(
         "ParticleEmitter",
         load::<ParticleEmitter>,

@@ -104,6 +104,27 @@ struct Lighting {
     // GROUND_LOBE_ENTRIES per level, four to a vec4 — see `ground_lobe`
     // in pbr_fragment.wgsl and ibl.rs.
     ground_lobe: array<vec4<f32>, 96>,
+    // Light probes (ADR-0054). x: how many entries of `probes` are live;
+    // at 0 nothing below or in `probes` is read. y, z, w: unused.
+    probe_count: vec4<f32>,
+    // rgb: how bright the sky is this frame for the probes' bounce layer
+    // (the environment's upward irradiance over pi). w: unused.
+    probe_bounce: vec4<f32>,
+};
+
+// One light probe (ADR-0054): its box (`box_min`/`box_max`; `box_min.w`
+// is 1 for box projection), its capture point, its blend distance along
+// each axis, and its two layers' irradiance SH, folded like
+// `irradiance_sh`: the local layer's in rgb with the sky visibility's in
+// w, and the bounce layer's. Its cubes are 2i (local rgb, visibility a)
+// and 2i + 1 (bounce) of `probe_cubes`.
+struct GpuProbe {
+    box_min: vec4<f32>,
+    box_max: vec4<f32>,
+    position: vec4<f32>,
+    blend: vec4<f32>,
+    sh_local: array<vec4<f32>, 9>,
+    sh_bounce: array<vec4<f32>, 9>,
 };
 
 @group(2) @binding(0)
@@ -141,6 +162,13 @@ var local_shadow_maps: texture_depth_2d_array;
 // Each local shadow view's matrix, indexed by a light's shadow slot.
 @group(2) @binding(9)
 var<storage, read> shadow_views: array<ShadowView>;
+// Light probes (ADR-0054): the scene's probes, the first
+// `lighting.probe_count.x` of them live, and their prefiltered cubes, two
+// per probe, sampled with `ibl_sampler`.
+@group(2) @binding(10)
+var<storage, read> probes: array<GpuProbe>;
+@group(2) @binding(11)
+var probe_cubes: texture_cube_array<f32>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,

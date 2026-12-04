@@ -43,6 +43,7 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color: [0.8, 0.2, 0.2],
@@ -256,6 +257,7 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color: part.base_color,
@@ -297,6 +299,7 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color: [1.0, 1.0, 1.0],
@@ -761,6 +764,7 @@ fn alpha_cube_world(cube: Option<Material>) -> hecs::World {
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color: [0.7, 0.7, 0.7],
@@ -1212,6 +1216,7 @@ fn environment_lit_sphere(
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color,
@@ -1397,6 +1402,7 @@ fn crossfade_world() -> hecs::World {
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color: [0.95, 0.95, 0.95],
@@ -1852,6 +1858,7 @@ fn local_shadow_world(spot_shadow: bool, point_shadow: bool, sun: bool) -> hecs:
             tangent: None,
             casts_shadow: true,
             two_sided_shadow: false,
+            in_light_probes: true,
         },
         Material {
             color: [0.7, 0.7, 0.7],

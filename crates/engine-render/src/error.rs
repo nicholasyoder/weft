@@ -1,4 +1,6 @@
-use crate::gpu::{MAX_LIGHTS, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES};
+use crate::gpu::{
+    MAX_LIGHTS, MAX_LIGHT_PROBES, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
+};
 use crate::particles::MAX_PARTICLES;
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +45,12 @@ pub enum RenderError {
     InvalidMaterial { entity: String, reason: String },
     #[error("entity {entity} has an invalid Light: {reason}")]
     InvalidLight { entity: String, reason: String },
+    #[error("entity {entity} has an invalid LightProbe: {reason}")]
+    InvalidLightProbe { entity: String, reason: String },
+    #[error(
+        "scene has {0} LightProbe entities — at most {MAX_LIGHT_PROBES} are supported per scene"
+    )]
+    TooManyLightProbes(usize),
     #[error("entity {entity} has an invalid ParticleEmitter: {reason}")]
     InvalidParticleEmitter { entity: String, reason: String },
     #[error("the scene's ParticleEmitters can have up to {0} particles alive at once — at most {MAX_PARTICLES} are supported per scene (each emitter counts floor(rate * lifetime) + 1)")]
@@ -93,6 +101,8 @@ impl RenderError {
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
             Self::InvalidLight { .. } => "RENDER_INVALID_LIGHT",
+            Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
+            Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
             Self::TooManyParticles(_) => "RENDER_TOO_MANY_PARTICLES",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",

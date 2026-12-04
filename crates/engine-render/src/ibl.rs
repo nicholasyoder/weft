@@ -62,8 +62,9 @@ pub(crate) struct Ibl {
     pub specular: Vec<Vec<u32>>,
     /// Irradiance over π that an upward-facing plane gets from the part of
     /// the environment above the horizon (the clamped map's, exactly, not
-    /// via SH): the sky's share of a ground's lighting (ADR-0045). Zero
-    /// for the gradient fallback, which never has a ground term.
+    /// via SH): the sky's share of a ground's lighting (ADR-0045), and
+    /// how bright the sky is for a light probe's bounce (ADR-0054). The
+    /// gradient fallback's is its closed form.
     pub sky_up: Rgb,
 }
 
@@ -112,7 +113,12 @@ pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32, ground: bool) -> Ibl {
 /// The source equirect resampled to the specular cube's top size, then
 /// box-downsampled to 1².
 fn cube_chain(source: &Equirect) -> Vec<CubeLevel> {
-    let mut chain = vec![equirect_to_cube(source, SPECULAR_SIZE)];
+    mip_chain(equirect_to_cube(source, SPECULAR_SIZE))
+}
+
+/// `top` and its box-downsampled mips, down to 1².
+fn mip_chain<const N: usize>(top: CubeLevel<N>) -> Vec<CubeLevel<N>> {
+    let mut chain = vec![top];
     while chain.last().expect("non-empty").size > 1 {
         let next = chain.last().expect("non-empty").downsample();
         chain.push(next);
@@ -217,10 +223,12 @@ pub(crate) fn from_gradient(sky: Rgb, ground: Rgb) -> Ibl {
             .pack()
         })
         .collect();
+    // ∫ (mean + half_diff · y) · y dΩ / π over the upper hemisphere.
+    let sky_up = std::array::from_fn(|i| mean[i] + half_diff[i] * 2.0 / 3.0);
     Ibl {
         irradiance_sh,
         specular,
-        sky_up: [0.0; 3],
+        sky_up,
     }
 }
 
@@ -236,6 +244,162 @@ fn clamp_radiance(rgb: Rgb, clamp: f32) -> Rgb {
 
 fn level_roughness(level: u32) -> f32 {
     level as f32 / (SPECULAR_LEVELS - 1) as f32
+}
+
+// ------------------------------------------------------------ light probes
+
+/// Face size of a light probe's prefiltered cubes at their mirror level
+/// (ADR-0054). A probe has as many levels as the environment's cube
+/// ([`SPECULAR_LEVELS`]), so the shader's roughness-to-mip mapping is the
+/// same: 64² down to 2².
+pub(crate) const PROBE_SIZE: u32 = 64;
+/// A probe's faces are rendered at twice [`PROBE_SIZE`] and box-filtered
+/// down, so its mirror level is anti-aliased and the prefilter's
+/// importance samples have a finer source to read.
+pub(crate) const PROBE_CAPTURE_SIZE: u32 = 2 * PROBE_SIZE;
+/// Captured radiance brighter than this is scaled down to it, hue kept:
+/// the environment map's default lighting clamp (ADR-0031), for the same
+/// reason. A lamp's bulb or glass seen by a probe stands for light its
+/// `Light` already gives, so only its glow survives into the probe.
+pub(crate) const PROBE_RADIANCE_CLAMP: f32 = 16.0;
+
+/// One light probe, prefiltered (ADR-0054). Its layers:
+///
+/// - **local**: the radiance of the scene's surfaces as the probe sees
+///   them, lit by the scene's lights and emission (and by the probes'
+///   local light, from the previous capture pass), with the sky black;
+///   alpha is the probe's **sky visibility**, 1 where it sees the sky.
+/// - **bounce**: the surfaces lit by a uniform sky of radiance 1 seen
+///   through their own probes' sky visibility (and outside every probe,
+///   the whole unit sky), so the shader scales it by how bright the
+///   scene's sky is this frame.
+pub(crate) struct ProbeIbl {
+    /// The local layer's irradiance SH (rgb) and the sky visibility's
+    /// (w), folded like [`Ibl::irradiance_sh`]: the polynomial gives the
+    /// cosine-weighted average around a normal.
+    pub sh_local: [[f32; 4]; 9],
+    /// The bounce layer's irradiance SH (rgb; w zero).
+    pub sh_bounce: [[f32; 4]; 9],
+    /// Each prefiltered level, six faces of `(PROBE_SIZE >> level)²`
+    /// `Rgba16Float` texels as bits: local radiance and visibility.
+    pub local: Vec<Vec<[u16; 4]>>,
+    /// The same for the bounce layer (alpha zero).
+    pub bounce: Vec<Vec<[u16; 4]>>,
+}
+
+/// Prefilters one probe's captured faces: `local` and `bounce` are six
+/// [`PROBE_CAPTURE_SIZE`]² faces in the cube's face order and orientation
+/// ([`face_direction`]), as rendered; `local`'s alpha is how much of each
+/// texel geometry covers. Radiance is clamped at [`PROBE_RADIANCE_CLAMP`]
+/// first. Everything else is the environment's own pipeline: a box mip
+/// chain, GGX levels by filtered importance sampling, and an SH
+/// projection, here of the capture's own cube.
+pub(crate) fn from_capture(local: CubeLevel<4>, bounce: CubeLevel<4>) -> ProbeIbl {
+    let local = CubeLevel {
+        size: local.size,
+        texels: local
+            .texels
+            .iter()
+            .map(|t| {
+                let [r, g, b] = clamp_radiance([t[0], t[1], t[2]], PROBE_RADIANCE_CLAMP);
+                [r, g, b, (1.0 - t[3]).clamp(0.0, 1.0)]
+            })
+            .collect(),
+    };
+    let bounce = CubeLevel {
+        size: bounce.size,
+        texels: bounce
+            .texels
+            .iter()
+            .map(|t| clamp_radiance([t[0], t[1], t[2]], PROBE_RADIANCE_CLAMP))
+            .collect(),
+    };
+    let local_chain = mip_chain(local);
+    let bounce_chain = mip_chain(bounce);
+    // The mirror level is the capture box-filtered to `PROBE_SIZE`.
+    let top = local_chain
+        .iter()
+        .position(|level| level.size == PROBE_SIZE)
+        .expect("a capture is at least PROBE_SIZE");
+    let half = |v: f32| half::f16::from_f32(v).to_bits();
+    let pack4 = |level: &CubeLevel<4>| level.texels.iter().map(|t| t.map(half)).collect();
+    let pack3 = |level: &CubeLevel<3>| {
+        level
+            .texels
+            .iter()
+            .map(|t| [half(t[0]), half(t[1]), half(t[2]), 0])
+            .collect()
+    };
+    let mut local_levels = vec![pack4(&local_chain[top])];
+    let mut bounce_levels = vec![pack3(&bounce_chain[top])];
+    for level in 1..SPECULAR_LEVELS {
+        let size = PROBE_SIZE >> level;
+        local_levels.push(pack4(&prefilter_sized(&local_chain, level, size)));
+        bounce_levels.push(pack3(&prefilter_sized(&bounce_chain, level, size)));
+    }
+    let scales = sh_fold_scales();
+    let local_sh = project_sh_cube(&local_chain[top]);
+    let bounce_sh = project_sh_cube(&bounce_chain[top]);
+    ProbeIbl {
+        sh_local: std::array::from_fn(|i| local_sh[i].map(|c| c * scales[i])),
+        sh_bounce: std::array::from_fn(|i| {
+            let [r, g, b] = bounce_sh[i].map(|c| c * scales[i]);
+            [r, g, b, 0.0]
+        }),
+        local: local_levels,
+        bounce: bounce_levels,
+    }
+}
+
+/// Projects a cube level onto the SH basis, each texel weighted by its
+/// exact solid angle, accumulated in f64 (like [`project_sh`]).
+fn project_sh_cube<const N: usize>(level: &CubeLevel<N>) -> [[f32; N]; 9] {
+    let size = level.size;
+    let mut sum = [[0.0f64; N]; 9];
+    for face in 0..6 {
+        for y in 0..size {
+            for x in 0..size {
+                let s = (x as f32 + 0.5) / size as f32;
+                let t = (y as f32 + 0.5) / size as f32;
+                let dir = normalize(face_direction(face, s, t));
+                let solid_angle = cube_texel_solid_angle(size, x, y);
+                let value = level.texels[(face as u32 * size * size + y * size + x) as usize];
+                for (coeff, basis) in sum.iter_mut().zip(sh_basis(dir)) {
+                    for (c, v) in coeff.iter_mut().zip(value) {
+                        *c += f64::from(v) * f64::from(basis) * solid_angle;
+                    }
+                }
+            }
+        }
+    }
+    sum.map(|c| c.map(|v| v as f32))
+}
+
+/// The exact solid angle of texel `(x, y)` of a `size`² cube face.
+fn cube_texel_solid_angle(size: u32, x: u32, y: u32) -> f64 {
+    let edge = |i: u32| 2.0 * f64::from(i) / f64::from(size) - 1.0;
+    let area = |a: f64, b: f64| (a * b).atan2((a * a + b * b + 1.0).sqrt());
+    let (x0, x1, y0, y1) = (edge(x), edge(x + 1), edge(y), edge(y + 1));
+    area(x0, y0) - area(x0, y1) - area(x1, y0) + area(x1, y1)
+}
+
+/// The factor [`fold_irradiance`] applies to each coefficient: the
+/// clamped cosine's band weight over π times the basis constant.
+fn sh_fold_scales() -> [f32; 9] {
+    let [k0, k1, k2, k20, k22] = sh_constants();
+    let band = [
+        1.0,
+        2.0 / 3.0,
+        2.0 / 3.0,
+        2.0 / 3.0,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+    ];
+    let constant = [k0, k1, k1, k1, k2, k2, k20, k2, k22];
+    std::array::from_fn(|i| band[i] * constant[i])
 }
 
 // ---------------------------------------------------------------- equirect
@@ -315,7 +479,14 @@ impl Equirect {
     }
 }
 
-fn bilerp(a: Rgb, b: Rgb, c: Rgb, d: Rgb, fx: f32, fy: f32) -> Rgb {
+fn bilerp<const N: usize>(
+    a: [f32; N],
+    b: [f32; N],
+    c: [f32; N],
+    d: [f32; N],
+    fx: f32,
+    fy: f32,
+) -> [f32; N] {
     std::array::from_fn(|i| {
         let top = a[i] + (b[i] - a[i]) * fx;
         let bottom = c[i] + (d[i] - c[i]) * fx;
@@ -424,7 +595,7 @@ fn fold_irradiance(radiance: [Rgb; 9]) -> [[f32; 4]; 9] {
 
 /// The Vulkan / WebGPU cube-face convention: unnormalized direction through
 /// face coordinates `(s, t)` in `[0, 1]`, `t` increasing down the rows.
-fn face_direction(face: usize, s: f32, t: f32) -> [f32; 3] {
+pub(crate) fn face_direction(face: usize, s: f32, t: f32) -> [f32; 3] {
     let (a, b) = (2.0 * s - 1.0, 2.0 * t - 1.0);
     match face {
         0 => [1.0, -b, -a],
@@ -473,19 +644,27 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// One mip of a cubemap: six `size`² faces, layer-major, rows top-down.
-struct CubeLevel {
-    size: u32,
-    texels: Vec<Rgb>,
+/// One mip of a cubemap: six `size`² faces, layer-major, rows top-down,
+/// `N` channels a texel (RGB for an environment; a light probe's layers
+/// have four, ADR-0054).
+pub(crate) struct CubeLevel<const N: usize = 3> {
+    pub size: u32,
+    pub texels: Vec<[f32; N]>,
 }
 
-impl CubeLevel {
+impl CubeLevel<3> {
+    fn pack(&self) -> Vec<u32> {
+        self.texels.iter().map(|&t| encode_rgb9e5(t)).collect()
+    }
+}
+
+impl<const N: usize> CubeLevel<N> {
     /// Fills every texel from its unit center direction, one thread per
     /// face. Each face writes only its own slice, so the result doesn't
     /// depend on scheduling.
-    fn from_fn(size: u32, f: impl Fn([f32; 3]) -> Rgb + Sync) -> Self {
+    fn from_fn(size: u32, f: impl Fn([f32; 3]) -> [f32; N] + Sync) -> Self {
         let face_len = (size * size) as usize;
-        let mut texels = vec![[0.0; 3]; 6 * face_len];
+        let mut texels = vec![[0.0; N]; 6 * face_len];
         std::thread::scope(|scope| {
             for (face, out) in texels.chunks_mut(face_len).enumerate() {
                 let f = &f;
@@ -511,7 +690,7 @@ impl CubeLevel {
             let base = face * (src * src);
             for y in 0..size {
                 for x in 0..size {
-                    let mut sum = [0.0f32; 3];
+                    let mut sum = [0.0f32; N];
                     for (sx, sy) in mipmap::taps(x, y, src, src) {
                         let t = self.texels[(base + sy * src + sx) as usize];
                         for (s, c) in sum.iter_mut().zip(t) {
@@ -526,7 +705,7 @@ impl CubeLevel {
     }
 
     /// Bilinear within one face, clamped at its edges.
-    fn sample_face(&self, face: usize, s: f32, t: f32) -> Rgb {
+    fn sample_face(&self, face: usize, s: f32, t: f32) -> [f32; N] {
         let n = self.size;
         let max = (n - 1) as f32;
         let x = (s * n as f32 - 0.5).clamp(0.0, max);
@@ -544,14 +723,10 @@ impl CubeLevel {
             y - y0 as f32,
         )
     }
-
-    fn pack(&self) -> Vec<u32> {
-        self.texels.iter().map(|&t| encode_rgb9e5(t)).collect()
-    }
 }
 
 /// Trilinear lookup into a cube mip chain at fractional `lod`.
-fn sample_cube(chain: &[CubeLevel], dir: [f32; 3], lod: f32) -> Rgb {
+fn sample_cube<const N: usize>(chain: &[CubeLevel<N>], dir: [f32; 3], lod: f32) -> [f32; N] {
     let (face, s, t) = direction_face(dir);
     let lod = lod.clamp(0.0, (chain.len() - 1) as f32);
     let l0 = lod.floor() as usize;
@@ -650,12 +825,21 @@ fn ggx_samples(roughness: f32, source_size: u32) -> Vec<PrefilterSample> {
 
 /// GGX-convolves the source chain's top level into prefiltered mip `level`.
 fn prefilter(chain: &[CubeLevel], level: u32) -> CubeLevel {
+    prefilter_sized(chain, level, SPECULAR_SIZE >> level)
+}
+
+/// [`prefilter`] into a level of `size`², for a chain of any width.
+fn prefilter_sized<const N: usize>(chain: &[CubeLevel<N>], level: u32, size: u32) -> CubeLevel<N> {
     let samples = ggx_samples(level_roughness(level), chain[0].size);
-    CubeLevel::from_fn(SPECULAR_SIZE >> level, |n| prefilter_at(chain, &samples, n))
+    CubeLevel::from_fn(size, |n| prefilter_at(chain, &samples, n))
 }
 
 /// The GGX-weighted average of the chain around unit direction `n`.
-fn prefilter_at(chain: &[CubeLevel], samples: &[PrefilterSample], n: [f32; 3]) -> Rgb {
+fn prefilter_at<const N: usize>(
+    chain: &[CubeLevel<N>],
+    samples: &[PrefilterSample],
+    n: [f32; 3],
+) -> [f32; N] {
     let up = if n[2].abs() < 0.999 {
         [0.0, 0.0, 1.0]
     } else {
@@ -663,7 +847,7 @@ fn prefilter_at(chain: &[CubeLevel], samples: &[PrefilterSample], n: [f32; 3]) -
     };
     let tangent = normalize(cross(up, n));
     let bitangent = cross(n, tangent);
-    let mut sum = [0.0f32; 3];
+    let mut sum = [0.0f32; N];
     let mut weight = 0.0f32;
     for s in samples {
         let l: [f32; 3] = std::array::from_fn(|i| {
@@ -1010,5 +1194,140 @@ mod tests {
         let (a, b) = (from_map(&map, 16.0, false), from_map(&map, 16.0, false));
         assert_eq!(a.specular, b.specular);
         assert_eq!(a.irradiance_sh, b.irradiance_sh);
+    }
+
+    /// A probe capture's faces, each texel from its direction.
+    fn capture(f: impl Fn([f32; 3]) -> [f32; 4] + Sync) -> CubeLevel<4> {
+        CubeLevel::from_fn(PROBE_CAPTURE_SIZE, f)
+    }
+
+    fn sh_at(sh: &[[f32; 4]; 9], n: [f32; 3]) -> [f32; 4] {
+        let [x, y, z] = n;
+        let terms = [
+            1.0,
+            y,
+            z,
+            x,
+            x * y,
+            y * z,
+            3.0 * z * z - 1.0,
+            x * z,
+            x * x - y * y,
+        ];
+        std::array::from_fn(|c| terms.iter().zip(sh).map(|(t, s)| t * s[c]).sum())
+    }
+
+    #[test]
+    fn cube_texels_cover_the_sphere() {
+        let mut total = 0.0;
+        for y in 0..8 {
+            for x in 0..8 {
+                total += cube_texel_solid_angle(8, x, y);
+            }
+        }
+        assert!(
+            (6.0 * total - 4.0 * std::f64::consts::PI).abs() < 1e-9,
+            "{total}"
+        );
+    }
+
+    /// A probe that sees nothing but sky (ADR-0054): visibility 1 in every
+    /// direction and at every level, no local light, no bounce.
+    #[test]
+    fn a_probe_in_the_open_sees_only_sky() {
+        let probe = from_capture(capture(|_| [0.0; 4]), capture(|_| [0.0; 4]));
+        for n in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.6, 0.0, 0.8]] {
+            let [r, g, b, v] = sh_at(&probe.sh_local, n);
+            assert!(close(v, 1.0, 1e-4), "{v}");
+            assert!(r == 0.0 && g == 0.0 && b == 0.0);
+        }
+        assert_eq!(probe.local.len(), SPECULAR_LEVELS as usize);
+        for (level, texels) in probe.local.iter().enumerate() {
+            let size = (PROBE_SIZE >> level) as usize;
+            assert_eq!(texels.len(), 6 * size * size);
+            let one = half::f16::from_f32(1.0).to_bits();
+            assert!(texels.iter().all(|t| t == &[0, 0, 0, one]));
+        }
+        assert!(probe.bounce.iter().flatten().all(|t| t == &[0; 4]));
+    }
+
+    /// Covered all round by surfaces of radiance L: no sky, and the local
+    /// layer is L everywhere; the bounce layer is its own.
+    #[test]
+    fn a_closed_probe_sees_only_its_surfaces() {
+        let probe = from_capture(
+            capture(|_| [0.5, 0.25, 2.0, 1.0]),
+            capture(|_| [0.1, 0.2, 0.3, 1.0]),
+        );
+        let [r, g, b, v] = sh_at(&probe.sh_local, [0.0, 0.0, 1.0]);
+        assert!(close(r, 0.5, 1e-3) && close(g, 0.25, 1e-3) && close(b, 2.0, 1e-3));
+        assert!(close(v, 0.0, 1e-4), "{v}");
+        let [r, ..] = sh_at(&probe.sh_bounce, [1.0, 0.0, 0.0]);
+        assert!(close(r, 0.1, 1e-3), "{r}");
+        let top = &probe.local[SPECULAR_LEVELS as usize - 1];
+        assert!(top
+            .iter()
+            .all(|t| half::f16::from_bits(t[2]).to_f32() == 2.0 && t[3] == 0));
+    }
+
+    /// Sky above the horizon and ground below: an upward normal sees all
+    /// sky, a downward one none, a horizontal one half.
+    #[test]
+    fn sky_visibility_follows_what_the_probe_sees() {
+        let probe = from_capture(
+            capture(|d| {
+                if d[1] > 0.0 {
+                    [0.0; 4]
+                } else {
+                    [0.2, 0.2, 0.2, 1.0]
+                }
+            }),
+            capture(|_| [0.0; 4]),
+        );
+        let v = |n| sh_at(&probe.sh_local, n)[3];
+        assert!(v([0.0, 1.0, 0.0]) > 0.95, "{}", v([0.0, 1.0, 0.0]));
+        assert!(v([0.0, -1.0, 0.0]) < 0.05, "{}", v([0.0, -1.0, 0.0]));
+        assert!(
+            close(v([1.0, 0.0, 0.0]), 0.5, 0.02),
+            "{}",
+            v([1.0, 0.0, 0.0])
+        );
+        let mirror = &probe.local[0];
+        let size = PROBE_SIZE as usize;
+        // +Y's face is all sky, −Y's all ground.
+        let one = half::f16::from_f32(1.0).to_bits();
+        assert!(mirror[2 * size * size..3 * size * size]
+            .iter()
+            .all(|t| t[3] == one));
+        assert!(mirror[3 * size * size..4 * size * size]
+            .iter()
+            .all(|t| t[3] == 0));
+    }
+
+    /// A capture's radiance is clamped like an environment map's, hue kept.
+    #[test]
+    fn captured_radiance_is_clamped() {
+        let probe = from_capture(capture(|_| [100.0, 50.0, 0.0, 1.0]), capture(|_| [0.0; 4]));
+        let t = probe.local[0][0];
+        let r = half::f16::from_bits(t[0]).to_f32();
+        let g = half::f16::from_bits(t[1]).to_f32();
+        assert_eq!((r, g), (PROBE_RADIANCE_CLAMP, PROBE_RADIANCE_CLAMP / 2.0));
+    }
+
+    #[test]
+    fn probe_prefiltering_is_deterministic() {
+        let f = |d: [f32; 3]| {
+            [
+                d[0].abs(),
+                (d[1] * 3.0).sin().abs(),
+                d[2],
+                f32::from(d[1] < 0.3),
+            ]
+        };
+        let a = from_capture(capture(f), capture(f));
+        let b = from_capture(capture(f), capture(f));
+        assert_eq!(a.local, b.local);
+        assert_eq!(a.bounce, b.bounce);
+        assert_eq!(a.sh_local, b.sh_local);
     }
 }

@@ -297,6 +297,12 @@ impl CliError {
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::InvalidLightProbe { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
+            engine_render::RenderError::TooManyLightProbes(probes) => error.with_context(
+                serde_json::json!({ "probes": probes, "max": engine_render::MAX_LIGHT_PROBES }),
+            ),
             engine_render::RenderError::InvalidParticleEmitter { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

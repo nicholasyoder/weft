@@ -313,6 +313,124 @@ fn ground_lobe(y: f32, lod: f32) -> f32 {
     return mix(a, b, fl);
 }
 
+// The direction a GGX lobe's reflection is looked up in: the mirror
+// direction, leaning toward the normal as roughness grows (Frostbite's
+// dominant direction).
+fn specular_direction(n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let r = reflect(-v, n);
+    let a = roughness * roughness;
+    let lean = (1.0 - a) * (sqrt(1.0 - a) + a);
+    return normalize(mix(n, r, lean));
+}
+
+// The bare polynomial of 9 folded SH coefficients at `n`, all four lanes,
+// unclamped.
+fn sh_eval4(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec4<f32> {
+    return sh[0]
+        + sh[1] * n.y + sh[2] * n.z + sh[3] * n.x
+        + sh[4] * (n.x * n.y) + sh[5] * (n.y * n.z)
+        + sh[6] * (3.0 * n.z * n.z - 1.0)
+        + sh[7] * (n.x * n.z) + sh[8] * (n.x * n.x - n.y * n.y);
+}
+
+// What the light probes give a point (ADR-0054), each sum weighted by the
+// probes' influence there: their sky visibility, local light and bounce,
+// prefiltered (looked up toward `specular_dir`, box-projected) and as
+// irradiance around `n`. `weight` is their total, at most 1; the rest is
+// the environment's.
+struct ProbeLight {
+    weight: f32,
+    visibility_specular: f32,
+    visibility_diffuse: f32,
+    local_specular: vec3<f32>,
+    local_diffuse: vec3<f32>,
+    bounce_specular: vec3<f32>,
+    bounce_diffuse: vec3<f32>,
+};
+
+// A probe's influence at `position`: 0 on or outside its box, and inside
+// it rising linearly to 1 over each axis's blend distance from that
+// axis's faces (at once, along an axis with none); the least of the three.
+fn probe_weight(p: GpuProbe, position: vec3<f32>) -> f32 {
+    let inside = min(position - p.box_min.xyz, p.box_max.xyz - position);
+    if (min(inside.x, min(inside.y, inside.z)) <= 0.0) {
+        return 0.0;
+    }
+    let blend = p.blend.xyz;
+    let ramp = select(
+        vec3<f32>(1.0),
+        min(inside / max(blend, vec3<f32>(1e-6)), vec3<f32>(1.0)),
+        blend > vec3<f32>(0.0),
+    );
+    return min(ramp.x, min(ramp.y, ramp.z));
+}
+
+// Where a probe is looked up for a ray from `position` along `dir`. With
+// box projection, toward the point where the ray leaves the box's inner
+// box (where its weight is 1: a box that reaches past a wall by its blend
+// distance has its inner face on the wall), as seen from the probe's
+// capture point, so the walls are reflected where they stand (parallax
+// correction). A point in the blend band is moved onto the inner box
+// first. Without box projection, along `dir` itself.
+fn probe_direction(p: GpuProbe, position: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if (p.box_min.w < 0.5) {
+        return dir;
+    }
+    let inner_min = p.box_min.xyz + p.blend.xyz;
+    let inner_max = p.box_max.xyz - p.blend.xyz;
+    let origin = clamp(position, inner_min, inner_max);
+    let to_max = inner_max - origin;
+    let to_min = inner_min - origin;
+    var t = 1e30;
+    for (var a = 0; a < 3; a++) {
+        if (abs(dir[a]) > 1e-6) {
+            t = min(t, max(to_max[a] / dir[a], to_min[a] / dir[a]));
+        }
+    }
+    return origin + dir * t - p.position.xyz;
+}
+
+fn gather_probes(
+    position: vec3<f32>,
+    n: vec3<f32>,
+    specular_dir: vec3<f32>,
+    lod: f32,
+) -> ProbeLight {
+    var light: ProbeLight;
+    let count = u32(lighting.probe_count.x);
+    for (var i = 0u; i < count; i++) {
+        let w = probe_weight(probes[i], position);
+        if (w <= 0.0) {
+            continue;
+        }
+        let p = probes[i];
+        let dir = probe_direction(p, position, specular_dir);
+        let local = textureSampleLevel(probe_cubes, ibl_sampler, dir, i32(2u * i), lod);
+        let bounce = textureSampleLevel(probe_cubes, ibl_sampler, dir, i32(2u * i + 1u), lod).rgb;
+        let local_sh = sh_eval4(p.sh_local, n);
+        light.weight += w;
+        light.visibility_specular += w * local.a;
+        light.visibility_diffuse += w * clamp(local_sh.w, 0.0, 1.0);
+        light.local_specular += w * local.rgb;
+        light.local_diffuse += w * max(local_sh.rgb, vec3<f32>(0.0));
+        light.bounce_specular += w * bounce;
+        light.bounce_diffuse += w * sh_irradiance(p.sh_bounce, n);
+    }
+    // Overlapping probes share a point: past a total of 1 their weights
+    // are normalized, and nothing is left for the environment.
+    if (light.weight > 1.0) {
+        let k = 1.0 / light.weight;
+        light.visibility_specular *= k;
+        light.visibility_diffuse *= k;
+        light.local_specular *= k;
+        light.local_diffuse *= k;
+        light.bounce_specular *= k;
+        light.bounce_diffuse *= k;
+        light.weight = 1.0;
+    }
+    return light;
+}
+
 // Image-based lighting (ADR-0031): the split-sum approximation, with Fdez-
 // Agüera's multiple-scattering energy compensation, which also supplies a
 // roughness-aware Fresnel for splitting energy between specular and
@@ -322,19 +440,14 @@ fn image_based_lighting(
     n: vec3<f32>,
     geometric_normal: vec3<f32>,
     v: vec3<f32>,
+    position: vec3<f32>,
     albedo: vec3<f32>,
     roughness: f32,
     metallic: f32,
     occlusion: f32,
     occlusion_strength: f32,
 ) -> vec3<f32> {
-    let n_dot_v = clamp(dot(n, v), 1e-4, 1.0);
-    let r = reflect(-v, n);
-
-    // Rough lobes lean toward the normal (Frostbite's dominant direction).
-    let a = roughness * roughness;
-    let lean = (1.0 - a) * (sqrt(1.0 - a) + a);
-    let specular_dir = normalize(mix(n, r, lean));
+    let specular_dir = specular_direction(n, v, roughness);
     var prefiltered = textureSampleLevel(
         ibl_specular, ibl_sampler, environment_dir(specular_dir), roughness * lighting.ibl.w
     ).rgb;
@@ -371,6 +484,59 @@ fn image_based_lighting(
         diffuse_light = diffuse_light * intensity + ground * (0.5 - 0.5 * n.y);
         intensity = 1.0;
     }
+    // Light probes (ADR-0054): inside a probe's box, the environment
+    // reaches only where the probe sees the sky (its visibility, times
+    // the environment as it is this frame, so a crossfade or a new
+    // intensity needs no recapture), and the probe adds the scene's own
+    // light: its surfaces lit by the lights and emission, and by the sky
+    // bounced off them, scaled by how bright the sky is now. Outside
+    // every box the environment is untouched, and without probes this is
+    // a uniform branch never taken.
+    if (lighting.probe_count.x > 0.0) {
+        let probe = gather_probes(position, n, specular_dir, roughness * lighting.ibl.w);
+        if (probe.weight > 0.0) {
+            let open = 1.0 - probe.weight;
+            let bounce = lighting.probe_bounce.rgb;
+            prefiltered = prefiltered * intensity * (probe.visibility_specular + open)
+                + probe.local_specular + bounce * probe.bounce_specular;
+            diffuse_light = diffuse_light * intensity * (probe.visibility_diffuse + open)
+                + probe.local_diffuse + bounce * probe.bounce_diffuse;
+            intensity = 1.0;
+        }
+    }
+    return ibl_apply(
+        n,
+        geometric_normal,
+        v,
+        albedo,
+        roughness,
+        metallic,
+        occlusion,
+        occlusion_strength,
+        prefiltered,
+        diffuse_light,
+    ) * intensity;
+}
+
+// The surface's response to image-based light: `prefiltered`, the
+// environment along the specular lobe, and `diffuse_light`, its cosine-
+// weighted average around the normal (ADR-0031), with occlusion
+// (ADR-0043) and horizon fading.
+fn ibl_apply(
+    n: vec3<f32>,
+    geometric_normal: vec3<f32>,
+    v: vec3<f32>,
+    albedo: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    occlusion: f32,
+    occlusion_strength: f32,
+    prefiltered: vec3<f32>,
+    diffuse_light: vec3<f32>,
+) -> vec3<f32> {
+    let n_dot_v = clamp(dot(n, v), 1e-4, 1.0);
+    let r = reflect(-v, n);
+    let a = roughness * roughness;
     let brdf = textureSampleLevel(brdf_lut, ibl_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
 
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
@@ -411,18 +577,26 @@ fn image_based_lighting(
         );
         specular = specular * specular_occlusion;
     }
-    return (specular + scattered) * intensity;
+    return specular + scattered;
 }
 
-// The lit color of the surface at `in` with base color `base_color`:
-// every light, image-based lighting and emission. Shared by the three
-// fragment entry points below, which differ only in what they do with the
-// base color's alpha (ADR-0048).
-//
+// A fragment's surface, as `shade` and `shade_capture` light it: the
+// shading normal (normal-mapped, and reversed on a double-sided
+// material's back face), the geometric normal, the view direction, and
+// the material's roughness, metallic and occlusion there.
+struct Surface {
+    n: vec3<f32>,
+    geometric_normal: vec3<f32>,
+    v: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    occlusion: f32,
+};
+
 // `front` is the rasterizer's facing. A double-sided material's back face
 // (ADR-0049) is the other side of the same thin surface, so its normals,
 // the normal map's included, are reversed before lighting, as glTF says.
-fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
+fn surface_at(in: VertexOutput, front: bool) -> Surface {
     let mr = textureSample(t_mr, s_color, in.uv);
     let roughness = clamp(u.material.x * mr.g, 0.045, 1.0);
     let metallic = clamp(u.material.y * mr.b, 0.0, 1.0);
@@ -462,8 +636,20 @@ fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
         geometric_normal = -geometric_normal;
     }
 
-    let v = normalize(u.camera_pos.xyz - in.world_position);
+    var surface: Surface;
+    surface.n = n;
+    surface.geometric_normal = geometric_normal;
+    surface.v = normalize(u.camera_pos.xyz - in.world_position);
+    surface.roughness = roughness;
+    surface.metallic = metallic;
+    // Occlusion map (ADR-0043): R channel. `u.material.w` is 0 without a
+    // map, which `image_based_lighting` takes as "skip occlusion".
+    surface.occlusion = textureSample(t_occlusion, s_color, in.uv).r;
+    return surface;
+}
 
+// Emission plus every light at the surface.
+fn direct_light(in: VertexOutput, s: Surface, albedo: vec3<f32>) -> vec3<f32> {
     // Emissive (ADR-0037): light the surface gives off itself, untouched by
     // lights, shadows or IBL, and free to exceed 1 — exposure and tone
     // mapping (and later bloom) see it as ordinary HDR radiance. It seeds
@@ -501,26 +687,95 @@ fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
         }
         var visibility = 1.0;
         if i32(i) == lighting.shadow_caster_index {
-            visibility = shadow_visibility(in.world_position, geometric_normal, l);
+            visibility = shadow_visibility(in.world_position, s.geometric_normal, l);
         } else if light.range.w > 0.5 {
             // A local light's shadow slot (ADR-0051); 0 is none.
-            visibility = local_shadow_visibility(light, in.world_position, geometric_normal, l);
+            visibility = local_shadow_visibility(light, in.world_position, s.geometric_normal, l);
         }
 
-        let contribution = shade_light(n, v, l, base_color.rgb, roughness, metallic);
+        let contribution = shade_light(s.n, s.v, l, albedo, s.roughness, s.metallic);
         radiance +=
             contribution * light.color_intensity.rgb * light.color_intensity.w * attenuation
                 * visibility;
     }
+    return radiance;
+}
 
-    // Occlusion map (ADR-0043): R channel. `u.material.w` is 0 without a
-    // map, which `image_based_lighting` takes as "skip occlusion".
-    let occlusion = textureSample(t_occlusion, s_color, in.uv).r;
+// The lit color of the surface at `in` with base color `base_color`:
+// every light, image-based lighting and emission. Shared by the three
+// fragment entry points below, which differ only in what they do with the
+// base color's alpha (ADR-0048).
+fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
+    let s = surface_at(in, front);
+    // Emission plus every light (seeded, see `direct_light`).
+    let radiance = direct_light(in, s, base_color.rgb);
     let ambient = image_based_lighting(
-        n, geometric_normal, v, base_color.rgb, roughness, metallic, occlusion, u.material.w
+        s.n,
+        s.geometric_normal,
+        s.v,
+        in.world_position,
+        base_color.rgb,
+        s.roughness,
+        s.metallic,
+        s.occlusion,
+        u.material.w,
     );
-    // `radiance` is emission plus every light (seeded above).
     return ambient + radiance;
+}
+
+// A light probe's capture (ADR-0054) renders the scene into two layers at
+// once, which add up to what it sees but are kept apart so the sky can
+// change without a recapture. `local` is the surface lit by every light,
+// its emission, and the probes' local light (the previous capture pass's,
+// for the next bounce); its alpha is 1, so the sky visibility is what no
+// surface covers. `bounce` is the surface lit only by a uniform sky of
+// radiance 1, through the probes' sky visibility and bounce (or, outside
+// every probe, the whole of it), which the main pass scales by the sky's
+// brightness. No environment map is read: a capture doesn't depend on it.
+struct CaptureOutput {
+    @location(0) local: vec4<f32>,
+    @location(1) bounce: vec4<f32>,
+};
+
+fn shade_capture(in: VertexOutput, base_color: vec4<f32>, front: bool) -> CaptureOutput {
+    let s = surface_at(in, front);
+    let radiance = direct_light(in, s, base_color.rgb);
+    var probe: ProbeLight;
+    if (lighting.probe_count.x > 0.0) {
+        let specular_dir = specular_direction(s.n, s.v, s.roughness);
+        probe = gather_probes(
+            in.world_position, s.n, specular_dir, s.roughness * lighting.ibl.w
+        );
+    }
+    let open = 1.0 - probe.weight;
+    let local = ibl_apply(
+        s.n,
+        s.geometric_normal,
+        s.v,
+        base_color.rgb,
+        s.roughness,
+        s.metallic,
+        s.occlusion,
+        u.material.w,
+        probe.local_specular,
+        probe.local_diffuse,
+    );
+    let bounce = ibl_apply(
+        s.n,
+        s.geometric_normal,
+        s.v,
+        base_color.rgb,
+        s.roughness,
+        s.metallic,
+        s.occlusion,
+        u.material.w,
+        vec3<f32>(probe.visibility_specular + open) + probe.bounce_specular,
+        vec3<f32>(probe.visibility_diffuse + open) + probe.bounce_diffuse,
+    );
+    var out: CaptureOutput;
+    out.local = vec4<f32>(radiance + local, 1.0);
+    out.bounce = vec4<f32>(bounce, 1.0);
+    return out;
 }
 
 // The base color: the texture times `u.color`, whose alpha is the
@@ -582,4 +837,33 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
 fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let base_color = base_color_at(in.uv);
     return vec4<f32>(shade(in, base_color, front) * base_color.a, 1.0);
+}
+
+// The capture's entry points (ADR-0054), one per alpha mode, as the main
+// pass's: opaque; a cutout, one sample, so exactly glTF's alpha test; and
+// the blend stand-in, both layers scaled by alpha. Each covers its pixel
+// (alpha 1 in `local`), so glass hides the sky from a probe as it hides
+// what's behind it on screen.
+@fragment
+fn fs_capture(in: VertexOutput, @builtin(front_facing) front: bool) -> CaptureOutput {
+    return shade_capture(in, base_color_at(in.uv), front);
+}
+
+@fragment
+fn fs_capture_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CaptureOutput {
+    let base_color = base_color_at(in.uv);
+    let out = shade_capture(in, base_color, front);
+    if (cutout_samples(base_color.a, u.emissive.w, 1u) == 0u) {
+        discard;
+    }
+    return out;
+}
+
+@fragment
+fn fs_capture_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> CaptureOutput {
+    let base_color = base_color_at(in.uv);
+    var out = shade_capture(in, base_color, front);
+    out.local = vec4<f32>(out.local.rgb * base_color.a, 1.0);
+    out.bounce = vec4<f32>(out.bounce.rgb * base_color.a, 1.0);
+    return out;
 }
