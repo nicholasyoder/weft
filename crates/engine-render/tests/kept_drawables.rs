@@ -1,0 +1,282 @@
+//! A reused context keeps its drawables, their batches and its shadow maps
+//! across frames (ADR-0058). Whatever changes between frames, the frame it
+//! draws must be the one a fresh context draws.
+
+use std::path::Path;
+
+use engine_core::Transform;
+use engine_render::{
+    render_scene, render_scene_with_context, Camera, EnvironmentSettings, Light, LightKind,
+    Material, MeshKind, MeshRef, RenderContext,
+};
+use glam::{Quat, Vec3};
+
+const SIZE: u32 = 96;
+
+fn camera() -> (Transform, Camera) {
+    (
+        Transform::from_position(Vec3::new(4.0, 5.0, 9.0)),
+        Camera {
+            target: Vec3::new(0.0, 0.5, 0.0),
+            fov_y_degrees: 50.0,
+            near: 0.1,
+            far: 100.0,
+            exposure: 0.0,
+            tonemap: Default::default(),
+            msaa: 4,
+            bloom: 0.0,
+            shadow_distance: 30.0,
+        },
+    )
+}
+
+fn mesh(mesh: MeshKind) -> MeshRef {
+    MeshRef {
+        mesh,
+        skin: None,
+        tangent: None,
+        casts_shadow: true,
+        two_sided_shadow: false,
+        in_light_probes: true,
+    }
+}
+
+fn material(color: [f32; 3]) -> Material {
+    Material {
+        color,
+        roughness: 0.8,
+        ..Material::default()
+    }
+}
+
+/// A ground, a row of cubes sharing one material (one instanced batch), a
+/// red one, a sun casting cascades and a spot light casting its own view.
+fn scene() -> (hecs::World, Vec<hecs::Entity>) {
+    let mut world = hecs::World::new();
+    world.spawn(camera());
+    world.spawn((
+        Transform {
+            scale: Vec3::new(4.0, 1.0, 4.0),
+            ..Transform::default()
+        },
+        mesh(MeshKind::Plane),
+        material([0.6, 0.6, 0.6]),
+    ));
+    let mut cubes: Vec<_> = (0..6)
+        .map(|i| {
+            world.spawn((
+                Transform::from_position(Vec3::new(i as f32 * 1.3 - 3.0, 0.5, -1.0)),
+                mesh(MeshKind::Cube),
+                material([0.3, 0.5, 0.8]),
+            ))
+        })
+        .collect();
+    cubes.push(world.spawn((
+        Transform::from_position(Vec3::new(1.0, 0.5, 2.0)),
+        mesh(MeshKind::Cube),
+        material([0.8, 0.2, 0.2]),
+    )));
+    world.spawn((
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.4, -1.0, -0.3),
+            },
+            color: [1.0; 3],
+            intensity: 3.0,
+            casts_shadow: true,
+        },
+    ));
+    world.spawn((
+        Transform::from_position(Vec3::new(-2.0, 4.0, 2.0)),
+        Light {
+            kind: LightKind::Spot {
+                direction: Vec3::new(0.3, -1.0, -0.4),
+                range: 20.0,
+                inner_cone_degrees: 20.0,
+                outer_cone_degrees: 35.0,
+            },
+            color: [1.0, 0.8, 0.6],
+            intensity: 40.0,
+            casts_shadow: true,
+        },
+    ));
+    (world, cubes)
+}
+
+/// A marker a game might add to a drawable, which moves the entity to
+/// another archetype and so changes the order the ECS query yields it in.
+struct Tagged;
+
+#[test]
+fn a_reused_context_draws_every_changed_frame_as_a_fresh_one_does() {
+    let (mut world, cubes) = scene();
+    let environment = EnvironmentSettings::default();
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    type Step = (&'static str, Box<dyn Fn(&mut hecs::World)>);
+    let cube: [hecs::Entity; 7] = cubes.try_into().unwrap();
+    let cube = move |i: usize| cube[i];
+    let steps: Vec<Step> = vec![
+        ("first frame", Box::new(|_| {})),
+        ("nothing changed", Box::new(|_| {})),
+        (
+            "a cube moved",
+            Box::new(move |w| {
+                w.get::<&mut Transform>(cube(2)).unwrap().position.y += 0.7;
+            }),
+        ),
+        (
+            "a cube turned",
+            Box::new(move |w| {
+                w.get::<&mut Transform>(cube(3)).unwrap().rotation = Quat::from_rotation_y(0.6);
+            }),
+        ),
+        (
+            "a cube's color, splitting it off its batch",
+            Box::new(move |w| {
+                w.get::<&mut Material>(cube(1)).unwrap().color = [0.1, 0.9, 0.1];
+            }),
+        ),
+        (
+            "its color back, merging it again",
+            Box::new(move |w| {
+                w.get::<&mut Material>(cube(1)).unwrap().color = [0.3, 0.5, 0.8];
+            }),
+        ),
+        (
+            "a cube's mesh",
+            Box::new(move |w| {
+                w.get::<&mut MeshRef>(cube(4)).unwrap().mesh = MeshKind::Sphere;
+            }),
+        ),
+        (
+            "a cube stops casting",
+            Box::new(move |w| {
+                w.get::<&mut MeshRef>(cube(6)).unwrap().casts_shadow = false;
+            }),
+        ),
+        (
+            "a component added elsewhere reorders the query",
+            Box::new(move |w| {
+                w.insert_one(cube(0), Tagged).unwrap();
+            }),
+        ),
+        (
+            "a cube despawned",
+            Box::new(move |w| {
+                w.despawn(cube(5)).unwrap();
+            }),
+        ),
+        (
+            "a cube spawned",
+            Box::new(|w| {
+                w.spawn((
+                    Transform::from_position(Vec3::new(-1.5, 0.5, 2.5)),
+                    mesh(MeshKind::Cube),
+                    material([0.3, 0.5, 0.8]),
+                ));
+            }),
+        ),
+        (
+            "-0.0 for 0.0, the same value but not the same bits",
+            Box::new(move |w| {
+                w.get::<&mut Transform>(cube(0)).unwrap().position.z = -0.0;
+            }),
+        ),
+        (
+            "the camera moved",
+            Box::new(|w| {
+                let mut q = w.query::<(&mut Transform, &Camera)>();
+                let (_, (t, _)) = q.iter().next().unwrap();
+                t.position.x -= 1.5;
+            }),
+        ),
+        (
+            "the spot light moved",
+            Box::new(|w| {
+                let mut q = w.query::<(&mut Transform, &Light)>();
+                for (_, (t, light)) in q.iter() {
+                    if matches!(light.kind, LightKind::Spot { .. }) {
+                        t.position.x += 1.0;
+                    }
+                }
+            }),
+        ),
+        (
+            "the spot light switched off",
+            Box::new(|w| {
+                let mut q = w.query::<&mut Light>();
+                for (_, light) in q.iter() {
+                    if matches!(light.kind, LightKind::Spot { .. }) {
+                        light.casts_shadow = false;
+                    }
+                }
+            }),
+        ),
+        (
+            "and on again",
+            Box::new(|w| {
+                let mut q = w.query::<&mut Light>();
+                for (_, light) in q.iter() {
+                    if matches!(light.kind, LightKind::Spot { .. }) {
+                        light.casts_shadow = true;
+                    }
+                }
+            }),
+        ),
+        ("nothing changed again", Box::new(|_| {})),
+    ];
+    for (what, step) in steps {
+        step(&mut world);
+        let reused = render_scene_with_context(
+            &mut ctx,
+            &world,
+            SIZE,
+            SIZE,
+            Path::new("."),
+            environment.clone(),
+        )
+        .unwrap();
+        let stats = ctx.last_stats();
+        let fresh = render_scene(&world, SIZE, SIZE, Path::new("."), environment.clone()).unwrap();
+        assert!(
+            reused == fresh,
+            "{what}: the reused context drew a different frame"
+        );
+        // A fresh context's stats, for the same frame.
+        let mut fresh_ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+        render_scene_with_context(
+            &mut fresh_ctx,
+            &world,
+            SIZE,
+            SIZE,
+            Path::new("."),
+            environment.clone(),
+        )
+        .unwrap();
+        assert_eq!(stats, fresh_ctx.last_stats(), "{what}: stats differ");
+    }
+}
+
+/// A drawable that fails validation is an error every frame it's there,
+/// not only the first (the cache keeps nothing from a failed frame), and
+/// the frame after it's fixed draws as a fresh context does.
+#[test]
+fn an_invalid_drawable_fails_every_frame_until_fixed() {
+    let (world, cubes) = scene();
+    let environment = EnvironmentSettings::default();
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let render = |ctx: &mut RenderContext, world: &hecs::World| {
+        render_scene_with_context(ctx, world, SIZE, SIZE, Path::new("."), environment.clone())
+    };
+    render(&mut ctx, &world).unwrap();
+    world.get::<&mut Material>(cubes[1]).unwrap().alpha = 2.0;
+    for _ in 0..2 {
+        let err = render(&mut ctx, &world).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_MATERIAL", "{err:?}");
+    }
+    world.get::<&mut Material>(cubes[1]).unwrap().alpha = 1.0;
+    let reused = render(&mut ctx, &world).unwrap();
+    let fresh = render_scene(&world, SIZE, SIZE, Path::new("."), environment.clone()).unwrap();
+    assert!(reused == fresh);
+}

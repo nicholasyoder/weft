@@ -47,7 +47,7 @@ pub(crate) struct MaterialUniform {
     pub uv_rotation: [f32; 4],
 }
 
-const MATERIAL_WORDS: usize = std::mem::size_of::<MaterialUniform>() / 4;
+pub(crate) const MATERIAL_WORDS: usize = std::mem::size_of::<MaterialUniform>() / 4;
 
 /// A mesh's axis-aligned bounding box in its own space, found once when
 /// the mesh is uploaded.
@@ -250,6 +250,7 @@ pub struct RenderStats {
 
 /// Everything group 0 holds for one submission's mesh passes, built on the
 /// CPU, then written by `DrawBuffers::upload`.
+#[derive(Clone)]
 pub(crate) struct FrameDraws {
     /// The uniforms' dynamic-offset stride.
     stride: usize,
@@ -322,6 +323,28 @@ impl FrameDraws {
                     first,
                     instances: drawables.len() as u32,
                 }
+            })
+            .collect()
+    }
+}
+
+impl FrameDraws {
+    /// Appends a view's batches as `batch` made them before: its visible
+    /// drawable indices, in batch order, and each batch's class and
+    /// length (`drawables::memo_batches`).
+    pub fn replay(&mut self, visible: &[u32], batches: &[(u32, u32)]) -> Vec<Batch> {
+        let mut first = self.visible.len() as u32;
+        self.visible.extend_from_slice(visible);
+        batches
+            .iter()
+            .map(|&(class, instances)| {
+                let batch = Batch {
+                    class,
+                    first,
+                    instances,
+                };
+                first += instances;
+                batch
             })
             .collect()
     }

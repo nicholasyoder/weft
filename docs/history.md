@@ -1330,3 +1330,46 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The kits have no shopfront (*alley P48*); the shop is lit large windows and a lit door.
 - Every new piece is seen from some view (the frontages only from outside the fence and in the long view), and frustum culling already drops what a view can't see, so nothing was cut.
 - Not play-tested in a window here. The M2 play-test list is in the alley roadmap's M2 section.
+
+## Phase 58 — Cheaper static drawables: kept across frames — **done** (2026-12-04)
+
+**Goal**: the last engine item blocking alley M2 (*alley P46*). With the cross street, the alley has 2,167 drawables, and a frame took 14.7 ms on radv at 1280×720. Every frame re-gathered, prepared, classified and culled every drawable for every view (the camera and 34 shadow views). None of them move. See [ADR-0058](decisions/0058-drawables-kept-across-frames.md).
+
+- **Profiled first.** A temporary bench (a reused `RenderContext`, medians of 30 frames, offscreen with readback) with CPU timers per phase and GPU timestamps per pass, on the start view:
+  - CPU: gather 0.8, probe key 0.25, prepare 0.6, main classes 0.3, shadow classes, culls and batches 0.8, encode/`finish`/submit 1.5; ~4.3 ms in all.
+  - GPU: 34 shadow passes 2.4, the main pass 2.6, bloom and tone map 0.25, and the readback copy 4.5. The copy is a constant 4.49 ms with a reused buffer too: it's transfer to host memory, offscreen only.
+  - So the "1.6 µs per drawable" was about a third CPU. The rest was shadow maps redrawn unchanged every frame, plus the readback. — **done**
+- **`DrawableCache`** (`drawables.rs`), in the context, synced by `extract_scene`:
+  - Each drawable's `Transform`/`MeshRef`/`Material`/`JointPalette` is compared bit for bit with the copy it was built from, in place when the entities are unchanged. Only new or changed drawables are built, validated and prepared.
+  - Generations (process-unique numbers) key what's derived: a stamp per drawable, `structure`, `list` and `probe_seen`.
+  - A validation error empties the cache. An LRU eviction during prepare re-prepares everything. — **done**
+- **Frame tables** (models, material table, main and shadow classes, bounds) are rebuilt only when the list changes. They're numbered in first-use order through per-drawable interned ids (`DrawIds`), so a rebuild is array work, 0.08 ms on the alley. — **done**
+- **View memos**: each view keeps the drawables that pass it. If its view (bits) and the entities are unchanged, only drawables stamped since are tested again, and its batches are replayed while the tables hold. — **done**
+- **Shadow layers kept**: a layer records the view, the cone and its casters' stamps it last drew. A matching frame skips the pass. A probe capture or a reallocation clears the record. — **done**
+- **The probe capture key** is the probes, `probe_seen` and the lights, in place of every seen drawable's bytes. — **done**
+- **Passes skip redundant state** (pipeline, bind groups with offsets, vertex and index buffers). — **done**
+
+**Definition of done**:
+- Output: all goldens pass. The alley's start, gate and long views at ticks 720 and 10800 (`alley render`) are byte-identical to the previous binary, and so are their `stats`. In the bench, a reused context's last frame equals a fresh context's render, for the still camera, the moving camera and a moving caster.
+- New `crates/engine-render/tests/kept_drawables.rs`:
+  - One world, changed between frames of one reused context: a cube moved, turned, recolored (split off its batch, then merged back), its mesh changed, a caster stops casting, a component added elsewhere (the query reorders), a despawn, a spawn, `-0.0` for `0.0`, the camera, a spot light moved, switched off and on. Every frame must equal a fresh context's render, with equal `stats`. It fails if change detection is skipped, or if shadow layers are kept regardless of their casters.
+  - An invalid material fails every frame until it's fixed, then draws as a fresh context does.
+- `gpu::tests::kept_shadow_maps_are_drawn_again_only_when_their_casters_change`: 10 passes on the first frame, none on an unchanged one, and between 1 and 9 after a caster moves.
+- The probe-key unit test now changes one world step by step and checks which changes recapture.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- radv (RX 9060 XT), 1280×720, medians of 30 frames on a reused context, offscreen with readback (temporary bench, since deleted):
+
+  | view | before | after |
+  |---|---|---|
+  | start | 15.2 ms | 8.6 ms |
+  | gate | 14.5 ms | 8.2 ms |
+  | long | 15.3 ms | 9.0 ms |
+  | start, 64×64 | 6.9 ms | 1.2 ms |
+  | start, camera moving 1 cm a frame | | 10.7 ms |
+
+  Paired runs later, with another process loading the CPU: start 17.0 → 9.3, gate 16.1 → 8.7, long 17.0 → 9.5. Camera moving 17.0 → 11.5, one caster moving 16.9 → 10.6, both 16.9 → 11.7. Lavapipe: 4.46 → 3.90 s (fill-bound).
+- A static frame now costs ~0.75 ms of CPU and no shadow pass. Moving the camera redraws the cascades its snapped centres moved (1.5 ms GPU) and re-culls the camera and cascades (0.3 ms). What's left is the main pass (2.6 ms) and, offscreen only, the readback (4.5 ms). In a window the start view should take ~4 ms still and ~6–7 ms walking.
+- `stats` is unchanged in meaning: a kept shadow view still counts its batches.
+- Not play-tested in a window here. P12 and P46 close at the M2 play-test.

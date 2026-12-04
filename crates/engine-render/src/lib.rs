@@ -1,5 +1,6 @@
 mod batch;
 mod components;
+mod drawables;
 mod error;
 mod gpu;
 mod ibl;

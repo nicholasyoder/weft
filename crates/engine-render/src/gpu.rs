@@ -11,7 +11,11 @@ use crate::batch::{
     MaterialUniform, PassStats, RenderStats, ViewUniform, WorldBounds,
 };
 use crate::components::{
-    AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Text, Tonemap,
+    AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, Text, Tonemap,
+};
+use crate::drawables::{
+    fresh_generation, CullInput, DrawIds, Drawable, DrawableCache, FrameTables, Prepared, ViewKey,
+    ViewMemo, ViewSlot, NO_MATERIAL,
 };
 use crate::error::RenderError;
 use crate::ibl;
@@ -19,7 +23,7 @@ use crate::mesh::{self, SkinnedVertex, Vertex};
 use crate::mipmap;
 use crate::particles::{ParticleEmitter, MAX_PARTICLES};
 use crate::text::{self, GlyphAtlas};
-use engine_core::{EnvironmentSettings, JointPalette, Transform};
+use engine_core::{EnvironmentSettings, Transform};
 
 /// The offscreen output format `render_scene` reads back. The 3D passes
 /// never write it directly — see `HDR_FORMAT`.
@@ -365,122 +369,6 @@ const SHADOW_NORMAL_OFFSET_TEXELS: f32 = 2.0;
 /// reference depth without moving its texel. Was a fixed 0.0015 of the old
 /// volume's 60 m depth range (9 cm, 3.6 of its 2.5 cm texels).
 const SHADOW_DEPTH_BIAS_TEXELS: f32 = 2.0;
-
-struct Drawable {
-    /// Identifies this drawable's ECS entity across frames — the key
-    /// `draw()`'s joint-matrix pool (Phase 6) uses to reuse a skinned
-    /// mesh's GPU buffer instead of creating a fresh one every frame.
-    entity: hecs::Entity,
-    transform: Transform,
-    mesh: MeshKind,
-    color: [f32; 3],
-    roughness: f32,
-    metallic: f32,
-    texture: Option<String>,
-    /// Content hash of a texture whose G channel modulates `roughness` and
-    /// B channel modulates `metallic` per-pixel (glTF's own channel
-    /// convention for `metallicRoughnessTexture`) — see Phase 2 /
-    /// ADR-0019. `None` renders identically to Phase 1 (scalars only).
-    metallic_roughness_texture: Option<String>,
-    /// Content hash of a tangent-space normal map — see Phase 3 / ADR-0019.
-    /// `None` renders identically to Phase 2 (the flat-normal default, a
-    /// mathematically exact no-op).
-    normal_texture: Option<String>,
-    normal_scale: f32,
-    /// Content hash of an sRGB emissive texture (ADR-0037) multiplying
-    /// `emissive` per-pixel. `None` samples the shared white texture.
-    emissive_texture: Option<String>,
-    /// Linear emissive radiance, validated by `validate_emissive` in
-    /// `extract_scene`.
-    emissive: [f32; 3],
-    /// Content hash of an occlusion map (ADR-0043), R channel, linear.
-    /// Often the same hash as `metallic_roughness_texture` (an ORM map).
-    occlusion_texture: Option<String>,
-    /// The strength the shader sees, from `occlusion_strength_for`: 0 when
-    /// there's no occlusion map.
-    occlusion_strength: f32,
-    /// `[scale_u, scale_v, offset_u, offset_v]`, validated by
-    /// `validate_uv_transform` in `extract_scene`.
-    uv_transform: [f32; 4],
-    /// `[cos, sin]` of the material's `uv_rotation` (ADR-0049), validated
-    /// by `validate_uv_rotation`.
-    uv_rotation: [f32; 2],
-    /// glTF's `doubleSided` (ADR-0049): drawn with no culling in both
-    /// passes, back faces lit with the normal reversed.
-    double_sided: bool,
-    /// `MeshRef.casts_shadow` (ADR-0051): drawn into every shadow view, or
-    /// into none.
-    casts_shadow: bool,
-    /// `MeshRef.two_sided_shadow` (ADR-0053): drawn into the shadow views
-    /// with no culling, as a double-sided material is.
-    two_sided_shadow: bool,
-    /// `MeshRef.in_light_probes` (ADR-0054): seen by the light probes'
-    /// captures, and casting shadows in them.
-    in_light_probes: bool,
-    /// How the base color's alpha is used (ADR-0048), and the material's
-    /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
-    alpha_mode: AlphaMode,
-    alpha: f32,
-    alpha_cutoff: f32,
-    /// A content hash into the `SkinData` asset store, plus the same
-    /// entity's `JointPalette` matrices (if any) — both must be present to
-    /// actually draw skinned; see `draw()`'s `use_skinned` check for why a
-    /// `skin` with no palette yet falls back to an ordinary static draw
-    /// rather than erroring or guessing a joint count.
-    skin: Option<String>,
-    joint_matrices: Option<Vec<[[f32; 4]; 4]>>,
-    /// Content hash into the `TangentData` asset store — `None` for any
-    /// mesh with no normal map assigned (see `MeshRef.tangent`'s doc
-    /// comment).
-    tangent: Option<String>,
-}
-
-impl Drawable {
-    /// The material factors the shaders read (`draw_bindings.wgsl`'s
-    /// `Material`), shared by every pass that draws this drawable. A
-    /// cutout's shadow reads only its alpha, UV transform and cutoff.
-    fn material_uniform(&self) -> MaterialUniform {
-        MaterialUniform {
-            color: [self.color[0], self.color[1], self.color[2], self.alpha],
-            material: [
-                self.roughness,
-                self.metallic,
-                self.normal_scale,
-                self.occlusion_strength,
-            ],
-            uv_transform: self.uv_transform,
-            emissive: [
-                self.emissive[0],
-                self.emissive[1],
-                self.emissive[2],
-                self.alpha_cutoff,
-            ],
-            uv_rotation: [
-                self.uv_rotation[0],
-                self.uv_rotation[1],
-                if self.double_sided { 1.0 } else { 0.0 },
-                0.0,
-            ],
-        }
-    }
-}
-
-/// One drawable's GPU state for a frame (ADR-0055), shared by every view
-/// that draws it: see `RenderContext::prepare`.
-struct Prepared<'d> {
-    drawable: &'d Drawable,
-    model: Mat4,
-    vertex: wgpu::Buffer,
-    index: wgpu::Buffer,
-    count: u32,
-    /// Its material textures (the shared white set when untextured).
-    textures: wgpu::BindGroup,
-    /// A skinned mesh's joint matrices; it draws skinned exactly when set.
-    joints: Option<wgpu::BindGroup>,
-    /// Its bounds in the world; `None` (skinned, whose bind-pose bounds
-    /// don't hold its animation) is never culled.
-    bounds: Option<WorldBounds>,
-}
 
 struct TextDrawable {
     content: String,
@@ -846,6 +734,20 @@ pub struct RenderContext {
     main_draws: Option<DrawBuffers>,
     capture_draws: Option<DrawBuffers>,
     stats: RenderStats,
+    // What the last frames drew from, kept across frames (ADR-0058): the
+    // drawables, their GPU state, the frame's tables and each view's
+    // batches. Taken out of `self` while a frame draws from it.
+    drawable_cache: DrawableCache,
+    // Set by the mesh and texture caches when they evict an entry, which a
+    // cached drawable may still hold (`prepare_cached`).
+    assets_evicted: bool,
+    // What each shadow map layer holds, by the frame that last drew it
+    // (ADR-0058): a pass whose key matches would draw the same depth again,
+    // so it's skipped. Cleared whenever anything else writes the layers (a
+    // probe capture) or they're reallocated.
+    shadow_layers: HashMap<ShadowLayer, ShadowLayerKey>,
+    // How many of the last frame's shadow views were drawn, not kept.
+    shadow_passes_drawn: u32,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     // The 3D pipelines always target `HDR_FORMAT`, whatever the output
     // format, but their sample count follows `Camera.msaa` (ADR-0032), so
@@ -2358,6 +2260,10 @@ impl RenderContext {
             main_draws: None,
             capture_draws: None,
             stats: RenderStats::default(),
+            drawable_cache: DrawableCache::default(),
+            assets_evicted: false,
+            shadow_layers: HashMap::new(),
+            shadow_passes_drawn: 0,
             texture_bind_group_layout,
             shader,
             pipeline_layout,
@@ -3082,6 +2988,7 @@ impl RenderContext {
         let (array, targets) = local_shadow_maps(&self.core.device, layers);
         self.local_shadow_array_view = array;
         self.local_shadow_layers = targets;
+        self.shadow_layers.clear();
         self.rebuild_lights_bind_group();
     }
 
@@ -3159,7 +3066,7 @@ impl RenderContext {
                             &self.core.device,
                             asset_store,
                         )?;
-                        self.skin_cache.put(key.clone(), buffers);
+                        self.assets_evicted |= self.skin_cache.push(key.clone(), buffers).is_some();
                     }
                     let (vb, ib, count, bounds) = self.skin_cache.get(&key).unwrap().clone();
                     // Shared with the main pass (Phase 6): both fill
@@ -3193,7 +3100,8 @@ impl RenderContext {
                                     &self.core.device,
                                     asset_store,
                                 )?;
-                                self.mesh_cache.put(key.clone(), buffers);
+                                self.assets_evicted |=
+                                    self.mesh_cache.push(key.clone(), buffers).is_some();
                             }
                             self.mesh_cache.get(&key).unwrap().clone()
                         }
@@ -3212,73 +3120,217 @@ impl RenderContext {
         &mut self,
         drawables: impl IntoIterator<Item = &'d Drawable>,
         asset_store: &engine_assets::AssetStore,
-    ) -> Result<Vec<Prepared<'d>>, RenderError> {
-        let mut prepared = Vec::new();
-        for drawable in drawables {
-            let textures = material_bind_group(
-                drawable,
-                &mut self.texture_cache,
-                &self.core.device,
-                &self.core.queue,
-                asset_store,
-                &self.texture_bind_group_layout,
-                &self.sampler,
-                &self.white_view,
-                &self.flat_normal_view,
-                &self.white_bind_group,
-            )?;
-            let (vertex, index, count, bounds, joints) =
-                self.mesh_buffers_for(drawable, asset_store)?;
-            let model = drawable.transform.to_matrix();
-            prepared.push(Prepared {
-                drawable,
-                model,
-                vertex,
-                index,
-                count,
-                textures,
-                joints,
-                bounds: bounds.map(|b| b.to_world(model)),
+    ) -> Result<Vec<Prepared>, RenderError> {
+        drawables
+            .into_iter()
+            .map(|drawable| self.prepare_one(drawable, asset_store))
+            .collect()
+    }
+
+    /// One drawable's GPU state (`prepare`).
+    fn prepare_one(
+        &mut self,
+        drawable: &Drawable,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<Prepared, RenderError> {
+        let textures = material_bind_group(
+            drawable,
+            &mut self.texture_cache,
+            &mut self.assets_evicted,
+            &self.core.device,
+            &self.core.queue,
+            asset_store,
+            &self.texture_bind_group_layout,
+            &self.sampler,
+            &self.white_view,
+            &self.flat_normal_view,
+            &self.white_bind_group,
+        )?;
+        let (vertex, index, count, bounds, joints) =
+            self.mesh_buffers_for(drawable, asset_store)?;
+        let model = drawable.transform.to_matrix();
+        Ok(Prepared {
+            model,
+            vertex,
+            index,
+            count,
+            textures,
+            joints,
+            bounds: bounds.map(|b| b.to_world(model)),
+        })
+    }
+
+    /// Fills in the GPU state of every drawable in `cache` that has none
+    /// (ADR-0058): those new or changed since the last frame. If that
+    /// evicted a mesh or textures from the context's caches, which a kept
+    /// drawable may still hold, every drawable is prepared again, in
+    /// order, as every frame did before the cache.
+    fn prepare_cached(
+        &mut self,
+        cache: &mut DrawableCache,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<(), RenderError> {
+        self.assets_evicted = false;
+        for i in 0..cache.drawables.len() {
+            if cache.prepared[i].is_none() {
+                cache.prepared[i] = Some(self.prepare_one(&cache.drawables[i], asset_store)?);
+            }
+        }
+        if self.assets_evicted {
+            cache.forget_prepared();
+            for i in 0..cache.drawables.len() {
+                cache.prepared[i] = Some(self.prepare_one(&cache.drawables[i], asset_store)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The frame's tables (ADR-0058) for `cache`'s drawables at `msaa`
+    /// samples: kept while neither changes, else rebuilt. A rebuild interns
+    /// only the drawables that changed (`DrawIds`), then numbers every
+    /// material and class in first-use order through plain arrays, exactly
+    /// as `FrameDraws::material` and `Classes::id` would. The views'
+    /// memos key their batches on the tables' id.
+    fn frame_tables(&self, cache: &mut DrawableCache, msaa: u32, main_pipelines: &MainPipelines) {
+        let key = (cache.list, msaa);
+        if cache.tables.as_ref().is_some_and(|t| t.key == key) {
+            return;
+        }
+        if cache.interned.msaa != msaa || cache.interned.is_bloated(cache.drawables.len()) {
+            cache.forget_ids(msaa);
+        }
+        for i in 0..cache.drawables.len() {
+            if cache.ids[i].is_some() {
+                continue;
+            }
+            let d = &cache.drawables[i];
+            let p = cache.prepared[i]
+                .as_ref()
+                .expect("prepared before the tables");
+            let interned = &mut cache.interned;
+            let material = interned.materials.id(bytemuck::cast(d.material_uniform()));
+            let main = interned.main.id(DrawKey {
+                pipeline: main_pipeline(main_pipelines, d, p.joints.is_some()).clone(),
+                vertex: p.vertex.clone(),
+                index: p.index.clone(),
+                count: p.count,
+                textures: Some(p.textures.clone()),
+                joints: p.joints.clone(),
+                material,
+            });
+            let shadow = self
+                .shadow_key(d, p, material, NO_MATERIAL)
+                .map(|key| interned.shadow.id(key));
+            cache.ids[i] = Some(DrawIds {
+                material,
+                main,
+                shadow,
             });
         }
-        Ok(prepared)
+
+        let models = cache.prepared().map(|p| p.model.to_cols_array_2d());
+        let mut template = FrameDraws::new(self.draw_stride, models.collect());
+        let interned = &cache.interned;
+        let ids: Vec<DrawIds> = cache.ids.iter().map(|ids| ids.unwrap()).collect();
+        let mut offsets = vec![u32::MAX; interned.materials.keys.len()];
+        let mut main_number = vec![u32::MAX; interned.main.keys.len()];
+        let mut main_keys = Vec::new();
+        let main_class = ids
+            .iter()
+            .map(|ids| {
+                let offset = &mut offsets[ids.material as usize];
+                if *offset == u32::MAX {
+                    let words = interned.materials.keys[ids.material as usize];
+                    *offset = template.material(bytemuck::cast(words));
+                }
+                let class = &mut main_number[ids.main as usize];
+                if *class == u32::MAX {
+                    *class = main_keys.len() as u32;
+                    main_keys.push(DrawKey {
+                        material: *offset,
+                        ..interned.main.keys[ids.main as usize].clone()
+                    });
+                }
+                *class
+            })
+            .collect();
+        let mut shadow_number = vec![u32::MAX; interned.shadow.keys.len()];
+        let mut shadow_keys = Vec::new();
+        let shadow_class = ids
+            .iter()
+            .map(|ids| {
+                let id = ids.shadow? as usize;
+                let class = &mut shadow_number[id];
+                if *class == u32::MAX {
+                    *class = shadow_keys.len() as u32;
+                    let key = &interned.shadow.keys[id];
+                    shadow_keys.push(DrawKey {
+                        material: match key.material {
+                            NO_MATERIAL => 0,
+                            material => offsets[material as usize],
+                        },
+                        ..key.clone()
+                    });
+                }
+                Some(*class)
+            })
+            .collect();
+        let bounds = cache.prepared().map(|p| p.bounds).collect();
+        cache.tables = Some(FrameTables {
+            key,
+            id: fresh_generation(),
+            template,
+            main_keys,
+            main_class,
+            shadow_keys,
+            shadow_class,
+            bounds,
+        });
     }
 
     /// Each prepared drawable's class in the shadow views (ADR-0051,
-    /// ADR-0055), `None` for one that casts no shadow: depth only, so every
-    /// caster of a mesh is one class whatever its material, or a cutout's
-    /// alpha test with its textures and material (ADR-0048); unculled when
-    /// two-sided (ADR-0049, ADR-0053).
-    fn shadow_classes(
+    /// ADR-0055), `None` for one that casts no shadow (`shadow_key`).
+    fn shadow_classes<'p>(
         &self,
-        prepared: &[Prepared],
+        prepared: impl Iterator<Item = (&'p Drawable, &'p Prepared)>,
         frame: &mut FrameDraws,
         classes: &mut Classes,
     ) -> Vec<Option<u32>> {
         prepared
-            .iter()
-            .map(|p| {
-                let d = p.drawable;
-                if !d.casts_shadow {
-                    return None;
-                }
-                let cutout = d.alpha_mode == AlphaMode::Mask;
-                let two_sided = d.double_sided || d.two_sided_shadow;
-                let sided = &self.shadow_pipelines[two_sided as usize];
-                Some(classes.id(DrawKey {
-                    pipeline: sided[cutout as usize][p.joints.is_some() as usize].clone(),
-                    vertex: p.vertex.clone(),
-                    index: p.index.clone(),
-                    count: p.count,
-                    textures: cutout.then(|| p.textures.clone()),
-                    joints: p.joints.clone(),
-                    material: match cutout {
-                        true => frame.material(d.material_uniform()),
-                        false => 0,
-                    },
-                }))
+            .map(|(d, p)| {
+                let material = frame.material(d.material_uniform());
+                Some(classes.id(self.shadow_key(d, p, material, 0)?))
             })
             .collect()
+    }
+
+    /// A drawable's draw key in the shadow views (ADR-0051, ADR-0055),
+    /// `None` for one that casts no shadow: depth only (`depth_only` for
+    /// its material), so every caster of a mesh is one class whatever its
+    /// material, or a cutout's alpha test with its textures and `material`
+    /// (ADR-0048); unculled when two-sided (ADR-0049, ADR-0053).
+    fn shadow_key(
+        &self,
+        d: &Drawable,
+        p: &Prepared,
+        material: u32,
+        depth_only: u32,
+    ) -> Option<DrawKey> {
+        if !d.casts_shadow {
+            return None;
+        }
+        let cutout = d.alpha_mode == AlphaMode::Mask;
+        let two_sided = d.double_sided || d.two_sided_shadow;
+        let sided = &self.shadow_pipelines[two_sided as usize];
+        Some(DrawKey {
+            pipeline: sided[cutout as usize][p.joints.is_some() as usize].clone(),
+            vertex: p.vertex.clone(),
+            index: p.index.clone(),
+            count: p.count,
+            textures: cutout.then(|| p.textures.clone()),
+            joints: p.joints.clone(),
+            material: if cutout { material } else { depth_only },
+        })
     }
 
     /// The capture pipeline (ADR-0054) for an alpha mode, skinned or not,
@@ -3361,16 +3413,20 @@ impl RenderContext {
     fn ensure_probes(
         &mut self,
         probes: &[ProbeVolume],
-        drawables: &[Drawable],
+        cache: &DrawableCache,
         lights: &Lights,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<(), RenderError> {
-        let key = probe_capture_key(probes, drawables, lights);
+        let key = probe_capture_key(probes, cache.probe_seen, lights);
         if self.probe_key.as_ref() == Some(&key) {
             return Ok(());
         }
-        // Until this capture is complete, nothing is.
+        // Until this capture is complete, nothing is. It draws its own
+        // shadow maps into the frame's layers, so none holds what the frame
+        // last drew there (ADR-0058).
         self.probe_key = None;
+        self.shadow_layers.clear();
+        let drawables = &cache.drawables;
         self.ensure_probe_capacity(probes.len());
         let mut gpu_probes: Vec<GpuProbe> = probes.iter().map(ProbeVolume::gpu).collect();
         self.core
@@ -3411,7 +3467,7 @@ impl RenderContext {
             probe_count: [probes.len() as f32, 0.0, 0.0, 0.0],
             ..lights.uniforms
         };
-        let mut shadow_targets: Vec<(wgpu::TextureView, Mat4, Option<SpotCone>)> = Vec::new();
+        let mut shadow_targets: Vec<ShadowTarget> = Vec::new();
         if sun_casts {
             let sun = lights.list[lights.uniforms.shadow_caster_index as usize];
             let view = capture_shadow_view(Vec3::from_slice(&sun.pos_or_dir[..3]), probes);
@@ -3420,6 +3476,7 @@ impl RenderContext {
                 self.cascade_layers[0].clone(),
                 Mat4::from_cols_array_2d(&view.view_proj),
                 None,
+                ShadowLayer::Cascade(0),
             ));
         }
         self.ensure_local_shadow_capacity(lights.shadow_views.len());
@@ -3429,11 +3486,13 @@ impl RenderContext {
                 .iter()
                 .zip(&lights.shadow_cones)
                 .zip(&self.local_shadow_layers)
-                .map(|((view, cone), layer)| {
+                .enumerate()
+                .map(|(i, ((view, cone), layer))| {
                     (
                         layer.clone(),
                         Mat4::from_cols_array_2d(&view.view_proj),
                         *cone,
+                        ShadowLayer::Local(i),
                     )
                 }),
         );
@@ -3461,20 +3520,28 @@ impl RenderContext {
         let mut shadow_classes = Classes::default();
         let shadow_class = match shadow_targets.is_empty() {
             true => Vec::new(),
-            false => self.shadow_classes(&prepared, &mut frame, &mut shadow_classes),
+            false => self.shadow_classes(
+                seen.iter().copied().zip(&prepared),
+                &mut frame,
+                &mut shadow_classes,
+            ),
         };
-        let shadow_views = shadow_view_batches(
-            &prepared,
+        let bounds: Vec<_> = prepared.iter().map(|p| p.bounds).collect();
+        let shadow_views: Vec<ShadowViewDraws> = shadow_view_batches(
+            &bounds,
             &shadow_class,
             shadow_classes.keys.len(),
             &shadow_targets,
             &mut frame,
             &mut PassStats::default(),
-        );
+            None,
+        )
+        .into_iter()
+        .map(|(draws, _)| draws)
+        .collect();
         let mut classes = Classes::default();
         let mut class = Vec::with_capacity(prepared.len());
-        for p in &prepared {
-            let d = p.drawable;
+        for (d, p) in seen.iter().zip(&prepared) {
             let pipeline =
                 self.capture_pipeline((d.alpha_mode, p.joints.is_some(), d.double_sided));
             class.push(classes.id(DrawKey {
@@ -3622,20 +3689,20 @@ impl RenderContext {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
+                    let mut state = PassState::default();
                     for batch in batches {
                         let key = &classes.keys[batch.class as usize];
-                        pass.set_pipeline(&key.pipeline);
-                        pass.set_bind_group(0, &draw_bind_group, &[*view, key.material]);
-                        pass.set_bind_group(1, key.textures.as_ref().unwrap(), &[]);
+                        state.pipeline(&mut pass, &key.pipeline);
+                        state.bind(&mut pass, 0, &draw_bind_group, &[*view, key.material]);
+                        state.bind(&mut pass, 1, key.textures.as_ref().unwrap(), &[]);
                         match &key.joints {
                             Some(joints) => {
-                                pass.set_bind_group(2, joints, &[]);
-                                pass.set_bind_group(3, &self.lights_bind_group, &[]);
+                                state.bind(&mut pass, 2, joints, &[]);
+                                state.bind(&mut pass, 3, &self.lights_bind_group, &[]);
                             }
-                            None => pass.set_bind_group(2, &self.lights_bind_group, &[]),
+                            None => state.bind(&mut pass, 2, &self.lights_bind_group, &[]),
                         }
-                        pass.set_vertex_buffer(0, key.vertex.slice(..));
-                        pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+                        state.buffers(&mut pass, key);
                         pass.draw_indexed(0..key.count, 0, batch.instance_range());
                     }
                 }
@@ -3745,21 +3812,21 @@ impl RenderContext {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            let mut state = PassState::default();
             for batch in batches {
                 let key = &classes[batch.class as usize];
-                pass.set_pipeline(&key.pipeline);
-                pass.set_bind_group(0, bind_group, &[*view, key.material]);
+                state.pipeline(&mut pass, &key.pipeline);
+                state.bind(&mut pass, 0, bind_group, &[*view, key.material]);
                 match (&key.textures, &key.joints) {
                     (Some(textures), Some(joints)) => {
-                        pass.set_bind_group(1, textures, &[]);
-                        pass.set_bind_group(2, joints, &[]);
+                        state.bind(&mut pass, 1, textures, &[]);
+                        state.bind(&mut pass, 2, joints, &[]);
                     }
-                    (Some(textures), None) => pass.set_bind_group(1, textures, &[]),
-                    (None, Some(joints)) => pass.set_bind_group(1, joints, &[]),
+                    (Some(textures), None) => state.bind(&mut pass, 1, textures, &[]),
+                    (None, Some(joints)) => state.bind(&mut pass, 1, joints, &[]),
                     (None, None) => {}
                 }
-                pass.set_vertex_buffer(0, key.vertex.slice(..));
-                pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+                state.buffers(&mut pass, key);
                 pass.draw_indexed(0..key.count, 0, batch.instance_range());
             }
         }
@@ -3776,7 +3843,45 @@ impl RenderContext {
     fn draw(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        drawables: &[Drawable],
+        scene: &ExtractedScene,
+        color_view: &wgpu::TextureView,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        assets_dir: &Path,
+    ) -> Result<(), RenderError> {
+        // The drawables `extract_scene` synced (ADR-0058), out of `self`
+        // while the frame draws from them, and back whatever happens.
+        let mut cache = std::mem::take(&mut self.drawable_cache);
+        let result = self.draw_with(
+            encoder,
+            &mut cache,
+            &scene.texts,
+            scene.view_proj,
+            scene.camera_pos,
+            &scene.lights,
+            &scene.ibl_source,
+            scene.ibl_source_b.as_ref(),
+            scene.sky.as_ref(),
+            &scene.particles,
+            scene.tonemap,
+            scene.msaa,
+            &scene.probes,
+            color_view,
+            color_format,
+            width,
+            height,
+            assets_dir,
+        );
+        self.drawable_cache = cache;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        cache: &mut DrawableCache,
         texts: &[TextDrawable],
         view_proj: Mat4,
         camera_pos: Vec3,
@@ -3797,16 +3902,16 @@ impl RenderContext {
         check_msaa_supported(msaa, &self.msaa_supported)?;
         let asset_store = engine_assets::AssetStore::new(assets_dir);
         self.stats = RenderStats {
-            drawables: drawables.len() as u32,
+            drawables: cache.drawables.len() as u32,
             ..RenderStats::default()
         };
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
         // below then rewrites.
         if !probes.is_empty() {
-            self.ensure_probes(probes, drawables, lights, &asset_store)?;
+            self.ensure_probes(probes, cache, lights, &asset_store)?;
         }
-        let main_pipelines = self.main_pipelines_for_drawables(msaa, drawables);
+        let main_pipelines = self.main_pipelines_for_drawables(msaa, &cache.drawables);
         let ui_pipeline = self.ui_pipeline_for(color_format);
         let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
         let (depth_view, msaa_view, hdr_view, tonemap_bind_group, bloom_chain) = {
@@ -3855,7 +3960,7 @@ impl RenderContext {
         // The sun's cascades (ADR-0052), drawn only when there's a
         // directional caster (without one the shader never reads them),
         // then the local views (ADR-0051).
-        let mut shadow_targets: Vec<(wgpu::TextureView, Mat4, Option<SpotCone>)> = Vec::new();
+        let mut shadow_targets: Vec<ShadowTarget> = Vec::new();
         if sun_casts {
             shadow_targets.extend(
                 lights
@@ -3863,11 +3968,13 @@ impl RenderContext {
                     .cascades
                     .iter()
                     .zip(&self.cascade_layers)
-                    .map(|(view, layer)| {
+                    .enumerate()
+                    .map(|(i, (view, layer))| {
                         (
                             layer.clone(),
                             Mat4::from_cols_array_2d(&view.view_proj),
                             None,
+                            ShadowLayer::Cascade(i),
                         )
                     }),
             );
@@ -3878,62 +3985,73 @@ impl RenderContext {
                 .iter()
                 .zip(&lights.shadow_cones)
                 .zip(&self.local_shadow_layers)
-                .map(|((view, cone), layer)| {
+                .enumerate()
+                .map(|(i, ((view, cone), layer))| {
                     (
                         layer.clone(),
                         Mat4::from_cols_array_2d(&view.view_proj),
                         *cone,
+                        ShadowLayer::Local(i),
                     )
                 }),
         );
-        // Every mesh draw of the frame (ADR-0055): each drawable prepared
-        // once, the main view's batches (culled to the camera's frustum)
-        // and each shadow view's (culled to its own), all in one set of
-        // draw buffers.
-        let prepared = self.prepare(drawables, &asset_store)?;
-        let models = prepared.iter().map(|p| p.model.to_cols_array_2d());
-        let mut frame = FrameDraws::new(self.draw_stride, models.collect());
-        let mut main_classes = Classes::default();
-        let main_class: Vec<u32> = prepared
-            .iter()
-            .map(|p| {
-                let pipeline = main_pipeline(&main_pipelines, p.drawable, p.joints.is_some());
-                main_classes.id(DrawKey {
-                    pipeline: pipeline.clone(),
-                    vertex: p.vertex.clone(),
-                    index: p.index.clone(),
-                    count: p.count,
-                    textures: Some(p.textures.clone()),
-                    joints: p.joints.clone(),
-                    material: frame.material(p.drawable.material_uniform()),
-                })
-            })
-            .collect();
+        // Every mesh draw of the frame (ADR-0055), from what the cache kept
+        // (ADR-0058): each new or changed drawable prepared, the tables
+        // rebuilt only if the drawables changed, the main view's batches
+        // (culled to the camera's frustum) and each shadow view's (culled
+        // to its own) replayed when their view and the tables are what they
+        // were, all in one set of draw buffers.
+        self.prepare_cached(cache, &asset_store)?;
+        self.frame_tables(cache, msaa, &main_pipelines);
+        let DrawableCache {
+            tables,
+            views: memos,
+            stamps,
+            structure,
+            list,
+            ..
+        } = cache;
+        let tables: &FrameTables = tables.as_ref().expect("built just above");
+        let mut frame = tables.template.clone();
         let main_view = frame.view(ViewUniform {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, msaa as f32],
         });
+        let main_class = |i: usize| Some(tables.main_class[i]);
+        let main_input = CullInput {
+            cache_structure: *structure,
+            cache_list: *list,
+            stamps,
+            tables,
+            class: &main_class,
+            class_count: tables.main_keys.len(),
+        };
+        let shadow_class = |i: usize| tables.shadow_class[i];
+        let shadow_input = CullInput {
+            class: &shadow_class,
+            class_count: tables.shadow_keys.len(),
+            ..main_input
+        };
         let planes = frustum_planes(view_proj);
-        let items = prepared.iter().enumerate().filter_map(|(i, p)| {
-            let seen = p.bounds.is_none_or(|b| b.in_frustum(&planes));
-            seen.then_some((i as u32, main_class[i]))
-        });
-        let main_batches = frame.batch(main_classes.keys.len(), items);
+        let (main_batches, _) = ViewMemo::batches(
+            memos,
+            ViewSlot::Main,
+            ViewKey::new(view_proj, None),
+            &main_input,
+            |b| b.in_frustum(&planes),
+            &mut frame,
+        );
         self.stats
             .main
-            .add_view(&main_batches, prepared.len() as u32);
-        let mut shadow_classes = Classes::default();
-        let shadow_class = match shadow_targets.is_empty() {
-            true => Vec::new(),
-            false => self.shadow_classes(&prepared, &mut frame, &mut shadow_classes),
-        };
+            .add_view(&main_batches, tables.bounds.len() as u32);
         let shadow_views = shadow_view_batches(
-            &prepared,
-            &shadow_class,
-            shadow_classes.keys.len(),
+            &tables.bounds,
+            &tables.shadow_class,
+            tables.shadow_keys.len(),
             &shadow_targets,
             &mut frame,
             &mut self.stats.shadow,
+            Some((memos, &shadow_input)),
         );
         let draw_bind_group = DrawBuffers::upload(
             &mut self.main_draws,
@@ -3942,10 +4060,28 @@ impl RenderContext {
             &self.draw_layout,
             &frame,
         );
+        // A shadow layer that already holds this view's depth of these
+        // casters, each as it was built (their stamps, ADR-0058), isn't
+        // drawn again; the rest are, and what they hold is recorded once
+        // the frame is encoded.
+        let mut drawn_layers = Vec::new();
+        let shadow_views: Vec<ShadowViewDraws> = shadow_targets
+            .iter()
+            .zip(shadow_views)
+            .filter_map(|((_, view_proj, cone, layer), (draws, stamps))| {
+                let key = (ViewKey::new(*view_proj, cone.map(|c| c.words())), stamps);
+                if self.shadow_layers.get(layer) == Some(&key) {
+                    return None;
+                }
+                drawn_layers.push((*layer, key));
+                Some(draws)
+            })
+            .collect();
+        self.shadow_passes_drawn = shadow_views.len() as u32;
         self.encode_shadow_passes(
             encoder,
             &draw_bind_group,
-            &shadow_classes.keys,
+            &tables.shadow_keys,
             &shadow_views,
         );
 
@@ -4041,23 +4177,23 @@ impl RenderContext {
                 multiview_mask: None,
             });
 
+            let mut state = PassState::default();
             for batch in &main_batches {
-                let key = &main_classes.keys[batch.class as usize];
-                pass.set_pipeline(&key.pipeline);
-                pass.set_bind_group(0, &draw_bind_group, &[main_view, key.material]);
-                pass.set_bind_group(1, key.textures.as_ref().unwrap(), &[]);
+                let key = &tables.main_keys[batch.class as usize];
+                state.pipeline(&mut pass, &key.pipeline);
+                state.bind(&mut pass, 0, &draw_bind_group, &[main_view, key.material]);
+                state.bind(&mut pass, 1, key.textures.as_ref().unwrap(), &[]);
                 // A skinned draw's joints are group 2 and its lights group
                 // 3 (ADR-0015). A `skin` with no `JointPalette` yet draws
                 // static, in bind pose (`mesh_buffers_for`).
                 match &key.joints {
                     Some(joints) => {
-                        pass.set_bind_group(2, joints, &[]);
-                        pass.set_bind_group(3, &self.lights_bind_group, &[]);
+                        state.bind(&mut pass, 2, joints, &[]);
+                        state.bind(&mut pass, 3, &self.lights_bind_group, &[]);
                     }
-                    None => pass.set_bind_group(2, &self.lights_bind_group, &[]),
+                    None => state.bind(&mut pass, 2, &self.lights_bind_group, &[]),
                 }
-                pass.set_vertex_buffer(0, key.vertex.slice(..));
-                pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+                state.buffers(&mut pass, key);
                 pass.draw_indexed(0..key.count, 0, batch.instance_range());
             }
 
@@ -4299,7 +4435,8 @@ impl RenderContext {
         // drawable set (Phase 6) — an entity despawned since the last frame
         // shouldn't keep its GPU buffer alive forever. (Every other per-draw
         // value is in the frame's draw buffers, ADR-0055.)
-        let live_skinned: std::collections::HashSet<hecs::Entity> = drawables
+        let live_skinned: std::collections::HashSet<hecs::Entity> = cache
+            .drawables
             .iter()
             .filter(|d| {
                 matches!(
@@ -4311,7 +4448,61 @@ impl RenderContext {
             .collect();
         self.joint_pool.retain(|e, _| live_skinned.contains(e));
 
+        // The frame is encoded: the layers it draws hold its views' depth.
+        self.shadow_layers.extend(drawn_layers);
         Ok(())
+    }
+}
+
+/// What a render pass has bound, so a batch sets only what differs from
+/// the one before (ADR-0058): wgpu validates and records every call, and
+/// a view's batches mostly share their pipeline and bind groups. Bind
+/// groups stay bound across a pipeline change (WebGPU's rule), so skipping
+/// an equal one changes nothing drawn.
+#[derive(Default)]
+struct PassState {
+    pipeline: Option<wgpu::RenderPipeline>,
+    groups: [Option<(wgpu::BindGroup, [u32; 2], usize)>; 4],
+    buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
+}
+
+impl PassState {
+    fn pipeline(&mut self, pass: &mut wgpu::RenderPass, pipeline: &wgpu::RenderPipeline) {
+        if self.pipeline.as_ref() != Some(pipeline) {
+            pass.set_pipeline(pipeline);
+            self.pipeline = Some(pipeline.clone());
+        }
+    }
+
+    fn bind(
+        &mut self,
+        pass: &mut wgpu::RenderPass,
+        index: u32,
+        group: &wgpu::BindGroup,
+        offsets: &[u32],
+    ) {
+        let mut words = [0; 2];
+        words[..offsets.len()].copy_from_slice(offsets);
+        let bound = &mut self.groups[index as usize];
+        if bound
+            .as_ref()
+            .is_none_or(|(g, w, n)| g != group || *w != words || *n != offsets.len())
+        {
+            pass.set_bind_group(index, group, offsets);
+            *bound = Some((group.clone(), words, offsets.len()));
+        }
+    }
+
+    fn buffers(&mut self, pass: &mut wgpu::RenderPass, key: &DrawKey) {
+        if self
+            .buffers
+            .as_ref()
+            .is_none_or(|(v, i)| *v != key.vertex || *i != key.index)
+        {
+            pass.set_vertex_buffer(0, key.vertex.slice(..));
+            pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+            self.buffers = Some((key.vertex.clone(), key.index.clone()));
+        }
     }
 }
 
@@ -4319,42 +4510,72 @@ impl RenderContext {
 /// batches (ADR-0055).
 type ShadowViewDraws = (wgpu::TextureView, u32, Vec<Batch>);
 
+/// One layer of the shadow maps: a cascade of the sun's, or a local
+/// light's view (ADR-0051, ADR-0052).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ShadowLayer {
+    Cascade(usize),
+    Local(usize),
+}
+
+/// What a shadow layer holds (ADR-0058): one view's (and cone's) depth of
+/// the casters it sees, each by its stamp, in drawable order. A depth-only
+/// pass with a `Less` test keeps the nearest depth whatever order its
+/// casters draw in, so this is all its content depends on.
+type ShadowLayerKey = (ViewKey, Vec<u64>);
+
+/// A shadow view's target (ADR-0051, ADR-0052): its layer's render view,
+/// its view-projection, a spot's cone, and which layer it is.
+type ShadowTarget = (wgpu::TextureView, Mat4, Option<SpotCone>, ShadowLayer);
+
 /// Every shadow view's batches (ADR-0051, ADR-0052, ADR-0055): each
 /// target's view entry, and the casters (`classes`, from
 /// `RenderContext::shadow_classes`) whose bounds reach its own frustum
 /// and, for a spot's view, its cone. Never the camera's frustum: a caster
-/// out of sight still shadows what's in it.
+/// out of sight still shadows what's in it. With `memo`, the views' memos
+/// and what they cull from (ADR-0058), each view is its memo brought up
+/// to date, and comes with its casters' stamps.
 fn shadow_view_batches(
-    prepared: &[Prepared],
+    bounds: &[Option<WorldBounds>],
     classes: &[Option<u32>],
     class_count: usize,
-    targets: &[(wgpu::TextureView, Mat4, Option<SpotCone>)],
+    targets: &[ShadowTarget],
     frame: &mut FrameDraws,
     stats: &mut PassStats,
-) -> Vec<ShadowViewDraws> {
+    mut memo: Option<(&mut HashMap<ViewSlot, ViewMemo>, &CullInput)>,
+) -> Vec<(ShadowViewDraws, Vec<u64>)> {
     let casters = classes.iter().flatten().count() as u32;
     targets
         .iter()
-        .map(|(target, view_proj, cone)| {
+        .enumerate()
+        .map(|(i, (target, view_proj, cone, _))| {
             let view = frame.view(ViewUniform {
                 view_proj: view_proj.to_cols_array_2d(),
                 camera_pos: [0.0; 4],
             });
             let planes = frustum_planes(*view_proj);
-            let items = prepared
-                .iter()
-                .zip(classes)
-                .enumerate()
-                .filter_map(|(i, (p, class))| {
-                    let class = (*class)?;
-                    let seen = p.bounds.is_none_or(|b| {
-                        b.in_frustum(&planes) && cone.is_none_or(|cone| cone.reaches(b.sphere))
-                    });
-                    seen.then_some((i as u32, class))
-                });
-            let batches = frame.batch(class_count, items);
+            let test = |b: &WorldBounds| {
+                b.in_frustum(&planes) && cone.is_none_or(|cone| cone.reaches(b.sphere))
+            };
+            let (batches, stamps) = match memo.as_mut() {
+                Some((memos, input)) => {
+                    let key = ViewKey::new(*view_proj, cone.map(|c| c.words()));
+                    let (batches, memo) =
+                        ViewMemo::batches(memos, ViewSlot::Shadow(i), key, input, test, frame);
+                    (batches, memo.stamps.clone())
+                }
+                None => {
+                    let items = bounds.iter().zip(classes).enumerate().filter_map(
+                        |(i, (bounds, class))| {
+                            let class = (*class)?;
+                            bounds.is_none_or(|b| test(&b)).then_some((i as u32, class))
+                        },
+                    );
+                    (frame.batch(class_count, items), Vec::new())
+                }
+            };
             stats.add_view(&batches, casters);
-            (target.clone(), view, batches)
+            ((target.clone(), view, batches), stamps)
         })
         .collect()
 }
@@ -4386,11 +4607,12 @@ fn main_pipeline<'p>(
     }
 }
 
-/// Everything `draw()` needs from the ECS world for one frame.
+/// Everything `draw()` needs from the ECS world for one frame, but the
+/// drawables, which `extract_scene` syncs into the context's
+/// `DrawableCache` (ADR-0058).
 struct ExtractedScene {
     view_proj: Mat4,
     camera_pos: Vec3,
-    drawables: Vec<Drawable>,
     texts: Vec<TextDrawable>,
     lights: Lights,
     ibl_source: IblSource,
@@ -4977,6 +5199,13 @@ struct SpotCone {
 }
 
 impl SpotCone {
+    /// Its apex, axis and half-angle, for a key (`ViewKey`).
+    fn words(&self) -> [f32; 7] {
+        let [x, y, z] = self.apex.to_array();
+        let [u, v, w] = self.axis.to_array();
+        [x, y, z, u, v, w, self.outer]
+    }
+
     /// Whether a sphere is at least partly inside the cone (conservative:
     /// the sphere's angular radius as seen from the apex is added to the
     /// cone's).
@@ -5110,6 +5339,7 @@ fn extract_scene(
     width: u32,
     height: u32,
     environment: EnvironmentSettings,
+    cache: &mut DrawableCache,
 ) -> Result<ExtractedScene, RenderError> {
     let mut cameras: Vec<_> = world
         .query::<(&Transform, &Camera)>()
@@ -5145,44 +5375,38 @@ fn extract_scene(
         distance: camera.shadow_distance.min(camera.far),
     };
 
-    let mut drawables: Vec<_> = world
-        .query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>()
-        .iter()
-        .map(|(e, (t, m, mat, palette))| {
-            Ok((
-                e,
-                Drawable {
-                    entity: e,
-                    transform: *t,
-                    mesh: m.mesh.clone(),
-                    color: mat.color,
-                    roughness: mat.roughness,
-                    metallic: mat.metallic,
-                    texture: mat.texture.clone(),
-                    metallic_roughness_texture: mat.metallic_roughness_texture.clone(),
-                    normal_texture: mat.normal_texture.clone(),
-                    normal_scale: mat.normal_scale,
-                    emissive_texture: mat.emissive_texture.clone(),
-                    emissive: validate_emissive(e, mat)?,
-                    occlusion_texture: mat.occlusion_texture.clone(),
-                    occlusion_strength: occlusion_strength_for(e, mat)?,
-                    uv_transform: validate_uv_transform(e, mat)?,
-                    uv_rotation: validate_uv_rotation(e, mat)?,
-                    double_sided: mat.double_sided,
-                    casts_shadow: m.casts_shadow,
-                    two_sided_shadow: m.two_sided_shadow,
-                    in_light_probes: m.in_light_probes,
-                    alpha_mode: mat.alpha_mode,
-                    alpha: validate_alpha(e, "alpha", mat.alpha)?,
-                    alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
-                    skin: m.skin.clone(),
-                    joint_matrices: palette.map(|p| p.matrices.clone()),
-                    tangent: m.tangent.clone(),
-                },
-            ))
+    // The drawables, into the context's cache (ADR-0058): only new or
+    // changed ones are built and validated, in entity order.
+    cache.sync(world, &mut |e, t, m, mat, palette| {
+        Ok(Drawable {
+            entity: e,
+            transform: *t,
+            mesh: m.mesh.clone(),
+            color: mat.color,
+            roughness: mat.roughness,
+            metallic: mat.metallic,
+            texture: mat.texture.clone(),
+            metallic_roughness_texture: mat.metallic_roughness_texture.clone(),
+            normal_texture: mat.normal_texture.clone(),
+            normal_scale: mat.normal_scale,
+            emissive_texture: mat.emissive_texture.clone(),
+            emissive: validate_emissive(e, mat)?,
+            occlusion_texture: mat.occlusion_texture.clone(),
+            occlusion_strength: occlusion_strength_for(e, mat)?,
+            uv_transform: validate_uv_transform(e, mat)?,
+            uv_rotation: validate_uv_rotation(e, mat)?,
+            double_sided: mat.double_sided,
+            casts_shadow: m.casts_shadow,
+            two_sided_shadow: m.two_sided_shadow,
+            in_light_probes: m.in_light_probes,
+            alpha_mode: mat.alpha_mode,
+            alpha: validate_alpha(e, "alpha", mat.alpha)?,
+            alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
+            skin: m.skin.clone(),
+            joint_matrices: palette.map(|p| p.matrices.clone()),
+            tangent: m.tangent.clone(),
         })
-        .collect::<Result<_, RenderError>>()?;
-    drawables.sort_by_key(|(e, _)| e.to_bits());
+    })?;
 
     let mut texts: Vec<_> = world
         .query::<&Text>()
@@ -5419,7 +5643,6 @@ fn extract_scene(
     Ok(ExtractedScene {
         view_proj,
         camera_pos: camera_transform.position,
-        drawables: drawables.into_iter().map(|(_, d)| d).collect(),
         texts: texts.into_iter().map(|(_, t)| t).collect(),
         lights,
         ibl_source: environment_lighting.source,
@@ -5511,77 +5734,22 @@ fn validate_probe(
 }
 
 /// Everything a light probe capture depends on (ADR-0054), byte for byte:
-/// the probes, every mesh they see (each one's every rendering input), and
-/// the lights (their list and local shadow views, neither of which
-/// depends on the camera). The environment isn't in it: a capture never
-/// reads the environment map, which the main pass applies through the
-/// probes' sky visibility and bounce scale every frame. Compared whole,
-/// not hashed, so two different scenes can never share a capture.
-fn probe_capture_key(probes: &[ProbeVolume], drawables: &[Drawable], lights: &Lights) -> Vec<u8> {
+/// the probes, every mesh they see, and the lights (their list and local
+/// shadow views, neither of which depends on the camera). The meshes are
+/// their generation (`DrawableCache::probe_seen`, ADR-0058), replaced
+/// whenever one of them changes in any of its rendering inputs, is added
+/// or removed. The environment isn't in it: a capture never reads the
+/// environment map, which the main pass applies through the probes' sky
+/// visibility and bounce scale every frame. Compared whole, not hashed,
+/// and generations are never reused, so two different scenes can never
+/// share a capture.
+fn probe_capture_key(probes: &[ProbeVolume], probe_seen: u64, lights: &Lights) -> Vec<u8> {
     let mut key = Vec::new();
-    let floats = |key: &mut Vec<u8>, values: &[f32]| {
-        for v in values {
-            key.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-    };
-    let text = |key: &mut Vec<u8>, value: Option<&str>| match value {
-        None => key.push(0),
-        Some(value) => {
-            key.push(1);
-            key.extend_from_slice(&(value.len() as u64).to_le_bytes());
-            key.extend_from_slice(value.as_bytes());
-        }
-    };
     key.extend_from_slice(&(probes.len() as u64).to_le_bytes());
     for probe in probes {
         key.extend_from_slice(bytemuck::bytes_of(&probe.gpu()));
     }
-    for d in drawables.iter().filter(|d| d.in_light_probes) {
-        key.extend_from_slice(&d.entity.to_bits().get().to_le_bytes());
-        floats(&mut key, &d.transform.position.to_array());
-        floats(&mut key, &d.transform.rotation.to_array());
-        floats(&mut key, &d.transform.scale.to_array());
-        match &d.mesh {
-            MeshKind::Cube => key.push(0),
-            MeshKind::Plane => key.push(1),
-            MeshKind::Sphere => key.push(2),
-            MeshKind::Asset(hash) => {
-                key.push(3);
-                text(&mut key, Some(hash));
-            }
-        }
-        floats(&mut key, &d.color);
-        floats(&mut key, &[d.roughness, d.metallic, d.normal_scale]);
-        for texture in [
-            &d.texture,
-            &d.metallic_roughness_texture,
-            &d.normal_texture,
-            &d.emissive_texture,
-            &d.occlusion_texture,
-            &d.skin,
-            &d.tangent,
-        ] {
-            text(&mut key, texture.as_deref());
-        }
-        floats(&mut key, &d.emissive);
-        floats(&mut key, &[d.occlusion_strength, d.alpha, d.alpha_cutoff]);
-        floats(&mut key, &d.uv_transform);
-        floats(&mut key, &d.uv_rotation);
-        key.extend_from_slice(&[
-            u8::from(d.double_sided),
-            u8::from(d.casts_shadow),
-            u8::from(d.two_sided_shadow),
-            d.alpha_mode as u8,
-        ]);
-        match &d.joint_matrices {
-            None => key.push(0),
-            Some(matrices) => {
-                key.push(1);
-                key.extend_from_slice(&(matrices.len() as u64).to_le_bytes());
-                key.extend_from_slice(bytemuck::cast_slice(matrices.as_slice()));
-            }
-        }
-    }
+    key.extend_from_slice(&probe_seen.to_le_bytes());
     key.push(0xff);
     key.extend_from_slice(&lights.uniforms.count.to_le_bytes());
     key.extend_from_slice(&lights.uniforms.shadow_caster_index.to_le_bytes());
@@ -5760,7 +5928,7 @@ pub fn render_scene_with_context(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<image::RgbaImage, RenderError> {
-    let scene = extract_scene(world, width, height, environment)?;
+    let scene = extract_scene(world, width, height, environment, &mut ctx.drawable_cache)?;
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("weft-color-target"),
@@ -5786,18 +5954,7 @@ pub fn render_scene_with_context(
         });
     ctx.draw(
         &mut encoder,
-        &scene.drawables,
-        &scene.texts,
-        scene.view_proj,
-        scene.camera_pos,
-        &scene.lights,
-        &scene.ibl_source,
-        scene.ibl_source_b.as_ref(),
-        scene.sky.as_ref(),
-        &scene.particles,
-        scene.tonemap,
-        scene.msaa,
-        &scene.probes,
+        &scene,
         &color_view,
         COLOR_FORMAT,
         width,
@@ -5826,7 +5983,7 @@ pub(crate) fn draw_to_surface(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<wgpu::CommandBuffer, RenderError> {
-    let scene = extract_scene(world, width, height, environment)?;
+    let scene = extract_scene(world, width, height, environment, &mut ctx.drawable_cache)?;
     let mut encoder = ctx
         .core
         .device
@@ -5835,18 +5992,7 @@ pub(crate) fn draw_to_surface(
         });
     ctx.draw(
         &mut encoder,
-        &scene.drawables,
-        &scene.texts,
-        scene.view_proj,
-        scene.camera_pos,
-        &scene.lights,
-        &scene.ibl_source,
-        scene.ibl_source_b.as_ref(),
-        scene.sky.as_ref(),
-        &scene.particles,
-        scene.tonemap,
-        scene.msaa,
-        &scene.probes,
+        &scene,
         color_view,
         color_format,
         width,
@@ -6274,6 +6420,7 @@ fn load_texture_bind_group(
 fn material_bind_group(
     drawable: &Drawable,
     cache: &mut LruCache<MaterialTextures, wgpu::BindGroup>,
+    evicted: &mut bool,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     store: &engine_assets::AssetStore,
@@ -6310,7 +6457,9 @@ fn material_bind_group(
         white_view,
         flat_normal_view,
     )?;
-    cache.put(key, bind_group.clone());
+    // Only pushed when missing, so anything returned was evicted
+    // (`RenderContext::prepare_cached`).
+    *evicted |= cache.push(key, bind_group.clone()).is_some();
     Ok(bind_group)
 }
 
@@ -6433,7 +6582,24 @@ mod tests {
 
     use super::*;
     use crate::batch::{sphere_in_frustum, world_sphere};
+    use crate::components::MeshRef;
     use glam::Vec2;
+
+    /// `extract_scene` into a cache of its own.
+    fn extract_scene(
+        world: &hecs::World,
+        width: u32,
+        height: u32,
+        environment: EnvironmentSettings,
+    ) -> Result<ExtractedScene, RenderError> {
+        super::extract_scene(
+            world,
+            width,
+            height,
+            environment,
+            &mut DrawableCache::default(),
+        )
+    }
 
     /// A camera like the alley's: 60° at 16:9, near 0.1 m, shadows to
     /// 100 m.
@@ -6713,6 +6879,73 @@ mod tests {
                 shadow_distance: crate::components::DEFAULT_SHADOW_DISTANCE,
             },
         )
+    }
+
+    /// A shadow map already holding its view's depth of the casters it
+    /// sees isn't drawn again (ADR-0058): a frame where nothing changed
+    /// draws no shadow pass, and a caster that moves redraws only the
+    /// views that see it, before or after.
+    #[test]
+    fn kept_shadow_maps_are_drawn_again_only_when_their_casters_change() {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(3.0, 4.0, 8.0)));
+        let cube = |position: Vec3| {
+            (
+                Transform::from_position(position),
+                MeshRef {
+                    mesh: MeshKind::Cube,
+                    skin: None,
+                    tangent: None,
+                    casts_shadow: true,
+                    two_sided_shadow: false,
+                    in_light_probes: true,
+                },
+                Material::default(),
+            )
+        };
+        // Beside the point light on +x only: one of its six faces sees it.
+        let mover = world.spawn(cube(Vec3::new(3.0, 1.0, 0.0)));
+        world.spawn(cube(Vec3::new(3.0, 1.0, 2.0)));
+        world.spawn((
+            Transform::from_position(Vec3::new(0.0, 1.0, 0.0)),
+            Light {
+                kind: LightKind::Point { range: 10.0 },
+                color: [1.0; 3],
+                intensity: 5.0,
+                casts_shadow: true,
+            },
+        ));
+        world.spawn((
+            Transform::default(),
+            Light {
+                kind: LightKind::Directional {
+                    direction: Vec3::new(-0.3, -1.0, -0.4),
+                },
+                color: [1.0; 3],
+                intensity: 1.0,
+                casts_shadow: true,
+            },
+        ));
+        let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+        let mut frame = |world: &hecs::World| {
+            render_scene_with_context(
+                &mut ctx,
+                world,
+                32,
+                32,
+                Path::new("."),
+                EnvironmentSettings::default(),
+            )
+            .unwrap();
+            (ctx.shadow_passes_drawn, ctx.last_stats().shadow.views)
+        };
+        let (drawn, views) = frame(&world);
+        assert_eq!((drawn, views), (10, 10), "four cascades and six faces");
+        assert_eq!(frame(&world).0, 0, "nothing changed");
+        world.get::<&mut Transform>(mover).unwrap().position.y += 0.25;
+        let drawn = frame(&world).0;
+        assert!((1..10).contains(&drawn), "{drawn} redrawn");
+        assert_eq!(frame(&world).0, 0, "nothing changed again");
     }
 
     /// The disc (ADR-0042) points back along the light, is `sun_disc_size`
@@ -7635,100 +7868,113 @@ mod tests {
                 Material::default(),
             )
         };
-        let key = |camera: Vec3,
-                   seen: Vec3,
-                   unseen: Vec3,
-                   light: f32,
-                   probe_at: Vec3,
-                   environment: EnvironmentSettings| {
-            let mut world = hecs::World::new();
-            world.spawn(camera_at(camera));
-            world.spawn(mesh(seen, true));
-            world.spawn(mesh(unseen, false));
-            world.spawn((
-                Transform::default(),
-                Light {
-                    kind: LightKind::Point { range: 10.0 },
-                    color: [1.0; 3],
-                    intensity: light,
-                    casts_shadow: true,
-                },
-            ));
-            world.spawn((
-                Transform::from_position(probe_at),
-                probe(Vec3::splat(4.0), Vec3::ZERO),
-            ));
-            let scene = extract_scene(&world, 64, 64, environment).unwrap();
-            probe_capture_key(&scene.probes, &scene.drawables, &scene.lights)
+        // One world and one cache, changed step by step as frames change
+        // it (ADR-0058): each step's key against the one before.
+        let mut world = hecs::World::new();
+        let camera = world.spawn(camera_at(Vec3::splat(5.0)));
+        let seen = world.spawn(mesh(Vec3::X, true));
+        let unseen = world.spawn(mesh(Vec3::Y, false));
+        let light = world.spawn((
+            Transform::default(),
+            Light {
+                kind: LightKind::Point { range: 10.0 },
+                color: [1.0; 3],
+                intensity: 1.0,
+                casts_shadow: true,
+            },
+        ));
+        let probe_entity = world.spawn((Transform::default(), probe(Vec3::splat(4.0), Vec3::ZERO)));
+        let mut cache = DrawableCache::default();
+        let mut key = |world: &hecs::World, environment: EnvironmentSettings| {
+            let scene = super::extract_scene(world, 64, 64, environment, &mut cache).unwrap();
+            probe_capture_key(&scene.probes, cache.probe_seen, &scene.lights)
         };
-        let (a, b, z) = (Vec3::X, Vec3::Y, Vec3::ZERO);
-        let base = key(
-            Vec3::splat(5.0),
-            a,
-            b,
-            1.0,
-            z,
-            EnvironmentSettings::default(),
-        );
+        let mut last = key(&world, EnvironmentSettings::default());
         let brighter = EnvironmentSettings {
             intensity: 3.0,
             ..EnvironmentSettings::default()
         };
-        assert_eq!(base, key(Vec3::splat(5.0), a, b, 1.0, z, brighter));
-        assert_eq!(
-            base,
-            key(
-                Vec3::new(9.0, 1.0, 2.0),
-                a,
-                b,
-                1.0,
-                z,
-                EnvironmentSettings::default()
-            )
-        );
-        assert_eq!(
-            base,
-            key(
-                Vec3::splat(5.0),
-                a,
-                a,
-                1.0,
-                z,
-                EnvironmentSettings::default()
-            )
-        );
-        assert_ne!(
-            base,
-            key(
-                Vec3::splat(5.0),
-                b,
-                b,
-                1.0,
-                z,
-                EnvironmentSettings::default()
-            )
-        );
-        assert_ne!(
-            base,
-            key(
-                Vec3::splat(5.0),
-                a,
-                b,
-                2.0,
-                z,
-                EnvironmentSettings::default()
-            )
-        );
-        assert_ne!(
-            base,
-            key(
-                Vec3::splat(5.0),
-                a,
-                b,
-                1.0,
-                b,
-                EnvironmentSettings::default()
-            )
-        );
+        assert_eq!(last, key(&world, brighter), "the environment");
+        let position = |world: &mut hecs::World, entity, to: Vec3| {
+            world.get::<&mut Transform>(entity).unwrap().position = to;
+        };
+        type Step<'a> = (&'static str, bool, Box<dyn Fn(&mut hecs::World) + 'a>);
+        let steps: Vec<Step> = vec![
+            ("nothing", false, Box::new(|_| {})),
+            (
+                "the camera",
+                false,
+                Box::new(move |w| position(w, camera, Vec3::new(9.0, 1.0, 2.0))),
+            ),
+            (
+                "an unseen mesh",
+                false,
+                Box::new(move |w| position(w, unseen, Vec3::X)),
+            ),
+            (
+                "a new unseen mesh",
+                false,
+                Box::new(move |w| {
+                    w.spawn(mesh(Vec3::Z, false));
+                }),
+            ),
+            (
+                "a seen mesh",
+                true,
+                Box::new(move |w| position(w, seen, Vec3::Y)),
+            ),
+            (
+                "a seen mesh's material",
+                true,
+                Box::new(move |w| {
+                    w.get::<&mut Material>(seen).unwrap().roughness = 0.25;
+                }),
+            ),
+            (
+                "the light",
+                true,
+                Box::new(move |w| {
+                    w.get::<&mut Light>(light).unwrap().intensity = 2.0;
+                }),
+            ),
+            (
+                "the probe",
+                true,
+                Box::new(move |w| position(w, probe_entity, Vec3::Y)),
+            ),
+            (
+                "a seen mesh leaving the probes",
+                true,
+                Box::new(move |w| {
+                    w.get::<&mut MeshRef>(seen).unwrap().in_light_probes = false;
+                }),
+            ),
+            (
+                "a new seen mesh",
+                true,
+                Box::new(move |w| {
+                    w.spawn(mesh(Vec3::Z, true));
+                }),
+            ),
+            (
+                "a seen mesh despawned",
+                true,
+                Box::new(|w| {
+                    let e = w
+                        .query::<&MeshRef>()
+                        .iter()
+                        .find(|(_, m)| m.in_light_probes)
+                        .map(|(e, _)| e)
+                        .unwrap();
+                    w.despawn(e).unwrap();
+                }),
+            ),
+        ];
+        for (what, changes, step) in steps {
+            step(&mut world);
+            let next = key(&world, EnvironmentSettings::default());
+            assert_eq!(next != last, changes, "{what}");
+            last = next;
+        }
     }
 }
