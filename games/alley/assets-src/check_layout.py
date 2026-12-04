@@ -11,7 +11,7 @@ mesh's space, and the glTF node and material it came from. The kits are
 imported with `--kit`, as the fetch imports them, so their meshes are in
 their nodes' own space, as the walls place them.
 
-Three checks, all reported, none fixing anything (alley P19, P39):
+Four checks, all reported, none fixing anything (alley P19, P39, P43):
 
 1. Walls: places each wall prefab of scenes/walls.toml at the origin in
    a scratch scene, so `alley inspect` gives every piece in its wall's
@@ -36,9 +36,19 @@ Three checks, all reported, none fixing anything (alley P19, P39):
    is stopped short of one (an invisible wall), by over 3, 5, 10 and 20
    cm, named after the nearest mesh or collider. scenes/solids.toml was
    fitted with it.
+4. Fittings: places each wall with its fittings (scenes/fittings.toml:
+   gutters, downpipes, the fire escape) at the origin, rasterizes the
+   wall's visible front surface on a 1 cm grid, and reports every fitting
+   whose surface goes behind it (into a wall, a window's frame, a trim)
+   by over 5 mm, or faces forward within 5 mm of it over more than 5 cm2
+   (they'd z-fight). A fixing (a gutter hook's strap, a pipe clip's
+   plate) may go up to 10 cm into what it's fixed to: the hooks' straps
+   rise behind the cornices. Then the overhead line (scenes/wires.toml):
+   its lowest point, and every mesh but its poles' within 30 cm of it.
 
-`--only walls|props|collision` runs one check; `--scene` checks a scratch
-copy of the scene instead of the real one.
+`--only walls|props|collision|fittings` runs one check; `--scene` checks
+a scratch copy of the scene instead of the real one. Props are what isn't
+a wall, a wall's fittings or the overhead line; the poles are props.
 """
 
 import argparse
@@ -60,6 +70,10 @@ ASSETS = os.path.join(ROOT, "assets")
 SCENES = os.path.join(ROOT, "scenes")
 SCENE = os.path.join(SCENES, "alley.toml")
 WALLS = {"west_facade": "west_wall", "east_facade": "east_wall", "end_wall": "end_wall"}
+# Each wall's fittings (scenes/fittings.toml), placed with their wall.
+FITTINGS = {"west_fittings": "west_facade", "east_fittings": "east_facade"}
+LINE = "overhead_line"  # scenes/wires.toml
+POLES = ("gate_pole/", "mouth_pole/")  # the line's ends (scenes/poles.toml)
 
 
 def run(*args):
@@ -194,21 +208,36 @@ def raster(t):
     return lo, depth
 
 
+def at_origin(alley, files, placements):
+    """`alley inspect` of a scratch scene listing `files` and placing each
+    (prefab, instance) at the origin, so the dump is in their own frames."""
+    with tempfile.NamedTemporaryFile("w", suffix=".toml", dir=SCENES, delete=False) as f:
+        f.write(f"prefab_files = {json.dumps(files)}\n")
+        for prefab, instance in placements:
+            f.write(f'\n[[entity]]\nname = "{instance}"\nprefab = "{prefab}"\n')
+        scratch = f.name
+    try:
+        return run(alley, "inspect", "--scene", scratch, "--ticks", "1", "--format", "json")
+    finally:
+        os.remove(scratch)
+
+
+def placed(c):
+    """An entity's Transform, defaults filled in."""
+    t = c.get("Transform", {})
+    return (
+        np.array(t.get("position", [0, 0, 0]), float),
+        rotation(t.get("rotation", [0, 0, 0, 1])),
+        np.array(t.get("scale", [1, 1, 1]), float),
+    )
+
+
 def check_walls(alley, found):
     multi_part = set()
     for path in glob.glob(os.path.join(SCENES, "kit", "*.toml")):
         with open(path, "rb") as f:
             multi_part |= {n for n, p in tomllib.load(f).get("prefab", {}).items() if "part" in p}
-    # Each wall at the origin, so the dump is in the walls' own frames.
-    with tempfile.NamedTemporaryFile("w", suffix=".toml", dir=SCENES, delete=False) as f:
-        f.write('prefab_files = ["walls.toml"]\n')
-        for prefab, instance in WALLS.items():
-            f.write(f'\n[[entity]]\nname = "{instance}"\nprefab = "{prefab}"\n')
-        scratch = f.name
-    try:
-        world = run(alley, "inspect", "--scene", scratch, "--ticks", "1", "--format", "json")
-    finally:
-        os.remove(scratch)
+    world = at_origin(alley, ["walls.toml"], WALLS.items())
     for instance in WALLS.values():
         # One placed module: its leaves (a multi-part module's materials)
         # rasterized together, in the wall's frame.
@@ -282,7 +311,8 @@ def check_props(alley, found, scene):
         wc = (rotation(t["rotation"]) @ (corners * np.array(t["scale"])).T).T + np.array(t["position"])
         ents.append(dict(name=c["SceneName"], lo=wc.min(0), hi=wc.max(0), node=mesh["node"]))
     walls = tuple(i + "/" for i in WALLS.values())
-    props = [e for e in ents if not e["name"].startswith(walls) and e["name"] != "street"]
+    hung = tuple(i + "/" for i in FITTINGS) + (LINE + "/",)
+    props = [e for e in ents if not e["name"].startswith(walls + hung) and e["name"] != "street"]
     fac = [e for e in ents if e["name"].startswith(walls)]
 
     def inst(e):
@@ -553,10 +583,121 @@ def check_collision(alley, found, scene):
         report("stopped short of what's seen by (an invisible wall)", gap, col_owner, RADIUS + 0.05)
 
 
+# --- 4. fittings: against the walls' visible surfaces --------------------------------
+
+FIXINGS = ("gutter_modular_metal_gutter_gutter_bracing", "gutter_modular_metal_gutter_bracing")
+TOUCH = 0.005
+
+
+def wall_surface(world, instance, found):
+    """The wall's front-most visible surface on a CELL grid, every module
+    together: (grid origin, depth, owner index, owner names)."""
+    tris, owners = [], []
+    for e in world["entities"]:
+        c = e["components"]
+        if not c["SceneName"].startswith(instance + "/") or "MeshRef" not in c:
+            continue
+        pos, rot, scale = placed(c)
+        t = (triangles(found[c["MeshRef"]["mesh"]["asset"]]) * scale) @ rot.T + pos
+        tris.append(t)
+        owners.append(c["SceneName"][len(instance) + 1 :])
+    rasters = [raster(t) for t in tris]
+    lo = np.min([r[0] for r in rasters if r is not None], axis=0)
+    hi = np.max([r[0] + r[1].shape for r in rasters if r is not None], axis=0)
+    depth = np.full(tuple(hi - lo), -np.inf)
+    owner = np.full(tuple(hi - lo), -1, np.int32)
+    for k, r in enumerate(rasters):
+        if r is None:
+            continue
+        o = r[0] - lo
+        sub = depth[o[0] : o[0] + r[1].shape[0], o[1] : o[1] + r[1].shape[1]]
+        osub = owner[o[0] : o[0] + r[1].shape[0], o[1] : o[1] + r[1].shape[1]]
+        better = r[1] > sub
+        sub[better] = r[1][better]
+        osub[better] = k
+    return lo, depth, owner, owners
+
+
+def check_fittings(alley, found, scene):
+    print("== fittings: into the walls' visible surfaces, or within 5 mm of them")
+    placements = [(p, i) for p, i in WALLS.items() if p != "end_wall"] + [(f, f) for f in FITTINGS]
+    world = at_origin(alley, ["walls.toml", "fittings.toml"], placements)
+    for fittings, facade in FITTINGS.items():
+        lo, depth, owner, owners = wall_surface(world, WALLS[facade], found)
+        bad = 0
+        leaves = 0
+        for e in world["entities"]:
+            c = e["components"]
+            name = c["SceneName"]
+            if not name.startswith(fittings + "/") or "MeshRef" not in c:
+                continue
+            leaves += 1
+            pos, rot, scale = placed(c)
+            t = (triangles(found[c["MeshRef"]["mesh"]["asset"]]) * scale) @ rot.T + pos
+            n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+            front = n[:, 2] / np.maximum(np.linalg.norm(n, axis=1), 1e-12) > 0.5
+            pts = [surface_points(t, 0.01), surface_points(t[front], 0.01) if front.any() else np.zeros((0, 3))]
+            hits = []
+            for p in pts:
+                i = np.floor(p[:, 0] / CELL).astype(int) - lo[0]
+                k = np.floor(p[:, 1] / CELL).astype(int) - lo[1]
+                ok = (i >= 0) & (i < depth.shape[0]) & (k >= 0) & (k < depth.shape[1])
+                i, k, z = i[ok], k[ok], p[ok, 2]
+                d = depth[i, k]
+                ok = np.isfinite(d)
+                hits.append((i[ok], k[ok], d[ok] - z[ok]))
+            (i, k, into), (fi, fk, finto) = hits
+            allowed = 0.10 if c["ScenePrefab"] in FIXINGS else TOUCH
+            deep = into > allowed
+            touch = np.abs(finto) <= TOUCH
+            cells_touching = len({(a, b) for a, b in zip(fi[touch], fk[touch])})
+            if deep.any() or cells_touching > MIN_CELLS:
+                bad += 1
+                hit = {owners[o] for o in owner[i[deep], k[deep]] if o >= 0}
+                hit |= {owners[o] for o in owner[fi[touch], fk[touch]] if o >= 0}
+                print(
+                    f"  {name} ({c['ScenePrefab']}): {deep.sum()} points into the wall, "
+                    f"by up to {max(into.max(), 0) * 100:.1f} cm; {cells_touching} cm2 within 5 mm; "
+                    f"at {sorted(hit)[:4]}"
+                )
+        print(f"  {fittings}: {leaves} meshes, {bad} into or touching {WALLS[facade]}")
+
+    # The overhead line: its segments' axes, against every other mesh's box.
+    world = run(alley, "inspect", "--scene", scene, "--ticks", "1", "--format", "json")
+    wire, boxes = [], []
+    for e in world["entities"]:
+        c = e["components"]
+        if "MeshRef" not in c:
+            continue
+        pos, rot, scale = placed(c)
+        if c["SceneName"].startswith(LINE + "/"):
+            axis = rot[:, 2] * scale[2] / 2
+            wire += [pos + axis * s for s in np.linspace(-1, 1, 21)]
+            continue
+        if not isinstance(c["MeshRef"]["mesh"], dict) or c["SceneName"] == "street":
+            continue
+        b = found[c["MeshRef"]["mesh"]["asset"]]["bounds"]
+        blo, bhi = np.array(b["min"]), np.array(b["max"])
+        corners = np.array([[a, y, z] for a in (blo[0], bhi[0]) for y in (blo[1], bhi[1]) for z in (blo[2], bhi[2])])
+        w = (corners * scale) @ rot.T + pos
+        boxes.append((c["SceneName"], w.min(0), w.max(0)))
+    wire = np.array(wire)
+    print(f"  {LINE}: lowest point {wire[:, 1].min():.2f} m")
+    near = []
+    for name, blo, bhi in boxes:
+        d = np.linalg.norm(np.maximum(np.maximum(blo - wire, wire - bhi), 0), axis=1).min()
+        if d < 0.3 and not name.startswith(POLES):
+            near.append((d, name))
+    for d, name in sorted(near)[:12]:
+        print(f"  {LINE} within {d * 100:.0f} cm of {name}'s box")
+    if not near:
+        print(f"  {LINE}: nothing within 30 cm but its poles")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--profile", default="debug", help="the cargo profile the binaries were built with")
-    p.add_argument("--only", choices=["walls", "props", "collision"], help="run one check")
+    p.add_argument("--only", choices=["walls", "props", "collision", "fittings"], help="run one check")
     p.add_argument("--scene", default=SCENE, help="the scene for the props and collision checks")
     args = p.parse_args()
     target = os.path.join(REPO, "target", args.profile)
@@ -571,6 +712,8 @@ def main():
         check_walls(alley, found)
     if args.only in (None, "props"):
         check_props(alley, found, args.scene)
+    if args.only in (None, "fittings"):
+        check_fittings(alley, found, args.scene)
     if args.only in (None, "collision"):
         check_collision(alley, found, args.scene)
 

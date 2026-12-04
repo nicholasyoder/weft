@@ -1,0 +1,220 @@
+# What's fixed to the alley's walls (alley M2, P3): a fire escape on the
+# factory, and a gutter under each roofline with downpipes to the street,
+# built from Poly Haven's modular kits, which the fetch imports as module
+# libraries (scenes/kit/fire_escape.toml, scenes/kit/gutter.toml; see
+# assets-src/polyhaven.toml). Like walls.toml, this file only places
+# modules.
+#
+# Everything here is in a wall's frame (walls.toml): front +Z, running
+# along +X from x = 0, street at y = 0, the wall plane at z = 0. The scene
+# places `west_fittings` and `east_fittings` with their walls' Transforms.
+#
+# Measured off the kits (their import bounds and glTF triangles):
+#
+# - The gutter is a 1.51 m half-round trough 0.39 m wide, its rim 7.7 cm
+#   above its centre line. Its hook brackets' straps are 20.5 cm behind
+#   that line, and a pipe clip holds its pipe 20 cm out from its plate,
+#   so a gutter's drop outlet sits straight over its downpipe, no offset
+#   bends needed. The line is 22.2 cm out, the pipes 21 cm and the clips'
+#   plates 2 cm: the straps stand 1.6 cm off the wall, clear of the
+#   apartments' cornice moulding where they rise behind it to be fixed.
+# - The fire escape's kit is a catalogue: its railings sit 1 m above their
+#   platforms, its ladder off to one side. Its stair climbs 4.13 m floor
+#   to floor (16 risers of 25.8 cm) and its drop ladder is 6.46 m long, in
+#   a 4.5 m guide frame; the alley's storeys are 3 m.
+
+prefab_files = ["kit/fire_escape.toml", "kit/gutter.toml", "solids.toml"]
+
+# --- The gutter -------------------------------------------------------------
+
+# A run is hung just under a roofline's cornice, its rim 5 mm below the
+# cornice's underside: the gutter's centre line is placed at the run's
+# height, 22.2 cm out. Each piece is scaled 1.5/1.51 along its length, so
+# two make a 3 m bay. A bay is centred on a column joint (the joints are where the
+# downpipes go, between the windows): x -1.5..1.5, a joint band where it
+# meets the bay before it and in its middle, and a hook bracket under each
+# half. A run is a start, a bay per joint and an end, 0..42 m.
+
+[prefab.gutter_bay]
+part = [
+  { name = "gutter_a", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [-1.5, 0.0, 0.0], scale = [0.99338, 1.0, 1.0] } },
+  { name = "gutter_b", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [0.0, 0.0, 0.0], scale = [0.99338, 1.0, 1.0] } },
+  { name = "joint_a", prefab = "gutter_modular_metal_gutter_gutter_coupler", components.Transform = { position = [-1.5, 0.0, 0.0] } },
+  { name = "joint_b", prefab = "gutter_modular_metal_gutter_gutter_coupler", components.Transform = { position = [0.0, 0.0, 0.0] } },
+  { name = "hook_a", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [-0.75, 0.0, 0.0] } },
+  { name = "hook_b", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [0.75, 0.0, 0.0] } },
+]
+
+# A bay with a drop outlet at its joint, over a downpipe: the outlet's
+# trough (x -0.216..0.208) between two shortened pieces, its rim level
+# with the gutter's (23.3 cm above its own origin, the bottom of its
+# neck, which sleeves the pipe).
+[prefab.gutter_bay_outlet]
+part = [
+  { name = "gutter_a", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [-1.5, 0.0, 0.0], scale = [0.85036, 1.0, 1.0] } },
+  { name = "outlet", prefab = "gutter_modular_metal_gutter_shower_receiver", components.Transform = { position = [0.0, -0.2330, 0.0] } },
+  { name = "gutter_b", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [0.208, 0.0, 0.0], scale = [0.85563, 1.0, 1.0] } },
+  { name = "joint_a", prefab = "gutter_modular_metal_gutter_gutter_coupler", components.Transform = { position = [-1.5, 0.0, 0.0] } },
+  { name = "hook_a", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [-0.85, 0.0, 0.0] } },
+  { name = "hook_b", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [0.85, 0.0, 0.0] } },
+]
+
+# A run's first and last 1.5 m, each closed by an end cap (the cap's body
+# is on its -X side, so the last one turns round).
+[prefab.gutter_start]
+part = [
+  { name = "cap", prefab = "gutter_modular_metal_gutter_gutter_plug", components.Transform = { position = [0.0, 0.0, 0.0] } },
+  { name = "gutter", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [0.0, 0.0, 0.0], scale = [0.99338, 1.0, 1.0] } },
+  { name = "hook", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [0.75, 0.0, 0.0] } },
+]
+
+[prefab.gutter_end]
+part = [
+  { name = "gutter", prefab = "gutter_modular_metal_gutter", components.Transform = { position = [-1.5, 0.0, 0.0], scale = [0.99338, 1.0, 1.0] } },
+  { name = "joint", prefab = "gutter_modular_metal_gutter_gutter_coupler", components.Transform = { position = [-1.5, 0.0, 0.0] } },
+  { name = "hook", prefab = "gutter_modular_metal_gutter_gutter_bracing", components.Transform = { position = [-0.75, 0.0, 0.0] } },
+  { name = "cap", prefab = "gutter_modular_metal_gutter_gutter_plug", components.Transform = { position = [0.0, 0.0, 0.0], rotation = [0, 1, 0, 0] } },
+]
+
+# --- Downpipes --------------------------------------------------------------
+
+# A downpipe from its gutter's drop outlet to the street, its axis 21 cm
+# out from the wall: the kit's 1 m sections end to end (its joint sleeves
+# are the pipe's own radius, so they'd z-fight; the sections are scaled a
+# little along their length to fill the drop exactly), a clip about every
+# 3 m clear of the dado and the sill bands, and the outlet shoe at the
+# foot, kicking the water out from the wall, 8 cm above the street. Its
+# origin is the pipe's foot at the wall. Each pipe ends inside its
+# outlet's neck, 3 cm up.
+#
+# The factory's: 0.48 m (the shoe's top) to 11.715 m.
+[prefab.factory_downpipe]
+part = [
+  { name = "shoe", prefab = "gutter_modular_metal_gutter_outlet", components.Transform = { position = [0.0, 0.35, 0.3] } },
+  { name = "s00", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 0.48, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s01", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 1.50136, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s02", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 2.52273, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s03", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 3.54409, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s04", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 4.56545, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s05", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 5.58682, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s06", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 6.60818, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s07", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 7.62955, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s08", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 8.65091, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s09", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 9.67227, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "s10", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 10.69364, 0.21], scale = [1.0, 1.02075, 1.0] } },
+  { name = "clip_1", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 1.8, 0.02] } },
+  { name = "clip_2", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 4.5, 0.02] } },
+  { name = "clip_3", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 7.5, 0.02] } },
+  { name = "clip_4", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 10.5, 0.02] } },
+  { name = "solid", prefab = "downpipe_solid" },
+]
+
+# The apartments': 0.48 m to 8.715 m.
+[prefab.apartments_downpipe]
+part = [
+  { name = "shoe", prefab = "gutter_modular_metal_gutter_outlet", components.Transform = { position = [0.0, 0.35, 0.3] } },
+  { name = "s00", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 0.48, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s01", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 1.50938, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s02", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 2.53875, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s03", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 3.56813, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s04", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 4.5975, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s05", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 5.62688, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s06", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 6.65625, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "s07", prefab = "gutter_modular_metal_gutter_section", components.Transform = { position = [0.0, 7.68563, 0.21], scale = [1.0, 1.02875, 1.0] } },
+  { name = "clip_1", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 1.8, 0.02] } },
+  { name = "clip_2", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 4.5, 0.02] } },
+  { name = "clip_3", prefab = "gutter_modular_metal_gutter_bracing", components.Transform = { position = [0.0, 7.5, 0.02] } },
+  { name = "solid", prefab = "downpipe_solid" },
+]
+
+# --- The fire escape ----------------------------------------------------------
+
+# A two-landing fire escape for the factory's second and third storeys,
+# its decks level with their floors (6 and 9 m) in front of their
+# windows. Its origin is on the street at the wall, under the landings'
+# middle. The modules keep the catalogue's places across and out from the
+# wall, which already line them up (a railing over its platform's edges,
+# the stair in the upper platform's opening), pushed out 0.864 m so that
+# nothing comes nearer the wall than 8 cm, clear of the tall windows'
+# sills (6.8 cm proud) and the sill bands (3 cm). Up and down:
+#
+# - Each railing stands on its platform's deck (the catalogue lifts the
+#   railings 1 m clear).
+# - The stair is squeezed to the alley's 3 m storey (y x 0.727: 16 risers
+#   of 18.75 cm on a 2.6 m run, about 49 degrees), its foot on the lower
+#   deck at the far end, its top reaching the upper deck at the opening's
+#   near end.
+# - The drop ladder hangs at the gap in the lower landing's railing,
+#   stowed: raised in its guide frame, the frame's top 3 cm under the
+#   upper landing's edge, so its foot is 2.38 m above the street, out of
+#   reach (a jump's top is 2.2 m), as a fire escape's is kept. Nothing of
+#   the fire escape is in reach, so it has no solid, and it isn't
+#   climbable (the player can't leave the alley by it).
+[prefab.fire_escape]
+part = [
+  { name = "landing_1", prefab = "fire_escape_modular_fire_escape_platform_bottom", components.Transform = { position = [-0.1213, 5.9226, 0.9894] } },
+  { name = "railing_1", prefab = "fire_escape_modular_fire_escape_railing_bottom", components.Transform = { position = [0.0209, 6.6890, 1.2049] } },
+  { name = "stair", prefab = "fire_escape_modular_fire_escape_stairs", components.Transform = { position = [0.0538, 7.7290, 1.2394], scale = [1.0, 0.72714, 1.0] } },
+  { name = "landing_2", prefab = "fire_escape_modular_fire_escape_platform_middle", components.Transform = { position = [-0.0817, 8.9278, 0.9474] } },
+  { name = "railing_2", prefab = "fire_escape_modular_fire_escape_railing_middle", components.Transform = { position = [-0.0065, 9.6350, 1.1915] } },
+  { name = "opening_rail", prefab = "fire_escape_modular_fire_escape_platform_railing", components.Transform = { position = [-0.1542, 9.7837, 0.9747] } },
+  { name = "ladder", prefab = "fire_escape_modular_fire_escape_ladder_bottom", components.Transform = { position = [1.84, 5.949, 1.4742] } },
+]
+
+# --- Each wall's fittings -----------------------------------------------------
+
+# The apartments (west wall; the scene places this with the wall). The
+# gutter hangs under the cornice (its underside at 9 m), the downpipes at
+# the column joints 9, 24 and 39 (between windows, clear of the doors'
+# surrounds, the wall lamps at 12 and 36 and the aircon units).
+[prefab.west_fittings]
+part = [
+  { name = "gutter_start", prefab = "gutter_start", components.Transform = { position = [0.0, 8.918, 0.222] } },
+  { name = "gutter_j03", prefab = "gutter_bay", components.Transform = { position = [3.0, 8.918, 0.222] } },
+  { name = "gutter_j06", prefab = "gutter_bay", components.Transform = { position = [6.0, 8.918, 0.222] } },
+  { name = "gutter_j09", prefab = "gutter_bay_outlet", components.Transform = { position = [9.0, 8.918, 0.222] } },
+  { name = "gutter_j12", prefab = "gutter_bay", components.Transform = { position = [12.0, 8.918, 0.222] } },
+  { name = "gutter_j15", prefab = "gutter_bay", components.Transform = { position = [15.0, 8.918, 0.222] } },
+  { name = "gutter_j18", prefab = "gutter_bay", components.Transform = { position = [18.0, 8.918, 0.222] } },
+  { name = "gutter_j21", prefab = "gutter_bay", components.Transform = { position = [21.0, 8.918, 0.222] } },
+  { name = "gutter_j24", prefab = "gutter_bay_outlet", components.Transform = { position = [24.0, 8.918, 0.222] } },
+  { name = "gutter_j27", prefab = "gutter_bay", components.Transform = { position = [27.0, 8.918, 0.222] } },
+  { name = "gutter_j30", prefab = "gutter_bay", components.Transform = { position = [30.0, 8.918, 0.222] } },
+  { name = "gutter_j33", prefab = "gutter_bay", components.Transform = { position = [33.0, 8.918, 0.222] } },
+  { name = "gutter_j36", prefab = "gutter_bay", components.Transform = { position = [36.0, 8.918, 0.222] } },
+  { name = "gutter_j39", prefab = "gutter_bay_outlet", components.Transform = { position = [39.0, 8.918, 0.222] } },
+  { name = "gutter_end", prefab = "gutter_end", components.Transform = { position = [42.0, 8.918, 0.222] } },
+  { name = "downpipe_j09", prefab = "apartments_downpipe", components.Transform = { position = [9.0, 0.0, 0.0] } },
+  { name = "downpipe_j24", prefab = "apartments_downpipe", components.Transform = { position = [24.0, 0.0, 0.0] } },
+  { name = "downpipe_j39", prefab = "apartments_downpipe", components.Transform = { position = [39.0, 0.0, 0.0] } },
+]
+
+# The factory (east wall). The gutter hangs under the cornice (12 m), the
+# downpipes at the joints 9, 24 and 36, each beside a double window's
+# column, whose narrower window leaves room (the tall windows nearly meet
+# at the other joints), and clear of the garages' doors, the floodlight
+# and the wall lamps. The fire escape is centred on joint 18, in front of
+# the second and third storeys' double and tall windows (one of them
+# lit), its ladder over the plain ground-floor column 6.
+[prefab.east_fittings]
+part = [
+  { name = "gutter_start", prefab = "gutter_start", components.Transform = { position = [0.0, 11.918, 0.222] } },
+  { name = "gutter_j03", prefab = "gutter_bay", components.Transform = { position = [3.0, 11.918, 0.222] } },
+  { name = "gutter_j06", prefab = "gutter_bay", components.Transform = { position = [6.0, 11.918, 0.222] } },
+  { name = "gutter_j09", prefab = "gutter_bay_outlet", components.Transform = { position = [9.0, 11.918, 0.222] } },
+  { name = "gutter_j12", prefab = "gutter_bay", components.Transform = { position = [12.0, 11.918, 0.222] } },
+  { name = "gutter_j15", prefab = "gutter_bay", components.Transform = { position = [15.0, 11.918, 0.222] } },
+  { name = "gutter_j18", prefab = "gutter_bay", components.Transform = { position = [18.0, 11.918, 0.222] } },
+  { name = "gutter_j21", prefab = "gutter_bay", components.Transform = { position = [21.0, 11.918, 0.222] } },
+  { name = "gutter_j24", prefab = "gutter_bay_outlet", components.Transform = { position = [24.0, 11.918, 0.222] } },
+  { name = "gutter_j27", prefab = "gutter_bay", components.Transform = { position = [27.0, 11.918, 0.222] } },
+  { name = "gutter_j30", prefab = "gutter_bay", components.Transform = { position = [30.0, 11.918, 0.222] } },
+  { name = "gutter_j33", prefab = "gutter_bay", components.Transform = { position = [33.0, 11.918, 0.222] } },
+  { name = "gutter_j36", prefab = "gutter_bay_outlet", components.Transform = { position = [36.0, 11.918, 0.222] } },
+  { name = "gutter_j39", prefab = "gutter_bay", components.Transform = { position = [39.0, 11.918, 0.222] } },
+  { name = "gutter_end", prefab = "gutter_end", components.Transform = { position = [42.0, 11.918, 0.222] } },
+  { name = "downpipe_j09", prefab = "factory_downpipe", components.Transform = { position = [9.0, 0.0, 0.0] } },
+  { name = "downpipe_j24", prefab = "factory_downpipe", components.Transform = { position = [24.0, 0.0, 0.0] } },
+  { name = "downpipe_j36", prefab = "factory_downpipe", components.Transform = { position = [36.0, 0.0, 0.0] } },
+  { name = "fire_escape", prefab = "fire_escape", components.Transform = { position = [18.0, 0.0, 0.0] } },
+]

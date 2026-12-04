@@ -1255,3 +1255,33 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - One fixed rapier body per collider entity, 159 of them, is fine here; whether one fixed body per wall would be cheaper is the open question for the other kits (*alley P42*).
 - The shutter's collider is now two parts. M3's rolling shutter moves only its curtain.
 - Not play-tested in a window here; that's the user's (questions in the alley roadmap's M2 notes).
+
+## Phase 56 — Alley: the fire escape, gutters, downpipes and poles from their kits — **done** (2026-12-04)
+
+**Goal**: game-side alley M2 work, "the collection's other kits" (*alley P3*). The walls were built from the facade kits' modules (Phase 54), but the back of a real alley's buildings also has a fire escape, gutters and downpipes, and overhead lines, which Poly Haven has as three more kits.
+
+- **Fetched as kits.** `modular_fire_escape`, `modular_metal_gutter` and `modular_electricity_poles` are in the alley's manifest with `[asset.kit]` tables, giving `scenes/kit/fire_escape.toml` (7 modules), `gutter.toml` (12) and `poles.toml` (43). The fetch (`tools/asset-fetch/polyhaven.py`) gained `exclude`, node-name prefixes to leave out of a kit's library, which drops the pole kit's three ready-built presets; a prefix that matches nothing is an error. Credited in NOTES.md. — **done**
+- **Assembled by hand.** New `games/alley/scenes/fittings.toml`, in each wall's frame, with the measured kit facts in its header (*alley P43*): the gutter as 3 m bays (kit pieces scaled 0.993, couplers, hooks every 1.5 m, end caps, outlet bays) under both cornices; three downpipes per wall at bay joints clear of the windows, doors, lamps and aircon units, sections stacked from the outlet to a shoe on the street; and the fire escape on the factory, landings at 6 and 9 m, the stair scaled 0.727 in y to fit 3 m storeys, and the drop ladder stowed with its foot at 2.38 m. New `scenes/poles.toml` assembles two poles from the pole kit's pieces as its first preset does, at 1.5 times; new `assets-src/wires.py` writes `scenes/wires.toml`, five sagging wires of stretched cubes between the insulators (*alley P44*). — **done**
+- **Colliders** in `scenes/solids.toml`: a downpipe is a cylinder and two boxes for its shoe, a pole a cylinder. The fire escape is out of a jump's reach (2.215 m) and has none, so the player can't climb out by it. — **done**
+- **`check_layout.py` check 4, fittings**: each wall placed with its fittings, flagging any fitting point behind the wall's visible surface (fixings may go 10 cm in) or any front face within 5 mm of it, and the overhead line's clearance. It caught the gutter's straps grazing the apartments' cornice moulding. — **done**
+
+**Definition of done**:
+- `check_layout.py`: walls 0 fighting pairs, fittings 0 into or touching either wall, the line's lowest point 5.74 m with nothing but its poles within 30 cm. Collision: the only new findings are the downpipes' shoe boxes' corners, 3 cm proud of the round shoe (the kind of *alley P41*). The reachable area is 202.8 → 201.6 m².
+- Tests, all loading the scene without the store or a GPU:
+  - `the_fire_escape_is_built_from_the_kits_modules`: seven kit modules, no colliders, decks' tops at 6.00 and 9.00 m, nothing below 2.3 m, all in front of the wall.
+  - `the_downpipes_reach_the_ground_and_their_gutters`: six pipes, each with its shoe at the street, sections without gaps, the top one inside its gutter's outlet, and a solid.
+  - `the_fittings_keep_clear_of_windows_doors_lamps_and_each_other`: pipes off every window and door module and 0.4 m from every lamp; the fire escape off the pipes; every wire's ends within 1 cm of its insulators' eyes; the line above everything kit-built under it.
+  - The world boxes come from the import's bounds comments in the kit libraries, through each entity's composed `Transform`. `the_kit_libraries_are_the_manifests` covers the five kits and `exclude`.
+  - `walk.rs`: `the_downpipes_stop_the_player` at the shoe; the wall-slide stretch and the gate jogs now start past the pipes in their way.
+- Shadows: everything but the wires casts; still 34 shadow views. Start view at tick 720: 495 → 875 drawables, 96 → 128 main draws (370 → 619 instances), 915 → 1,109 shadow draws (2,468 → 3,639 instances), 1,563 → 2,099 probe-capture draws.
+- radv (RX 9060 XT), medians of 30 frames on a reused context with a temporary bench since deleted: 10.3 → 11.1-11.7 ms at 1280×720, 3.7 → 4.6 ms at 64×64.
+- 670 → 1,070 entities, 160 → 180 colliders.
+- Screenshots, dusk (tick 720) and night (10800), with befores: `games/alley/screenshots/2026-12-04-m2-kits-{start,gate,long,fireescape}-{dusk,night}[-before].jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change. A cable primitive is in the rendering backlog (*alley P44*); the 70 wire segments share a mesh and material, so they instance into one draw a view.
+- Colliders don't scale, so the 1.5× pole keeps its solid in an unscaled part beside the scaled kit.
+- The let-down ladder first stood in the walkway, 1.47 m out at 0.52 m: in the way, and a way up. Stowed, it's scenery.
+- Not play-tested in a window here; look questions are in the alley roadmap's M2 notes.
+

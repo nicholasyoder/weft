@@ -78,6 +78,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 - [ ] Light probes that keep up with moving lights: a sun moving every tick or a flickering lamp recaptures every probe each frame it changes (~0.2 s on the alley). Time-sliced recapture (a probe or a face a frame), GPU prefiltering, or a relit layer per directional light, like the sky's. *alley P32.* → [ADR-0054](docs/decisions/0054-local-light-probes.md)
 - [ ] An option to draw `ground_albedo`'s ground below the horizon in the visible sky, not only in the lighting ([ADR-0045](docs/decisions/0045-ground-occluded-lower-hemisphere.md)), for pure skies seen past a scene's edge. *alley P9.*
 - [ ] Particles beyond additive emitters ([ADR-0039](docs/decisions/0039-additive-particles-as-a-function-of-age.md)): sorted alpha-blended smoke, lit particles, soft-particle depth fade, world interaction (collisions, wind), GPU evaluation for large counts.
+- [ ] Cables: a thin tube (or camera-facing ribbon) along a sagging curve between two points, for overhead wires, hanging cables and ropes, so they're round close up and follow their anchors when one moves. The alley's line is 70 stretched cubes written by a script today. *alley P44.*
 - [ ] Decals.
 - [ ] Volumetric fog / light shafts.
 - [ ] Global illumination beyond IBL (baked lightmaps/probes, then possibly real-time).

@@ -8,9 +8,7 @@
 #
 # The store (games/alley/assets/) is gitignored, as the campsite's is
 # (ADR-0027): import re-encodes JPEG as PNG, so it's a few times the size
-# of these sources. Everything is at 1K (2K for the sky): ~78 MB of
-# downloads, a ~190 MB store. The collection's fire escape and gutters
-# are kits laid out the same way, left for later (alley P3).
+# of these sources. Everything is at 1K (2K for the sky).
 
 # The sky and its light: a clear dusk, the sun just set, a pink-orange
 # band low on one side under a lilac sky. A "pure sky" with no ground, so
@@ -80,6 +78,42 @@ two_sided_shadow = true
 double_sided = false
 [asset.kit.parts.windows_glass.components.Material]
 color = [0.4, 0.4, 0.4]
+
+# What's fixed to the walls and strung over the alley (M2, alley P3):
+# the collection's fire escape, and two kits from its makers' set that
+# the collection's API list leaves out, the gutters and downpipes and the
+# electricity poles. Each is a kit like the facades, imported into a
+# module library under scenes/kit/; scenes/fittings.toml builds the fire
+# escape, the gutters and the downpipes from the modules, and
+# scenes/poles.toml the poles. Their materials stay as imported
+# (double-sided: railings, an open gutter and open pipe ends are seen
+# from both sides) but for the ARM map as occlusion. The pole kit also
+# holds three ready-assembled poles, copies of its own modules, left out
+# of the library (`exclude`): scenes/poles.toml assembles its own.
+[[asset]]
+id = "modular_fire_escape"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/fire_escape.toml"
+prefix = "fire_escape_"
+arm_occlusion = true
+
+[[asset]]
+id = "modular_metal_gutter"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/gutter.toml"
+prefix = "gutter_"
+arm_occlusion = true
+
+[[asset]]
+id = "modular_electricity_poles"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/poles.toml"
+prefix = "poles_"
+arm_occlusion = true
+exclude = ["preset_"]
 
 # Lights: a pole street lamp, a wall lamp on a bracket, and a floodlight
 # over the shutter.

@@ -4,6 +4,7 @@
 //! `engine`. No window, GPU, or asset store needed: nothing here renders.
 
 use assert_cmd::Command;
+use glam::{Quat, Vec3};
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::TokioChildProcess;
 use rmcp::ServiceExt;
@@ -546,12 +547,27 @@ fn the_kit_libraries_are_the_manifests() {
         let library: toml::Value = toml::from_str(&text).unwrap();
         let prefix = kit["prefix"].as_str().unwrap();
         let prefabs = library["prefab"].as_table().unwrap();
-        assert!(prefabs.len() > 100, "{}", out.display());
+        assert!(!prefabs.is_empty(), "{}", out.display());
         for name in prefabs.keys() {
             assert!(name.starts_with(prefix), "{name} in {}", out.display());
+            // `exclude` leaves those nodes out of the library.
+            for x in kit
+                .get("exclude")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let x = x.as_str().unwrap();
+                assert!(
+                    !name[prefix.len()..].starts_with(x),
+                    "{name} in {}",
+                    out.display()
+                );
+            }
         }
     }
-    assert_eq!(kits, 2);
+    // The two facades, the fire escape, the gutters and the poles.
+    assert_eq!(kits, 5);
 }
 
 /// The kit's windows have a panelled apron down to their storey's floor.
@@ -746,5 +762,343 @@ fn the_mouth_is_fenced_with_a_double_sided_chain_link_cutout() {
             .iter()
             .any(|e| e["components"]["SceneName"] == "mouth"),
         "the invisible box is gone"
+    );
+}
+
+/// Every kit module's bounds in its own space, from the comments the
+/// import writes over each prefab in scenes/kit/*.toml ("# <prefab>:
+/// bounds [x, y, z] to [x, y, z], ...").
+fn kit_bounds() -> std::collections::HashMap<String, (Vec3, Vec3)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/kit");
+    let mut bounds = std::collections::HashMap::new();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        for line in text.lines() {
+            let Some((name, rest)) = line
+                .strip_prefix("# ")
+                .and_then(|l| l.split_once(": bounds ["))
+            else {
+                continue;
+            };
+            let v: Vec<f32> = rest
+                .split(['[', ']', ','])
+                .filter_map(|t| {
+                    t.trim()
+                        .strip_suffix(" to")
+                        .unwrap_or(t.trim())
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            bounds.insert(
+                name.to_string(),
+                (Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5])),
+            );
+        }
+    }
+    bounds
+}
+
+fn transform(c: &Value) -> (Vec3, Quat, Vec3) {
+    let f = |k: &str, i: usize| c["Transform"][k][i].as_f64().unwrap() as f32;
+    (
+        Vec3::new(f("position", 0), f("position", 1), f("position", 2)),
+        Quat::from_xyzw(
+            f("rotation", 0),
+            f("rotation", 1),
+            f("rotation", 2),
+            f("rotation", 3),
+        ),
+        Vec3::new(f("scale", 0), f("scale", 1), f("scale", 2)),
+    )
+}
+
+/// The world box round each kit module's entity whose name starts with
+/// `prefix`, by name.
+fn module_boxes(world: &Value, prefix: &str) -> Vec<(String, Vec3, Vec3)> {
+    let bounds = kit_bounds();
+    let mut boxes = vec![];
+    for e in entities(world) {
+        let c = &e["components"];
+        let name = c["SceneName"].as_str().unwrap_or_default();
+        let Some(&(lo, hi)) = c["ScenePrefab"].as_str().and_then(|p| bounds.get(p)) else {
+            continue;
+        };
+        if !name.starts_with(prefix) || c.get("MeshRef").is_none() {
+            continue;
+        }
+        let (at, turn, scale) = transform(c);
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for i in 0..8 {
+            let corner = Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            let p = at + turn * (corner * scale);
+            min = min.min(p);
+            max = max.max(p);
+        }
+        boxes.push((name.to_string(), min, max));
+    }
+    boxes
+}
+
+fn overlap(a: (Vec3, Vec3), b: (Vec3, Vec3), by: f32) -> bool {
+    (a.0 + by).cmplt(b.1).all() && (b.0 + by).cmplt(a.1).all()
+}
+
+/// The fire escape (alley M2, P3) is the Poly Haven kit's modules placed
+/// by scenes/fittings.toml on the factory's wall: two landings at the
+/// second and third storeys' floors (6 and 9 m, the factory's 3 m storeys),
+/// their railings, a stair between them, and the drop ladder stowed with
+/// its foot out of a jump's reach (2.215 m), so the player can't climb out
+/// of the alley by it; it has no colliders.
+#[test]
+fn the_fire_escape_is_built_from_the_kits_modules() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let parts: Vec<&Value> = entities(&world)
+        .iter()
+        .map(|e| &e["components"])
+        .filter(|c| {
+            c["SceneName"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("east_fittings/fire_escape/"))
+        })
+        .collect();
+    assert_eq!(parts.len(), 7);
+    for c in &parts {
+        let module = c["ScenePrefab"].as_str().unwrap();
+        assert!(
+            module.starts_with("fire_escape_modular_fire_escape_"),
+            "{c}"
+        );
+        assert!(
+            c.get("MeshRef").is_some() && c.get("Collider").is_none(),
+            "{c}"
+        );
+    }
+    let boxes = module_boxes(&world, "east_fittings/fire_escape/");
+    assert_eq!(boxes.len(), 7);
+    let top = |part: &str| boxes.iter().find(|b| b.0.ends_with(part)).unwrap().2.y;
+    assert!(
+        (top("/landing_1") - 6.0).abs() < 0.02,
+        "{}",
+        top("/landing_1")
+    );
+    assert!(
+        (top("/landing_2") - 9.0).abs() < 0.02,
+        "{}",
+        top("/landing_2")
+    );
+    let lowest = boxes.iter().map(|b| b.1.y).fold(f32::MAX, f32::min);
+    assert!(
+        lowest > 2.215 + 0.1,
+        "the fire escape comes down to {lowest} m"
+    );
+    // Out from the east wall's face (x = 3), over the walkway's edge.
+    for (name, min, max) in &boxes {
+        assert!(
+            max.x < 3.0 && min.x > 1.0,
+            "{name}: x {} to {}",
+            min.x,
+            max.x
+        );
+    }
+}
+
+/// Each downpipe runs from its gutter's outlet to the street: the shoe at
+/// its foot near the ground, its sections overlapping each other with no
+/// gap, the top one up into the outlet. And it has a solid.
+#[test]
+fn the_downpipes_reach_the_ground_and_their_gutters() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let mut pipes = 0;
+    for wall in ["west_fittings", "east_fittings"] {
+        let boxes = module_boxes(&world, &format!("{wall}/"));
+        let joints: std::collections::BTreeSet<&str> = boxes
+            .iter()
+            .filter_map(|b| b.0.strip_prefix(&format!("{wall}/downpipe_")))
+            .map(|rest| rest.split('/').next().unwrap())
+            .collect();
+        assert_eq!(joints.len(), 3, "{wall}: {joints:?}");
+        for joint in joints {
+            pipes += 1;
+            let pipe = format!("{wall}/downpipe_{joint}/");
+            let part = |p: &str| {
+                boxes
+                    .iter()
+                    .find(|b| b.0 == format!("{pipe}{p}"))
+                    .unwrap_or_else(|| panic!("no {pipe}{p}"))
+            };
+            assert!(part("shoe").1.y < 0.1, "{pipe}shoe at {}", part("shoe").1.y);
+            let mut sections: Vec<_> = boxes
+                .iter()
+                .filter(|b| b.0.starts_with(&format!("{pipe}s")))
+                .collect();
+            sections.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+            assert!(
+                sections[0].1.y < part("shoe").2.y,
+                "{pipe}: the shoe and the pipe part"
+            );
+            for pair in sections.windows(2) {
+                assert!(
+                    pair[1].1.y < pair[0].2.y + 1e-3,
+                    "{pipe}: a gap above {}",
+                    pair[0].0
+                );
+            }
+            let outlet = boxes
+                .iter()
+                .find(|b| b.0 == format!("{wall}/gutter_{joint}/outlet"))
+                .unwrap_or_else(|| panic!("no outlet over {pipe}"));
+            let top = sections.last().unwrap();
+            assert!(
+                overlap((top.1, top.2), (outlet.1, outlet.2), 0.01),
+                "{pipe}: its top {:?}..{:?} isn't in the outlet {:?}..{:?}",
+                top.1,
+                top.2,
+                outlet.1,
+                outlet.2
+            );
+            assert!(named(&world, &format!("{pipe}solid/pipe"))["components"]
+                .get("Collider")
+                .is_some());
+        }
+    }
+    assert_eq!(pipes, 6);
+}
+
+/// Nothing new runs into anything (alley M2): the downpipes keep clear of
+/// the walls' windows and doors and of the lamps, the fire escape of the
+/// downpipes, and the overhead line between the poles hangs from their
+/// insulators' eyes, above everything but the poles. scenes/
+/// assets-src/check_layout.py checks the same against the meshes.
+#[test]
+fn the_fittings_keep_clear_of_windows_doors_lamps_and_each_other() {
+    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let modules: Vec<_> = module_boxes(&world, "")
+        .into_iter()
+        .filter(|b| b.0.contains("_wall/"))
+        .collect();
+    let openings: Vec<_> = modules
+        .iter()
+        .filter(|b| {
+            let prefab = named(&world, &b.0)["components"]["ScenePrefab"]
+                .as_str()
+                .unwrap();
+            prefab.contains("window") || prefab.contains("door")
+        })
+        .collect();
+    assert!(
+        openings.len() > 50,
+        "{} window and door pieces",
+        openings.len()
+    );
+    let lights: Vec<Vec3> = entities(&world)
+        .iter()
+        .map(|e| &e["components"])
+        .filter(|c| {
+            c.get("Light").is_some()
+                && c["SceneName"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with("/light"))
+        })
+        .map(|c| transform(c).0)
+        .collect();
+    assert_eq!(lights.len(), 6);
+    let fittings = [
+        module_boxes(&world, "west_fittings/"),
+        module_boxes(&world, "east_fittings/"),
+    ]
+    .concat();
+    let pipes: Vec<_> = fittings
+        .iter()
+        .filter(|b| b.0.contains("/downpipe_"))
+        .collect();
+    assert!(pipes.len() > 60, "{} downpipe pieces", pipes.len());
+    for (name, min, max) in &pipes {
+        for (opening, lo, hi) in &openings {
+            // A module's box is its whole 3 m bay, and the pipes stand on
+            // the bays' joints, so a clip reaches a centimetre or two into
+            // the next bay's box; a window's opening is well inside it.
+            assert!(
+                !overlap((*min, *max), (*lo, *hi), 0.03),
+                "{name} runs over {opening}"
+            );
+        }
+        for light in &lights {
+            let near = light.clamp(*min, *max).distance(*light);
+            assert!(near > 0.4, "{name} is {near:.2} m from the lamp at {light}");
+        }
+    }
+    for (name, min, max) in fittings.iter().filter(|b| b.0.contains("/fire_escape/")) {
+        for (pipe, lo, hi) in &pipes {
+            assert!(
+                !overlap((*min, *max), (*lo, *hi), 0.0),
+                "{name} runs into {pipe}"
+            );
+        }
+    }
+
+    // The line: each wire's ends at the eyes of the insulators on the
+    // poles' crossarms (0.41 m along the line from the pole, 4 cm under the
+    // arm, at kit x -0.45, 0, 0.45 on the top arm and -0.2, 0.2 on the low
+    // one), and every segment higher than anything but the poles.
+    let eye = |pole: &str, arm: &str, x: f32| {
+        let (at, turn, scale) =
+            transform(&named(&world, &format!("{pole}/kit/{arm}"))["components"]);
+        at + turn * (Vec3::new(x, -0.04, 0.41) * scale)
+    };
+    let mut wires = 0;
+    for (level, arm, xs) in [
+        ("top", "crossarm_top", &[-0.45f32, 0.0, 0.45][..]),
+        ("low", "crossarm_low", &[-0.2, 0.2][..]),
+    ] {
+        for (i, &x) in xs.iter().enumerate() {
+            wires += 1;
+            let end = |k: &str, sign: f32| {
+                let (at, turn, scale) = transform(
+                    &named(&world, &format!("overhead_line/{level}_{}_s{k}", i + 1))["components"],
+                );
+                at + turn * Vec3::new(0.0, 0.0, sign * (scale.z - scale.x) / 2.0)
+            };
+            // The mouth's pole is turned round, so its eye at this x is the
+            // kit's at -x.
+            let (a, b) = (eye("gate_pole", arm, x), eye("mouth_pole", arm, -x));
+            assert!(
+                end("00", -1.0).distance(a) < 0.01,
+                "{level} {i}: {} vs {a}",
+                end("00", -1.0)
+            );
+            assert!(
+                end("13", 1.0).distance(b) < 0.01,
+                "{level} {i}: {} vs {b}",
+                end("13", 1.0)
+            );
+        }
+    }
+    assert_eq!(wires, 5);
+    let lowest = entities(&world)
+        .iter()
+        .map(|e| &e["components"])
+        .filter(|c| {
+            c["SceneName"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("overhead_line/"))
+        })
+        .map(|c| transform(c).0.y)
+        .fold(f32::MAX, f32::min);
+    // Everything kit-built under the line, which runs 0.68 m either side
+    // of x = -1.2 between the poles.
+    let highest_else = module_boxes(&world, "")
+        .iter()
+        .filter(|b| !b.0.contains("_pole/") && b.1.x < -0.5 && b.2.x > -1.9)
+        .filter(|b| b.1.z < 22.3 && b.2.z > -22.5)
+        .map(|b| b.2.y)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        lowest > highest_else + 0.3,
+        "the line sags to {lowest} m, over things up to {highest_else} m"
     );
 }

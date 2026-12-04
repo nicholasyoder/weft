@@ -220,3 +220,18 @@ part = [
   { name = "pier", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.15, 1.5, 0.29] }, offset = [0.0, 1.5, -0.21] } },
   { name = "pedestal", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.2, 0.375, 0.315] }, offset = [0.0, 0.375, -0.185] } },
 ]
+
+# --- The fittings (scenes/fittings.toml) ---------------------------------
+
+# A downpipe (its foot at the wall, axis 21 cm out, radius 8 cm): the
+# pipe from 28 cm up to 3 m, and its shoe below that in two boxes: its
+# kick (18-28 cm up, out to 39 cm from the wall) and its mouth (8-18 cm,
+# 22-37 cm out). Its clips stand 2 cm
+# wider than the pipe.
+[prefab.downpipe_solid]
+part = [
+  { name = "pipe", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "cylinder", half_height = 1.36, radius = 0.081 }, offset = [0.0, 1.64, 0.21] } },
+  { name = "shoe_kick", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.077, 0.05, 0.097] }, offset = [0.0, 0.23, 0.297] } },
+  { name = "shoe_mouth", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.077, 0.05, 0.075] }, offset = [0.0, 0.13, 0.295] } },
+]
+

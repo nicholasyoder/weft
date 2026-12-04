@@ -189,10 +189,10 @@ fn a_doorway_is_as_wide_as_it_looks() {
 #[test]
 fn walking_along_the_walls_nothing_snags() {
     // (side, from z, to z, the closest the wall lets the capsule's axis):
-    // stretches with no doorway or prop on them.
+    // stretches with no doorway, prop or downpipe on them.
     for (side, from, to, closest) in [
         (-1.0f32, 11.6f32, 6.4f32, stop_short_of(0.08)),
-        (-1.0, -0.4, -8.6, stop_short_of(0.08)),
+        (-1.0, -3.7, -8.6, stop_short_of(0.08)),
         (-1.0, 14.3, 17.8, stop_short_of(0.02)),
         (1.0, -5.6, -0.4, stop_short_of(0.10)),
         (1.0, 15.4, 18.6, stop_short_of(0.10)),
@@ -235,7 +235,8 @@ fn the_gate_and_its_piers_stop_the_player_at_their_faces() {
         (1.0, -20.95 + 0.035, "the gate's right leaf"),
         (1.7, -21.0 + 0.13, "the right pier's pedestal"),
     ] {
-        let mut sim = standing_at(Vec2::new(x, -17.0), Vec2::new(x, -30.0));
+        // From past the west wall's last downpipe (z = -18).
+        let mut sim = standing_at(Vec2::new(x, -18.5), Vec2::new(x, -30.0));
         let end = jog(&mut sim, 150);
         let expected = face + RADIUS;
         assert!(
@@ -331,4 +332,34 @@ fn the_car_blocks_the_player() {
         end.x < 1.02 - RADIUS + 0.03 && end.x > 0.5,
         "ended at {end}"
     );
+}
+
+/// The downpipes are solid where they're seen: jogging at each from the
+/// street's middle stops at the pipe, 21 cm out from the wall on its axis
+/// (8 cm round), and its shoe's kick at the foot, not at the wall behind
+/// it.
+#[test]
+fn the_downpipes_stop_the_player() {
+    // (side, z): the west wall's at its joints 9, 24 and 39, the east's at
+    // 9, 24 and 36 (scenes/fittings.toml).
+    for (side, z) in [
+        (-1.0f32, 12.0f32),
+        (-1.0, -3.0),
+        (-1.0, -18.0),
+        (1.0, -12.0),
+        (1.0, 3.0),
+        (1.0, 15.0),
+    ] {
+        let mut sim = standing_at(Vec2::new(0.0, z), Vec2::new(side * 10.0, z));
+        let end = jog(&mut sim, 120);
+        // Stopped by the shoe's kick at the foot (39 cm out from the
+        // wall, met by the capsule's rounded bottom), never past the
+        // pipe's face (29 cm out), and straight on.
+        let gap = 3.0 - end.x * side - RADIUS;
+        assert!(
+            (0.29..0.45).contains(&gap) && (end.z - z).abs() < 0.02,
+            "the downpipe at x = {}, z = {z}: ended at {end}, {gap:.3} m short of the wall",
+            side * 3.0
+        );
+    }
 }

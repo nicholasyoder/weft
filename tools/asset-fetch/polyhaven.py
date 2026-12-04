@@ -35,7 +35,10 @@ generated file, so the library is rebuilt from the manifest alone:
     color = [0.4, 0.4, 0.4]
 
 A key set in `components` or `parts` replaces the import's value. A
-`parts` entry that names no part in the kit is an error.
+`parts` entry that names no part in the kit is an error. `exclude` lists
+node-name prefixes to leave out of the library, such as a kit's
+ready-assembled copies of its own modules (`exclude = ["preset_"]`); a
+prefix that matches no module is an error.
 
 Downloads are cached next to the manifest in `.cache/` (gitignored). The
 store is content-addressed and import is deterministic, so the same
@@ -221,6 +224,11 @@ def kit_library(entry, imported, manifest_dir):
     # The import's comment per prefab: its bounds and catalogue position.
     notes = dict(re.findall(r"^# (\S+): (bounds .*)$", imported["fragment"], re.M))
     prefabs = tomllib.loads(imported["fragment"])["prefab"]
+    exclude = kit.get("exclude", [])
+    for prefix_ in exclude:
+        if not any(node.startswith(prefix_) for node in prefabs):
+            sys.exit(f"error: {entry['id']}: [asset.kit] exclude: no module starts with {prefix_!r}")
+    prefabs = {n: b for n, b in prefabs.items() if not any(n.startswith(x) for x in exclude)}
 
     def settle(components, part):
         layers = [shared]
