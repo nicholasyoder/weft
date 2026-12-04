@@ -425,6 +425,13 @@ impl CliError {
         .with_context(serde_json::json!({ "path": path.display().to_string(), "extension": extension }))
     }
 
+    /// `engine import`'s layout options (`--prefab`, `--kit`; ADR-0057)
+    /// can't be satisfied: combined, given for a file that isn't glTF, or
+    /// an invalid prefab name. `context.options` names the options.
+    pub fn invalid_import_options(message: impl Into<String>, context: serde_json::Value) -> Self {
+        Self::new("IMPORT_INVALID_OPTIONS", message).with_context(context)
+    }
+
     pub fn import_write_failed(path: &std::path::Path, source: &std::io::Error) -> Self {
         Self::new(
             "IMPORT_WRITE_ERROR",

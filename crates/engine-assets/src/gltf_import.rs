@@ -21,6 +21,32 @@ use crate::tangent::{self, TangentData};
 /// giving every part's entity the same `Transform`.
 #[derive(Debug)]
 pub struct ImportedPart {
+    /// The part's name, unique within the file (ADR-0057): its node's
+    /// `node` label, plus `_<primitive>` when the node's mesh has more
+    /// than one primitive. What `engine import` names the part's entity.
+    pub name: String,
+    /// The part's node's label, unique among the file's mesh nodes: the
+    /// node's name, else its mesh's, else `node_<index>`, sanitized to
+    /// `[A-Za-z0-9_-]` (ADR-0057). Every primitive of one node shares it.
+    pub node: String,
+    /// The primitive's label within its node, only when the node's mesh
+    /// has more than one primitive: its material's name (less the prefix
+    /// every material name in the file shares), else `primitive_<i>`,
+    /// sanitized and unique within the node (ADR-0057).
+    pub primitive: Option<String>,
+    /// The glTF node's index, and its name, its mesh's and its material's,
+    /// as the file spells them.
+    pub node_index: usize,
+    pub node_name: Option<String>,
+    pub mesh_name: Option<String>,
+    pub material_name: Option<String>,
+    /// The node's accumulated world transform in the file. Baked into the
+    /// mesh in [`MeshSpace::Model`] (an unskinned mesh), not in
+    /// [`MeshSpace::Node`].
+    pub node_transform: NodeTransform,
+    /// The stored mesh's axis-aligned bounds, in the space its vertices
+    /// were stored in.
+    pub bounds: Bounds,
     pub mesh_hash: String,
     pub base_color: [f32; 3],
     pub texture_hash: Option<String>,
@@ -122,6 +148,81 @@ impl Default for UvTransform {
     }
 }
 
+/// Which space an imported mesh's vertices are stored in (ADR-0057).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MeshSpace {
+    /// The file's model space: each node's accumulated transform is
+    /// baked into its mesh (ADR-0005, ADR-0020), so every part sits where
+    /// the file placed it with an identity `Transform`. The default.
+    #[default]
+    Model,
+    /// The node's own space: the mesh as authored, without its node's
+    /// transform. A kit's module then sits at its own origin, wherever the
+    /// file's catalogue put it, and identical copies store once.
+    Node,
+}
+
+/// Options for [`import_gltf_with`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GltfImportOptions {
+    pub space: MeshSpace,
+}
+
+/// An axis-aligned box: the min and max corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl Bounds {
+    fn of(positions: &[[f32; 3]]) -> Self {
+        let Some(first) = positions.first() else {
+            return Self {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            };
+        };
+        let (mut min, mut max) = (*first, *first);
+        for p in positions {
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+        Self { min, max }
+    }
+
+    /// The smallest box holding both.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: std::array::from_fn(|i| self.min[i].min(other.min[i])),
+            max: std::array::from_fn(|i| self.max[i].max(other.max[i])),
+        }
+    }
+}
+
+/// A node's world transform as translation, rotation (a quaternion,
+/// `[x, y, z, w]`, as `Transform` spells it) and scale. A sheared
+/// transform is decomposed approximately.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeTransform {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+
+impl NodeTransform {
+    fn of(m: Mat4) -> Self {
+        let (scale, rotation, translation) = m.to_scale_rotation_translation();
+        Self {
+            translation: translation.to_array(),
+            rotation: rotation.to_array(),
+            scale: scale.to_array(),
+        }
+    }
+}
+
 /// The result of importing a glTF file: one `ImportedPart` per mesh
 /// primitive reachable from the default scene, plus the skeleton/clip
 /// shared by whichever part(s) are skinned (`skin_hash` lives on the part
@@ -148,6 +249,16 @@ pub struct ImportedAsset {
 /// one — the same scope-limiting pattern the per-primitive checks below
 /// already use.
 pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, AssetError> {
+    import_gltf_with(path, store, GltfImportOptions::default())
+}
+
+/// [`import_gltf`] with options: which space the meshes are stored in
+/// (ADR-0057). Every part is named after its glTF node either way.
+pub fn import_gltf_with(
+    path: &Path,
+    store: &AssetStore,
+    options: GltfImportOptions,
+) -> Result<ImportedAsset, AssetError> {
     let label = path.display().to_string();
     let (document, buffers, images) =
         gltf::import(path).map_err(|source| AssetError::GltfParseFailed {
@@ -174,6 +285,8 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
     }
 
     let mut parts = Vec::new();
+    // How many primitives each part's mesh has, by part, for naming.
+    let mut primitive_counts = Vec::new();
     let mut skeleton_hash = None;
     let mut clip_hash = None;
 
@@ -191,7 +304,7 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
         // transform into the mesh data for an *unskinned* mesh so it
         // already sits in the engine's coordinate space regardless of the
         // source file's own node hierarchy.
-        let transform = if mesh_node.skin.is_some() {
+        let transform = if mesh_node.skin.is_some() || options.space == MeshSpace::Node {
             Mat4::IDENTITY
         } else {
             mesh_node.transform
@@ -227,6 +340,7 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
             None => None,
         };
 
+        let primitive_count = mesh.primitives().len();
         for (prim_idx, primitive) in mesh.primitives().enumerate() {
             let where_ = format!("mesh {}, primitive {prim_idx}", mesh_node.mesh_index);
             let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
@@ -387,6 +501,7 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 None
             };
 
+            let bounds = Bounds::of(&positions);
             let mesh_hash = store.put(&mesh::encode(&MeshData {
                 positions,
                 normals,
@@ -441,6 +556,16 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
             };
 
             parts.push(ImportedPart {
+                // Filled in by `name_parts` once every part is known.
+                name: String::new(),
+                node: String::new(),
+                primitive: None,
+                node_index: mesh_node.node_index,
+                node_name: mesh_node.node_name.clone(),
+                mesh_name: mesh.name().map(str::to_string),
+                material_name: material.name().map(str::to_string),
+                node_transform: NodeTransform::of(mesh_node.transform),
+                bounds,
                 mesh_hash,
                 base_color,
                 texture_hash,
@@ -461,8 +586,10 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
                 tangent_hash,
                 skin_hash,
             });
+            primitive_counts.push(primitive_count);
         }
     }
+    crate::naming::name_parts(&mut parts, &primitive_counts);
 
     Ok(ImportedAsset {
         parts,
@@ -478,6 +605,8 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
 /// single-target tree walks (one per mesh) from the single-mesh era.
 struct MeshNode<'a> {
     mesh_index: usize,
+    node_index: usize,
+    node_name: Option<String>,
     transform: Mat4,
     skin: Option<gltf::Skin<'a>>,
 }
@@ -520,6 +649,8 @@ fn walk_mesh_nodes<'a>(
         }
         found.push(MeshNode {
             mesh_index: mesh.index(),
+            node_index: node.index(),
+            node_name: node.name().map(str::to_string),
             transform: world,
             skin: node.skin(),
         });

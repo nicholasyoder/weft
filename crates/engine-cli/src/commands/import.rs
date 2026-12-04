@@ -6,33 +6,34 @@ use engine_assets::AlphaMode;
 use crate::commands::OutputFormat;
 use crate::diagnostics::CliError;
 
-pub fn run(input: &Path, assets_dir: &Path, out: Option<&Path>, format: OutputFormat) -> ExitCode {
-    let fragment = match crate::import_asset(input, assets_dir) {
-        Ok(result) => result.fragment,
+pub fn run(
+    input: &Path,
+    assets_dir: &Path,
+    out: Option<&Path>,
+    options: &crate::ImportOptions,
+    format: OutputFormat,
+) -> ExitCode {
+    let result = match crate::import_asset_with(input, assets_dir, options) {
+        Ok(result) => result,
         Err(e) => {
             e.print(format.is_json());
             return ExitCode::FAILURE;
         }
     };
+    let fragment = &result.fragment;
 
     if let Some(out) = out {
-        if let Err(source) = std::fs::write(out, &fragment) {
+        if let Err(source) = std::fs::write(out, fragment) {
             CliError::import_write_failed(out, &source).print(format.is_json());
             return ExitCode::FAILURE;
         }
     }
 
     if format.is_json() {
-        println!(
-            "{}",
-            serde_json::json!({
-                "status": "ok",
-                "input": input.display().to_string(),
-                "assets_dir": assets_dir.display().to_string(),
-                "out": out.map(|p| p.display().to_string()),
-                "fragment": fragment,
-            })
-        );
+        // The same object `weft_import` returns (ADR-0007), plus `out`.
+        let mut json = result.to_json(input, assets_dir);
+        json["out"] = serde_json::json!(out.map(|p| p.display().to_string()));
+        println!("{json}");
     } else if let Some(out) = out {
         println!("imported '{}' -> '{}'", input.display(), out.display());
     } else {
@@ -41,125 +42,23 @@ pub fn run(input: &Path, assets_dir: &Path, out: Option<&Path>, format: OutputFo
     ExitCode::SUCCESS
 }
 
-pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
-    let mut fragment = String::new();
-    let multi_part = imported.parts.len() > 1;
-    if multi_part {
-        fragment.push_str(&format!(
-            "# {} entities imported from one file — give them all the same\n\
-             # Transform to move/place the group together (this engine has no\n\
-             # parent/child transform component yet, see ADR-0020).\n",
-            imported.parts.len()
-        ));
-    }
-    for (i, part) in imported.parts.iter().enumerate() {
-        let name = if multi_part {
-            format!("imported_{i}")
-        } else {
-            "imported".to_string()
-        };
-        fragment.push_str(&format!("[[entity]]\nname = \"{name}\"\n\n"));
-        fragment.push_str("[entity.components.Transform]\nposition = [0.0, 0.0, 0.0]\n\n");
-        fragment.push_str(&format!(
-            "[entity.components.MeshRef]\nmesh = {{ asset = \"{}\" }}\n",
-            part.mesh_hash
-        ));
-        if let Some(skin_hash) = &part.skin_hash {
-            fragment.push_str(&format!("skin = \"{skin_hash}\"\n"));
-        }
-        if let Some(tangent_hash) = &part.tangent_hash {
-            fragment.push_str(&format!("tangent = \"{tangent_hash}\"\n"));
-        }
-        fragment.push('\n');
-        fragment.push_str(&format!(
-            "[entity.components.Material]\ncolor = [{:.6}, {:.6}, {:.6}]\n",
-            part.base_color[0], part.base_color[1], part.base_color[2]
-        ));
-        if let Some(texture_hash) = &part.texture_hash {
-            fragment.push_str(&format!("texture = \"{texture_hash}\"\n"));
-        }
-        fragment.push_str(&format!(
-            "roughness = {:.6}\nmetallic = {:.6}\n",
-            part.roughness_factor, part.metallic_factor
-        ));
-        if let Some(mr_hash) = &part.metallic_roughness_texture_hash {
-            fragment.push_str(&format!("metallic_roughness_texture = \"{mr_hash}\"\n"));
-        }
-        if let Some(normal_hash) = &part.normal_texture_hash {
-            fragment.push_str(&format!(
-                "normal_texture = \"{normal_hash}\"\nnormal_scale = {:.6}\n",
-                part.normal_scale
-            ));
-        }
-        // Only an emitting material gets the emissive lines, so a non-emissive
-        // import's fragment is unchanged (ADR-0037).
-        if part.emissive != [0.0; 3] {
-            fragment.push_str(&format!(
-                "emissive = [{:.6}, {:.6}, {:.6}]\n",
-                part.emissive[0], part.emissive[1], part.emissive[2]
-            ));
-        }
-        if let Some(emissive_hash) = &part.emissive_texture_hash {
-            fragment.push_str(&format!("emissive_texture = \"{emissive_hash}\"\n"));
-        }
-        // Likewise only a material with an occlusion map gets its lines, and
-        // the strength only when it isn't glTF's default of 1 (ADR-0043).
-        if let Some(occlusion_hash) = &part.occlusion_texture_hash {
-            fragment.push_str(&format!("occlusion_texture = \"{occlusion_hash}\"\n"));
-            if part.occlusion_strength != 1.0 {
-                fragment.push_str(&format!(
-                    "occlusion_strength = {:.6}\n",
-                    part.occlusion_strength
-                ));
-            }
-        }
-        // The material's UV transform (ADR-0049), from KHR_texture_transform,
-        // each field only when it isn't the identity's, so imports without
-        // the extension keep their fragments.
-        let uv = part.uv_transform;
-        if uv.scale != [1.0, 1.0] {
-            fragment.push_str(&format!(
-                "uv_scale = [{:.6}, {:.6}]\n",
-                uv.scale[0], uv.scale[1]
-            ));
-        }
-        if uv.rotation != 0.0 {
-            fragment.push_str(&format!("uv_rotation = {:.6}\n", uv.rotation));
-        }
-        if uv.offset != [0.0, 0.0] {
-            fragment.push_str(&format!(
-                "uv_offset = [{:.6}, {:.6}]\n",
-                uv.offset[0], uv.offset[1]
-            ));
-        }
-        // Alpha (ADR-0048), only for a material that isn't opaque, where
-        // glTF ignores it, so opaque imports' fragments are unchanged. The
-        // factor only when it isn't 1, the cutoff only for a mask and only
-        // when it isn't glTF's default of 0.5.
-        if part.alpha_mode != AlphaMode::Opaque {
-            fragment.push_str(&format!("alpha_mode = \"{}\"\n", part.alpha_mode.as_str()));
-            if part.alpha != 1.0 {
-                fragment.push_str(&format!("alpha = {:.6}\n", part.alpha));
-            }
-            if part.alpha_mode == AlphaMode::Mask && part.alpha_cutoff != 0.5 {
-                fragment.push_str(&format!("alpha_cutoff = {:.6}\n", part.alpha_cutoff));
-            }
-        }
-        // glTF's doubleSided (ADR-0049), only when set.
-        if part.double_sided {
-            fragment.push_str("double_sided = true\n");
-        }
-        if let (true, Some(skeleton_hash), Some(clip_hash)) = (
-            part.skin_hash.is_some(),
-            &imported.skeleton_hash,
-            &imported.clip_hash,
-        ) {
-            fragment.push_str(&format!(
-                "\n[entity.components.Animator]\nskeleton = \"{skeleton_hash}\"\nclip = \"{clip_hash}\"\n"
-            ));
-        }
-        fragment.push('\n');
-    }
+/// How a glTF import's fragment is laid out (ADR-0057).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Layout<'a> {
+    /// One `[[entity]]` per part, named after it, at the origin.
+    Entities,
+    /// One `[prefab.<name>]`, a part per glTF part.
+    Prefab(&'a str),
+    /// One `[prefab.<node>]` per mesh node, its primitives as parts.
+    Kit,
+}
+
+pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset, layout: Layout) -> String {
+    let mut fragment = match layout {
+        Layout::Entities => entities_fragment(imported),
+        Layout::Prefab(name) => prefab_fragment(imported, name),
+        Layout::Kit => kit_fragment(imported),
+    };
     // Drop the fragment's trailing blank line — every previous emitter path
     // ended without one, and existing tests/fixtures assert on exact
     // fragment content.
@@ -167,6 +66,232 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset) -> String {
         fragment.pop();
     }
     fragment
+}
+
+fn entities_fragment(imported: &engine_assets::ImportedAsset) -> String {
+    let mut fragment = String::new();
+    if imported.parts.len() > 1 {
+        fragment.push_str(&format!(
+            "# {} entities imported from one file — give them all the same\n\
+             # Transform to move/place the group together, or import with\n\
+             # --prefab <name> to get one prefab (ADR-0057).\n",
+            imported.parts.len()
+        ));
+    }
+    for part in &imported.parts {
+        fragment.push_str(&format!("[[entity]]\nname = \"{}\"\n\n", part.name));
+        fragment.push_str("[entity.components.Transform]\nposition = [0.0, 0.0, 0.0]\n\n");
+        component_tables(&mut fragment, "entity.components", part, imported);
+        fragment.push('\n');
+    }
+    fragment
+}
+
+fn prefab_fragment(imported: &engine_assets::ImportedAsset, name: &str) -> String {
+    let mut fragment = format!(
+        "# One prefab from {} part(s); place it with an [[entity]] that has\n\
+         # prefab = \"{name}\" and a Transform (ADR-0035, ADR-0057).\n",
+        imported.parts.len()
+    );
+    if let [part] = imported.parts.as_slice() {
+        component_tables(
+            &mut fragment,
+            &format!("prefab.{name}.components"),
+            part,
+            imported,
+        );
+        fragment.push('\n');
+        return fragment;
+    }
+    for part in &imported.parts {
+        fragment.push_str(&format!(
+            "[[prefab.{name}.part]]\nname = \"{}\"\n\n",
+            part.name
+        ));
+        component_tables(
+            &mut fragment,
+            &format!("prefab.{name}.part.components"),
+            part,
+            imported,
+        );
+        fragment.push('\n');
+    }
+    fragment
+}
+
+fn kit_fragment(imported: &engine_assets::ImportedAsset) -> String {
+    let nodes: Vec<&[engine_assets::ImportedPart]> = imported
+        .parts
+        .chunk_by(|a, b| a.node_index == b.node_index)
+        .collect();
+    let mut fragment = format!(
+        "# A kit: {} prefab(s), one per glTF node, each at its own origin (the\n\
+         # node's mesh in its own space; ADR-0057). Place a module with\n\
+         # prefab = \"<name>\" on an [[entity]] or a prefab part (ADR-0056).\n\n",
+        nodes.len()
+    );
+    for parts in nodes {
+        let node = &parts[0].node;
+        let bounds = parts
+            .iter()
+            .map(|p| p.bounds)
+            .reduce(engine_assets::Bounds::union)
+            .expect("chunk_by never yields an empty chunk");
+        fragment.push_str(&format!(
+            "# {node}: bounds {} to {}, at {} in the file\n",
+            vec3(bounds.min),
+            vec3(bounds.max),
+            vec3(parts[0].node_transform.translation),
+        ));
+        if let [part] = parts {
+            component_tables(
+                &mut fragment,
+                &format!("prefab.{node}.components"),
+                part,
+                imported,
+            );
+            fragment.push('\n');
+            continue;
+        }
+        for part in parts {
+            let primitive = part
+                .primitive
+                .as_deref()
+                .expect("a node with several primitives labels each one");
+            fragment.push_str(&format!(
+                "[[prefab.{node}.part]]\nname = \"{primitive}\"\n\n"
+            ));
+            component_tables(
+                &mut fragment,
+                &format!("prefab.{node}.part.components"),
+                part,
+                imported,
+            );
+            fragment.push('\n');
+        }
+    }
+    fragment
+}
+
+fn vec3(v: [f32; 3]) -> String {
+    // A value that rounds to zero prints as 0, never "-0.0000".
+    let f = |x: f32| {
+        let s = format!("{x:.4}");
+        if s == "-0.0000" {
+            "0.0000".to_string()
+        } else {
+            s
+        }
+    };
+    format!("[{}, {}, {}]", f(v[0]), f(v[1]), f(v[2]))
+}
+
+/// A part's `MeshRef`, `Material` and (skinned) `Animator` tables, each
+/// headed `[<c>.<Component>]`.
+fn component_tables(
+    out: &mut String,
+    c: &str,
+    part: &engine_assets::ImportedPart,
+    imported: &engine_assets::ImportedAsset,
+) {
+    out.push_str(&format!(
+        "[{c}.MeshRef]\nmesh = {{ asset = \"{}\" }}\n",
+        part.mesh_hash
+    ));
+    if let Some(skin_hash) = &part.skin_hash {
+        out.push_str(&format!("skin = \"{skin_hash}\"\n"));
+    }
+    if let Some(tangent_hash) = &part.tangent_hash {
+        out.push_str(&format!("tangent = \"{tangent_hash}\"\n"));
+    }
+    out.push('\n');
+    out.push_str(&format!(
+        "[{c}.Material]\ncolor = [{:.6}, {:.6}, {:.6}]\n",
+        part.base_color[0], part.base_color[1], part.base_color[2]
+    ));
+    if let Some(texture_hash) = &part.texture_hash {
+        out.push_str(&format!("texture = \"{texture_hash}\"\n"));
+    }
+    out.push_str(&format!(
+        "roughness = {:.6}\nmetallic = {:.6}\n",
+        part.roughness_factor, part.metallic_factor
+    ));
+    if let Some(mr_hash) = &part.metallic_roughness_texture_hash {
+        out.push_str(&format!("metallic_roughness_texture = \"{mr_hash}\"\n"));
+    }
+    if let Some(normal_hash) = &part.normal_texture_hash {
+        out.push_str(&format!(
+            "normal_texture = \"{normal_hash}\"\nnormal_scale = {:.6}\n",
+            part.normal_scale
+        ));
+    }
+    // Only an emitting material gets the emissive lines, so a non-emissive
+    // import's fragment is unchanged (ADR-0037).
+    if part.emissive != [0.0; 3] {
+        out.push_str(&format!(
+            "emissive = [{:.6}, {:.6}, {:.6}]\n",
+            part.emissive[0], part.emissive[1], part.emissive[2]
+        ));
+    }
+    if let Some(emissive_hash) = &part.emissive_texture_hash {
+        out.push_str(&format!("emissive_texture = \"{emissive_hash}\"\n"));
+    }
+    // Likewise only a material with an occlusion map gets its lines, and
+    // the strength only when it isn't glTF's default of 1 (ADR-0043).
+    if let Some(occlusion_hash) = &part.occlusion_texture_hash {
+        out.push_str(&format!("occlusion_texture = \"{occlusion_hash}\"\n"));
+        if part.occlusion_strength != 1.0 {
+            out.push_str(&format!(
+                "occlusion_strength = {:.6}\n",
+                part.occlusion_strength
+            ));
+        }
+    }
+    // The material's UV transform (ADR-0049), from KHR_texture_transform,
+    // each field only when it isn't the identity's, so imports without
+    // the extension keep their fragments.
+    let uv = part.uv_transform;
+    if uv.scale != [1.0, 1.0] {
+        out.push_str(&format!(
+            "uv_scale = [{:.6}, {:.6}]\n",
+            uv.scale[0], uv.scale[1]
+        ));
+    }
+    if uv.rotation != 0.0 {
+        out.push_str(&format!("uv_rotation = {:.6}\n", uv.rotation));
+    }
+    if uv.offset != [0.0, 0.0] {
+        out.push_str(&format!(
+            "uv_offset = [{:.6}, {:.6}]\n",
+            uv.offset[0], uv.offset[1]
+        ));
+    }
+    // Alpha (ADR-0048), only for a material that isn't opaque, where
+    // glTF ignores it, so opaque imports' fragments are unchanged. The
+    // factor only when it isn't 1, the cutoff only for a mask and only
+    // when it isn't glTF's default of 0.5.
+    if part.alpha_mode != AlphaMode::Opaque {
+        out.push_str(&format!("alpha_mode = \"{}\"\n", part.alpha_mode.as_str()));
+        if part.alpha != 1.0 {
+            out.push_str(&format!("alpha = {:.6}\n", part.alpha));
+        }
+        if part.alpha_mode == AlphaMode::Mask && part.alpha_cutoff != 0.5 {
+            out.push_str(&format!("alpha_cutoff = {:.6}\n", part.alpha_cutoff));
+        }
+    }
+    // glTF's doubleSided (ADR-0049), only when set.
+    if part.double_sided {
+        out.push_str("double_sided = true\n");
+    }
+    if let (true, Some(skeleton_hash), Some(clip_hash)) = (
+        part.skin_hash.is_some(),
+        &imported.skeleton_hash,
+        &imported.clip_hash,
+    ) {
+        out.push_str(&format!(
+            "\n[{c}.Animator]\nskeleton = \"{skeleton_hash}\"\nclip = \"{clip_hash}\"\n"
+        ));
+    }
 }
 
 pub(crate) fn texture_fragment(hash: &str) -> String {

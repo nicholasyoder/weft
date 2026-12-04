@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_assets::{
-    animation, import_audio, import_font, import_gltf, import_texture, mesh, skeleton, skin,
-    AlphaMode, AssetStore, UvTransform,
+    animation, import_audio, import_font, import_gltf, import_gltf_with, import_texture, mesh,
+    skeleton, skin, AlphaMode, AssetStore, GltfImportOptions, MeshSpace, UvTransform,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -586,5 +586,148 @@ fn a_texture_reading_another_uv_set_is_unsupported() {
         assert_eq!(err.code(), "ASSET_GLTF_UNSUPPORTED");
         assert!(err.to_string().contains("TEXCOORD_1"), "{err}");
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ADR-0057: parts are named after their glTF nodes.
+
+#[test]
+fn parts_are_named_after_their_nodes_with_mesh_and_index_fallbacks() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("kit.gltf"), &store).unwrap();
+    let names: Vec<(&str, &str, Option<&str>)> = imported
+        .parts
+        .iter()
+        .map(|p| (p.name.as_str(), p.node.as_str(), p.primitive.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            // Two primitives: suffixed by material, less the shared "kit_".
+            ("wall_window_01_frame", "wall_window_01", Some("frame")),
+            ("wall_window_01_glass", "wall_window_01", Some("glass")),
+            ("wall_window_02_frame", "wall_window_02", Some("frame")),
+            ("wall_window_02_glass", "wall_window_02", Some("glass")),
+            // "trim.end" sanitizes to the next node's name; the later
+            // one is suffixed.
+            ("trim_end", "trim_end", None),
+            ("trim_end_2", "trim_end_2", None),
+            // No node name: the mesh's; no mesh name either: the index.
+            ("Cube_001", "Cube_001", None),
+            ("node_5", "node_5", None),
+        ]
+    );
+    let first = &imported.parts[0];
+    assert_eq!(first.node_name.as_deref(), Some("wall_window_01"));
+    assert_eq!(first.mesh_name.as_deref(), Some("Cube.010"));
+    assert_eq!(first.material_name.as_deref(), Some("kit_frame"));
+    assert_eq!(imported.parts[4].node_name.as_deref(), Some("trim.end"));
+    assert_eq!(imported.parts[6].material_name, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_one_material_file_keeps_its_material_names_whole() {
+    // multi_primitive.gltf: one node, two primitives, both "Red".
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("multi_primitive.gltf"), &store).unwrap();
+    let names: Vec<&str> = imported.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Mesh_Red", "Mesh_Red_2"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn default_imports_keep_their_mesh_hashes() {
+    // Pinned from the importer before parts were named (ADR-0057): naming
+    // and bounds must never change what a default import stores, which
+    // the games' scenes reference by hash.
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let hashes = |name: &str| -> Vec<String> {
+        import_gltf(&fixture(name), &store)
+            .unwrap()
+            .parts
+            .into_iter()
+            .map(|p| p.mesh_hash)
+            .collect()
+    };
+    assert_eq!(
+        hashes("multi_mesh.gltf"),
+        [
+            "dbf151b95987aab956880220b310dd279504a01f5ffcf12bb51192d9a2ce1c89",
+            "5de484fbfe6c0757bb8f2fe5da99e526bb1547526ae7f1a66d98215ef78120b0",
+        ]
+    );
+    assert_eq!(
+        hashes("kit.gltf"),
+        [
+            "49119634a28864305c3d39be59a5bba4f44639aa7a8c8d9f6b283a6bcab30ef8",
+            "49119634a28864305c3d39be59a5bba4f44639aa7a8c8d9f6b283a6bcab30ef8",
+            "6a78ff535e5465e31c3a7e45f9864aa82d68c79a53d6d0dc8ea35f17be3f8d30",
+            "6a78ff535e5465e31c3a7e45f9864aa82d68c79a53d6d0dc8ea35f17be3f8d30",
+            "c2a3b99973f37f37d846a3da6ea1f5a65a3abd949c25b524ec6da683e0bea5a2",
+            "f2da724aa91977980c9d6cb10d102fe89debfe5e2e1765fab79e725f55e756fc",
+            "67ef5b70e827b4a1ff033fe32e3396a3809fea6fd96d2f301c3e2081394ca441",
+            "f51a3cf35a9312228673a411f26a19d2a72e1f6f1ccc996765b0e9a374acd869",
+        ]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn node_space_stores_each_mesh_without_its_node_transform() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let model = import_gltf(&fixture("kit.gltf"), &store).unwrap();
+    let node = import_gltf_with(
+        &fixture("kit.gltf"),
+        &store,
+        GltfImportOptions {
+            space: MeshSpace::Node,
+        },
+    )
+    .unwrap();
+    // Every node's mesh is the same unit cube, so in its own space every
+    // copy, translated or rotated, stores once.
+    let first = &node.parts[0].mesh_hash;
+    assert!(node.parts.iter().all(|p| &p.mesh_hash == first));
+    // ... and that is the model-space hash of the one node with an
+    // identity transform.
+    assert_eq!(&model.parts[7].mesh_hash, first);
+    for part in &node.parts {
+        assert_eq!(part.bounds.min, [-0.5; 3], "{}", part.name);
+        assert_eq!(part.bounds.max, [0.5; 3], "{}", part.name);
+    }
+    // Names don't depend on the space.
+    let names = |a: &engine_assets::ImportedAsset| -> Vec<String> {
+        a.parts.iter().map(|p| p.name.clone()).collect()
+    };
+    assert_eq!(names(&model), names(&node));
+    // The node transform is reported either way.
+    let rotated = &node.parts[2];
+    assert_eq!(rotated.node_transform.translation, [-6.0, 0.0, 2.0]);
+    assert!((rotated.node_transform.rotation[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn bounds_are_the_stored_vertices_in_model_space() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(&dir);
+    let imported = import_gltf(&fixture("kit.gltf"), &store).unwrap();
+    // wall_window_01 is the unit cube moved to x = -3.
+    assert_eq!(imported.parts[0].bounds.min, [-3.5, -0.5, -0.5]);
+    assert_eq!(imported.parts[0].bounds.max, [-2.5, 0.5, 0.5]);
+    // The stored mesh agrees.
+    let bytes = store.get(&imported.parts[0].mesh_hash).unwrap();
+    let data = mesh::decode(&bytes).unwrap();
+    let min_x = data
+        .positions
+        .iter()
+        .map(|p| p[0])
+        .fold(f32::INFINITY, f32::min);
+    assert_eq!(min_x, -3.5);
     std::fs::remove_dir_all(&dir).ok();
 }

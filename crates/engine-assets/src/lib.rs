@@ -5,6 +5,7 @@ mod error;
 mod font_import;
 mod gltf_import;
 pub mod mesh;
+mod naming;
 pub mod skeleton;
 pub mod skin;
 mod store;
@@ -15,6 +16,9 @@ pub use audio_import::import_audio;
 pub use environment_map::import_environment_map;
 pub use error::AssetError;
 pub use font_import::import_font;
-pub use gltf_import::{import_gltf, AlphaMode, ImportedAsset, ImportedPart, UvTransform};
+pub use gltf_import::{
+    import_gltf, import_gltf_with, AlphaMode, Bounds, GltfImportOptions, ImportedAsset,
+    ImportedPart, MeshSpace, NodeTransform, UvTransform,
+};
 pub use store::AssetStore;
 pub use texture_import::import_texture;

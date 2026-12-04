@@ -549,8 +549,8 @@ pub fn mix_scene(
 /// import can produce several mesh/skin parts (see ADR-0020) — `mesh_hash`/
 /// `skin_hash` from the single-mesh era became `mesh_hashes`/`skin_hashes`
 /// accordingly; `texture_hash` stays singular, taken from the first part
-/// that has a base-color texture (a caller that needs every part's own
-/// texture should read `fragment` directly).
+/// that has a base-color texture. `parts` describes each glTF part by name
+/// (ADR-0057), with its mesh's bounds.
 #[derive(Debug, Default)]
 pub struct ImportResult {
     pub fragment: String,
@@ -563,6 +563,120 @@ pub struct ImportResult {
     pub audio_hash: Option<String>,
     /// Set when importing an `.hdr`/`.exr` environment map (ADR-0025).
     pub environment_map_hash: Option<String>,
+    /// One entry per glTF part, in the fragment's order. Empty for every
+    /// other kind of file.
+    pub parts: Vec<ImportedPartSummary>,
+}
+
+impl ImportResult {
+    /// The JSON both `engine import --format json` and `weft_import`
+    /// return (ADR-0007, ADR-0057); the CLI adds its `out`.
+    pub fn to_json(&self, input: &Path, assets_dir: &Path) -> serde_json::Value {
+        serde_json::json!({
+            "status": "ok",
+            "input": input.display().to_string(),
+            "assets_dir": assets_dir.display().to_string(),
+            "fragment": self.fragment,
+            "mesh_hashes": self.mesh_hashes,
+            "texture_hash": self.texture_hash,
+            "font_hash": self.font_hash,
+            "skin_hashes": self.skin_hashes,
+            "skeleton_hash": self.skeleton_hash,
+            "clip_hash": self.clip_hash,
+            "audio_hash": self.audio_hash,
+            "environment_map_hash": self.environment_map_hash,
+            "parts": self.parts,
+        })
+    }
+}
+
+/// One imported glTF part, as `ImportResult::parts` reports it (ADR-0057).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportedPartSummary {
+    /// The part's name in the fragment: an entity's or prefab part's
+    /// `name` (in a kit, `primitive` is the part's name, or the prefab has
+    /// no parts).
+    pub name: String,
+    /// Its node's label: in a kit import, the prefab's name.
+    pub node: String,
+    /// Its label within its node, when the node's mesh has several
+    /// primitives.
+    pub primitive: Option<String>,
+    /// The prefab the part is in: `--prefab`'s name, the node in a kit,
+    /// `null` for plain entities.
+    pub prefab: Option<String>,
+    pub node_index: usize,
+    pub node_name: Option<String>,
+    pub mesh_name: Option<String>,
+    pub material_name: Option<String>,
+    pub mesh_hash: String,
+    /// The stored mesh's axis-aligned bounds, in the space it was stored
+    /// in: the file's model space, or the node's own in a kit.
+    pub bounds: BoundsSummary,
+    /// The node's world transform in the file (baked into the mesh unless
+    /// it's a kit, or the mesh is skinned).
+    pub node_transform: NodeTransformSummary,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BoundsSummary {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NodeTransformSummary {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+
+/// How a glTF import is laid out (ADR-0057). The default is one
+/// `[[entity]]` per part, each named after its node, with the file's
+/// placement baked into the meshes, as before.
+#[derive(Debug, Clone, Default)]
+pub struct ImportOptions {
+    /// Emit one `[prefab.<name>]` with a part per glTF part (or the
+    /// components directly, for a one-part file). Meshes are baked as by
+    /// default, so the hashes are the default import's.
+    pub prefab: Option<String>,
+    /// Emit one `[prefab.<node>]` per glTF mesh node, its mesh in the
+    /// node's own space (a kit's module at its own origin), its primitives
+    /// as parts named after their materials.
+    pub kit: bool,
+}
+
+impl ImportOptions {
+    fn is_default(&self) -> bool {
+        self.prefab.is_none() && !self.kit
+    }
+
+    fn validate(&self) -> Result<(), CliError> {
+        if self.prefab.is_some() && self.kit {
+            return Err(CliError::invalid_import_options(
+                "'prefab' and 'kit' can't be combined: a kit is already one prefab per node",
+                serde_json::json!({ "options": ["prefab", "kit"] }),
+            ));
+        }
+        if let Some(name) = &self.prefab {
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if !valid {
+                return Err(CliError::invalid_import_options(
+                    format!("prefab name '{name}' must be non-empty and use only A-Z, a-z, 0-9, '_' and '-'"),
+                    serde_json::json!({ "options": ["prefab"], "prefab": name }),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// [`import_asset_with`] with the default options.
+pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, CliError> {
+    import_asset_with(input, assets_dir, &ImportOptions::default())
 }
 
 /// Converts `input` (a glTF file, a loose image file, an HDR environment
@@ -570,8 +684,15 @@ pub struct ImportResult {
 /// `assets_dir`'s content-addressed store and builds a pasteable
 /// scene-text-file fragment for it. The one place import + fragment-
 /// formatting are joined, so both the `engine import` CLI command and
-/// `engine-mcp`'s `import` tool share this path (see ADR-0007).
-pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, CliError> {
+/// `engine-mcp`'s `import` tool share this path (see ADR-0007). `options`
+/// only apply to a glTF file; given for anything else, they're an
+/// `IMPORT_INVALID_OPTIONS` error rather than ignored.
+pub fn import_asset_with(
+    input: &Path,
+    assets_dir: &Path,
+    options: &ImportOptions,
+) -> Result<ImportResult, CliError> {
+    options.validate()?;
     let store = engine_assets::AssetStore::new(assets_dir);
     let extension = input
         .extension()
@@ -579,12 +700,74 @@ pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, Cli
         .unwrap_or_default()
         .to_ascii_lowercase();
 
+    if !options.is_default() && !matches!(extension.as_str(), "gltf" | "glb") {
+        let given: Vec<&str> = [
+            options.prefab.as_ref().map(|_| "prefab"),
+            options.kit.then_some("kit"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        return Err(CliError::invalid_import_options(
+            format!(
+                "'prefab' and 'kit' only apply to a glTF file, not '{}'",
+                input.display()
+            ),
+            serde_json::json!({
+                "options": given,
+                "path": input.display().to_string(),
+            }),
+        ));
+    }
+
     match extension.as_str() {
         "gltf" | "glb" => {
-            let imported = engine_assets::import_gltf(input, &store)
-                .map_err(|e| CliError::from_asset_error(&e))?;
+            let space = if options.kit {
+                engine_assets::MeshSpace::Node
+            } else {
+                engine_assets::MeshSpace::Model
+            };
+            let imported = engine_assets::import_gltf_with(
+                input,
+                &store,
+                engine_assets::GltfImportOptions { space },
+            )
+            .map_err(|e| CliError::from_asset_error(&e))?;
+            let layout = match (&options.prefab, options.kit) {
+                (Some(name), _) => commands::import::Layout::Prefab(name),
+                (None, true) => commands::import::Layout::Kit,
+                (None, false) => commands::import::Layout::Entities,
+            };
+            let parts = imported
+                .parts
+                .iter()
+                .map(|p| ImportedPartSummary {
+                    name: p.name.clone(),
+                    node: p.node.clone(),
+                    primitive: p.primitive.clone(),
+                    prefab: match layout {
+                        commands::import::Layout::Prefab(name) => Some(name.to_string()),
+                        commands::import::Layout::Kit => Some(p.node.clone()),
+                        commands::import::Layout::Entities => None,
+                    },
+                    node_index: p.node_index,
+                    node_name: p.node_name.clone(),
+                    mesh_name: p.mesh_name.clone(),
+                    material_name: p.material_name.clone(),
+                    mesh_hash: p.mesh_hash.clone(),
+                    bounds: BoundsSummary {
+                        min: p.bounds.min,
+                        max: p.bounds.max,
+                    },
+                    node_transform: NodeTransformSummary {
+                        translation: p.node_transform.translation,
+                        rotation: p.node_transform.rotation,
+                        scale: p.node_transform.scale,
+                    },
+                })
+                .collect();
             Ok(ImportResult {
-                fragment: commands::import::gltf_fragment(&imported),
+                fragment: commands::import::gltf_fragment(&imported, layout),
                 mesh_hashes: imported.parts.iter().map(|p| p.mesh_hash.clone()).collect(),
                 texture_hash: imported.parts.iter().find_map(|p| p.texture_hash.clone()),
                 font_hash: None,
@@ -595,6 +778,7 @@ pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, Cli
                     .collect(),
                 skeleton_hash: imported.skeleton_hash.clone(),
                 clip_hash: imported.clip_hash.clone(),
+                parts,
                 ..Default::default()
             })
         }

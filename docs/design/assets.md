@@ -13,7 +13,7 @@ Anything source-specific (downloading, converting, generating) is **developer-si
 | Source | Use it for | Tooling |
 |---|---|---|
 | **Developer-made or self-obtained**: Blender, Substance, scans, marketplace purchases (Fab/Quixel, TurboSquid, CGTrader, Sketchfab) | Anything; hero assets especially | Export glTF (or convert, see below), then `engine import`. License terms are the developer's responsibility. |
-| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | `tools/asset-fetch/polyhaven.py`: manifest-driven Poly Haven fetch + `engine import` (used by `games/campsite` and `games/alley`). A modular kit (a facade laid out as a catalogue of modules) needs a game-side step to become placeable: `games/alley/assets-src/facades.py`. Planned: search, ambientCG. |
+| **CC0 libraries**: [Poly Haven](https://polyhaven.com) (HDRIs, textures, models), [ambientCG](https://ambientcg.com) (PBR materials) | HDR skies, ground/wall/rock materials, props, some vegetation | `tools/asset-fetch/polyhaven.py`: manifest-driven Poly Haven fetch + `engine import` (used by `games/campsite` and `games/alley`). A modular kit (a facade laid out as a catalogue of modules) imports as a prefab library with `engine import --kit`, one prefab per module at its own origin ([ADR-0057](../decisions/0057-import-names-parts-after-gltf-nodes.md)). The alley's `assets-src/facades.py` still predates that. Planned: search, ambientCG. |
 | **CC0 sound libraries**: [Freesound](https://freesound.org) (filter to Creative Commons 0) | Ambience beds, one-shots | `tools/asset-fetch/direct.py`: URL + sha256 manifest (license and source recorded per entry), optional seamless-loop cut, then `engine import` (the campsite's `assets-src/audio.toml`). Freesound's originals need a login, so it fetches the public HQ previews. |
 | **Procedural**: headless Blender (`tools/asset-gen`) | Modular structure, prop variants, tiling materials, later terrain | Exists: `generate_crate.py`, `generate_humanoid.py` |
 | **AI-generated** (text/image-to-3D tools) | Background clutter, quick placeholders | Developer-side only. Quality isn't photoreal yet: expect messy topology and baked-in lighting. |
@@ -26,6 +26,7 @@ What exists, and what realistic content will need:
 
 - **glTF 2.0 / GLB**: exists. Multi-mesh, PBR metallic-roughness, normal, emissive and occlusion maps, alpha modes, `doubleSided`, `KHR_materials_emissive_strength`, and `KHR_texture_transform` when a material's textures share one transform ([ADR-0049](../decisions/0049-texture-transform-rotation-and-double-sided-materials.md)), one skin + clips per file.
   - Only TEXCOORD_0 is imported; a texture reading another set is `ASSET_GLTF_UNSUPPORTED`. Blender exports `doubleSided` by default, so most scanned props import double-sided; drop the flag where culling is wanted.
+  - Parts are named after their glTF nodes (else meshes), plus their material when a mesh has several primitives. `--prefab <name>` wraps a file in one prefab, and `--kit` makes one prefab per node with each mesh in its node's own space. The JSON reports each part's bounds ([ADR-0057](../decisions/0057-import-names-parts-after-gltf-nodes.md)).
   - Gaps: instancing (one mesh referenced by several nodes, a structured error today), a node hierarchy (flattened today), and several skinned meshes per file.
 - **HDR images (`.hdr`, `.exr`)**: exist, as environment maps. Stored as a raw `RGB9E5` blob rather than through PNG ([ADR-0025](../decisions/0025-hdr-environment-maps-and-skybox.md)), up to 8192 in either dimension. HDR *material* textures (emissive, say) aren't supported yet.
 - **GPU-compressed textures (KTX2 with BC7/BC5/BC6H)**: needed once scenes carry many 2K–4K texture sets. Uncompressed RGBA8 4K textures are ~64 MB each with mips. Encode at import time (deterministic), store the encoded result, and upload directly.
@@ -40,7 +41,7 @@ What exists, and what realistic content will need:
 4. ~~Alpha-cutout materials (glTF `alphaMode: MASK`) → foliage, fences, and `KHR_texture_transform` (the alley's chain-link fence requires it).~~ Done ([ADR-0048](../decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md), [ADR-0049](../decisions/0049-texture-transform-rotation-and-double-sided-materials.md)), with two-sided materials.
 5. Texture compression → memory once scenes grow.
 6. Mesh LODs (generated at import, or authored) → dense scanned meshes at a distance. See [large worlds](large-worlds.md).
-7. glTF instancing + hierarchy, and part names from glTF nodes → composite props, vegetation scatter, modular kits (alley P2).
+7. ~~Part names from glTF nodes, kits as prefab libraries~~ (done, [ADR-0057](../decisions/0057-import-names-parts-after-gltf-nodes.md)). Still open: glTF instancing + hierarchy → composite props, vegetation scatter.
 
 ## Packaging
 

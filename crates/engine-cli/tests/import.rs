@@ -120,8 +120,10 @@ fn importing_a_multi_mesh_gltf_emits_one_entity_per_part() {
 
     let fragment = std::fs::read_to_string(&out).unwrap();
     assert_eq!(fragment.matches("[[entity]]").count(), 2);
-    assert_eq!(fragment.matches("name = \"imported_0\"").count(), 1);
-    assert_eq!(fragment.matches("name = \"imported_1\"").count(), 1);
+    // The nodes are unnamed, so the parts are named after their meshes
+    // (ADR-0057).
+    assert_eq!(fragment.matches("name = \"MeshA\"").count(), 1);
+    assert_eq!(fragment.matches("name = \"MeshB\"").count(), 1);
 
     let hashes: Vec<&str> = fragment
         .lines()
@@ -177,4 +179,202 @@ fn importing_an_unsupported_extension_is_a_structured_error() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("IMPORT_UNSUPPORTED_EXTENSION"));
+}
+
+// ADR-0057: named parts, prefab and kit layouts, structured JSON.
+
+const KIT: &str = "../engine-assets/tests/fixtures/kit.gltf";
+const MULTI_MESH: &str = "../engine-assets/tests/fixtures/multi_mesh.gltf";
+
+fn import_json(args: &[&str], assets_dir: &std::path::Path) -> serde_json::Value {
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .arg("import")
+        .args(args)
+        .args([
+            "--assets-dir",
+            assets_dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    serde_json::from_slice(&output).unwrap()
+}
+
+fn inspect_names(scene: &std::path::Path) -> Vec<String> {
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args([
+            "inspect",
+            "--scene",
+            scene.to_str().unwrap(),
+            "--ticks",
+            "1",
+        ])
+        .args(["--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let dump: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    dump["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["components"]["SceneName"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn import_json_reports_every_hash_and_each_part_by_name_with_bounds() {
+    let dir = scratch_dir();
+    let json = import_json(&[KIT], &dir.join("assets"));
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["mesh_hashes"].as_array().unwrap().len(), 8);
+    assert!(json["skin_hashes"].as_array().unwrap().is_empty());
+    assert!(json.get("texture_hash").is_some() && json.get("audio_hash").is_some());
+    let parts = json["parts"].as_array().unwrap();
+    let names: Vec<&str> = parts.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "wall_window_01_frame",
+            "wall_window_01_glass",
+            "wall_window_02_frame",
+            "wall_window_02_glass",
+            "trim_end",
+            "trim_end_2",
+            "Cube_001",
+            "node_5",
+        ]
+    );
+    let first = &parts[0];
+    assert_eq!(first["node"], "wall_window_01");
+    assert_eq!(first["primitive"], "frame");
+    assert_eq!(first["prefab"], serde_json::Value::Null);
+    assert_eq!(first["material_name"], "kit_frame");
+    assert_eq!(first["mesh_hash"], json["mesh_hashes"][0]);
+    assert_eq!(
+        first["bounds"]["min"],
+        serde_json::json!([-3.5, -0.5, -0.5])
+    );
+    assert_eq!(first["bounds"]["max"], serde_json::json!([-2.5, 0.5, 0.5]));
+    assert_eq!(
+        first["node_transform"]["translation"],
+        serde_json::json!([-3.0, 0.0, 0.0])
+    );
+    // The fragment names the entities the same way.
+    let fragment = json["fragment"].as_str().unwrap();
+    assert!(fragment.contains("name = \"wall_window_01_frame\""));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_kit_import_is_a_prefab_library_of_modules_at_their_origins() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let json = import_json(&[KIT, "--kit"], &assets_dir);
+    let parts = json["parts"].as_array().unwrap();
+    // Node space: every copy of the cube is one stored mesh, at its origin.
+    assert!(parts
+        .iter()
+        .all(|p| p["mesh_hash"] == parts[0]["mesh_hash"]));
+    assert!(parts
+        .iter()
+        .all(|p| p["bounds"]["min"] == serde_json::json!([-0.5, -0.5, -0.5])));
+    assert_eq!(parts[0]["prefab"], "wall_window_01");
+    let fragment = json["fragment"].as_str().unwrap();
+    assert!(fragment.contains("[[prefab.wall_window_01.part]]\nname = \"glass\""));
+    assert!(fragment.contains("[prefab.trim_end_2.components.MeshRef]"));
+    assert!(!fragment.contains("[[entity]]\nname"));
+
+    // It loads as a library: a scene places modules by name.
+    std::fs::write(dir.join("kit.toml"), fragment).unwrap();
+    let scene = dir.join("scene.toml");
+    std::fs::write(
+        &scene,
+        r#"prefab_files = ["kit.toml"]
+
+[[entity]]
+name = "w"
+prefab = "wall_window_02"
+components.Transform = { position = [3.0, 0.0, 0.0] }
+
+[[entity]]
+name = "t"
+prefab = "trim_end"
+components.Transform = { position = [0.0, 3.0, 0.0] }
+"#,
+    )
+    .unwrap();
+    assert_eq!(inspect_names(&scene), ["w/frame", "w/glass", "t"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_prefab_import_is_one_prefab_with_the_default_imports_meshes() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let default = import_json(&[MULTI_MESH], &assets_dir);
+    let prefab = import_json(&[MULTI_MESH, "--prefab", "pair"], &assets_dir);
+    assert_eq!(default["mesh_hashes"], prefab["mesh_hashes"]);
+    assert_eq!(prefab["parts"][1]["prefab"], "pair");
+    let fragment = prefab["fragment"].as_str().unwrap();
+    assert!(fragment.contains("[[prefab.pair.part]]\nname = \"MeshA\""));
+
+    std::fs::write(dir.join("lib.toml"), fragment).unwrap();
+    let scene = dir.join("scene.toml");
+    std::fs::write(
+        &scene,
+        "prefab_files = [\"lib.toml\"]\n\n[[entity]]\nname = \"p\"\nprefab = \"pair\"\n",
+    )
+    .unwrap();
+    assert_eq!(inspect_names(&scene), ["p/MeshA", "p/MeshB"]);
+
+    // A one-part file's prefab has no parts.
+    let single = import_json(&[BOX_TEXTURED, "--prefab", "crate"], &assets_dir);
+    let fragment = single["fragment"].as_str().unwrap();
+    assert!(fragment.contains("[prefab.crate.components.MeshRef]"));
+    assert!(!fragment.contains("[[prefab.crate.part]]"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn import_layout_options_that_cant_apply_are_structured_errors() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let cases: [&[&str]; 4] = [
+        &[KIT, "--kit", "--prefab", "x"],
+        &[KIT, "--prefab", "two words"],
+        &[KIT, "--prefab", ""],
+        &["../engine-assets/tests/fixtures/sample.wav", "--kit"],
+    ];
+    for args in cases {
+        let output = Command::cargo_bin("engine")
+            .unwrap()
+            .arg("import")
+            .args(args)
+            .args([
+                "--assets-dir",
+                assets_dir.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let error: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(error["error"]["code"], "IMPORT_INVALID_OPTIONS", "{args:?}");
+        assert!(error["error"]["context"]["options"].is_array(), "{args:?}");
+    }
+    // Nothing was imported by any of them.
+    assert!(!assets_dir.exists());
+    std::fs::remove_dir_all(&dir).ok();
 }

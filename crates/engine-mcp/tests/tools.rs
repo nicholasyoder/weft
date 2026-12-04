@@ -148,6 +148,27 @@ async fn every_tool_succeeds_against_a_fixture() {
         .as_str()
         .unwrap()
         .contains("MeshRef"));
+    // The parts by name, with bounds (ADR-0057), as the CLI's JSON has them.
+    assert!(import_content["parts"][0]["bounds"]["min"].is_array());
+
+    let kit = client
+        .call_tool(
+            CallToolRequestParams::new("weft_import").with_arguments(args(json!({
+                "input": "../engine-assets/tests/fixtures/kit.gltf",
+                "assets_dir": import_assets_dir.to_str().unwrap(),
+                "kit": true,
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(kit.is_error, Some(true), "weft_import kit: {kit:?}");
+    let kit = kit.structured_content.unwrap();
+    assert_eq!(kit["parts"][1]["prefab"], "wall_window_01");
+    assert_eq!(kit["parts"][1]["primitive"], "glass");
+    assert!(kit["fragment"]
+        .as_str()
+        .unwrap()
+        .contains("[[prefab.wall_window_01.part]]"));
     std::fs::remove_dir_all(&import_assets_dir).ok();
 
     client.cancel().await.ok();
@@ -273,6 +294,14 @@ async fn structured_errors_survive_the_mcp_boundary() {
         "weft_import",
         json!({ "input": "Cargo.toml", "assets_dir": scratch_path("import-unsupported").to_str().unwrap() }),
         "IMPORT_UNSUPPORTED_EXTENSION",
+    )
+    .await;
+    assert_tool_error(
+        &client,
+        "weft_import",
+        json!({ "input": "../engine-assets/tests/fixtures/kit.gltf", "kit": true, "prefab": "x",
+                "assets_dir": scratch_path("import-conflict").to_str().unwrap() }),
+        "IMPORT_INVALID_OPTIONS",
     )
     .await;
 

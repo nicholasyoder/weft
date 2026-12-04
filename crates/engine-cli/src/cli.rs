@@ -117,13 +117,22 @@ enum Command {
     /// Convert a glTF file, a loose image file, an HDR environment map
     /// (.hdr/.exr), a font, or an audio file into the content-addressed
     /// asset store, emitting a scene-text-file
-    /// fragment ready to paste in.
+    /// fragment ready to paste in. A glTF's parts are named after their
+    /// nodes (ADR-0057).
     Import {
         input: PathBuf,
         #[arg(long, default_value = "assets")]
         assets_dir: PathBuf,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// glTF only: emit one `[prefab.<NAME>]` with a part per glTF part,
+        /// instead of one `[[entity]]` each. Same meshes and hashes.
+        #[arg(long, value_name = "NAME")]
+        prefab: Option<String>,
+        /// glTF only: emit a kit, one `[prefab.<node>]` per mesh node, each
+        /// mesh in its node's own space (at its own origin).
+        #[arg(long)]
+        kit: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -380,8 +389,16 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             input,
             assets_dir,
             out,
+            prefab,
+            kit,
             format,
-        } => commands::import::run(&input, &assets_dir, out.as_deref(), format),
+        } => commands::import::run(
+            &input,
+            &assets_dir,
+            out.as_deref(),
+            &crate::ImportOptions { prefab, kit },
+            format,
+        ),
         Command::Inspect {
             source,
             assets_dir,

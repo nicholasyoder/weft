@@ -33,12 +33,19 @@ Each row: CLI subcommand, its args, and the equivalent MCP tool + params. Args n
 | `engine replay <recording>` | `--format` | `weft_replay` | `recording` (required) |
 | `engine render <scene> --to <file.png>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--width 256`, `--height 256`, `--format` | `weft_render` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `width`, `height` |
 | `engine mix <scene> --to <file.wav>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--sample-rate 44100`, `--format` | `weft_mix` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `sample_rate` |
-| `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--format` | `weft_import` | `input` (required), `assets_dir` |
+| `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--prefab <name>`, `--kit` (glTF only; see below), `--format` | `weft_import` | `input` (required), `assets_dir`, `prefab`, `kit` |
 
 Two deliberate differences, not omissions:
 
 - **No `--watch`, no `--format` on the MCP side.** `--watch` is a long-running human/dev-loop feature; MCP tool calls are one-shot request/response. Every MCP tool always returns structured JSON — there's no human-text mode to select.
 - **`weft_import` never writes a file.** The CLI's `--out` is optional convenience for humans; an agent driving `weft_import` already has filesystem tools of its own if it wants the fragment saved. The tool always returns `fragment` (the pasteable scene-text-file snippet) plus `mesh_hashes`/`texture_hash`/`font_hash`/`audio_hash`/`environment_map_hash` directly in its response. `.hdr`/`.exr` files import as environment maps, whose fragment is a `map = "<hash>"` line for the scene's `[environment]` table.
+
+**Importing glTF: named parts, prefabs and kits** ([ADR-0057](docs/decisions/0057-import-names-parts-after-gltf-nodes.md)). Each part is named after its glTF node. If the node has no name, the part takes its mesh's name, and failing that `node_<index>`. Names are sanitized to `[A-Za-z0-9_-]` and made unique with `_2`, `_3`, .... When a mesh has several primitives, each part gets `_<material>` appended, with the prefix every material name in the file shares stripped first (`modular_factory_facade_windows_glass` → `windows_glass`). The default fragment has one `[[entity]]` per part, with the file's placement baked into the meshes, as before. Two layouts are opt-in:
+
+- `--prefab <name>` / `prefab`: one `[prefab.<name>]` with a part per glTF part. The meshes and hashes are the default's.
+- `--kit` / `kit: true`: a prefab library, one `[prefab.<node>]` per mesh node, each node's mesh in **its own space**, so a kit's module sits at its own origin and identical copies store once. A node's primitives become parts named after their materials (a one-primitive node has none), and a comment gives each prefab's bounds. Paste it into a library file and place modules with `prefab = "<node>"` ([nested prefabs](#prefabs-in-scene-files)).
+
+Using both options together, using either on a file that isn't glTF, or giving an invalid prefab name fails with `IMPORT_INVALID_OPTIONS` (`context.options`). The JSON from `engine import --format json` and from `weft_import` is the same object (the CLI adds `out`). Alongside `fragment` and every hash, it has `parts`, one entry per glTF part: `{name, node, primitive, prefab, node_index, node_name, mesh_name, material_name, mesh_hash, bounds: {min, max}, node_transform: {translation, rotation, scale}}`. `bounds` is in the stored mesh's space, which is what to size a collider from.
 
 `run`/`render`/`mix` only ever take a scene file (no `--scenario`); `test`/`inspect` accept either a built-in scenario name or a scene file, defaulting to the `basic` scenario if neither is given (a game binary with a default scene uses that scene instead — see below).
 

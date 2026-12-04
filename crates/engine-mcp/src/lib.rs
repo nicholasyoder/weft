@@ -177,6 +177,14 @@ pub struct ImportParams {
     pub input: String,
     /// Content-addressed asset store directory. Defaults to "assets".
     pub assets_dir: Option<String>,
+    /// glTF only: emit one `[prefab.<name>]` with a part per glTF part
+    /// (each named after its node) instead of one `[[entity]]` each. The
+    /// meshes and hashes are the default import's.
+    pub prefab: Option<String>,
+    /// glTF only: emit a kit, one `[prefab.<node>]` per glTF mesh node,
+    /// each mesh in its node's own space (a module at its own origin), its
+    /// primitives as parts named after their materials. Not with `prefab`.
+    pub kit: Option<bool>,
 }
 
 /// The MCP server for one [`Game`]: every tool runs against that game's
@@ -474,25 +482,16 @@ impl WeftServer {
     /// written out).
     #[tool(
         name = "weft_import",
-        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment."
+        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
         let assets_dir = self.assets_dir(p.assets_dir);
-        match engine_cli::import_asset(p.input.as_ref(), &assets_dir) {
-            Ok(result) => ok(json!({
-                "status": "ok",
-                "input": p.input,
-                "assets_dir": assets_dir,
-                "fragment": result.fragment,
-                "mesh_hashes": result.mesh_hashes,
-                "texture_hash": result.texture_hash,
-                "font_hash": result.font_hash,
-                "skin_hashes": result.skin_hashes,
-                "skeleton_hash": result.skeleton_hash,
-                "clip_hash": result.clip_hash,
-                "audio_hash": result.audio_hash,
-                "environment_map_hash": result.environment_map_hash,
-            })),
+        let options = engine_cli::ImportOptions {
+            prefab: p.prefab,
+            kit: p.kit.unwrap_or(false),
+        };
+        match engine_cli::import_asset_with(p.input.as_ref(), &assets_dir, &options) {
+            Ok(result) => ok(result.to_json(p.input.as_ref(), &assets_dir)),
             Err(e) => err(e),
         }
     }
