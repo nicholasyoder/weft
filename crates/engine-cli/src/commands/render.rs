@@ -21,7 +21,7 @@ pub fn run(
     }
 
     match game.render_scene(scene, seed, ticks, width, height, assets_dir, to) {
-        Ok(()) => {
+        Ok(stats) => {
             if format.is_json() {
                 println!(
                     "{}",
@@ -31,13 +31,19 @@ pub fn run(
                         "to": to.display().to_string(),
                         "width": width,
                         "height": height,
+                        "stats": stats,
                     })
                 );
             } else {
                 println!(
-                    "rendered '{}' ({width}x{height}) to '{}'",
+                    "rendered '{}' ({width}x{height}) to '{}': {} drawables in {} draws ({} culled), {} shadow draws over {} views",
                     scene.display(),
-                    to.display()
+                    to.display(),
+                    stats.drawables,
+                    stats.main.draws,
+                    stats.main.culled,
+                    stats.shadow.draws,
+                    stats.shadow.views,
                 );
             }
             ExitCode::SUCCESS

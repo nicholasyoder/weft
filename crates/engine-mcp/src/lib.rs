@@ -417,12 +417,13 @@ impl WeftServer {
             &assets_dir,
             p.to.as_ref(),
         ) {
-            Ok(()) => ok(json!({
+            Ok(stats) => ok(json!({
                 "status": "ok",
                 "scene": p.scene,
                 "to": p.to,
                 "width": width,
                 "height": height,
+                "stats": stats,
             })),
             Err(e) => err(e),
         }

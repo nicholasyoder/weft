@@ -639,7 +639,7 @@ fn surface_at(in: VertexOutput, front: bool) -> Surface {
     var surface: Surface;
     surface.n = n;
     surface.geometric_normal = geometric_normal;
-    surface.v = normalize(u.camera_pos.xyz - in.world_position);
+    surface.v = normalize(view.camera_pos.xyz - in.world_position);
     surface.roughness = roughness;
     surface.metallic = metallic;
     // Occlusion map (ADR-0043): R channel. `u.material.w` is 0 without a
@@ -812,13 +812,13 @@ fn cutout_samples(alpha: f32, cutoff: f32, samples: u32) -> u32 {
 }
 
 // `alpha_mode = "mask"`: a cutout at `u.emissive.w`, the material's
-// `alpha_cutoff`, covering whole MSAA samples (`u.camera_pos.w` is the
+// `alpha_cutoff`, covering whole MSAA samples (`view.camera_pos.w` is the
 // pass's sample count). Uncovered samples keep what's behind, depth
 // included, so the sky, other geometry and particles show through.
 @fragment
 fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
     let base_color = base_color_at(in.uv);
-    let covered = cutout_samples(base_color.a, u.emissive.w, u32(u.camera_pos.w));
+    let covered = cutout_samples(base_color.a, u.emissive.w, u32(view.camera_pos.w));
     var out: CutoutOutput;
     out.color = vec4<f32>(shade(in, base_color, front), 1.0);
     // The lowest `covered` bits. A pass has at most 16 samples.

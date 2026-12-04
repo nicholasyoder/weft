@@ -1103,3 +1103,39 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The default `alley render` (tick 60) is now dusk with the lamps not yet on.
 - Not play-tested in a window here; that's the user's.
 
+
+## Phase 51 — Frustum culling + instanced drawing — **done** (2026-12-04)
+
+**Goal**: the first engine item blocking alley M2 (*alley P12*). Every drawable was a draw call of its own in the main pass, with no culling, and each shadow view and capture face drew its casters one by one. The alley's 479 drawables, mostly repeated facade-kit modules, made 479 main draws and 2,395 shadow draws over 34 views a frame, and M2 adds hundreds more modules. See [ADR-0055](decisions/0055-frustum-culling-and-instanced-batches.md).
+
+- One group 0 for every mesh pipeline (`draw_bindings.wgsl`): the view and the material as uniforms at dynamic offsets, the frame's model matrices and each view's visible list as storage buffers, `models[visible[instance_index]]` in the vertex stage. It replaces the per-entity uniform pool and the shadow uniform buffer. — **done**
+- Material factors stay uniform, so the fragment stage's branches and derivatives keep their uniformity. Drawables batch when pipeline, mesh, textures, joints and the factors' bits all match. A depth-only shadow ignores the material, so every caster of a mesh is one batch. — **done**
+- Batches in first-use order, instances in drawable order, numbered per frame (`batch.rs`); hash maps only look classes up. — **done**
+- Culling per view, against the view's own frustum: the camera (new), each shadow view and a spot's cone, each capture face. Mesh bounds are now an axis-aligned box from upload; in the world, both its sphere and its world-axis box, culled only when one is wholly outside a plane. Skinned meshes are never culled. — **done**
+- The light probes' capture uses the same path, with its own draw buffers. — **done**
+- `RenderStats` (`drawables`, and `views`/`draws`/`instances`/`culled` for `main`, `shadow` and `probes`): `stats` in `engine render --format json` and `weft_render`, a summary in the human output, `RenderContext::last_stats()`. — **done**
+
+**Definition of done**:
+- All 30 goldens pass. A stricter check against the previous binary: all 32 renderable fixture scenes (128×96), the campsite and the alley's side and downward views at dusk and night are byte-identical on radv. The 32 fixtures are byte-identical on lavapipe too. Two runs of everything are byte-identical.
+- The alley's start, back and upward views (dusk and night) differ in 13–138 pixels of 921,600, by at most 23 levels: the draw order across batches now decides exact depth ties between overlapping kit pieces. With one batch per drawable (and everything else new) the start and back views are byte-identical, so order is the only cause. Not committed as screenshots: nothing visible changed.
+- New `crates/engine-cli/tests/culling_and_instancing.rs`:
+  - Four grey cubes, a red one, a sphere and a ground, plus two cubes behind the camera: 9 drawables, 4 main draws of 7 instances, 2 culled; at most 3 draws per cascade; the same counts and pixels on every run.
+  - A cube out of the camera's view, 6 m to the side, still shadows the ground under the camera (more than 25% darker than without it), and the main pass culls it.
+- `batch.rs` unit tests: batch order and instance ranges, the material table's deduplication, world bounds of a rotated and scaled box, box-versus-frustum culling (a thin wall whose sphere reaches the frustum and whose box doesn't). `engine-mcp`'s tool test reads `stats` from `weft_render`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- Measured on the alley at 1280×720, medians of 30 frames on a reused `RenderContext` (15 on lavapipe), offscreen with readback, with a temporary bench example since deleted:
+
+  | | before | after |
+  |---|---|---|
+  | main draws | 479 | 89 (360 instances, 119 culled) |
+  | shadow draws, 34 views | 2,395 | 859 |
+  | capture face draws per pass, 48 faces | 4,479 | 1,451 |
+  | radv, 1280×720 | 15.3 ms | 10.4 ms |
+  | radv, 64×64 (the cost that doesn't scale with pixels) | 8.8 ms | 3.7 ms |
+  | lavapipe, 1280×720 | 2.43 s | 2.26 s |
+
+- Lavapipe barely moves: it's bound by fill, not draws.
+- Material factors are uniform because of WGSL uniformity, not for speed: read per instance, they would make the `textureSample`s and `fwidth` under branches on them non-uniform, which naga rejects. Decided up front; not tried.
+- Not play-tested in a window here; that's the user's (P12's "is the frame rate smooth").

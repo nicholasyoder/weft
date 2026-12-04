@@ -4,9 +4,10 @@ The current plan for scaling past sandbox-sized scenes. This is a living doc. Th
 
 ## Where it is today
 
-- Every drawable gets a draw call every frame, with no culling, batching, or instancing (`gpu.rs` `draw()`).
+- Every view culls to its own frustum: the camera, each shadow view (and a spot's cone), each light-probe capture face. Bounds are a mesh's box from upload, tested in the world as a sphere and a world-axis box. Skinned meshes aren't culled ([ADR-0055](../decisions/0055-frustum-culling-and-instanced-batches.md)).
+- Drawables that share a mesh, a material (bit-identical factors) and a pipeline are one instanced draw per view, their matrices in a storage buffer. `engine render --format json` reports draws, instances and culls per pass. The alley: 479 drawables in 89 main draws ([ADR-0055](../decisions/0055-frustum-culling-and-instanced-batches.md)).
 - No LOD. Meshes render at full detail at every distance.
-- The sun's shadows are four cascades out to `Camera.shadow_distance` (100 m by default), fading out past it ([ADR-0052](../decisions/0052-cascaded-shadow-maps.md)). Every shadow view culls its casters by bounding sphere.
+- The sun's shadows are four cascades out to `Camera.shadow_distance` (100 m by default), fading out past it ([ADR-0052](../decisions/0052-cascaded-shadow-maps.md)).
 - `Transform.position` is `f32`. Precision error becomes visible jitter at roughly kilometer distances from the origin.
 - The whole scene is loaded up front, with no streaming.
 
@@ -14,8 +15,8 @@ This is fine for `games/sandbox`. A dense realistic level will hit the draw-call
 
 ## Systems, in the order a growing world needs them
 
-1. **Frustum culling.** Bounding volumes per mesh, tested in `extract_scene` before any uniforms are built. This is cheap, and every later step assumes it.
-2. **Instanced drawing.** Group identical mesh+material pairs into one instanced draw, with per-instance data in a storage buffer (this lines up with the bind-group restructuring in [rendering](rendering.md#where-its-going)). Essential for vegetation, rocks, and debris.
+1. **Frustum culling.** Done ([ADR-0055](../decisions/0055-frustum-culling-and-instanced-batches.md)): per view, on the CPU, when the frame's draws are built. Cheap, and every later step assumes it.
+2. **Instanced drawing.** Done ([ADR-0055](../decisions/0055-frustum-culling-and-instanced-batches.md)): one draw per mesh, material and pipeline a view sees, the model matrices in a storage buffer. Material factors stay uniform, so copies that differ only in a factor (tinted props) don't batch yet; the ADR's revisit list has the way on.
 3. **Cascaded shadow maps.** Done ([ADR-0052](../decisions/0052-cascaded-shadow-maps.md)): shadow coverage that scales with view distance (see [rendering §5](rendering.md#5-shadows)).
 4. **Mesh LOD.** Several detail levels per mesh, chosen by screen-space size, either generated at import (mesh simplification, for example via `meshopt`) or authored. Impostors (camera-facing baked billboards) for the farthest vegetation and props.
 5. **Occlusion culling.** Hierarchical-Z culling once interiors or dense cities make overdraw the bottleneck.

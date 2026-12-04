@@ -1,3 +1,4 @@
+mod batch;
 mod components;
 mod error;
 mod gpu;
@@ -11,6 +12,7 @@ mod window;
 
 use std::path::Path;
 
+pub use batch::{PassStats, RenderStats};
 pub use components::{
     AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Text, Tonemap,
     DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE,
@@ -24,10 +26,11 @@ pub use gpu::{
 pub use particles::{particles_step, EmitterShape, ParticleEmitter, MAX_PARTICLES};
 pub use window::WindowRenderer;
 
-/// Renders `world` and writes it to `path` as a PNG. The only entry point
-/// `engine-cli` needs — pixel-buffer and `image`-crate details stay inside
-/// this crate. `assets_dir` is where `MeshKind::Asset`/textured `Material`
-/// content hashes are resolved from.
+/// Renders `world` and writes it to `path` as a PNG, returning what the
+/// frame drew (ADR-0055). The only entry point `engine-cli` needs —
+/// pixel-buffer and `image`-crate details stay inside this crate.
+/// `assets_dir` is where `MeshKind::Asset`/textured `Material` content
+/// hashes are resolved from.
 pub fn render_scene_to_png(
     world: &hecs::World,
     width: u32,
@@ -35,10 +38,12 @@ pub fn render_scene_to_png(
     assets_dir: &Path,
     path: &Path,
     environment: EnvironmentSettings,
-) -> Result<(), RenderError> {
-    let image = render_scene(world, width, height, assets_dir, environment)?;
+) -> Result<RenderStats, RenderError> {
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN)?;
+    let image = render_scene_with_context(&mut ctx, world, width, height, assets_dir, environment)?;
     image.save(path).map_err(|e| RenderError::EncodeFailed {
         path: path.display().to_string(),
         source: e,
-    })
+    })?;
+    Ok(ctx.last_stats())
 }

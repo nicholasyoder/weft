@@ -1,21 +1,3 @@
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    model: mat4x4<f32>,
-    color: vec4<f32>,
-    material: vec4<f32>,
-    camera_pos: vec4<f32>,
-    // [scale_u, scale_v, offset_u, offset_v] (ADR-0028).
-    uv_transform: vec4<f32>,
-    // rgb: emissive radiance, added after lighting (ADR-0037). w unused.
-    emissive: vec4<f32>,
-    // [cos, sin] of the material's uv_rotation, exactly (1, 0) when
-    // unrotated; z: 1 for a double-sided material (ADR-0049). w unused.
-    uv_rotation: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> u: Uniforms;
-
 @group(1) @binding(0)
 var t_color: texture_2d<f32>;
 @group(1) @binding(1)
@@ -175,14 +157,16 @@ struct VertexInput {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
+    @builtin(instance_index) instance: u32,
 };
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    let world_pos = u.model * vec4<f32>(in.position, 1.0);
-    out.clip_position = u.view_proj * world_pos;
-    out.world_normal = (u.model * vec4<f32>(in.normal, 0.0)).xyz;
+    let model = instance_model(in.instance);
+    let world_pos = model * vec4<f32>(in.position, 1.0);
+    out.clip_position = view.view_proj * world_pos;
+    out.world_normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
     // Material UV transform (ADR-0028, ADR-0049): one place, so every map
     // stays aligned. A rotation turns the normal map's tangent frame too,
     // which `shade` does; a positive scale alone leaves its directions be.
@@ -191,7 +175,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // A tangent is an ordinary embedded direction, not a normal — it
     // transforms by the model matrix's plain linear part, not the
     // inverse-transpose `world_normal` uses.
-    out.world_tangent = vec4<f32>((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.world_tangent = vec4<f32>((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
     return out;
 }
 

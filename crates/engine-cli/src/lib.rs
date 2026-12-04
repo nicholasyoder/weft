@@ -321,7 +321,8 @@ impl Game {
     /// `weft_render` share this path (see ADR-0007). Each tick dispatches
     /// the scene's Lua scripts after the systems, exactly as `run`/
     /// `inspect`/`mix`/`play` do, so a render shows the same world state
-    /// `inspect` dumps at that tick.
+    /// `inspect` dumps at that tick. Returns what the frame drew: draw
+    /// calls, instances and culled drawables per pass (ADR-0055).
     #[allow(clippy::too_many_arguments)]
     pub fn render_scene(
         &self,
@@ -332,7 +333,7 @@ impl Game {
         height: u32,
         assets_dir: &Path,
         to: &Path,
-    ) -> Result<(), CliError> {
+    ) -> Result<engine_render::RenderStats, CliError> {
         let Built {
             mut sim,
             dumpers,
@@ -525,7 +526,7 @@ pub fn render_scene(
     height: u32,
     assets_dir: &Path,
     to: &Path,
-) -> Result<(), CliError> {
+) -> Result<engine_render::RenderStats, CliError> {
     Game::engine().render_scene(scene, seed, ticks, width, height, assets_dir, to)
 }
 

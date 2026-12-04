@@ -5,28 +5,10 @@
 // A separate module from the depth-only one, which has no fragment stage
 // and stays that way for every other drawable.
 //
-// Group 0 is the per-draw uniforms (the light's `view_proj`), group 1 the
+// Group 0 is draw_bindings.wgsl's (the light's view, the material's
+// alpha, UV transform and cutoff, the instances' matrices), group 1 the
 // material textures (only the base color is read), group 2 the skinned
 // variant's joint matrices.
-
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    model: mat4x4<f32>,
-    // a: the material's `alpha` factor (ADR-0048).
-    color: vec4<f32>,
-    material: vec4<f32>,
-    camera_pos: vec4<f32>,
-    // [scale_u, scale_v, offset_u, offset_v] (ADR-0028).
-    uv_transform: vec4<f32>,
-    // w: the material's `alpha_cutoff` (ADR-0048).
-    emissive: vec4<f32>,
-    // [cos, sin] of the material's uv_rotation, exactly (1, 0) when
-    // unrotated; z: 1 for a double-sided material (ADR-0049). w unused.
-    uv_rotation: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> u: Uniforms;
 
 @group(1) @binding(0)
 var t_color: texture_2d<f32>;
@@ -53,9 +35,13 @@ struct CutoutVertex {
 };
 
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>) -> CutoutVertex {
+fn vs_main(
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @builtin(instance_index) instance: u32,
+) -> CutoutVertex {
     var out: CutoutVertex;
-    out.clip_position = u.view_proj * u.model * vec4<f32>(position, 1.0);
+    out.clip_position = view.view_proj * instance_model(instance) * vec4<f32>(position, 1.0);
     out.uv = material_uv(uv);
     return out;
 }
@@ -65,6 +51,7 @@ struct SkinnedCutoutInput {
     @location(2) uv: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @builtin(instance_index) instance: u32,
 };
 
 @vertex
@@ -74,7 +61,7 @@ fn vs_main_skinned(in: SkinnedCutoutInput) -> CutoutVertex {
         + joint_matrices[in.joints.z] * in.weights.z
         + joint_matrices[in.joints.w] * in.weights.w;
     var out: CutoutVertex;
-    out.clip_position = u.view_proj * u.model * (skin * vec4<f32>(in.position, 1.0));
+    out.clip_position = view.view_proj * instance_model(in.instance) * (skin * vec4<f32>(in.position, 1.0));
     out.uv = material_uv(in.uv);
     return out;
 }

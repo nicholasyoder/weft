@@ -107,7 +107,10 @@ async fn every_tool_succeeds_against_a_fixture() {
         .await
         .unwrap();
     assert_ne!(render.is_error, Some(true), "weft_render: {render:?}");
-    assert_eq!(render.structured_content.unwrap()["status"], "ok");
+    let render = render.structured_content.unwrap();
+    assert_eq!(render["status"], "ok");
+    // What the frame drew (ADR-0055), as `engine render --format json`.
+    assert!(render["stats"]["main"]["draws"].as_u64().unwrap() >= 1);
     assert!(render_to.exists(), "weft_render should have written a PNG");
     std::fs::remove_file(&render_to).ok();
 

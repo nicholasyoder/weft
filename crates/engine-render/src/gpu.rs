@@ -6,6 +6,10 @@ use glam::{Mat4, Vec3};
 use lru::LruCache;
 use wgpu::util::DeviceExt;
 
+use crate::batch::{
+    draw_bind_group_layout, frustum_planes, Aabb, Batch, Classes, DrawBuffers, DrawKey, FrameDraws,
+    MaterialUniform, PassStats, RenderStats, ViewUniform, WorldBounds,
+};
 use crate::components::{
     AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Text, Tonemap,
 };
@@ -362,47 +366,10 @@ const SHADOW_NORMAL_OFFSET_TEXELS: f32 = 2.0;
 /// volume's 60 m depth range (9 cm, 3.6 of its 2.5 cm texels).
 const SHADOW_DEPTH_BIAS_TEXELS: f32 = 2.0;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms {
-    view_proj: [[f32; 4]; 4],
-    model: [[f32; 4]; 4],
-    /// `[r, g, b, alpha]`: the base color factor, its alpha the material's
-    /// `alpha` (ADR-0048), which only the mask and blend entry points read.
-    color: [f32; 4],
-    /// `[roughness, metallic, normal_scale, occlusion_strength]` — kept as
-    /// its own vec4 rather than repurposing `color`'s unused alpha channel,
-    /// so `material.x`/`.y` read clearly in the shader as separate PBR
-    /// scalars, not a smuggled alpha. `w` is the *effective* occlusion
-    /// strength (ADR-0043): the material's `occlusion_strength` when it has
-    /// an `occlusion_texture`, else exactly 0, which the shader takes as
-    /// "skip occlusion" so an unoccluded draw runs the pre-occlusion math.
-    material: [f32; 4],
-    /// World-space camera position — needed to build the view vector the
-    /// Cook-Torrance specular term reads, which a flat-Lambertian shader
-    /// never needed. `.w` is the main pass's MSAA sample count, which a
-    /// cutout's coverage is rounded to (ADR-0048).
-    camera_pos: [f32; 4],
-    /// `[scale_u, scale_v, offset_u, offset_v]` — the material's UV
-    /// transform (ADR-0028), applied in the vertex shader.
-    uv_transform: [f32; 4],
-    /// `[r, g, b, alpha_cutoff]` — the material's emissive radiance
-    /// (ADR-0037), added after lighting, and its cutout threshold
-    /// (ADR-0048). Rides here with the other material factors so a system
-    /// can animate either per tick without touching a bind group.
-    emissive: [f32; 4],
-    /// `[cos, sin, double_sided, 0]` (ADR-0049): the cosine and sine of the
-    /// material's `uv_rotation` (exactly `[1, 0]` unrotated, which the
-    /// shaders take as "skip the rotation"), and 1 for a double-sided
-    /// material, whose back faces are lit with the normal reversed.
-    uv_rotation: [f32; 4],
-}
-
 struct Drawable {
     /// Identifies this drawable's ECS entity across frames — the key
-    /// `draw()`'s per-drawable buffer/bind-group pools (Phase 6) use to
-    /// reuse a stable GPU allocation instead of creating a fresh one every
-    /// frame.
+    /// `draw()`'s joint-matrix pool (Phase 6) uses to reuse a skinned
+    /// mesh's GPU buffer instead of creating a fresh one every frame.
     entity: hecs::Entity,
     transform: Transform,
     mesh: MeshKind,
@@ -469,46 +436,50 @@ struct Drawable {
 }
 
 impl Drawable {
-    /// `Uniforms::uv_rotation` for this drawable (ADR-0049).
-    fn uv_rotation_uniform(&self) -> [f32; 4] {
-        [
-            self.uv_rotation[0],
-            self.uv_rotation[1],
-            if self.double_sided { 1.0 } else { 0.0 },
-            0.0,
-        ]
+    /// The material factors the shaders read (`draw_bindings.wgsl`'s
+    /// `Material`), shared by every pass that draws this drawable. A
+    /// cutout's shadow reads only its alpha, UV transform and cutoff.
+    fn material_uniform(&self) -> MaterialUniform {
+        MaterialUniform {
+            color: [self.color[0], self.color[1], self.color[2], self.alpha],
+            material: [
+                self.roughness,
+                self.metallic,
+                self.normal_scale,
+                self.occlusion_strength,
+            ],
+            uv_transform: self.uv_transform,
+            emissive: [
+                self.emissive[0],
+                self.emissive[1],
+                self.emissive[2],
+                self.alpha_cutoff,
+            ],
+            uv_rotation: [
+                self.uv_rotation[0],
+                self.uv_rotation[1],
+                if self.double_sided { 1.0 } else { 0.0 },
+                0.0,
+            ],
+        }
     }
 }
 
-/// The buffer every shadow draw's `Uniforms` of a frame go in (ADR-0052)
-/// and the bind group that binds it at a dynamic offset.
-struct ShadowUniforms {
-    buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    /// How many draws it holds.
-    capacity: usize,
-}
-
-/// One shadow-casting drawable, ready to draw into any shadow view
-/// (ADR-0051): see `RenderContext::shadow_draws`.
-struct ShadowDraw {
+/// One drawable's GPU state for a frame (ADR-0055), shared by every view
+/// that draws it: see `RenderContext::prepare`.
+struct Prepared<'d> {
+    drawable: &'d Drawable,
     model: Mat4,
-    alpha: f32,
-    alpha_cutoff: f32,
-    uv_transform: [f32; 4],
-    uv_rotation: [f32; 4],
-    /// Drawn with no culling: a double-sided material (ADR-0049) or a
-    /// mesh with `two_sided_shadow` (ADR-0053).
-    two_sided: bool,
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
     count: u32,
-    /// A cutout's material textures (ADR-0048); `None` draws depth only.
-    textures: Option<wgpu::BindGroup>,
-    /// A skinned mesh's joint matrices.
+    /// Its material textures (the shared white set when untextured).
+    textures: wgpu::BindGroup,
+    /// A skinned mesh's joint matrices; it draws skinned exactly when set.
     joints: Option<wgpu::BindGroup>,
-    /// Its bounding sphere in the world; `None` (skinned) is never culled.
-    sphere: Option<(Vec3, f32)>,
+    /// Its bounds in the world; `None` (skinned, whose bind-pose bounds
+    /// don't hold its animation) is never culled.
+    bounds: Option<WorldBounds>,
 }
 
 struct TextDrawable {
@@ -745,7 +716,7 @@ fn check_msaa_supported(samples: u32, supported: &[u32]) -> Result<(), RenderErr
 /// sphere in its own space (center, radius), which the shadow passes cull
 /// with (ADR-0051). `None` for a skinned mesh, whose bind-pose bounds
 /// don't hold once it's posed: it's never culled.
-type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32, Option<(Vec3, f32)>);
+type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32, Option<Aabb>);
 
 /// Instance/adapter/device/queue — the part of the GPU setup that a live
 /// windowed loop and a one-shot offscreen render share identically.
@@ -865,7 +836,16 @@ pub struct RenderContext {
     // any specific bug (the actual SIGSEGV root-caused during this phase
     // was the `set_object_name`/debug-labels issue fixed in
     // `make_instance`; see ADR-0010), just no reason to risk the opposite.
-    bind_group_layout: wgpu::BindGroupLayout,
+    // Group 0 of every mesh pipeline (ADR-0055, `draw_bindings.wgsl`): the
+    // view and material uniforms at dynamic offsets `draw_stride` apart,
+    // the frame's model matrices and visible lists. `main_draws` holds the
+    // frame's, `capture_draws` the light probes' captures'; each grows and
+    // is never shrunk. `stats` is what the last frame drew.
+    draw_layout: wgpu::BindGroupLayout,
+    draw_stride: usize,
+    main_draws: Option<DrawBuffers>,
+    capture_draws: Option<DrawBuffers>,
+    stats: RenderStats,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     // The 3D pipelines always target `HDR_FORMAT`, whatever the output
     // format, but their sample count follows `Camera.msaa` (ADR-0032), so
@@ -914,26 +894,10 @@ pub struct RenderContext {
     // referenced with different skins, though `engine import` never
     // produces that today.
     skin_cache: LruCache<(String, String, Option<String>), MeshBuffers>,
-    // Per-entity pools (Phase 6) replacing what used to be a fresh
-    // `create_buffer_init` + `create_bind_group` per drawable every single
-    // `draw()` call — an existing entity's buffer is now updated in place
-    // via `queue.write_buffer`, and an entity no longer present in the
-    // current frame's drawable set is evicted at the end of `draw()`. Only
-    // pays off for the live/windowed path (a stable entity set across
-    // frames); one-shot/batch callers just don't get a "next frame" to
-    // amortize across, same caveat as every other cache in this file.
-    // `joint_pool` is shared by both the main pass and the shadow pass —
-    // both fill it from the exact same `JointPalette` matrices, so reusing
-    // one entry rather than keeping two (as the pre-Phase-6 code did)
-    // removes a redundant allocation, not just redundant bookkeeping.
-    uniform_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
-    // Every shadow draw's `Uniforms` of a frame, one after another at
-    // `shadow_uniform_stride` (ADR-0052), bound at each draw's dynamic
-    // offset through `shadow_uniforms`' bind group. Allocated on first use
-    // and grown (to a power of two of draws), never shrunk.
-    shadow_uniform_layout: wgpu::BindGroupLayout,
-    shadow_uniform_stride: u64,
-    shadow_uniforms: Option<ShadowUniforms>,
+    // The skinned meshes' joint matrices, one buffer per entity (Phase 6),
+    // updated in place each frame and evicted at the end of `draw()` once
+    // its entity is gone. Shared by the main, shadow and capture passes,
+    // which all fill it from the same `JointPalette` matrices.
     joint_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
     // UI/text pass — a second shader/pipeline (alpha-blended, depth-always)
     // reusing `texture_bind_group_layout` above for its glyph atlas
@@ -1458,12 +1422,11 @@ fn shadow_map_array(
 /// `queue.write_buffer` when it already exists and is the right size, or
 /// creating a fresh buffer+bind-group (mirroring the pre-Phase-6
 /// `create_buffer_init`+`create_bind_group` shape exactly) when it doesn't —
-/// the one shared mechanism `draw()`'s per-drawable main-pass `Uniforms`
-/// pool and its skinned joint-matrix pool use (the shadow passes' uniforms
-/// are one buffer a frame, ADR-0052).
-/// A size mismatch is never expected in practice (an entity's uniform
-/// struct size is fixed at compile time; a skinned entity's joint count is
-/// fixed by its skin, which doesn't change frame to frame) but falls back
+/// the mechanism the skinned joint-matrix pool uses (every other per-draw
+/// value is in the frame's draw buffers, ADR-0055).
+/// A size mismatch is never expected in practice (a skinned entity's joint
+/// count is fixed by its skin, which doesn't change frame to frame) but
+/// falls back
 /// to a fresh allocation rather than risking a `write_buffer` panic.
 #[allow(clippy::too_many_arguments)]
 fn write_pooled_buffer<'a, K: std::hash::Hash + Eq + Copy>(
@@ -1516,6 +1479,7 @@ impl RenderContext {
             // declares the same bindings (ADR-0031).
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
+                    include_str!("draw_bindings.wgsl"),
                     include_str!("shader.wgsl"),
                     include_str!("pbr_fragment.wgsl")
                 )
@@ -1523,19 +1487,11 @@ impl RenderContext {
             ),
         });
 
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("weft-uniform-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        // Group 0 of every mesh pipeline (ADR-0055).
+        let draw_layout = draw_bind_group_layout(device);
+        let draw_stride = std::mem::size_of::<ViewUniform>()
+            .max(std::mem::size_of::<MaterialUniform>())
+            .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize);
 
         let texture_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1755,7 +1711,7 @@ impl RenderContext {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("weft-pipeline-layout"),
             bind_group_layouts: &[
-                Some(&bind_group_layout),
+                Some(&draw_layout),
                 Some(&texture_bind_group_layout),
                 Some(&lights_bind_group_layout),
             ],
@@ -1766,6 +1722,7 @@ impl RenderContext {
             label: Some("weft-skinned-shader"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
+                    include_str!("draw_bindings.wgsl"),
                     include_str!("skinned_shader.wgsl"),
                     include_str!("pbr_fragment.wgsl")
                 )
@@ -1792,7 +1749,7 @@ impl RenderContext {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-pipeline-layout"),
                 bind_group_layouts: &[
-                    Some(&bind_group_layout),
+                    Some(&draw_layout),
                     Some(&texture_bind_group_layout),
                     Some(&joint_bind_group_layout),
                     Some(&lights_bind_group_layout),
@@ -1800,45 +1757,28 @@ impl RenderContext {
                 immediate_size: 0,
             });
 
-        // Shadow map render pass (Phase 5). Group 0 is the same `Uniforms`
-        // as the main pass's, with the shadow view's `view_proj` in place
-        // of the camera's, but bound at a dynamic offset into one buffer
-        // that holds every shadow draw of the frame (ADR-0052): four
-        // cascades and up to 32 local views draw thousands of times a
-        // frame, and one write and one bind group beat one each per draw.
-        let shadow_uniform_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weft-shadow-uniform-layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(
-                            std::mem::size_of::<Uniforms>() as u64
-                        ),
-                    },
-                    count: None,
-                }],
-            });
-        let shadow_uniform_stride = (std::mem::size_of::<Uniforms>() as u64).next_multiple_of(
-            u64::from(device.limits().min_uniform_buffer_offset_alignment),
-        );
+        // Shadow map render pass (Phase 5). Group 0 is the main pass's
+        // (ADR-0055), with a shadow view's matrix in place of the camera's.
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-shadow-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shadow_shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("draw_bindings.wgsl"),
+                    include_str!("shadow_shader.wgsl")
+                )
+                .into(),
+            ),
         });
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-shadow-pipeline-layout"),
-                bind_group_layouts: &[Some(&shadow_uniform_layout)],
+                bind_group_layouts: &[Some(&draw_layout)],
                 immediate_size: 0,
             });
         let skinned_shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-shadow-pipeline-layout"),
-                bind_group_layouts: &[Some(&shadow_uniform_layout), Some(&joint_bind_group_layout)],
+                bind_group_layouts: &[Some(&draw_layout), Some(&joint_bind_group_layout)],
                 immediate_size: 0,
             });
         // No rasterization-level depth bias here — deliberately. A
@@ -1856,22 +1796,25 @@ impl RenderContext {
         // as group 1 and (skinned) the joint matrices as group 2.
         let shadow_cutout_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-shadow-cutout-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shadow_cutout_shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("draw_bindings.wgsl"),
+                    include_str!("shadow_cutout_shader.wgsl")
+                )
+                .into(),
+            ),
         });
         let shadow_cutout_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-shadow-cutout-pipeline-layout"),
-                bind_group_layouts: &[
-                    Some(&shadow_uniform_layout),
-                    Some(&texture_bind_group_layout),
-                ],
+                bind_group_layouts: &[Some(&draw_layout), Some(&texture_bind_group_layout)],
                 immediate_size: 0,
             });
         let skinned_shadow_cutout_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-shadow-cutout-pipeline-layout"),
                 bind_group_layouts: &[
-                    Some(&shadow_uniform_layout),
+                    Some(&draw_layout),
                     Some(&texture_bind_group_layout),
                     Some(&joint_bind_group_layout),
                 ],
@@ -2094,14 +2037,14 @@ impl RenderContext {
                 probe_cubes: &probe_cubes,
             },
         );
-        // A probe's capture (ADR-0054) draws with the mesh shaders, but its
-        // per-draw uniforms are bound at dynamic offsets into one buffer,
-        // like the shadow passes': six faces of every probe draw the scene.
+        // A probe's capture (ADR-0054) draws with the mesh shaders and the
+        // same group 0 (ADR-0055), into its own draw buffers: six faces of
+        // every probe draw the scene.
         let capture_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-capture-pipeline-layout"),
                 bind_group_layouts: &[
-                    Some(&shadow_uniform_layout),
+                    Some(&draw_layout),
                     Some(&texture_bind_group_layout),
                     Some(&lights_bind_group_layout),
                 ],
@@ -2111,7 +2054,7 @@ impl RenderContext {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-capture-pipeline-layout"),
                 bind_group_layouts: &[
-                    Some(&shadow_uniform_layout),
+                    Some(&draw_layout),
                     Some(&texture_bind_group_layout),
                     Some(&joint_bind_group_layout),
                     Some(&lights_bind_group_layout),
@@ -2410,7 +2353,11 @@ impl RenderContext {
         let msaa_supported = supported_msaa_counts(&core.adapter, device);
 
         Ok(Self {
-            bind_group_layout,
+            draw_layout,
+            draw_stride,
+            main_draws: None,
+            capture_draws: None,
+            stats: RenderStats::default(),
             texture_bind_group_layout,
             shader,
             pipeline_layout,
@@ -2432,10 +2379,6 @@ impl RenderContext {
             texture_cache: LruCache::new(CACHE_CAPACITY),
             joint_bind_group_layout,
             skin_cache: LruCache::new(CACHE_CAPACITY),
-            uniform_pool: HashMap::new(),
-            shadow_uniform_layout,
-            shadow_uniform_stride,
-            shadow_uniforms: None,
             joint_pool: HashMap::new(),
             ui_shader,
             ui_bind_group_layout,
@@ -2502,6 +2445,12 @@ impl RenderContext {
     /// the main pass at (ADR-0032). Always includes 1 and 4.
     pub fn supported_msaa(&self) -> &[u32] {
         &self.msaa_supported
+    }
+
+    /// What the last frame drew (ADR-0055): mesh draw calls, instances and
+    /// culled drawables, per kind of pass.
+    pub fn last_stats(&self) -> RenderStats {
+        self.stats
     }
 
     pub(crate) fn device(&self) -> &wgpu::Device {
@@ -3175,43 +3124,6 @@ impl RenderContext {
     /// Grows the shadow draws' uniform buffer (ADR-0052) to hold `draws`
     /// draws, if it doesn't yet (to the next power of two), and returns
     /// the bind group that binds it.
-    fn ensure_shadow_uniform_capacity(&mut self, draws: usize) -> wgpu::BindGroup {
-        if self
-            .shadow_uniforms
-            .as_ref()
-            .is_none_or(|u| u.capacity < draws)
-        {
-            let capacity = draws.next_power_of_two();
-            let buffer = self.core.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("weft-shadow-draw-uniforms"),
-                size: capacity as u64 * self.shadow_uniform_stride,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bind_group = self
-                .core
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("weft-shadow-draw-uniforms"),
-                    layout: &self.shadow_uniform_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &buffer,
-                            offset: 0,
-                            size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
-                        }),
-                    }],
-                });
-            self.shadow_uniforms = Some(ShadowUniforms {
-                buffer,
-                bind_group,
-                capacity,
-            });
-        }
-        self.shadow_uniforms.as_ref().unwrap().bind_group.clone()
-    }
-
     /// A drawable's vertex and index buffers, index count and bounds in its
     /// own space (`MeshBuffers`), loading its mesh on first use, plus a
     /// skinned mesh's joint matrices, written into the entity's pooled
@@ -3226,7 +3138,7 @@ impl RenderContext {
             wgpu::Buffer,
             wgpu::Buffer,
             u32,
-            Option<(Vec3, f32)>,
+            Option<Aabb>,
             Option<wgpu::BindGroup>,
         ),
         RenderError,
@@ -3292,51 +3204,81 @@ impl RenderContext {
         )
     }
 
-    /// Everything a shadow view needs to draw each shadow-casting drawable
-    /// (ADR-0051): its buffers, loaded once whatever the number of views,
-    /// a cutout's material textures, a skinned mesh's joints, and its
-    /// bounds in the world for culling.
-    fn shadow_draws<'d>(
+    /// Every drawable's GPU state for this frame (ADR-0055): its buffers,
+    /// loaded on first use, its material textures, a skinned mesh's joints,
+    /// and its bounds in the world. Loaded once, whatever the number of
+    /// views that draw it.
+    fn prepare<'d>(
         &mut self,
         drawables: impl IntoIterator<Item = &'d Drawable>,
         asset_store: &engine_assets::AssetStore,
-    ) -> Result<Vec<ShadowDraw>, RenderError> {
-        let mut draws = Vec::new();
-        for drawable in drawables.into_iter().filter(|d| d.casts_shadow) {
-            let textures = match drawable.alpha_mode == AlphaMode::Mask {
-                true => Some(material_bind_group(
-                    drawable,
-                    &mut self.texture_cache,
-                    &self.core.device,
-                    &self.core.queue,
-                    asset_store,
-                    &self.texture_bind_group_layout,
-                    &self.sampler,
-                    &self.white_view,
-                    &self.flat_normal_view,
-                    &self.white_bind_group,
-                )?),
-                false => None,
-            };
+    ) -> Result<Vec<Prepared<'d>>, RenderError> {
+        let mut prepared = Vec::new();
+        for drawable in drawables {
+            let textures = material_bind_group(
+                drawable,
+                &mut self.texture_cache,
+                &self.core.device,
+                &self.core.queue,
+                asset_store,
+                &self.texture_bind_group_layout,
+                &self.sampler,
+                &self.white_view,
+                &self.flat_normal_view,
+                &self.white_bind_group,
+            )?;
             let (vertex, index, count, bounds, joints) =
                 self.mesh_buffers_for(drawable, asset_store)?;
             let model = drawable.transform.to_matrix();
-            draws.push(ShadowDraw {
+            prepared.push(Prepared {
+                drawable,
                 model,
-                alpha: drawable.alpha,
-                alpha_cutoff: drawable.alpha_cutoff,
-                uv_transform: drawable.uv_transform,
-                uv_rotation: drawable.uv_rotation_uniform(),
-                two_sided: drawable.double_sided || drawable.two_sided_shadow,
                 vertex,
                 index,
                 count,
                 textures,
                 joints,
-                sphere: bounds.map(|b| world_sphere(model, b)),
+                bounds: bounds.map(|b| b.to_world(model)),
             });
         }
-        Ok(draws)
+        Ok(prepared)
+    }
+
+    /// Each prepared drawable's class in the shadow views (ADR-0051,
+    /// ADR-0055), `None` for one that casts no shadow: depth only, so every
+    /// caster of a mesh is one class whatever its material, or a cutout's
+    /// alpha test with its textures and material (ADR-0048); unculled when
+    /// two-sided (ADR-0049, ADR-0053).
+    fn shadow_classes(
+        &self,
+        prepared: &[Prepared],
+        frame: &mut FrameDraws,
+        classes: &mut Classes,
+    ) -> Vec<Option<u32>> {
+        prepared
+            .iter()
+            .map(|p| {
+                let d = p.drawable;
+                if !d.casts_shadow {
+                    return None;
+                }
+                let cutout = d.alpha_mode == AlphaMode::Mask;
+                let two_sided = d.double_sided || d.two_sided_shadow;
+                let sided = &self.shadow_pipelines[two_sided as usize];
+                Some(classes.id(DrawKey {
+                    pipeline: sided[cutout as usize][p.joints.is_some() as usize].clone(),
+                    vertex: p.vertex.clone(),
+                    index: p.index.clone(),
+                    count: p.count,
+                    textures: cutout.then(|| p.textures.clone()),
+                    joints: p.joints.clone(),
+                    material: match cutout {
+                        true => frame.material(d.material_uniform()),
+                        false => 0,
+                    },
+                }))
+            })
+            .collect()
     }
 
     /// The capture pipeline (ADR-0054) for an alpha mode, skinned or not,
@@ -3510,123 +3452,69 @@ impl RenderContext {
                 bytemuck::cast_slice(&lights.shadow_views),
             );
         }
-        let shadow_draws = if shadow_targets.is_empty() {
-            Vec::new()
-        } else {
-            self.shadow_draws(seen.iter().copied(), asset_store)?
+        // Everything the capture draws (ADR-0055), in its own draw
+        // buffers: the shadow views' casters and each face's meshes, each
+        // view culled to its own frustum. The same for every pass.
+        let prepared = self.prepare(seen.iter().copied(), asset_store)?;
+        let models = prepared.iter().map(|p| p.model.to_cols_array_2d());
+        let mut frame = FrameDraws::new(self.draw_stride, models.collect());
+        let mut shadow_classes = Classes::default();
+        let shadow_class = match shadow_targets.is_empty() {
+            true => Vec::new(),
+            false => self.shadow_classes(&prepared, &mut frame, &mut shadow_classes),
         };
-
-        // Every face's draws, culled to the face, their uniforms in one
-        // buffer at dynamic offsets. The same for every pass.
-        struct CaptureDraw {
-            pipeline: wgpu::RenderPipeline,
-            vertex: wgpu::Buffer,
-            index: wgpu::Buffer,
-            count: u32,
-            textures: wgpu::BindGroup,
-            joints: Option<wgpu::BindGroup>,
-            offset: u32,
+        let shadow_views = shadow_view_batches(
+            &prepared,
+            &shadow_class,
+            shadow_classes.keys.len(),
+            &shadow_targets,
+            &mut frame,
+            &mut PassStats::default(),
+        );
+        let mut classes = Classes::default();
+        let mut class = Vec::with_capacity(prepared.len());
+        for p in &prepared {
+            let d = p.drawable;
+            let pipeline =
+                self.capture_pipeline((d.alpha_mode, p.joints.is_some(), d.double_sided));
+            class.push(classes.id(DrawKey {
+                pipeline,
+                vertex: p.vertex.clone(),
+                index: p.index.clone(),
+                count: p.count,
+                textures: Some(p.textures.clone()),
+                joints: p.joints.clone(),
+                material: frame.material(d.material_uniform()),
+            }));
         }
-        let mut meshes = Vec::with_capacity(seen.len());
-        for drawable in &seen {
-            let (vertex, index, count, bounds, joints) =
-                self.mesh_buffers_for(drawable, asset_store)?;
-            let textures = material_bind_group(
-                drawable,
-                &mut self.texture_cache,
-                &self.core.device,
-                &self.core.queue,
-                asset_store,
-                &self.texture_bind_group_layout,
-                &self.sampler,
-                &self.white_view,
-                &self.flat_normal_view,
-                &self.white_bind_group,
-            )?;
-            let key = (drawable.alpha_mode, joints.is_some(), drawable.double_sided);
-            let pipeline = self.capture_pipeline(key);
-            let model = drawable.transform.to_matrix();
-            let sphere = bounds.map(|b| world_sphere(model, b));
-            meshes.push((
-                drawable,
-                model,
-                sphere,
-                (pipeline, vertex, index, count, textures, joints),
-            ));
-        }
-        let stride = self.shadow_uniform_stride as usize;
-        let mut uniform_bytes: Vec<u8> = Vec::new();
-        let mut face_draws: Vec<Vec<CaptureDraw>> = Vec::with_capacity(6 * probes.len());
+        let mut face_draws: Vec<(u32, Vec<Batch>)> = Vec::with_capacity(6 * probes.len());
+        let mut stats = PassStats::default();
         for probe in probes {
             for face in 0..6 {
                 let view_proj = capture_face_view_proj(probe.center, face);
+                let view = frame.view(ViewUniform {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
+                });
                 let planes = frustum_planes(view_proj);
-                let mut draws = Vec::new();
-                for (drawable, model, sphere, mesh) in &meshes {
-                    if sphere.is_some_and(|sphere| !sphere_in_frustum(&planes, sphere)) {
-                        continue;
-                    }
-                    let uniforms = Uniforms {
-                        view_proj: view_proj.to_cols_array_2d(),
-                        model: model.to_cols_array_2d(),
-                        color: [
-                            drawable.color[0],
-                            drawable.color[1],
-                            drawable.color[2],
-                            drawable.alpha,
-                        ],
-                        material: [
-                            drawable.roughness,
-                            drawable.metallic,
-                            drawable.normal_scale,
-                            drawable.occlusion_strength,
-                        ],
-                        camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
-                        uv_transform: drawable.uv_transform,
-                        emissive: [
-                            drawable.emissive[0],
-                            drawable.emissive[1],
-                            drawable.emissive[2],
-                            drawable.alpha_cutoff,
-                        ],
-                        uv_rotation: drawable.uv_rotation_uniform(),
-                    };
-                    let offset = uniform_bytes.len() as u32;
-                    uniform_bytes.extend_from_slice(bytemuck::bytes_of(&uniforms));
-                    uniform_bytes.resize(offset as usize + stride, 0);
-                    let (pipeline, vertex, index, count, textures, joints) = mesh;
-                    draws.push(CaptureDraw {
-                        pipeline: pipeline.clone(),
-                        vertex: vertex.clone(),
-                        index: index.clone(),
-                        count: *count,
-                        textures: textures.clone(),
-                        joints: joints.clone(),
-                        offset,
-                    });
-                }
-                face_draws.push(draws);
+                let items = prepared.iter().enumerate().filter_map(|(i, p)| {
+                    let seen = p.bounds.is_none_or(|b| b.in_frustum(&planes));
+                    seen.then_some((i as u32, class[i]))
+                });
+                let batches = frame.batch(classes.keys.len(), items);
+                stats.add_view(&batches, prepared.len() as u32);
+                face_draws.push((view, batches));
             }
         }
-        uniform_bytes.resize(uniform_bytes.len().max(stride), 0);
+        self.stats.probes = stats;
+        let draw_bind_group = DrawBuffers::upload(
+            &mut self.capture_draws,
+            &self.core.device,
+            &self.core.queue,
+            &self.draw_layout,
+            &frame,
+        );
         let device = &self.core.device;
-        let capture_uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("weft-capture-uniforms"),
-            contents: &uniform_bytes,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let capture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("weft-capture-uniforms"),
-            layout: &self.shadow_uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &capture_uniforms,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
-                }),
-            }],
-        });
 
         // Render targets for one probe's six faces, reused probe by probe
         // (each probe's faces are copied out before the next one draws),
@@ -3693,10 +3581,15 @@ impl RenderContext {
                         label: Some("weft-capture-encoder"),
                     });
             if pass == 0 {
-                self.encode_shadow_passes(&mut encoder, &shadow_draws, &shadow_targets);
+                self.encode_shadow_passes(
+                    &mut encoder,
+                    &draw_bind_group,
+                    &shadow_classes.keys,
+                    &shadow_views,
+                );
             }
             for (i, faces) in face_draws.chunks(6).enumerate() {
-                for (face, draws) in faces.iter().enumerate() {
+                for (face, (view, batches)) in faces.iter().enumerate() {
                     let clear = wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
@@ -3729,20 +3622,21 @@ impl RenderContext {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    for draw in draws {
-                        pass.set_pipeline(&draw.pipeline);
-                        pass.set_bind_group(0, &capture_bind_group, &[draw.offset]);
-                        pass.set_bind_group(1, &draw.textures, &[]);
-                        match &draw.joints {
+                    for batch in batches {
+                        let key = &classes.keys[batch.class as usize];
+                        pass.set_pipeline(&key.pipeline);
+                        pass.set_bind_group(0, &draw_bind_group, &[*view, key.material]);
+                        pass.set_bind_group(1, key.textures.as_ref().unwrap(), &[]);
+                        match &key.joints {
                             Some(joints) => {
                                 pass.set_bind_group(2, joints, &[]);
                                 pass.set_bind_group(3, &self.lights_bind_group, &[]);
                             }
                             None => pass.set_bind_group(2, &self.lights_bind_group, &[]),
                         }
-                        pass.set_vertex_buffer(0, draw.vertex.slice(..));
-                        pass.set_index_buffer(draw.index.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..draw.count, 0, 0..1);
+                        pass.set_vertex_buffer(0, key.vertex.slice(..));
+                        pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..key.count, 0, batch.instance_range());
                     }
                 }
                 for (layer, target) in [&local_target, &bounce_target].into_iter().enumerate() {
@@ -3826,62 +3720,16 @@ impl RenderContext {
         Ok(())
     }
 
-    /// Records one depth pass per shadow view (ADR-0051, ADR-0052): each
-    /// target with its view-projection and, for a spot's view, its cone.
-    /// Every view's casters are culled first, each surviving draw's
-    /// uniforms laid out in one buffer, then the passes are recorded, each
-    /// draw bound at its own offset.
+    /// Records one depth pass per shadow view (ADR-0051, ADR-0052), each
+    /// its batches' instanced draws (ADR-0055), from `shadow_view_batches`.
     fn encode_shadow_passes(
-        &mut self,
+        &self,
         encoder: &mut wgpu::CommandEncoder,
-        shadow_draws: &[ShadowDraw],
-        shadow_targets: &[(wgpu::TextureView, Mat4, Option<SpotCone>)],
+        bind_group: &wgpu::BindGroup,
+        classes: &[DrawKey],
+        views: &[ShadowViewDraws],
     ) {
-        let stride = self.shadow_uniform_stride as usize;
-        let mut uniform_bytes: Vec<u8> = Vec::new();
-        let mut view_draws: Vec<Vec<&ShadowDraw>> = Vec::with_capacity(shadow_targets.len());
-        for (_, view_proj, cone) in shadow_targets {
-            let planes = frustum_planes(*view_proj);
-            let draws: Vec<&ShadowDraw> = shadow_draws
-                .iter()
-                .filter(|draw| {
-                    !draw.sphere.is_some_and(|sphere| {
-                        !sphere_in_frustum(&planes, sphere)
-                            || cone.is_some_and(|cone| !cone.reaches(sphere))
-                    })
-                })
-                .collect();
-            for draw in &draws {
-                // Only a cutout's shadow reads the material (its alpha
-                // factor, UV transform and cutoff, ADR-0048); the
-                // depth-only pipelines ignore all but the matrices.
-                let uniforms = Uniforms {
-                    view_proj: view_proj.to_cols_array_2d(),
-                    model: draw.model.to_cols_array_2d(),
-                    color: [0.0, 0.0, 0.0, draw.alpha],
-                    material: [0.0; 4],
-                    camera_pos: [0.0; 4],
-                    uv_transform: draw.uv_transform,
-                    emissive: [0.0, 0.0, 0.0, draw.alpha_cutoff],
-                    uv_rotation: draw.uv_rotation,
-                };
-                let start = uniform_bytes.len();
-                uniform_bytes.extend_from_slice(bytemuck::bytes_of(&uniforms));
-                uniform_bytes.resize(start + stride, 0);
-            }
-            view_draws.push(draws);
-        }
-        let shadow_bind_group = (!uniform_bytes.is_empty()).then(|| {
-            let bind_group = self.ensure_shadow_uniform_capacity(uniform_bytes.len() / stride);
-            self.core.queue.write_buffer(
-                &self.shadow_uniforms.as_ref().unwrap().buffer,
-                0,
-                &uniform_bytes,
-            );
-            bind_group
-        });
-        let mut offset = 0u32;
-        for ((target, _, _), draws) in shadow_targets.iter().zip(&view_draws) {
+        for (target, view, batches) in views {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weft-shadow-pass"),
                 color_attachments: &[],
@@ -3897,14 +3745,11 @@ impl RenderContext {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            for draw in draws {
-                let sided = &self.shadow_pipelines[draw.two_sided as usize];
-                pass.set_pipeline(
-                    &sided[draw.textures.is_some() as usize][draw.joints.is_some() as usize],
-                );
-                pass.set_bind_group(0, shadow_bind_group.as_ref(), &[offset]);
-                offset += stride as u32;
-                match (&draw.textures, &draw.joints) {
+            for batch in batches {
+                let key = &classes[batch.class as usize];
+                pass.set_pipeline(&key.pipeline);
+                pass.set_bind_group(0, bind_group, &[*view, key.material]);
+                match (&key.textures, &key.joints) {
                     (Some(textures), Some(joints)) => {
                         pass.set_bind_group(1, textures, &[]);
                         pass.set_bind_group(2, joints, &[]);
@@ -3913,9 +3758,9 @@ impl RenderContext {
                     (None, Some(joints)) => pass.set_bind_group(1, joints, &[]),
                     (None, None) => {}
                 }
-                pass.set_vertex_buffer(0, draw.vertex.slice(..));
-                pass.set_index_buffer(draw.index.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..draw.count, 0, 0..1);
+                pass.set_vertex_buffer(0, key.vertex.slice(..));
+                pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..key.count, 0, batch.instance_range());
             }
         }
     }
@@ -3951,6 +3796,10 @@ impl RenderContext {
     ) -> Result<(), RenderError> {
         check_msaa_supported(msaa, &self.msaa_supported)?;
         let asset_store = engine_assets::AssetStore::new(assets_dir);
+        self.stats = RenderStats {
+            drawables: drawables.len() as u32,
+            ..RenderStats::default()
+        };
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
         // below then rewrites.
@@ -3996,11 +3845,6 @@ impl RenderContext {
         // reach its frustum.
         let sun_casts = lights.uniforms.shadow_caster_index >= 0;
         self.ensure_local_shadow_capacity(lights.shadow_views.len());
-        let shadow_draws = if sun_casts || !lights.shadow_views.is_empty() {
-            self.shadow_draws(drawables, &asset_store)?
-        } else {
-            Vec::new()
-        };
         if !lights.shadow_views.is_empty() {
             self.core.queue.write_buffer(
                 &self.shadow_views_buffer,
@@ -4042,7 +3886,68 @@ impl RenderContext {
                     )
                 }),
         );
-        self.encode_shadow_passes(encoder, &shadow_draws, &shadow_targets);
+        // Every mesh draw of the frame (ADR-0055): each drawable prepared
+        // once, the main view's batches (culled to the camera's frustum)
+        // and each shadow view's (culled to its own), all in one set of
+        // draw buffers.
+        let prepared = self.prepare(drawables, &asset_store)?;
+        let models = prepared.iter().map(|p| p.model.to_cols_array_2d());
+        let mut frame = FrameDraws::new(self.draw_stride, models.collect());
+        let mut main_classes = Classes::default();
+        let main_class: Vec<u32> = prepared
+            .iter()
+            .map(|p| {
+                let pipeline = main_pipeline(&main_pipelines, p.drawable, p.joints.is_some());
+                main_classes.id(DrawKey {
+                    pipeline: pipeline.clone(),
+                    vertex: p.vertex.clone(),
+                    index: p.index.clone(),
+                    count: p.count,
+                    textures: Some(p.textures.clone()),
+                    joints: p.joints.clone(),
+                    material: frame.material(p.drawable.material_uniform()),
+                })
+            })
+            .collect();
+        let main_view = frame.view(ViewUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, msaa as f32],
+        });
+        let planes = frustum_planes(view_proj);
+        let items = prepared.iter().enumerate().filter_map(|(i, p)| {
+            let seen = p.bounds.is_none_or(|b| b.in_frustum(&planes));
+            seen.then_some((i as u32, main_class[i]))
+        });
+        let main_batches = frame.batch(main_classes.keys.len(), items);
+        self.stats
+            .main
+            .add_view(&main_batches, prepared.len() as u32);
+        let mut shadow_classes = Classes::default();
+        let shadow_class = match shadow_targets.is_empty() {
+            true => Vec::new(),
+            false => self.shadow_classes(&prepared, &mut frame, &mut shadow_classes),
+        };
+        let shadow_views = shadow_view_batches(
+            &prepared,
+            &shadow_class,
+            shadow_classes.keys.len(),
+            &shadow_targets,
+            &mut frame,
+            &mut self.stats.shadow,
+        );
+        let draw_bind_group = DrawBuffers::upload(
+            &mut self.main_draws,
+            &self.core.device,
+            &self.core.queue,
+            &self.draw_layout,
+            &frame,
+        );
+        self.encode_shadow_passes(
+            encoder,
+            &draw_bind_group,
+            &shadow_classes.keys,
+            &shadow_views,
+        );
 
         // `lights_buffer`/`lights_bind_group` are both built once in
         // `from_core`, not per `draw()` call (Phase 6) — only the buffer's
@@ -4136,177 +4041,24 @@ impl RenderContext {
                 multiview_mask: None,
             });
 
-            for drawable in drawables {
-                let uniforms = Uniforms {
-                    view_proj: view_proj.to_cols_array_2d(),
-                    model: drawable.transform.to_matrix().to_cols_array_2d(),
-                    color: [
-                        drawable.color[0],
-                        drawable.color[1],
-                        drawable.color[2],
-                        drawable.alpha,
-                    ],
-                    material: [
-                        drawable.roughness,
-                        drawable.metallic,
-                        drawable.normal_scale,
-                        drawable.occlusion_strength,
-                    ],
-                    camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, msaa as f32],
-                    uv_transform: drawable.uv_transform,
-                    emissive: [
-                        drawable.emissive[0],
-                        drawable.emissive[1],
-                        drawable.emissive[2],
-                        drawable.alpha_cutoff,
-                    ],
-                    uv_rotation: drawable.uv_rotation_uniform(),
-                };
-                let bind_group = write_pooled_buffer(
-                    &self.core.device,
-                    &self.core.queue,
-                    &self.bind_group_layout,
-                    &mut self.uniform_pool,
-                    drawable.entity,
-                    "weft-draw-uniforms",
-                    bytemuck::bytes_of(&uniforms),
-                    wgpu::BufferUsages::UNIFORM,
-                );
-
-                let texture_bind_group = material_bind_group(
-                    drawable,
-                    &mut self.texture_cache,
-                    &self.core.device,
-                    &self.core.queue,
-                    &asset_store,
-                    &self.texture_bind_group_layout,
-                    &self.sampler,
-                    &self.white_view,
-                    &self.flat_normal_view,
-                    &self.white_bind_group,
-                )?;
-                let texture_bind_group = &texture_bind_group;
-                // The alpha mode's pipelines (ADR-0048), unculled for a
-                // double-sided material (ADR-0049).
-                let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
-                    AlphaMode::Opaque => (&main_pipelines.static_mesh, &main_pipelines.skinned),
-                    AlphaMode::Mask => (&main_pipelines.static_mask, &main_pipelines.skinned_mask),
-                    AlphaMode::Blend => {
-                        (&main_pipelines.static_blend, &main_pipelines.skinned_blend)
+            for batch in &main_batches {
+                let key = &main_classes.keys[batch.class as usize];
+                pass.set_pipeline(&key.pipeline);
+                pass.set_bind_group(0, &draw_bind_group, &[main_view, key.material]);
+                pass.set_bind_group(1, key.textures.as_ref().unwrap(), &[]);
+                // A skinned draw's joints are group 2 and its lights group
+                // 3 (ADR-0015). A `skin` with no `JointPalette` yet draws
+                // static, in bind pose (`mesh_buffers_for`).
+                match &key.joints {
+                    Some(joints) => {
+                        pass.set_bind_group(2, joints, &[]);
+                        pass.set_bind_group(3, &self.lights_bind_group, &[]);
                     }
-                };
-                // `main_pipelines_for_drawables` built the one this draw's
-                // path (static or skinned) uses; the other may be missing.
-                let (static_pipeline, skinned_pipeline) = match drawable.double_sided {
-                    false => (static_pipeline, skinned_pipeline),
-                    true => (
-                        main_pipelines
-                            .two_sided
-                            .get(&(drawable.alpha_mode, false))
-                            .unwrap_or(static_pipeline),
-                        main_pipelines
-                            .two_sided
-                            .get(&(drawable.alpha_mode, true))
-                            .unwrap_or(skinned_pipeline),
-                    ),
-                };
-
-                // A skinned draw needs both a `skin` hash (per-vertex
-                // joint/weight data) and a `JointPalette` on the same
-                // entity (the computed matrices `animation_step` writes).
-                // Missing either — e.g. `MeshRef.skin` set with no
-                // `Animator`/`"animation"` system wired up — falls back to
-                // an ordinary static draw in bind pose rather than
-                // guessing a joint count or hard-failing; see `Drawable`'s
-                // doc comment.
-                let skinned = match (&drawable.mesh, &drawable.skin, &drawable.joint_matrices) {
-                    (MeshKind::Asset(mesh_hash), Some(skin_hash), Some(matrices)) => Some((
-                        mesh_hash.clone(),
-                        skin_hash.clone(),
-                        drawable.tangent.clone(),
-                        matrices,
-                    )),
-                    _ => None,
-                };
-
-                if let Some((mesh_hash, skin_hash, tangent_hash, matrices)) = skinned {
-                    let key = (mesh_hash, skin_hash, tangent_hash);
-                    if !self.skin_cache.contains(&key) {
-                        let buffers = load_skinned_mesh_buffers(
-                            &key.0,
-                            &key.1,
-                            key.2.as_deref(),
-                            &self.core.device,
-                            &asset_store,
-                        )?;
-                        self.skin_cache.put(key.clone(), buffers);
-                    }
-                    let (vertex_buffer, index_buffer, index_count, _) =
-                        self.skin_cache.get(&key).unwrap();
-
-                    // Shared with the shadow pass above (Phase 6) — see
-                    // that call site's comment.
-                    let joint_bind_group = write_pooled_buffer(
-                        &self.core.device,
-                        &self.core.queue,
-                        &self.joint_bind_group_layout,
-                        &mut self.joint_pool,
-                        drawable.entity,
-                        "weft-joint-matrices",
-                        bytemuck::cast_slice(matrices.as_slice()),
-                        wgpu::BufferUsages::STORAGE,
-                    );
-
-                    pass.set_pipeline(skinned_pipeline);
-                    pass.set_bind_group(0, bind_group, &[]);
-                    pass.set_bind_group(1, texture_bind_group, &[]);
-                    pass.set_bind_group(2, joint_bind_group, &[]);
-                    pass.set_bind_group(3, &self.lights_bind_group, &[]);
-                    pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                    pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*index_count, 0, 0..1);
-                    continue;
+                    None => pass.set_bind_group(2, &self.lights_bind_group, &[]),
                 }
-
-                let (vertex_buffer, index_buffer, index_count) = match &drawable.mesh {
-                    MeshKind::Cube => (
-                        &self.cube_buffers.0,
-                        &self.cube_buffers.1,
-                        self.cube_buffers.2,
-                    ),
-                    MeshKind::Plane => (
-                        &self.plane_buffers.0,
-                        &self.plane_buffers.1,
-                        self.plane_buffers.2,
-                    ),
-                    MeshKind::Sphere => (
-                        &self.sphere_buffers.0,
-                        &self.sphere_buffers.1,
-                        self.sphere_buffers.2,
-                    ),
-                    MeshKind::Asset(hash) => {
-                        let key = (hash.clone(), drawable.tangent.clone());
-                        if !self.mesh_cache.contains(&key) {
-                            let buffers = load_mesh_buffers(
-                                hash,
-                                drawable.tangent.as_deref(),
-                                &self.core.device,
-                                &asset_store,
-                            )?;
-                            self.mesh_cache.put(key.clone(), buffers);
-                        }
-                        let (vb, ib, count, _) = self.mesh_cache.get(&key).unwrap();
-                        (vb, ib, *count)
-                    }
-                };
-
-                pass.set_pipeline(static_pipeline);
-                pass.set_bind_group(0, bind_group, &[]);
-                pass.set_bind_group(1, texture_bind_group, &[]);
-                pass.set_bind_group(2, &self.lights_bind_group, &[]);
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..index_count, 0, 0..1);
+                pass.set_vertex_buffer(0, key.vertex.slice(..));
+                pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..key.count, 0, batch.instance_range());
             }
 
             // Sky last, so the depth test rejects every pixel geometry
@@ -4545,11 +4297,8 @@ impl RenderContext {
 
         // Evict pool entries for entities no longer in this frame's
         // drawable set (Phase 6) — an entity despawned since the last frame
-        // shouldn't keep its GPU buffer alive forever. (The shadow draws'
-        // uniforms are one buffer for the whole frame, ADR-0052.)
-        let live_entities: std::collections::HashSet<hecs::Entity> =
-            drawables.iter().map(|d| d.entity).collect();
-        self.uniform_pool.retain(|e, _| live_entities.contains(e));
+        // shouldn't keep its GPU buffer alive forever. (Every other per-draw
+        // value is in the frame's draw buffers, ADR-0055.)
         let live_skinned: std::collections::HashSet<hecs::Entity> = drawables
             .iter()
             .filter(|d| {
@@ -4563,6 +4312,77 @@ impl RenderContext {
         self.joint_pool.retain(|e, _| live_skinned.contains(e));
 
         Ok(())
+    }
+}
+
+/// A shadow view's depth target, its view's dynamic offset, and its
+/// batches (ADR-0055).
+type ShadowViewDraws = (wgpu::TextureView, u32, Vec<Batch>);
+
+/// Every shadow view's batches (ADR-0051, ADR-0052, ADR-0055): each
+/// target's view entry, and the casters (`classes`, from
+/// `RenderContext::shadow_classes`) whose bounds reach its own frustum
+/// and, for a spot's view, its cone. Never the camera's frustum: a caster
+/// out of sight still shadows what's in it.
+fn shadow_view_batches(
+    prepared: &[Prepared],
+    classes: &[Option<u32>],
+    class_count: usize,
+    targets: &[(wgpu::TextureView, Mat4, Option<SpotCone>)],
+    frame: &mut FrameDraws,
+    stats: &mut PassStats,
+) -> Vec<ShadowViewDraws> {
+    let casters = classes.iter().flatten().count() as u32;
+    targets
+        .iter()
+        .map(|(target, view_proj, cone)| {
+            let view = frame.view(ViewUniform {
+                view_proj: view_proj.to_cols_array_2d(),
+                camera_pos: [0.0; 4],
+            });
+            let planes = frustum_planes(*view_proj);
+            let items = prepared
+                .iter()
+                .zip(classes)
+                .enumerate()
+                .filter_map(|(i, (p, class))| {
+                    let class = (*class)?;
+                    let seen = p.bounds.is_none_or(|b| {
+                        b.in_frustum(&planes) && cone.is_none_or(|cone| cone.reaches(b.sphere))
+                    });
+                    seen.then_some((i as u32, class))
+                });
+            let batches = frame.batch(class_count, items);
+            stats.add_view(&batches, casters);
+            (target.clone(), view, batches)
+        })
+        .collect()
+}
+
+/// Each prepared drawable's main-pass pipeline: its alpha mode's
+/// (ADR-0048), skinned or not, unculled for a double-sided material
+/// (ADR-0049), which `main_pipelines_for_drawables` built.
+fn main_pipeline<'p>(
+    pipelines: &'p MainPipelines,
+    drawable: &Drawable,
+    skinned: bool,
+) -> &'p wgpu::RenderPipeline {
+    let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
+        AlphaMode::Opaque => (&pipelines.static_mesh, &pipelines.skinned),
+        AlphaMode::Mask => (&pipelines.static_mask, &pipelines.skinned_mask),
+        AlphaMode::Blend => (&pipelines.static_blend, &pipelines.skinned_blend),
+    };
+    let pipeline = if skinned {
+        skinned_pipeline
+    } else {
+        static_pipeline
+    };
+    match drawable.double_sided {
+        false => pipeline,
+        true => pipelines
+            .two_sided
+            .get(&(drawable.alpha_mode, skinned))
+            .unwrap_or(pipeline),
     }
 }
 
@@ -6047,59 +5867,13 @@ fn upload_mesh(device: &wgpu::Device, data: &mesh::MeshData) -> MeshBuffers {
         contents: bytemuck::cast_slice(&data.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
-    let bounds = bounding_sphere(data.vertices.iter().map(|v| Vec3::from(v.position)));
+    let bounds = Aabb::around(data.vertices.iter().map(|v| Vec3::from(v.position)));
     (
         vertex_buffer,
         index_buffer,
         data.indices.len() as u32,
         bounds,
     )
-}
-
-/// The sphere around `points`' axis-aligned bounding box: its center and
-/// half diagonal. `None` for no points. Not the tightest sphere, but cheap,
-/// deterministic and always enclosing, which is all culling needs.
-fn bounding_sphere(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, f32)> {
-    let (min, max) = points.fold(None, |acc: Option<(Vec3, Vec3)>, p| match acc {
-        None => Some((p, p)),
-        Some((min, max)) => Some((min.min(p), max.max(p))),
-    })?;
-    Some(((min + max) * 0.5, (max - min).length() * 0.5))
-}
-
-/// `sphere` (in a mesh's own space) moved into the world by `model`: the
-/// center transformed, the radius scaled by the largest axis scale, so the
-/// result encloses the mesh however it's scaled.
-fn world_sphere(model: Mat4, (center, radius): (Vec3, f32)) -> (Vec3, f32) {
-    let scale = model
-        .x_axis
-        .truncate()
-        .length()
-        .max(model.y_axis.truncate().length())
-        .max(model.z_axis.truncate().length());
-    (model.transform_point3(center), radius * scale)
-}
-
-/// The six planes of the frustum `view_proj` sees (wgpu's clip space, depth
-/// from 0 to 1), each `(normal, d)` with the inside where `normal · p + d
-/// >= 0`, normalized so a sphere test reads distances (Gribb and Hartmann).
-fn frustum_planes(view_proj: Mat4) -> [glam::Vec4; 6] {
-    let (r0, r1, r2, r3) = (
-        view_proj.row(0),
-        view_proj.row(1),
-        view_proj.row(2),
-        view_proj.row(3),
-    );
-    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length())
-}
-
-/// Whether a sphere is at least partly inside the frustum: a conservative
-/// test (a sphere just outside a frustum's corner passes), so it never
-/// drops a caster that could write depth.
-fn sphere_in_frustum(planes: &[glam::Vec4; 6], (center, radius): (Vec3, f32)) -> bool {
-    planes
-        .iter()
-        .all(|p| p.truncate().dot(center) + p.w >= -radius)
 }
 
 fn load_mesh_buffers(
@@ -6658,6 +6432,7 @@ fn read_back(
 mod tests {
 
     use super::*;
+    use crate::batch::{sphere_in_frustum, world_sphere};
     use glam::Vec2;
 
     /// A camera like the alley's: 60° at 16:9, near 0.1 m, shadows to
@@ -7645,7 +7420,9 @@ mod tests {
         assert!(!inside(Vec3::new(0.0, 0.0, -11.0), 0.5)); // past far
         assert!(inside(Vec3::new(0.0, 0.0, -10.3), 0.5));
         // A mesh's sphere follows its model matrix, scaled by its largest axis.
-        let sphere = bounding_sphere([Vec3::splat(-0.5), Vec3::splat(0.5)].into_iter()).unwrap();
+        let sphere = Aabb::around([Vec3::splat(-0.5), Vec3::splat(0.5)].into_iter())
+            .unwrap()
+            .sphere();
         assert_eq!(sphere, (Vec3::ZERO, 0.75f32.sqrt()));
         let model = Mat4::from_scale_rotation_translation(
             Vec3::new(1.0, 4.0, 1.0),
@@ -7656,7 +7433,6 @@ mod tests {
             world_sphere(model, sphere),
             (Vec3::new(2.0, 0.0, 0.0), 0.75f32.sqrt() * 4.0)
         );
-        assert_eq!(bounding_sphere(std::iter::empty()), None);
 
         // A spot's cone (straight down, 30 degrees): inside, straddling its
         // edge, wholly outside it, and around its apex.

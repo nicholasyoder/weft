@@ -1,21 +1,3 @@
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    model: mat4x4<f32>,
-    color: vec4<f32>,
-    material: vec4<f32>,
-    camera_pos: vec4<f32>,
-    // [scale_u, scale_v, offset_u, offset_v] (ADR-0028).
-    uv_transform: vec4<f32>,
-    // rgb: emissive radiance, added after lighting (ADR-0037). w unused.
-    emissive: vec4<f32>,
-    // [cos, sin] of the material's uv_rotation, exactly (1, 0) when
-    // unrotated; z: 1 for a double-sided material (ADR-0049). w unused.
-    uv_rotation: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> u: Uniforms;
-
 @group(1) @binding(0)
 var t_color: texture_2d<f32>;
 @group(1) @binding(1)
@@ -180,11 +162,13 @@ struct VertexInput {
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
     @location(5) tangent: vec4<f32>,
+    @builtin(instance_index) instance: u32,
 };
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
+    let model = instance_model(in.instance);
 
     // Weighted blend of up to 4 joint matrices — the GPU-skinning step:
     // everything after this point is identical to the unskinned shader,
@@ -199,9 +183,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let skinned_normal = skin * vec4<f32>(in.normal, 0.0);
     let skinned_tangent = skin * vec4<f32>(in.tangent.xyz, 0.0);
 
-    let world_pos = u.model * skinned_position;
-    out.clip_position = u.view_proj * world_pos;
-    out.world_normal = (u.model * skinned_normal).xyz;
+    let world_pos = model * skinned_position;
+    out.clip_position = view.view_proj * world_pos;
+    out.world_normal = (model * skinned_normal).xyz;
     // Material UV transform (ADR-0028, ADR-0049): one place, so every map
     // stays aligned. A rotation turns the normal map's tangent frame too,
     // which `shade` does; a positive scale alone leaves its directions be.
@@ -210,7 +194,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // A tangent is an ordinary embedded direction, not a normal — it
     // transforms by the model matrix's plain linear part, not the
     // inverse-transpose `world_normal` uses.
-    out.world_tangent = vec4<f32>((u.model * skinned_tangent).xyz, in.tangent.w);
+    out.world_tangent = vec4<f32>((model * skinned_tangent).xyz, in.tangent.w);
     return out;
 }
 
