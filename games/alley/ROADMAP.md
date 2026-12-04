@@ -22,7 +22,7 @@ The same loop as the campsite's ([`games/README.md`](../README.md), [ADR-0027](.
 
 ## Milestones
 
-**Now:** M2. M1 was signed off on 2026-12-04 after a play-test (the enclosed, lamp-lit street and the fade to night looked right; the floodlight was fixed first, P35); M0 before it. M2's engine items are still to be pulled into [`/ROADMAP.md`](../../ROADMAP.md)'s Now section.
+**Now:** M2. M1 was signed off on 2026-12-04 after a play-test (the enclosed, lamp-lit street and the fade to night looked right; the floodlight was fixed first, P35); M0 before it. M2's engine items are in [`/ROADMAP.md`](../../ROADMAP.md)'s Now section (pulled 2026-12-04).
 
 ### M0 — Scaffold ✅
 
@@ -101,7 +101,7 @@ What to judge in the play-test: play from the start at least once and stay the f
 
 Colliders that fit the shapes (doors and sills, not one box per wall), the collection's other kits (the fire escape, gutters and downpipes, electricity poles; P3), the alley's mouth opening onto a street with something across it rather than a haze (P9), and comfortable performance at this draw count (475 drawables at M0, one draw each, no culling). Comfortable controller tuning at real scale is already the campsite's.
 
-Unblocked when (engine, to be pulled into Now when M1 is done):
+Unblocked when (engine, in [`/ROADMAP.md`](../../ROADMAP.md) Now):
 - [ ] **Frustum culling + instanced drawing** (P12)
 - [ ] **Nested prefabs (kits)** (P3), and import keeping glTF node names (P2), so a kit is a prefab library and not a generator script
 - [ ] Physics: compound or mesh colliders (campsite P18), if per-module boxes aren't enough

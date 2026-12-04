@@ -50,11 +50,16 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 
 - [x] **Alley M1 blockers** (looks right at dusk and night; engine side done 2026-12-03, and the game-side night sky and fade, phase 50; M1 signed off 2026-12-04): alpha modes and cutouts, KHR_texture_transform and double-sided materials, spot lights, shadows from spot and point lights, cascaded shadow maps, two-sided shadows from one-sided meshes, local light probes (box probes captured from inside the scene, the sky relit through their visibility every frame, *alley P1*). → [ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md), [ADR-0049](docs/decisions/0049-texture-transform-rotation-and-double-sided-materials.md), [ADR-0050](docs/decisions/0050-spot-lights.md), [ADR-0051](docs/decisions/0051-shadows-from-spot-and-point-lights.md), [ADR-0052](docs/decisions/0052-cascaded-shadow-maps.md), [ADR-0053](docs/decisions/0053-two-sided-shadows-from-one-sided-meshes.md), [ADR-0054](docs/decisions/0054-local-light-probes.md), [history](docs/history.md#phase-43--alpha-modes-on-import--alpha-cutout--done-2026-12-03) (phases 43–49)
 
+- [ ] **Alley M2 blockers** (walkable and scaled), in order:
+  - [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today; the alley has 475 at M0. *alley P12.* → [large worlds](docs/design/large-worlds.md)
+  - [ ] **Nested prefabs (kits)**: prefabs that place other prefabs, and libraries that include libraries, so a kit is a prefab library and a wall is built from module prefabs. *alley P3.* → [ADR-0035](docs/decisions/0035-load-time-prefabs.md)
+  - [ ] **Import names parts after their glTF nodes** (and materials), not `imported_<n>`, so a kit's modules can be found without walking the glTF by hand. *alley P2.*
+  - [ ] Compound colliders (and a collider rotation offset), only if per-module boxes turn out not to be enough for doors and sills. *campsite P18.*
+
 ### Not blocking a game milestone
 
 - [x] **Game-registry-aware CLI/MCP.** `engine_cli::Game` parameterizes every operation, the clap CLI (`cli::main`), and the MCP server (`WeftServer::for_game`) by a game's own registry and defaults. `campsite` is now the full CLI plus `campsite mcp`. *campsite P4.* → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md), [AGENTS.md](AGENTS.md#driving-a-game-not-just-the-engine), [history](docs/history.md#phase-25--game-registry-aware-climcp--done-2026-12-01)
 - [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
-- [ ] **Frustum culling + instanced drawing.** One draw call per drawable, with no culling, today; the alley has 475 at M0. *alley P12* (alley M2). → [large worlds](docs/design/large-worlds.md)
 
 ## Rendering backlog
 
@@ -98,7 +103,6 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 - [ ] FBX/OBJ → glTF conversion helper (headless Blender, dev-side). *alley P16*: Poly Haven's "rigged" rat has its rig only in the `.blend`/FBX.
 - [ ] glTF instancing: a mesh referenced by several nodes. This is a structured error today.
 - [ ] Parent/child transform hierarchy. Multi-part assets import as flat siblings today, each node's placement baked into its mesh. *alley P2.*
-- [ ] Import names each part after its glTF node (and material), not `imported_<n>`, so a kit's modules can be found without walking the glTF by hand. *alley P2.*
 - [ ] Multi-part skinned characters: more than one skinned mesh per file, kept in animation lockstep.
 - [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
 - [ ] Store JPEG sources as JPEG rather than re-encoding to PNG. The store is ~2.5× its sources today (*campsite P5, alley P15*). Texture compression above is the fuller fix.
@@ -111,7 +115,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 ## Scene format backlog
 
 - [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.* The renderer's errors name entities by id too (`RENDER_INVALID_LIGHT`, `RENDER_SHADOW_BUDGET_EXCEEDED`'s casters). *alley P30.*
-- [ ] Nested prefabs (kits) and libraries that include libraries; removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). *alley P3* (alley M2): the alley's walls are assembled from kit modules by a generator, every part repeating its module's hashes.
+- [ ] Removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)). Nested prefabs moved to Now for alley M2.
 
 ## Gameplay & engine backlog
 
