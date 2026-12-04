@@ -560,6 +560,9 @@ pub struct ImportResult {
     pub skin_hashes: Vec<String>,
     pub skeleton_hash: Option<String>,
     pub clip_hash: Option<String>,
+    /// Every clip a glTF's animations became, `clip_hash` first
+    /// (ADR-0061): `{name, hash, duration}`.
+    pub clips: Vec<ImportedClipSummary>,
     pub audio_hash: Option<String>,
     /// Set when importing an `.hdr`/`.exr` environment map (ADR-0025).
     pub environment_map_hash: Option<String>,
@@ -583,11 +586,22 @@ impl ImportResult {
             "skin_hashes": self.skin_hashes,
             "skeleton_hash": self.skeleton_hash,
             "clip_hash": self.clip_hash,
+            "clips": self.clips,
             "audio_hash": self.audio_hash,
             "environment_map_hash": self.environment_map_hash,
             "parts": self.parts,
         })
     }
+}
+
+/// One imported animation clip, as `ImportResult::clips` reports it
+/// (ADR-0061).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportedClipSummary {
+    pub name: String,
+    pub hash: String,
+    /// Seconds.
+    pub duration: f32,
 }
 
 /// One imported glTF part, as `ImportResult::parts` reports it (ADR-0057).
@@ -778,6 +792,15 @@ pub fn import_asset_with(
                     .collect(),
                 skeleton_hash: imported.skeleton_hash.clone(),
                 clip_hash: imported.clip_hash.clone(),
+                clips: imported
+                    .clips
+                    .iter()
+                    .map(|c| ImportedClipSummary {
+                        name: c.name.clone(),
+                        hash: c.hash.clone(),
+                        duration: c.duration,
+                    })
+                    .collect(),
                 parts,
                 ..Default::default()
             })

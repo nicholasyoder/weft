@@ -13,10 +13,61 @@ use glam::{Mat4, Quat, Vec3};
 /// calls this once per animated entity per tick) deterministic for free,
 /// and what makes this function directly unit-testable without a `Sim`.
 pub fn sample(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4> {
-    let mut world = Vec::with_capacity(skeleton.joints.len());
-    for (i, joint) in skeleton.joints.iter().enumerate() {
-        let track = clip.tracks.iter().find(|t| t.joint as usize == i);
-        let local = local_matrix(joint, track, time);
+    skinning_matrices(skeleton, &local_poses(skeleton, clip, time))
+}
+
+/// Like [`sample`], for a crossfade (ADR-0061): `from` at `from_time`
+/// blended into `to` at `to_time` by `weight` (0 is all `from`, 1 all
+/// `to`), joint by joint in local space (translation and scale lerped,
+/// rotation nlerped along the shorter arc), before composing. Equally
+/// pure.
+pub fn sample_blend(
+    skeleton: &Skeleton,
+    from: (&AnimationClip, f32),
+    to: (&AnimationClip, f32),
+    weight: f32,
+) -> Vec<Mat4> {
+    let a = local_poses(skeleton, from.0, from.1);
+    let b = local_poses(skeleton, to.0, to.1);
+    let blended: Vec<Pose> = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| Pose {
+            translation: a.translation.lerp(b.translation, weight),
+            rotation: a.rotation.lerp(b.rotation, weight),
+            scale: a.scale.lerp(b.scale, weight),
+        })
+        .collect();
+    skinning_matrices(skeleton, &blended)
+}
+
+/// One joint's local transform.
+#[derive(Debug, Clone, Copy)]
+struct Pose {
+    translation: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+}
+
+fn local_poses(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Pose> {
+    skeleton
+        .joints
+        .iter()
+        .enumerate()
+        .map(|(i, joint)| {
+            let track = clip.tracks.iter().find(|t| t.joint as usize == i);
+            local_pose(joint, track, time)
+        })
+        .collect()
+}
+
+/// Composes local poses root-first into world matrices, then each times
+/// its joint's inverse bind matrix.
+fn skinning_matrices(skeleton: &Skeleton, poses: &[Pose]) -> Vec<Mat4> {
+    let mut world: Vec<Mat4> = Vec::with_capacity(skeleton.joints.len());
+    for (joint, pose) in skeleton.joints.iter().zip(poses) {
+        let local =
+            Mat4::from_scale_rotation_translation(pose.scale, pose.rotation, pose.translation);
         let world_matrix = match joint.parent {
             Some(parent) => world[parent as usize] * local,
             None => local,
@@ -32,7 +83,7 @@ pub fn sample(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4>
         .collect()
 }
 
-fn local_matrix(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Mat4 {
+fn local_pose(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Pose {
     let rest = &joint.local_rest_transform;
     let translation = track
         .and_then(|t| t.translation.as_ref())
@@ -46,7 +97,11 @@ fn local_matrix(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Mat4 {
         .and_then(|t| t.scale.as_ref())
         .map(|keys| sample_vec3(keys, time))
         .unwrap_or_else(|| Vec3::from(rest.scale));
-    Mat4::from_scale_rotation_translation(scale, rotation, translation)
+    Pose {
+        translation,
+        rotation,
+        scale,
+    }
 }
 
 /// The keyframe pair surrounding `time`: `(index_a, index_b, alpha)`.
@@ -214,5 +269,16 @@ mod tests {
         };
         let matrices = sample(&skeleton, &clip, 0.0);
         assert_eq!(matrices[1].w_axis.truncate(), Vec3::new(10.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn a_blend_is_its_ends_at_weights_zero_and_one() {
+        let (skeleton, clip) = moving_root_skeleton_and_clip();
+        let a = sample(&skeleton, &clip, 0.2);
+        let b = sample(&skeleton, &clip, 0.8);
+        let at = |w| sample_blend(&skeleton, (&clip, 0.2), (&clip, 0.8), w);
+        assert!(at(0.0)[0].abs_diff_eq(a[0], 1e-6));
+        assert!(at(1.0)[0].abs_diff_eq(b[0], 1e-6));
+        assert!((at(0.5)[0].w_axis.x - 5.0).abs() < 1e-5);
     }
 }

@@ -288,8 +288,20 @@ fn component_tables(
         &imported.skeleton_hash,
         &imported.clip_hash,
     ) {
+        out.push('\n');
+        // A file with several animations lists them all (ADR-0061); the
+        // Animator plays the first. One clip keeps the fragment as it was.
+        if imported.clips.len() > 1 {
+            out.push_str("# Clips (ADR-0061); write one's hash to `clip` to play it:\n");
+            for clip in &imported.clips {
+                out.push_str(&format!(
+                    "#   {} ({:.3} s): \"{}\"\n",
+                    clip.name, clip.duration, clip.hash
+                ));
+            }
+        }
         out.push_str(&format!(
-            "\n[{c}.Animator]\nskeleton = \"{skeleton_hash}\"\nclip = \"{clip_hash}\"\n"
+            "[{c}.Animator]\nskeleton = \"{skeleton_hash}\"\nclip = \"{clip_hash}\"\n"
         ));
     }
 }

@@ -18,7 +18,7 @@ pub use error::AssetError;
 pub use font_import::import_font;
 pub use gltf_import::{
     import_gltf, import_gltf_with, AlphaMode, Bounds, GltfImportOptions, ImportedAsset,
-    ImportedPart, MeshSpace, NodeTransform, UvTransform,
+    ImportedClip, ImportedPart, MeshSpace, NodeTransform, UvTransform,
 };
 pub use store::AssetStore;
 pub use texture_import::import_texture;

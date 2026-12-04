@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::animation::{AnimationClip, JointTrack, Keyframes};
 use crate::error::AssetError;
@@ -233,7 +233,22 @@ impl NodeTransform {
 pub struct ImportedAsset {
     pub parts: Vec<ImportedPart>,
     pub skeleton_hash: Option<String>,
+    /// The first of `clips`, the one `engine import`'s fragment plays.
     pub clip_hash: Option<String>,
+    /// Every glTF animation, one clip each, in the file's order
+    /// (ADR-0061). Empty without a skin.
+    pub clips: Vec<ImportedClip>,
+}
+
+/// One glTF animation, imported as one `AnimationClip` (ADR-0061).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedClip {
+    /// The animation's name, sanitized to `[A-Za-z0-9_-]` and made unique
+    /// like a part's (ADR-0057); `clip_<index>` when it has none.
+    pub name: String,
+    pub hash: String,
+    /// Seconds: its last keyframe's time.
+    pub duration: f32,
 }
 
 /// Imports every mesh primitive reachable from a glTF file's default scene
@@ -288,7 +303,7 @@ pub fn import_gltf_with(
     // How many primitives each part's mesh has, by part, for naming.
     let mut primitive_counts = Vec::new();
     let mut skeleton_hash = None;
-    let mut clip_hash = None;
+    let mut clips = Vec::new();
 
     for mesh_node in &mesh_nodes {
         let mesh = document
@@ -320,20 +335,15 @@ pub fn import_gltf_with(
                 let skeleton = ordering.build_skeleton(skin, &buffers, &label)?;
                 skeleton_hash = Some(store.put(&skeleton::encode(&skeleton)?)?);
 
-                clip_hash = match document.animations().count() {
-                    0 => None,
-                    1 => {
-                        let animation = document.animations().next().expect("count() == 1");
-                        let clip = build_animation_clip(&animation, &buffers, &ordering, &label)?;
-                        Some(store.put(&crate::animation::encode(&clip)?)?)
-                    }
-                    _ => {
-                        return Err(unsupported(
-                            &label,
-                            "glTF file contains more than one animation — only a single animation clip is supported",
-                        ))
-                    }
-                };
+                let names = crate::naming::clip_names(&document);
+                for (animation, name) in document.animations().zip(names) {
+                    let clip = build_animation_clip(&animation, &buffers, &ordering, &label)?;
+                    clips.push(ImportedClip {
+                        name,
+                        hash: store.put(&crate::animation::encode(&clip)?)?,
+                        duration: clip.duration,
+                    });
+                }
 
                 Some(ordering)
             }
@@ -594,7 +604,8 @@ pub fn import_gltf_with(
     Ok(ImportedAsset {
         parts,
         skeleton_hash,
-        clip_hash,
+        clip_hash: clips.first().map(|c| c.hash.clone()),
+        clips,
     })
 }
 
@@ -677,6 +688,57 @@ struct JointOrdering {
     /// glTF node index -> root-first joint index, for mapping an animation
     /// channel's target node to a joint.
     node_to_new: HashMap<usize, u16>,
+    /// Per root-first joint: for a root whose ancestors (nodes that aren't
+    /// joints, such as Blender's armature object) aren't all the identity,
+    /// their accumulated transform, folded into the root's rest pose and
+    /// its animation (ADR-0061), since `Skeleton` has no place for it.
+    root_offsets: Vec<Option<Mat4>>,
+}
+
+/// A similarity transform (translation, rotation, uniform scale) folded
+/// into a root joint: `offset * TRS(t, r, s)` is `TRS(t', r', s')` again.
+struct RootOffset {
+    translation: Vec3,
+    rotation: Quat,
+    scale: f32,
+}
+
+impl RootOffset {
+    fn of(m: Mat4, label: &str) -> Result<Self, AssetError> {
+        // A mirror comes back as a negative x scale; a shear as a matrix
+        // the decomposition doesn't rebuild.
+        let (scale, rotation, translation) = m.to_scale_rotation_translation();
+        let close = |a: f32, b: f32| (a - b).abs() <= 1e-5 * a.abs().max(b.abs());
+        let largest = m.abs().to_cols_array().into_iter().fold(1.0f32, f32::max);
+        let rebuilt = Mat4::from_scale_rotation_translation(scale, rotation, translation);
+        if scale.x <= 0.0
+            || !close(scale.x, scale.y)
+            || !close(scale.x, scale.z)
+            || !rebuilt.abs_diff_eq(m, 1e-4 * largest)
+        {
+            return Err(unsupported(
+                label,
+                "a skeleton's root joint sits under a node with a non-uniform scale, shear or mirror, which can't be folded into the joint",
+            ));
+        }
+        Ok(Self {
+            translation,
+            rotation,
+            scale: scale.x,
+        })
+    }
+
+    fn translation(&self, t: [f32; 3]) -> [f32; 3] {
+        (self.translation + self.rotation * (Vec3::from(t) * self.scale)).to_array()
+    }
+
+    fn rotation(&self, r: [f32; 4]) -> [f32; 4] {
+        (self.rotation * Quat::from_array(r)).to_array()
+    }
+
+    fn scale(&self, s: [f32; 3]) -> [f32; 3] {
+        (Vec3::from(s) * self.scale).to_array()
+    }
 }
 
 impl JointOrdering {
@@ -736,12 +798,46 @@ impl JointOrdering {
             .map(|(orig, n)| (n.index(), orig_to_new[orig]))
             .collect();
 
+        // A root's non-joint ancestors, accumulated root-down; `None` when
+        // they're all exactly the identity, which leaves the root's bits
+        // (and every existing skeleton's hash) as they were.
+        let local = |index: usize| {
+            let node = document
+                .nodes()
+                .nth(index)
+                .expect("index came from the document");
+            Mat4::from_cols_array_2d(&node.transform().matrix())
+        };
+        let root_offsets = new_to_orig
+            .iter()
+            .zip(&parent_new)
+            .map(|(&orig, parent)| {
+                if parent.is_some() {
+                    return None;
+                }
+                let mut offset = Mat4::IDENTITY;
+                let mut current = joint_nodes[orig].index();
+                while let Some(&p) = parents.get(&current) {
+                    offset = local(p) * offset;
+                    current = p;
+                }
+                (offset != Mat4::IDENTITY).then_some(offset)
+            })
+            .collect();
+
         Self {
             orig_to_new,
             new_to_orig,
             parent_new,
             node_to_new,
+            root_offsets,
         }
+    }
+
+    fn root_offset(&self, joint: u16, label: &str) -> Result<Option<RootOffset>, AssetError> {
+        self.root_offsets[joint as usize]
+            .map(|m| RootOffset::of(m, label))
+            .transpose()
     }
 
     fn build_skeleton(
@@ -772,7 +868,12 @@ impl JointOrdering {
         let mut joints = Vec::with_capacity(joint_nodes.len());
         for (new_idx, &orig) in self.new_to_orig.iter().enumerate() {
             let node = &joint_nodes[orig];
-            let (translation, rotation, scale) = node.transform().decomposed();
+            let (mut translation, mut rotation, mut scale) = node.transform().decomposed();
+            if let Some(offset) = self.root_offset(new_idx as u16, label)? {
+                translation = offset.translation(translation);
+                rotation = offset.rotation(rotation);
+                scale = offset.scale(scale);
+            }
             joints.push(Joint {
                 parent: self.parent_new[new_idx],
                 inverse_bind_matrix: inverse_bind_matrices[orig],
@@ -807,6 +908,19 @@ fn build_animation_clip(
             )
         })?;
 
+        match channel.sampler().interpolation() {
+            gltf::animation::Interpolation::Linear => {}
+            other => {
+                return Err(unsupported(
+                    label,
+                    &format!(
+                        "animation '{}' has a {other:?} channel; only LINEAR is supported (re-export it sampled, linear)",
+                        animation.name().unwrap_or("")
+                    ),
+                ))
+            }
+        }
+        let offset = joints.root_offset(joint, label)?;
         let reader = channel.reader(|b| Some(&buffers[b.index()]));
         let times: Vec<f32> = reader
             .read_inputs()
@@ -825,24 +939,38 @@ fn build_animation_clip(
             rotation: None,
             scale: None,
         });
+        fn keys<T>(
+            values: Vec<T>,
+            times: Vec<f32>,
+            label: &str,
+        ) -> Result<Keyframes<T>, AssetError> {
+            if values.len() != times.len() || times.is_empty() {
+                return Err(unsupported(
+                    label,
+                    "animation channel's input and output accessors differ in length",
+                ));
+            }
+            Ok(Keyframes { times, values })
+        }
         match outputs {
             ReadOutputs::Translations(iter) => {
-                track.translation = Some(Keyframes {
-                    times,
-                    values: iter.collect(),
-                });
+                let values = iter
+                    .map(|t| offset.as_ref().map_or(t, |o| o.translation(t)))
+                    .collect();
+                track.translation = Some(keys(values, times, label)?);
             }
             ReadOutputs::Rotations(rotations) => {
-                track.rotation = Some(Keyframes {
-                    times,
-                    values: rotations.into_f32().collect(),
-                });
+                let values = rotations
+                    .into_f32()
+                    .map(|r| offset.as_ref().map_or(r, |o| o.rotation(r)))
+                    .collect();
+                track.rotation = Some(keys(values, times, label)?);
             }
             ReadOutputs::Scales(iter) => {
-                track.scale = Some(Keyframes {
-                    times,
-                    values: iter.collect(),
-                });
+                let values = iter
+                    .map(|s| offset.as_ref().map_or(s, |o| o.scale(s)))
+                    .collect();
+                track.scale = Some(keys(values, times, label)?);
             }
             ReadOutputs::MorphTargetWeights(_) => {
                 return Err(unsupported(
@@ -924,6 +1052,31 @@ fn store_embedded_image(
                 .ok_or_else(invalid_buffer)?,
         )
         .to_rgba8(),
+        // 16 bits a channel (Blender writes a float map, such as an EXR
+        // normal or roughness map, as a 16-bit PNG): rounded to 8, the
+        // precision every material texture is stored at (ADR-0061).
+        Format::R16 | Format::R16G16 | Format::R16G16B16 | Format::R16G16B16A16 => {
+            let wide: Vec<u16> = data
+                .pixels
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| u16::from_ne_bytes(b))
+                .collect();
+            let (w, h) = (data.width, data.height);
+            let image =
+                match data.format {
+                    Format::R16 => image::ImageBuffer::from_raw(w, h, wide)
+                        .map(image::DynamicImage::ImageLuma16),
+                    Format::R16G16 => image::ImageBuffer::from_raw(w, h, wide)
+                        .map(image::DynamicImage::ImageLumaA16),
+                    Format::R16G16B16 => image::ImageBuffer::from_raw(w, h, wide)
+                        .map(image::DynamicImage::ImageRgb16),
+                    _ => image::ImageBuffer::from_raw(w, h, wide)
+                        .map(image::DynamicImage::ImageRgba16),
+                };
+            image.ok_or_else(invalid_buffer)?.to_rgba8()
+        }
         other => {
             return Err(AssetError::GltfUnsupported {
                 path: label.to_string(),

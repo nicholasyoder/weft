@@ -101,3 +101,69 @@ fn different_seeds_produce_identical_joint_palettes() {
     b["seed"] = serde_json::Value::Null;
     assert_eq!(a, b);
 }
+
+const CROSSFADE_SCENE: &str = "tests/fixtures/scenes/animation_crossfade.toml";
+
+fn run_crossfade(ticks: u64) -> serde_json::Value {
+    engine_cli::run_and_dump_with_assets_dir(
+        SimSource::Scene(CROSSFADE_SCENE.into()),
+        1,
+        ticks,
+        Path::new(ASSETS_DIR),
+    )
+    .unwrap()
+}
+
+/// The forearm's skinning matrix translation's x: `sin(angle)` for its
+/// rotation about Z around its joint at (0, 1, 0).
+fn forearm_x(json: &serde_json::Value) -> f64 {
+    entity(json, "arm")["components"]["JointPalette"]["matrices"][1][3][0]
+        .as_f64()
+        .unwrap()
+}
+
+/// A script writing `Animator.clip` (ADR-0061): "bend" plays until tick
+/// 30, then the fade blends from it into "wave" over 15 ticks, after which
+/// "wave" plays alone from where the script started it.
+#[test]
+fn a_script_switching_clips_crossfades_deterministically() {
+    // Tick 30: "bend" at 0.5 s, 45 degrees.
+    let at_switch = run_crossfade(30);
+    assert!((forearm_x(&at_switch) - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+    assert!(entity(&at_switch, "arm")["components"]["Animator"]
+        .get("fading")
+        .is_none());
+
+    // One tick into the fade: "bend" still almost all of it.
+    let first = run_crossfade(31);
+    let fading = &entity(&first, "arm")["components"]["Animator"]["fading"];
+    assert_eq!(
+        fading["clip"],
+        "632d2405c7df15af61d7abcfdc9d882f6045ebff71b95512c091299b998832b3"
+    );
+    assert!(forearm_x(&first) > 0.65, "{}", forearm_x(&first));
+
+    // Halfway through, between the two.
+    let middle = forearm_x(&run_crossfade(37));
+    assert!(middle.abs() < 0.6, "{middle}");
+
+    // Done: "wave" alone, 20 ticks in, about -30 degrees (nlerp, ADR-0015,
+    // puts a third of the way through a 90-degree key pair at 29.3).
+    let after = run_crossfade(50);
+    assert!(entity(&after, "arm")["components"]["Animator"]
+        .get("fading")
+        .is_none());
+    assert!(
+        (forearm_x(&after) + 0.489).abs() < 1e-3,
+        "{}",
+        forearm_x(&after)
+    );
+
+    assert!(engine_cli::verify_scenario_determinism_with_assets_dir(
+        SimSource::Scene(CROSSFADE_SCENE.into()),
+        1,
+        60,
+        Path::new(ASSETS_DIR),
+    )
+    .is_ok());
+}

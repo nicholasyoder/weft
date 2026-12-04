@@ -68,6 +68,22 @@ pub(crate) fn name_parts(parts: &mut [ImportedPart], primitive_counts: &[usize])
     }
 }
 
+/// Each of a file's animations' clip names (ADR-0061), in the file's
+/// order: its name sanitized, else `clip_<index>`, made unique like a
+/// part's.
+pub(crate) fn clip_names(document: &gltf::Document) -> Vec<String> {
+    let bases: Vec<String> = document
+        .animations()
+        .map(|a| {
+            a.name()
+                .map(sanitize)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("clip_{}", a.index()))
+        })
+        .collect();
+    dedupe(&bases)
+}
+
 /// Every character outside `[A-Za-z0-9_-]` becomes `_`, so a name is a
 /// bare TOML key and a valid prefab path segment (no `/`).
 pub(crate) fn sanitize(name: &str) -> String {

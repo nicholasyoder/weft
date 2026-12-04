@@ -378,3 +378,46 @@ fn import_layout_options_that_cant_apply_are_structured_errors() {
     assert!(!assets_dir.exists());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A glTF with several animations (ADR-0061) imports one clip each:
+/// `clips` lists them by name, `clip_hash` is the first, and the fragment
+/// plays the first and names the rest in a comment, still loading as a
+/// scene.
+#[test]
+fn every_animation_is_a_clip_in_the_json_and_the_fragment() {
+    let dir = scratch_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let skinned = std::path::Path::new("../engine-assets/tests/fixtures");
+    let mut gltf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(skinned.join("skinned.gltf")).unwrap())
+            .unwrap();
+    let mut wave = gltf["animations"][0].clone();
+    wave["name"] = "wave".into();
+    gltf["animations"][0]["name"] = "bend".into();
+    gltf["animations"].as_array_mut().unwrap().push(wave);
+    std::fs::copy(skinned.join("skinned.bin"), dir.join("skinned.bin")).unwrap();
+    let file = dir.join("two_clips.gltf");
+    std::fs::write(&file, gltf.to_string()).unwrap();
+
+    let json = import_json(&[file.to_str().unwrap()], &dir.join("assets"));
+    let clips = json["clips"].as_array().unwrap();
+    let names: Vec<&str> = clips.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["bend", "wave"]);
+    assert_eq!(json["clip_hash"], clips[0]["hash"]);
+    assert_eq!(clips[0]["duration"], 1.0);
+    let fragment = json["fragment"].as_str().unwrap();
+    for clip in clips {
+        let line = format!(
+            "#   {} (1.000 s): {}",
+            clip["name"].as_str().unwrap(),
+            clip["hash"]
+        );
+        assert!(fragment.contains(&line), "no '{line}' in:\n{fragment}");
+    }
+    assert!(fragment.contains(&format!("clip = {}", clips[0]["hash"])));
+
+    let scene = dir.join("scene.toml");
+    std::fs::write(&scene, fragment).unwrap();
+    assert_eq!(inspect_names(&scene), ["mesh"]);
+    std::fs::remove_dir_all(&dir).ok();
+}

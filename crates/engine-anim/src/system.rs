@@ -6,7 +6,7 @@ use engine_assets::{animation, skeleton, AssetError, AssetStore};
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, JointPalette};
 
-use crate::components::Animator;
+use crate::components::{Animator, ClipTime, Fading};
 use crate::sampling;
 
 /// Lazily-decoded skeleton/clip data, held in a `Sim`'s `Resources` bag —
@@ -100,23 +100,64 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             let mut animator = args.world.get::<&mut Animator>(entity).expect(
                 "entity came from a query over &Animator taken moments ago on this same world",
             );
+            let animator = &mut *animator;
 
             cache.ensure_clip(&store, &animator.clip)?;
-            let duration = cache.clip(&animator.clip).duration.max(f32::EPSILON);
-
-            if animator.playing {
-                animator.time += args.dt * animator.speed;
-            }
-            animator.time = if animator.looping {
-                animator.time.rem_euclid(duration)
-            } else {
-                animator.time.clamp(0.0, duration)
-            };
-
             cache.ensure_skeleton(&store, &animator.skeleton)?;
+
+            // A changed `clip` (ADR-0061): with a fade, the clip it was
+            // playing becomes the outgoing side of a crossfade, from where
+            // it was; without one, it's a cut. A clip changed again mid-fade
+            // starts a fresh fade from the one that was fading in.
+            if let Some(sampled) = &animator.sampled {
+                if sampled.clip != animator.clip {
+                    animator.fading = (animator.fade > 0.0).then(|| Fading {
+                        clip: sampled.clip.clone(),
+                        time: sampled.time,
+                        elapsed: 0.0,
+                    });
+                }
+            }
+
+            let step = if animator.playing {
+                args.dt * animator.speed
+            } else {
+                0.0
+            };
+            let duration = cache.clip(&animator.clip).duration;
+            animator.time = advance(animator.time, step, duration, animator.looping);
+
+            if let Some(fading) = &mut animator.fading {
+                cache.ensure_clip(&store, &fading.clip)?;
+                let duration = cache.clip(&fading.clip).duration;
+                fading.time = advance(fading.time, step, duration, animator.looping);
+                fading.elapsed += args.dt;
+                if fading.elapsed >= animator.fade {
+                    animator.fading = None;
+                }
+            }
+
+            animator.sampled = Some(ClipTime {
+                clip: animator.clip.clone(),
+                time: animator.time,
+            });
+
             let skeleton = cache.skeleton(&animator.skeleton);
             let clip = cache.clip(&animator.clip);
-            sampling::sample(skeleton, clip, animator.time)
+            match &animator.fading {
+                Some(fading) => {
+                    let t = (fading.elapsed / animator.fade).clamp(0.0, 1.0);
+                    // Smoothstep: the fade eases in and out of both poses.
+                    let weight = t * t * (3.0 - 2.0 * t);
+                    sampling::sample_blend(
+                        skeleton,
+                        (cache.clip(&fading.clip), fading.time),
+                        (clip, animator.time),
+                        weight,
+                    )
+                }
+                None => sampling::sample(skeleton, clip, animator.time),
+            }
         };
 
         let palette = JointPalette {
@@ -125,4 +166,16 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         let _ = args.world.insert_one(entity, palette);
     }
     Ok(())
+}
+
+/// A clip's clock `step` seconds on: wrapped into `[0, duration)` when it
+/// loops, held in `[0, duration]` when it doesn't.
+fn advance(time: f32, step: f32, duration: f32, looping: bool) -> f32 {
+    let duration = duration.max(f32::EPSILON);
+    let time = time + step;
+    if looping {
+        time.rem_euclid(duration)
+    } else {
+        time.clamp(0.0, duration)
+    }
 }

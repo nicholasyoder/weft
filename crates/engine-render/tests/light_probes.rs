@@ -302,3 +302,80 @@ fn hiding_a_mesh_recaptures_only_when_the_probes_see_it() {
     assert!(captured, "showing it didn't recapture them");
     assert!(shown != hidden);
 }
+
+/// A skinned mesh posed by its `JointPalette` (the alley's rat, ADR-0061):
+/// out of the probes (`in_light_probes = false`, ADR-0059), a new pose
+/// every frame recaptures nothing; in them, it recaptures. Either way the
+/// frame is a fresh context's.
+#[test]
+fn an_animated_skinned_mesh_out_of_the_probes_never_recaptures_them() {
+    use engine_core::JointPalette;
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine-assets/tests/fixtures/skinned.gltf");
+    let store_dir = std::env::temp_dir().join(format!(
+        "engine-render-skinned-probes-{}",
+        std::process::id()
+    ));
+    let imported =
+        engine_assets::import_gltf(&fixture, &engine_assets::AssetStore::new(&store_dir)).unwrap();
+    let part = &imported.parts[0];
+    // The two-joint arm's forearm bent by `angle` about Z.
+    let palette = |angle: f32| JointPalette {
+        matrices: vec![
+            glam::Mat4::IDENTITY.to_cols_array_2d(),
+            (glam::Mat4::from_translation(Vec3::Y)
+                * glam::Mat4::from_rotation_z(angle)
+                * glam::Mat4::from_translation(-Vec3::Y))
+            .to_cols_array_2d(),
+        ],
+    };
+
+    for in_light_probes in [false, true] {
+        let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+        let (mut world, environment) = room(BASE);
+        let arm = world.spawn((
+            Transform::from_position(Vec3::new(1.0, 0.0, 0.5)),
+            MeshRef {
+                mesh: MeshKind::Asset(part.mesh_hash.clone()),
+                skin: part.skin_hash.clone(),
+                tangent: None,
+                casts_shadow: true,
+                two_sided_shadow: false,
+                in_light_probes,
+                visible: true,
+            },
+            Material {
+                color: [0.2, 0.8, 0.3],
+                ..Material::default()
+            },
+            palette(0.0),
+        ));
+        let mut render = |world: &hecs::World| {
+            let reused = render_scene_with_context(
+                &mut ctx,
+                world,
+                SIZE,
+                SIZE,
+                &store_dir,
+                environment.clone(),
+            )
+            .unwrap();
+            let fresh = render_scene(world, SIZE, SIZE, &store_dir, environment.clone()).unwrap();
+            assert!(reused == fresh, "the reused context differs");
+            (reused, ctx.last_stats().probes.views > 0)
+        };
+        let (first, captured) = render(&world);
+        assert!(captured, "the first frame captures");
+        for (i, angle) in [0.4, 0.8, 1.2].into_iter().enumerate() {
+            *world.get::<&mut JointPalette>(arm).unwrap() = palette(angle);
+            let (frame, captured) = render(&world);
+            assert!(frame != first, "pose {i} drew nothing new");
+            assert_eq!(
+                captured, in_light_probes,
+                "pose {i}, in_light_probes = {in_light_probes}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&store_dir).ok();
+}
