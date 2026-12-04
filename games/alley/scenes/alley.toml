@@ -16,16 +16,16 @@
 #        +=barriers=fence=(lamp)+
 #              z = +21   the alley's mouth
 #
-# The walls are three prefabs generated from the facade kits
-# (facades.toml, assets-src/facades.py); the props are prefabs from
-# props.toml, each placed with a Transform. A lamp's light is one of its
+# The walls are three prefabs built from the facade kits' modules
+# (walls.toml, placing the module libraries in kit/); the props are
+# prefabs from props.toml, each placed with a Transform. A lamp's light is one of its
 # prefab's parts.
 #
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position. Both
 # are the engine's shared controller (engine-controller, ADR-0046).
 
-prefab_files = ["props.toml", "facades.toml"]
+prefab_files = ["props.toml", "walls.toml"]
 
 # Dusk: the sun has just set, leaving a pink-orange band low in the sky
 # under a lilac one. The band's brightest stretch is at atan2(z, x) = 45

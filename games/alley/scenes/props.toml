@@ -1,8 +1,8 @@
 # The alley's props, defined once and placed by scenes/alley.toml (prefabs,
 # ADR-0035). Each is a Poly Haven scan (assets-src/polyhaven.toml): its
 # mesh parts, their material, and a fixed collider sized from the mesh's
-# bounds (ADR-0034). The walls themselves are in facades.toml, which is
-# generated.
+# bounds (ADR-0034). The walls are in walls.toml, built from the facade
+# kits' module libraries (kit/).
 #
 # `engine import` bakes each glTF node's placement into its mesh, and
 # several of these files hold two variants side by side (a clean and a

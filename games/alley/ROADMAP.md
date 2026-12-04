@@ -4,10 +4,9 @@ A back alley at dusk going into night, between a three-storey apartment block an
 
 ```
 cargo build -p engine-cli --bin engine
-python3 tools/asset-fetch/polyhaven.py games/alley/assets-src/polyhaven.toml --assets-dir games/alley/assets   # needs Pillow: restores the glass's alpha (P21)
+python3 tools/asset-fetch/polyhaven.py games/alley/assets-src/polyhaven.toml --assets-dir games/alley/assets   # needs Pillow: restores the glass's alpha (P21); also writes the kit libraries scenes/kit/*.toml
 python3 tools/asset-fetch/direct.py games/alley/assets-src/audio.toml --assets-dir games/alley/assets   # needs ffmpeg + numpy
-python3 games/alley/assets-src/facades.py              # only after editing its layout tables: regenerates scenes/facades.toml
-python3 games/alley/assets-src/check_layout.py         # after moving anything: z-fighting kit pieces, props in walls or each other, props off the ground
+cargo build -p alley && python3 games/alley/assets-src/check_layout.py   # after moving anything: z-fighting kit pieces, props in walls or each other, props off the ground
 cargo run -p alley                                     # play: mouse or arrows look, WASD walks, Shift jogs, Space jumps, Esc quits
 cargo run -p alley -- render --to shot.png             # one headless frame, 1280x720, 1 s in (lamps still off; --ticks 720 after they're on, 10800 at night)
 cargo run -p alley -- mix --to amb.wav --ticks 3600    # one minute of the ambience, headless

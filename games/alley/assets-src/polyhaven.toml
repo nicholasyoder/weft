@@ -9,8 +9,8 @@
 # The store (games/alley/assets/) is gitignored, as the campsite's is
 # (ADR-0027): import re-encodes JPEG as PNG, so it's a few times the size
 # of these sources. Everything is at 1K (2K for the sky): ~78 MB of
-# downloads, a ~190 MB store. The collection's fire escape and gutters are kits laid out
-# the same way, left for later (alley P3).
+# downloads, a ~190 MB store. The collection's fire escape and gutters
+# are kits laid out the same way, left for later (alley P3).
 
 # The sky and its light: a clear dusk, the sun just set, a pink-orange
 # band low on one side under a lilac sky. A "pure sky" with no ground, so
@@ -35,15 +35,51 @@ kind = "texture"
 
 # The two walls of the alley. Each is a modular kit, laid out in its glTF
 # as a catalogue of 3 m modules (walls with and without windows and
-# doors, corners, trims), not as one assembled building.
-# assets-src/facades.py assembles walls from them into scenes/facades.toml.
+# doors, corners, piers, trims and their end caps), not as one assembled
+# building. Each is also imported as a kit (ADR-0057) into a module
+# library under scenes/kit/, one prefab per module at its own origin,
+# named after the kit (the two kits share module names, and prefab names
+# are one namespace, alley P36). scenes/walls.toml builds the alley's
+# walls from those modules. The kits' materials get the alley's settings
+# here, since a wall can't override what its modules set (alley P37):
+#
+# - Every piece's ARM map is its occlusion map too (ADR-0043).
+# - Every piece is one-sided: the glTFs say doubleSided (Blender's
+#   default, P25), but the walls are only seen from the alley.
+# - Every piece casts shadows from both sides: the walls are shells with
+#   no backs, and the moon, from the south-west, sees the west wall's
+#   back (ADR-0053, P31).
+# - The window and door glass (`"blend"`, drawn over a dark room,
+#   ADR-0048) is darker than the scan's dusty film, which reads as a pale
+#   sheet. Its color darkens the film's diffuse only; its reflections
+#   stay. A lit window sets it back to 1 and glows (scenes/walls.toml).
 [[asset]]
 id = "modular_urban_apartments_facade"
 kind = "model"
+[asset.kit]
+out = "../scenes/kit/apartments.toml"
+prefix = "apartments_"
+arm_occlusion = true
+[asset.kit.components.MeshRef]
+two_sided_shadow = true
+[asset.kit.components.Material]
+double_sided = false
+[asset.kit.parts.glass.components.Material]
+color = [0.4, 0.4, 0.4]
 
 [[asset]]
 id = "modular_factory_facade"
 kind = "model"
+[asset.kit]
+out = "../scenes/kit/factory.toml"
+prefix = "factory_"
+arm_occlusion = true
+[asset.kit.components.MeshRef]
+two_sided_shadow = true
+[asset.kit.components.Material]
+double_sided = false
+[asset.kit.parts.windows_glass.components.Material]
+color = [0.4, 0.4, 0.4]
 
 # Lights: a pole street lamp, a wall lamp on a bracket, and a floodlight
 # over the shutter.
