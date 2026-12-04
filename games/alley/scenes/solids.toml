@@ -176,17 +176,6 @@ part = [
   { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.475, 0.425, 0.265] }, offset = [-1.505, 2.575, -0.235] } },
 ]
 
-# factory_wall_door_centered_small_01 with nothing in its 1.0 x 2.2 m
-# hole: the scene's roller shutter covers it, with its own collider. The
-# back closes the hole 20 cm in, behind the shutter.
-[prefab.factory_shutter_opening_solid]
-part = [
-  { name = "wall_left", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.5, 0.25] }, offset = [-2.5, 1.5, -0.25] } },
-  { name = "back", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.1, 0.15] }, offset = [-1.5, 1.1, -0.35] } },
-  { name = "wall_right", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.5, 0.25] }, offset = [-0.5, 1.5, -0.25] } },
-  { name = "head", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.4, 0.25] }, offset = [-1.5, 2.6, -0.25] } },
-]
-
 # factory_wall_door_garage_door_01 and its doors (factory_door_garage_door_01),
 # 6 m wide: a pedestrian door (1.07 m, 0.29 m back) and the roller door
 # (3.1 m, 0.31 m back, between 6 cm reveals at 0.26), each in a gap of the
@@ -219,6 +208,27 @@ part = [
 part = [
   { name = "pier", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.15, 1.5, 0.29] }, offset = [0.0, 1.5, -0.21] } },
   { name = "pedestal", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.2, 0.375, 0.315] }, offset = [0.0, 0.375, -0.185] } },
+]
+
+# The end wall's (walls.toml): a garden wall seen from both sides since
+# M3's errand opens the gate onto the yard, so its solids reach out to its
+# faces on both sides instead of 0.5 m back: the plain wall (5 cm each
+# way, inside the dados), the dado (10 cm proud each side), and the pier
+# (8 cm) with its pedestal (13 cm), mirrored by end_wall_back's modules.
+[prefab.end_wall_wall_solid]
+part = [
+  { name = "wall", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.5, 1.5, 0.05] }, offset = [-1.5, 1.5, 0.0] } },
+]
+
+[prefab.end_wall_dado_solid]
+part = [
+  { name = "dado", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [1.5, 0.275, 0.1] }, offset = [-1.5, 0.275, 0.0] } },
+]
+
+[prefab.end_wall_pier_solid]
+part = [
+  { name = "pier", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.15, 1.5, 0.08] }, offset = [0.0, 1.5, 0.0] } },
+  { name = "pedestal", components.RigidBody = { body_type = "fixed" }, components.Collider = { shape = { kind = "box", half_extents = [0.2, 0.375, 0.13] }, offset = [0.0, 0.375, 0.0] } },
 ]
 
 # --- The fittings (scenes/fittings.toml) ---------------------------------

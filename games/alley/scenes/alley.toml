@@ -1,7 +1,8 @@
 # The second vertical slice (games/alley/ROADMAP.md): a back alley at dusk
 # built from Poly Haven's CC0 "hidden_alley" collection
 # (assets-src/polyhaven.toml), walked in first person. Mouse (or the arrow
-# keys) looks, WASD walks, Shift jogs, Space jumps, Esc quits.
+# keys) looks, WASD walks, Shift jogs, Space jumps, left click takes a key
+# or tries a door, Esc quits.
 #
 # Layout, seen from above (north is -Z, the way the player faces at the
 # start):
@@ -32,6 +33,9 @@
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position. Both
 # are the engine's shared controller (engine-controller, ADR-0046).
+# "errand" casts the view's ray from that camera, and moves the doors,
+# whose colliders follow at the next physics step (ADR-0059); "audio"
+# plays its rattle.
 
 prefab_files = ["props.toml", "walls.toml", "fittings.toml", "poles.toml", "wires.toml", "street.toml"]
 
@@ -104,6 +108,9 @@ shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
 [entity.components.FirstPerson]
 yaw = 0.0
 pitch = 0.05
+# The errand (src/errand.rs): the keys it carries and the doors it has
+# opened, in order. Left click takes a key or tries a door within reach.
+[entity.components.Errand]
 
 # Exposure -1.75 against the sky at full brightness (P1: +0.5 against the
 # dimmed sky until M1), which shows the sky 1.4 times as bright as before,
@@ -259,12 +266,30 @@ components.Transform = { position = [3.0, 3.5, -19.5], rotation = [0, -0.7071068
 # The roller shutter in the factory's door opening (the east wall's
 # ground floor, column 4, centred at z = -7.5): the hole is 1.0 x 2.2 m,
 # so the 1.08 x 2.4 m shutter covers it and fits the dado's gap exactly.
+# The errand's first door: the small key unlocks it, and its curtain
+# rolls up on the factory's door, with the gate key hanging from its
+# handle (below).
 # The floodlight is beside it, not above it, where the shutter's roller
 # box would stand between the lamp and the ground it lights.
 [[entity]]
 name = "shutter"
 prefab = "roller_shutter"
 components.Transform = { position = [3.0, 0.0, -7.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+
+# The errand's keys (props.toml). The small key lies on top of the
+# electrical cabinet (1.12 m), near its front edge, between the first two
+# wall lamps. The gate key hangs from the lever handle of the factory's
+# door behind the shutter (8 cm behind the curtain, 1 m up, its shank
+# down and its face to the alley), so it shows once the shutter is up.
+[[entity]]
+name = "small_key"
+prefab = "small_key"
+components.Transform = { position = [2.56, 1.12, 7.56], rotation = [0, 0.9659258, 0, 0.2588190] }
+
+[[entity]]
+name = "gate_key"
+prefab = "gate_key"
+components.Transform = { position = [3.05, 1.0, -7.22], rotation = [0.7071068, -0.7071068, 0, 0] }
 
 [[entity]]
 name = "floodlight"
@@ -423,6 +448,32 @@ name = "yard_east"
 prefab = "yard_side"
 components.Transform = { position = [12.0, 0.0, -30.0], rotation = [0, -0.7071068, 0, 0.7071068] }
 
+# The yard's south side, built since M3's errand opens the gate onto it:
+# the end wall's yard face, and the ends of the alley's two buildings
+# either side, all facing -Z along z = -21 (frames running west); and the
+# yard's walls' colliders.
+[[entity]]
+name = "end_wall_back"
+prefab = "end_wall_back"
+components.Transform = { position = [3.0, 0.0, -21.0], rotation = [0, 1, 0, 0] }
+
+[[entity]]
+name = "yard_south_west"
+prefab = "yard_south_west"
+components.Transform = { position = [-3.0, 0.0, -21.0], rotation = [0, 1, 0, 0] }
+
+[[entity]]
+name = "yard_south_east"
+prefab = "yard_south_east"
+components.Transform = { position = [12.0, 0.0, -21.0], rotation = [0, 1, 0, 0] }
+
+# (A body needs a Transform to be registered at all, even at the origin:
+# without one, physics skips it silently, P51.)
+[[entity]]
+name = "yard_solids"
+prefab = "yard_solids"
+components.Transform = { position = [0.0, 0.0, 0.0] }
+
 [[entity]]
 name = "yard_lamp"
 prefab = "yard_lamp"
@@ -511,6 +562,19 @@ name = "city"
 clip = "5022f43453b7b056f9679979a1c61816cca5b28e61cdc4c952d17e38b135fb17"
 volume = 0.35
 
+# The errand's prompt (src/errand.rs), in pixels for the 1280x720 window:
+# centred just below the middle of the view, where the campsite's is. It
+# says what a click does on what's in view, or the last notice.
+[[entity]]
+name = "errand_prompt"
+[entity.components.Text]
+content = ""
+x = 640.0
+y = 440.0
+size = 28.0
+[entity.components.ErrandPrompt]
+centre = 640.0
+
 [[system]]
 name = "nightfall"
 [[system]]
@@ -519,5 +583,7 @@ name = "first_person"
 name = "physics"
 [[system]]
 name = "first_person_camera"
+[[system]]
+name = "errand"
 [[system]]
 name = "audio"

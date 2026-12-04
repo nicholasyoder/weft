@@ -24,6 +24,8 @@ const STREET_BUILDINGS: &[&str] = &[
     "yard_back/",
     "yard_west/",
     "yard_east/",
+    "yard_south_west/",
+    "yard_south_east/",
 ];
 
 fn alley(args: &[&str]) -> std::process::Output {
@@ -176,7 +178,8 @@ fn the_walls_are_built_from_the_kits_modules() {
         );
         assert_eq!(material["double_sided"], false, "{name}");
     }
-    assert_eq!(pieces, 441);
+    // 441 until M3 put the factory's door behind the shutter (2 pieces).
+    assert_eq!(pieces, 443);
     // A bay is named after its storey and column, its pieces after their
     // role in it, and a multi-material module's leaves after the material.
     let module = |name: &str| named(&world, name)["components"]["ScenePrefab"].clone();
@@ -338,7 +341,7 @@ fn the_walls_cast_shadows_from_both_sides() {
             continue;
         };
         let name = c["SceneName"].as_str().unwrap_or_default();
-        let wall = ["west_wall/", "east_wall/", "end_wall/"]
+        let wall = ["west_wall/", "east_wall/", "end_wall/", "end_wall_back/"]
             .iter()
             .chain(STREET_BUILDINGS)
             .any(|p| name.starts_with(p));
@@ -349,7 +352,9 @@ fn the_walls_cast_shadows_from_both_sides() {
             assert_ne!(c["Material"]["double_sided"], true, "{name}");
         }
     }
-    assert_eq!(wall_parts, 441 + 1_256);
+    // The alley's walls, the street's buildings, and (M3) the yard's south side:
+    // the end wall's yard face and the two buildings' ends.
+    assert_eq!(wall_parts, 443 + 1_256 + 115);
 }
 
 /// The light probes (ADR-0054, P1): their inner boxes (each box shrunk by
@@ -769,9 +774,15 @@ fn wall_fixtures_hang_on_plain_wall() {
             let prefix = format!("{wall}/f{storey}c{column:02}/");
             for name in names.iter().filter(|n| n.starts_with(&prefix)) {
                 let role = name[prefix.len()..].split('/').next().unwrap();
-                // A plain wall and its dado, and their solids.
+                // A plain wall and its dado, and their solids; and in the
+                // shutter's bay, the door behind the shutter, whose frame
+                // the floodlight stands 0.5 m clear of (it was placed
+                // beside the shutter, which is wider than the hole).
+                let shutter_bay =
+                    prefix == "east_wall/f0c04/" && ["door", "door_solid"].contains(&role);
                 assert!(
-                    ["wall", "dado", "band", "wall_solid", "dado_solid"].contains(&role),
+                    shutter_bay
+                        || ["wall", "dado", "band", "wall_solid", "dado_solid"].contains(&role),
                     "{instance} hangs over {name}"
                 );
             }

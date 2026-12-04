@@ -1484,3 +1484,28 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - `Input` is now inserted per tick rather than per frame; nothing reads it between ticks.
 - The latch applies to keys too, so a key tap shorter than a tick no longer vanishes.
 - No alley change: the key, its pickup on a left click and the errand are game work.
+
+## Phase 64 — Alley: the errand, a key, the shutter and the gate — **done** (2026-12-04)
+
+**Goal**: game-side alley M3 work, the first item: the errand, built on the engine's M3 items (moving doors, ADR-0059; the visibility switch, ADR-0060; placed one-shots, ADR-0062; mouse buttons, ADR-0063). A small key in the alley opens the roller shutter; behind it hangs the key to the iron gate, which swings open onto the yard.
+
+- **The errand's components** (`games/alley/src/errand.rs`, system `errand` after `first_person_camera`): `Errand` on the player (reach, keys held, doors opened, done, the current target, the notice and the click edge), `ErrandKey` on each key's parts, `Door` on each moving part (a `slide` or a `swing` about a hinge, the key it needs, its duration, whether it hides once open, its locked sound, and its progress and closed pose), and `ErrandPrompt` on a centred `Text`. Everything is visible in `inspect`. — **done**
+- **The click**: a fresh left press casts a ray from the camera to 2 m. A key is hidden (`MeshRef.visible = false`) and its sensor despawned; a door with its key held opens; a door without it plays the rattle at the hit point and says it's locked for 2 s. A prompt under the crosshair says what a click would do. — **done**
+- **The movers**: kinematic bodies written each tick with smoothstep easing. The shutter's curtain slides up 2.1 m in 2.5 s and is hidden once up; the gate's leaves swing 70° in 3 s onto the yard. All out of the probes. — **done**
+- **Assets**: a fetch hook splits the shutter's curtain from its frame in Blender (`polyhaven.py`'s `[asset.convert] from = "gltf"`, `tools/asset-fetch/hooks/rollershutter_door.py`, *alley P52*); a CC0 iron-gate rattle, cut to one shake by `direct.py`'s new `[asset.clip]`. The keys are built from primitives (*alley P50*). — **done**
+- **The yard's south side**, walkable now: the end wall's back and the two buildings' ends facing the yard, with colliders. The shutter opening holds the kit's door, with the gate key on its lever. — **done**
+- **`check_layout.py`** checks the yard's new pieces like the other buildings, reads a converted asset's glTF, and skips sensors in the collision check. — **done**
+- **The car** is skipped; the rat's path and the placed sounds are the next items. — **deferred**
+
+**Definition of done**:
+- `games/alley/tests/errand.rs`: both keys out and both doors shut at the start; a locked door rattles (in `SoundsPlayed`) and says so; a click needs a fresh press; a key out of reach isn't taken; the whole errand driven headlessly through to the yard's back wall; that run's determinism; the yard holds the player in. `errand.rs` unit tests: the slide, the swing about its hinge, exactly one motion. `alley test --ticks 120` passes.
+- `check_layout.py`: 0 fighting pairs in every wall and building (the yard's three new ones included), no prop overlaps but the shutter's frame and curtain against the door they stand in front of (loose boxes, fine in the renders), the reachable area at the start unchanged (201.6 m²).
+- radv (RX 9060 XT), 1280×720, a temporary bench on a reused context, since deleted: the shutter view 7.15 ms still, 9.48 ms with the curtain moving; the gate view 7.51 → 9.53 ms with the leaves moving. No probe recaptures while they move.
+- Screenshots (tick 720): `games/alley/screenshots/2026-12-04-m3-errand-{key,shutter-closed,shutter-open,gate-key,gate-open,yard}.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change. One new engine backlog item: a body without a `Transform` is silently left out of physics (*alley P51*): the yard's colliders, a prefab instance placed without one, didn't collide. It should fail loudly.
+- `PhysicsState::cast_ray` hits sensors, so a key's sensor is despawned on pickup rather than left behind.
+- The gate's leaves' colliders overlap 7 cm at the middle, so the closed gate has no seam for the capsule to slide into.
+- Not play-tested in a window here. The M3 look questions are in the alley roadmap.

@@ -71,7 +71,7 @@ CACHE = os.path.join(ROOT, "assets-src", ".cache")
 ASSETS = os.path.join(ROOT, "assets")
 SCENES = os.path.join(ROOT, "scenes")
 SCENE = os.path.join(SCENES, "alley.toml")
-WALLS = {"west_facade": "west_wall", "east_facade": "east_wall", "end_wall": "end_wall"}
+WALLS = {"west_facade": "west_wall", "east_facade": "east_wall", "end_wall": "end_wall", "end_wall_back": "end_wall_back"}
 # The buildings past the alley's ends (scenes/street.toml), checked like
 # the walls. yard_side is placed twice (yard_west, yard_east).
 STREET = {
@@ -84,6 +84,8 @@ STREET = {
     "east_end": "east_end",
     "yard_back": "yard_back",
     "yard_side": "yard_west",
+    "yard_south_west": "yard_south_west",
+    "yard_south_east": "yard_south_east",
 }
 BUILDINGS = tuple(WALLS.values()) + tuple(STREET.values()) + ("yard_east",)
 SIDEWALKS = "sidewalks"  # street.toml: the ground the street's lamps stand on
@@ -110,6 +112,12 @@ def kits():
 
 
 def gltf_path(asset):
+    """The glTF the fetch imports: Blender's conversion if the entry has
+    one (`[asset.convert]`), else the alpha-restored file, else the
+    download."""
+    converted = os.path.join(CACHE, asset, "1k", "converted", f"{asset}.gltf")
+    if os.path.exists(converted):
+        return converted
     alpha = os.path.join(CACHE, asset, "1k", f"{asset}.alpha.gltf")
     return alpha if os.path.exists(alpha) else os.path.join(CACHE, asset, "1k", f"{asset}.gltf")
 
@@ -515,7 +523,8 @@ def check_collision(alley, found, scene):
                     vis[s][i[m], k[m]] = True
                     vis_owner[i[m], k[m]] = len(names) - 1
         shape = c.get("Collider", {}).get("shape")
-        if shape is None or shape["kind"] == "half_space" or "FirstPerson" in c:
+        # A sensor (a key's, for the click's ray) doesn't block.
+        if shape is None or shape["kind"] == "half_space" or "FirstPerson" in c or c["Collider"].get("sensor"):
             continue
         if abs(R[1, 1] - 1) > 1e-6:
             sys.exit(f"error: {c['SceneName']}'s collider is tilted; this check assumes turns about Y")

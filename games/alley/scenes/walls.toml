@@ -163,8 +163,8 @@ part = [
 # --- Bays: the factory (modular_factory_facade) --------------------------
 
 # The ground floor, with the dado band. The shutter opening is a door's
-# wall and dado with nothing in the hole: the scene's roller shutter
-# covers it.
+# bay (wall, door and dado) with the scene's roller shutter over the hole:
+# rolled up (M3's errand), it shows the door behind it.
 
 [prefab.factory_bay_plain_ground]
 part = [
@@ -186,8 +186,9 @@ part = [
 [prefab.factory_bay_shutter_opening_ground]
 part = [
   { name = "wall", prefab = "factory_wall_door_centered_small_01" },
+  { name = "door", prefab = "factory_door_centered_small_01" },
   { name = "dado", prefab = "factory_dado_door_centered_small_01" },
-  { name = "wall_solid", prefab = "factory_shutter_opening_solid" },
+  { name = "door_solid", prefab = "factory_door_small_solid" },
   { name = "dado_solid", prefab = "factory_dado_door_solid" },
 ]
 
@@ -464,8 +465,9 @@ part = [
 # with its pedestal in the dado and its cap in the crown, so the opening
 # is 3 m between the pedestals (the gate's leaves are 2.87 m). The crown
 # is carried across the opening as a lintel, its ends inside the caps.
-# Its solids are its modules': the plain wall and dado each side, and the
-# piers with their pedestals, which frame the gate's collider.
+# Its solids are its modules' (the plain wall and dado each side, and the
+# piers with their pedestals, which frame the gate's leaves), two-faced
+# since the gate opens onto the yard (solids.toml).
 [prefab.end_wall]
 part = [
   { name = "left_wall", prefab = "factory_wall_standard_standard_01", components.Transform = { position = [1.45, 0.0, 0.0] } },
@@ -481,10 +483,40 @@ part = [
   { name = "right_pier_base", prefab = "factory_dado_pier_pedestal_01", components.Transform = { position = [4.7, 0.0, 0.0] } },
   { name = "right_pier_cap", prefab = "factory_crown_pier_pedestal_01", components.Transform = { position = [4.7, 3.0, 0.0] } },
   { name = "lintel_crown", prefab = "factory_crown_standard_standard_01", components.Transform = { position = [4.5, 3.0, 0.0] } },
-  { name = "left_wall_solid", prefab = "factory_wall_solid", components.Transform = { position = [1.45, 0.0, 0.0] } },
-  { name = "left_dado_solid", prefab = "factory_dado_solid", components.Transform = { position = [1.45, 0.0, 0.0] } },
-  { name = "left_pier_solid", prefab = "factory_pier_solid", components.Transform = { position = [1.3, 0.0, 0.0] } },
-  { name = "right_wall_solid", prefab = "factory_wall_solid", components.Transform = { position = [7.55, 0.0, 0.0] } },
-  { name = "right_dado_solid", prefab = "factory_dado_solid", components.Transform = { position = [7.55, 0.0, 0.0] } },
-  { name = "right_pier_solid", prefab = "factory_pier_solid", components.Transform = { position = [4.7, 0.0, 0.0] } },
+  { name = "left_wall_solid", prefab = "end_wall_wall_solid", components.Transform = { position = [1.45, 0.0, 0.0] } },
+  { name = "left_dado_solid", prefab = "end_wall_dado_solid", components.Transform = { position = [1.45, 0.0, 0.0] } },
+  { name = "left_pier_solid", prefab = "end_wall_pier_solid", components.Transform = { position = [1.3, 0.0, 0.0] } },
+  { name = "right_wall_solid", prefab = "end_wall_wall_solid", components.Transform = { position = [7.55, 0.0, 0.0] } },
+  { name = "right_dado_solid", prefab = "end_wall_dado_solid", components.Transform = { position = [7.55, 0.0, 0.0] } },
+  { name = "right_pier_solid", prefab = "end_wall_pier_solid", components.Transform = { position = [4.7, 0.0, 0.0] } },
+]
+
+# The end wall's yard face (M3: the errand opens the gate onto the yard),
+# placed back to back with it, turned to face -Z (its frame runs west from
+# x = 3). Only its 6 m between the alley's walls: either side, the two
+# buildings' ends (street.toml's yard_south_*) stand in its plane. So its
+# side pieces are the plain wall, dado and crown squeezed to the 1.45 m
+# from a pier to the corner; the piers hide their inner edges, and the
+# crown and the dado end in the kit's end caps where they meet the
+# apartments' lower trims. Next to the factory, whose dado is the same,
+# the dado runs on. The pier caps and the lintel are the front's.
+# Visual only: the end wall's solids are two-faced.
+[prefab.end_wall_back]
+part = [
+  { name = "start_wall", prefab = "factory_wall_standard_standard_01", components.Transform = { position = [1.45, 0.0, 0.0], scale = [0.48333, 1.0, 1.0] } },
+  { name = "start_dado", prefab = "factory_dado_standard_standard_01", components.Transform = { position = [1.45, 0.0, 0.0], scale = [0.48333, 1.0, 1.0] } },
+  { name = "start_crown", prefab = "factory_crown_standard_standard_01", components.Transform = { position = [1.45, 3.0, 0.0], scale = [0.48333, 1.0, 1.0] } },
+  { name = "start_crown_end", prefab = "factory_crown_end_01", components.Transform = { position = [0.0, 3.0, 0.0] } },
+  { name = "start_pier", prefab = "factory_wall_pier_standard_01", components.Transform = { position = [1.3, 0.0, 0.0] } },
+  { name = "start_pier_base", prefab = "factory_dado_pier_pedestal_01", components.Transform = { position = [1.3, 0.0, 0.0] } },
+  { name = "start_pier_cap", prefab = "factory_crown_pier_pedestal_01", components.Transform = { position = [1.3, 3.0, 0.0] } },
+  { name = "end_wall", prefab = "factory_wall_standard_standard_01", components.Transform = { position = [6.0, 0.0, 0.0], scale = [0.48333, 1.0, 1.0] } },
+  { name = "end_dado", prefab = "factory_dado_standard_standard_01", components.Transform = { position = [6.0, 0.0, 0.0], scale = [0.48333, 1.0, 1.0] } },
+  { name = "end_dado_end", prefab = "factory_dado_end_02", components.Transform = { position = [6.0, 0.0, 0.0] } },
+  { name = "end_crown", prefab = "factory_crown_standard_standard_01", components.Transform = { position = [6.0, 3.0, 0.0], scale = [0.48333, 1.0, 1.0] } },
+  { name = "end_crown_end", prefab = "factory_crown_end_02", components.Transform = { position = [6.0, 3.0, 0.0] } },
+  { name = "end_pier", prefab = "factory_wall_pier_standard_01", components.Transform = { position = [4.7, 0.0, 0.0] } },
+  { name = "end_pier_base", prefab = "factory_dado_pier_pedestal_01", components.Transform = { position = [4.7, 0.0, 0.0] } },
+  { name = "end_pier_cap", prefab = "factory_crown_pier_pedestal_01", components.Transform = { position = [4.7, 3.0, 0.0] } },
+  { name = "lintel_crown", prefab = "factory_crown_standard_standard_01", components.Transform = { position = [4.5, 3.0, 0.0] } },
 ]

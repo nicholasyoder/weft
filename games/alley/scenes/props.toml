@@ -143,50 +143,82 @@ components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "cylinder", half_height = 0.0965, radius = 0.151 }, offset = [0.001, -0.2625, 0.223] }
 
 # The gate at the alley's end (large_iron_gate): two 1.43 m leaves and a
-# bar, 2.95 m wide and 2.92 m tall, centred on x = 0 in the z = 0 plane.
-# Its collider is the closed gate. M3's errand opens it.
+# rail across both at 2.2 m, 2.95 m wide and 2.92 m tall, centred on x = 0
+# in the z = 0 plane. Its leaves meet at x = 0 and hang on hinges at their
+# outer edges (x = -1.43, 1.43).
+#
+# M3's errand opens it (src/errand.rs): each leaf is a kinematic body
+# with its own collider (the two overlap 7 cm at the middle, so a body
+# jogging at the seam meets one flat face, not a corner), and swings 70 degrees about its hinge onto the
+# yard (-Z) over 3 s once it's clicked with the gate key; locked, it
+# rattles. The bolt goes with the right leaf. The rail is one mesh across
+# both leaves, so each leaf carries a copy squeezed to its half (a plain
+# bar, so the squeeze doesn't show). Every moving part is out of the light
+# probes (ADR-0059), so the probes never see the gate move.
 
 [[prefab.iron_gate.part]]
 name = "right_leaf"
-components.MeshRef = { mesh = { asset = "ac051395755d19c1f02e28768175f19a056bd54e1fbfd68671d93871d7b5aeaf" }, tangent = "e3def2e26b719261288c7072f2f674cbb1fb100ee0d86b0df95a2744b0b0955f" }
+components.MeshRef = { mesh = { asset = "ac051395755d19c1f02e28768175f19a056bd54e1fbfd68671d93871d7b5aeaf" }, tangent = "e3def2e26b719261288c7072f2f674cbb1fb100ee0d86b0df95a2744b0b0955f", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "box", half_extents = [0.735, 1.46, 0.035] }, offset = [0.699, 1.46, 0.0] }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
 
 [[prefab.iron_gate.part]]
 name = "bolt"
-components.MeshRef = { mesh = { asset = "da51f3f2d9b4bdea50aef711c0e96d5a4d27f773cc5547c98658a17d16dbb315" }, tangent = "ae3da673e81790aeabb6c6942721780accdd9b91e40feb2527f797b749963b3a" }
+components.MeshRef = { mesh = { asset = "da51f3f2d9b4bdea50aef711c0e96d5a4d27f773cc5547c98658a17d16dbb315" }, tangent = "ae3da673e81790aeabb6c6942721780accdd9b91e40feb2527f797b749963b3a", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
 
 [[prefab.iron_gate.part]]
 name = "left_leaf"
-components.MeshRef = { mesh = { asset = "f9e1635c8b8e37fad097d145a86c3cad0a3f4aac50763c1f4784b4bd03fe6fa1" }, tangent = "5000e67735a836d705b8522ee819819e3f0d6ebc2e658699f8ea268c3554d17e" }
+components.MeshRef = { mesh = { asset = "f9e1635c8b8e37fad097d145a86c3cad0a3f4aac50763c1f4784b4bd03fe6fa1" }, tangent = "5000e67735a836d705b8522ee819819e3f0d6ebc2e658699f8ea268c3554d17e", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "box", half_extents = [0.735, 1.46, 0.035] }, offset = [-0.699, 1.46, 0.0] }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-1.43, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
 
 [[prefab.iron_gate.part]]
-name = "bar"
-components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d" }
+name = "rail_right"
+components.Transform = { position = [0.7375, 0.0, 0.0], scale = [0.5, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [0.6925, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
 
 [[prefab.iron_gate.part]]
-name = "collider"
-components.RigidBody = { body_type = "fixed" }
-components.Collider = { shape = { kind = "box", half_extents = [1.475, 1.46, 0.035] }, offset = [0.0, 1.46, 0.0] }
+name = "rail_left"
+components.Transform = { position = [-0.7375, 0.0, 0.0], scale = [0.5, 1.0, 1.0] }
+components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d", in_light_probes = false }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-0.6925, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
 
 # A pedestrian roller shutter, sprayed with graffiti (rollershutter_door's
-# second variant, recentred by its part's Transform), 1.08 m wide and 2.4 m
-# tall, centred on x = 0, its back at z = 0: a curtain 2 cm proud up to
-# 2.08 m and the roller's box over it, 0.3 m proud (its rounded bottom
-# from 2.05 m). It covers the factory's 1.0 x 2.2 m door hole. M3's
-# errand rolls it up.
+# second variant, recentred by its parts' Transforms), 1.08 m wide and
+# 2.4 m tall, centred on x = 0, its back at z = 0: guide rails either side
+# up to 2.1 m and the roller's box over them, 0.3 m proud. Its curtain is
+# a part of its own (the fetch's Blender hook splits it off), 1.0 x 2.1 m.
+# It covers the factory's 1.0 x 2.2 m door hole, with the factory's door
+# behind it (walls.toml).
+#
+# M3's errand rolls it up (src/errand.rs): the curtain is set 2 cm back,
+# just behind the wall's face, so that rising it passes behind the box
+# and the wall above the hole, as into the roller; it's a kinematic body
+# with its collider, out of the light probes, and once up (2.5 s) it's
+# hidden. Locked, it rattles.
 [[prefab.roller_shutter.part]]
 name = "shutter"
 components.Transform = { position = [-2.0, 0.0, 0.0] }
-components.MeshRef = { mesh = { asset = "484f7bb4f4a4d6f156773a5c1570f65ce4b2d4ead8bef4b3139869db49225bb7" }, tangent = "f5d743f521baf884cab7bb051cbbf0759a1bbd6a9d157422e291e1c270a09dfa" }
+components.MeshRef = { mesh = { asset = "be7856e3907ef40ff921ee049326f4ec144aa2585fa3bcfb0083d8322a8169e3" }, tangent = "6f148126c2560dc796caaed97b6210e3636ab255814dab2c548b11ffaa756f7c" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "bfa8404768ee4520b15d7e771523bb29721fc18578986ebff190123f9f50cae0", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245", normal_texture = "7bee8b2ec704a4cb590f5f4f101b8e00ab8da37febd088b7bb0e0252f2cf99b2", normal_scale = 1.0, occlusion_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245" }
 
 [[prefab.roller_shutter.part]]
 name = "curtain"
-components.RigidBody = { body_type = "fixed" }
-components.Collider = { shape = { kind = "box", half_extents = [0.54, 1.04, 0.01] }, offset = [0.0, 1.04, 0.01] }
+components.Transform = { position = [-2.0, 0.0, -0.02] }
+components.MeshRef = { mesh = { asset = "555b73f817447b5b45d1d18ce27d368de3db2f83f3e8ff77c2eb1181b9d7a6a7" }, tangent = "7e653537a29b141d86d946e7e836152e793e8840dc35cdbe872472884e414268", in_light_probes = false }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "bfa8404768ee4520b15d7e771523bb29721fc18578986ebff190123f9f50cae0", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245", normal_texture = "7bee8b2ec704a4cb590f5f4f101b8e00ab8da37febd088b7bb0e0252f2cf99b2", normal_scale = 1.0, occlusion_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245" }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.05, 0.01] }, offset = [2.0, 1.05, 0.01] }
+components.Door = { name = "shutter", key = "shutter_key", label = "shutter", seconds = 2.5, slide = [0.0, 2.1, 0.0], hide_open = true, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
 
 [[prefab.roller_shutter.part]]
 name = "roller"
@@ -498,3 +530,84 @@ components.Collider = { shape = { kind = "box", half_extents = [0.74, 0.705, 2.1
 name = "collider_nose"
 components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "box", half_extents = [0.475, 0.45, 0.04] }, offset = [0.025, 0.45, 2.14] }
+
+# --- The errand's keys (M3, src/errand.rs) ------------------------------------
+
+# Poly Haven has no key, so each is built from the engine's primitives (a
+# unit cube and a sphere 1 m across, scaled): a flattened sphere for the
+# bow, boxes for the blade and its bit, and a tag so it can be found in
+# the dark. Each lies along +X from its bow's end at the origin, its broad
+# face up (+Y). Every part carries the key's ErrandKey; the sensor part is
+# what the view's ray finds, a little larger than the key so a glance at
+# it is enough. Picking a key up hides its meshes and despawns its sensor.
+# They're out of the light probes, so that's no recapture (ADR-0060).
+
+# The shutter's key: a small brass pin-tumbler key, 6 cm, on a red
+# plastic tag.
+[prefab.small_key.components.ErrandKey]
+name = "shutter_key"
+label = "small key"
+
+[[prefab.small_key.part]]
+name = "bow"
+components.Transform = { position = [0.012, 0.002, 0.0], scale = [0.024, 0.004, 0.022] }
+components.MeshRef = { mesh = "sphere", in_light_probes = false }
+components.Material = { color = [0.78, 0.6, 0.3], metallic = 1.0, roughness = 0.3 }
+
+[[prefab.small_key.part]]
+name = "blade"
+components.Transform = { position = [0.042, 0.002, 0.0], scale = [0.036, 0.0022, 0.0075] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.78, 0.6, 0.3], metallic = 1.0, roughness = 0.3 }
+
+[[prefab.small_key.part]]
+name = "teeth"
+components.Transform = { position = [0.046, 0.002, -0.0045], scale = [0.022, 0.0022, 0.003] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.78, 0.6, 0.3], metallic = 1.0, roughness = 0.3 }
+
+[[prefab.small_key.part]]
+name = "tag"
+components.Transform = { position = [-0.024, 0.0015, 0.006], rotation = [0.0, 0.1305262, 0.0, 0.9914449], scale = [0.04, 0.003, 0.02] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.6, 0.05, 0.04], roughness = 0.5 }
+
+[[prefab.small_key.part]]
+name = "sensor"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "sphere", radius = 0.1 }, offset = [0.01, 0.02, 0.0], sensor = true }
+
+# The gate's key: an old iron warded key, 14 cm (a big gate's), with a
+# paper tag tied to its bow, hanging beside its shank.
+[prefab.gate_key.components.ErrandKey]
+name = "gate_key"
+label = "gate key"
+
+[[prefab.gate_key.part]]
+name = "bow"
+components.Transform = { position = [0.0225, 0.0, 0.0], scale = [0.045, 0.006, 0.04] }
+components.MeshRef = { mesh = "sphere", in_light_probes = false }
+components.Material = { color = [0.4, 0.38, 0.36], metallic = 1.0, roughness = 0.45 }
+
+[[prefab.gate_key.part]]
+name = "shank"
+components.Transform = { position = [0.09, 0.0, 0.0], scale = [0.09, 0.008, 0.008] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.4, 0.38, 0.36], metallic = 1.0, roughness = 0.45 }
+
+[[prefab.gate_key.part]]
+name = "bit"
+components.Transform = { position = [0.126, 0.0, 0.014], scale = [0.018, 0.006, 0.024] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.4, 0.38, 0.36], metallic = 1.0, roughness = 0.45 }
+
+[[prefab.gate_key.part]]
+name = "tag"
+components.Transform = { position = [0.085, 0.005, -0.045], scale = [0.08, 0.001, 0.045] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.9, 0.87, 0.78], roughness = 0.9 }
+
+[[prefab.gate_key.part]]
+name = "sensor"
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.09, 0.0325, 0.08] }, offset = [0.08, -0.0075, -0.025], sensor = true }

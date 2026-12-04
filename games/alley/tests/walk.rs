@@ -255,7 +255,12 @@ fn the_props_stop_the_player_at_their_sides() {
         (4.2f32, -1.0f32, -2.224 + RADIUS, "the bin"),
         (3.4, -1.0, -2.158 + RADIUS, "the rusty bin"),
         (7.5, 1.0, 2.68 - 0.222 - RADIUS, "the cabinet"),
-        (-7.5, 1.0, 3.0 - 0.02 - RADIUS, "the shutter's curtain"),
+        (
+            -7.5,
+            1.0,
+            3.0 - RADIUS,
+            "the shutter's curtain (set back to the wall's face, M3)",
+        ),
     ] {
         let mut sim = standing_at(Vec2::new(0.0, z), Vec2::new(side * 10.0, z));
         let end = jog(&mut sim, 120);

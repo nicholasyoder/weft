@@ -141,9 +141,16 @@ kind = "model"
 id = "large_iron_gate"
 kind = "model"
 
+# The shutter's glTF goes through Blender, where a hook splits each
+# variant's curtain from its rails and roller box into a part of its own
+# (`rollershutter_door_graffiti_curtain`), so the errand can roll the
+# curtain up while the box stays put.
 [[asset]]
 id = "rollershutter_door"
 kind = "model"
+[asset.convert]
+from = "gltf"
+hook = "../../../tools/asset-fetch/hooks/rollershutter_door.py"
 
 # What closes off the alley's mouth behind the player: a chain-link fence
 # (a kit of posts and panels; its glTF requires KHR_texture_transform,

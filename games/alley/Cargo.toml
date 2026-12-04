@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 engine-core = { path = "../../crates/engine-core" }
 engine-render = { path = "../../crates/engine-render" }
+engine-physics = { path = "../../crates/engine-physics" }
+engine-controller = { path = "../../crates/engine-controller" }
+glam.workspace = true
 serde.workspace = true
 hecs.workspace = true
 engine-scene = { path = "../../crates/engine-scene" }
@@ -21,9 +24,6 @@ engine-cli = { path = "../../crates/engine-cli" }
 engine-mcp = { path = "../../crates/engine-mcp" }
 
 [dev-dependencies]
-engine-physics = { path = "../../crates/engine-physics" }
-engine-controller = { path = "../../crates/engine-controller" }
-glam.workspace = true
 assert_cmd.workspace = true
 serde_json.workspace = true
 toml.workspace = true

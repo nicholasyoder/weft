@@ -46,10 +46,13 @@ ADR-0061), with an optional hook script that fixes the asset up before
 export (a rig rebuilt, clips authored):
 
     [asset.convert]
-    from = "blend"                       # blend | fbx: the format to fetch
+    from = "blend"                       # blend | fbx | gltf: the format to fetch
     hook = "../../../tools/asset-fetch/rigs/street_rat.py"   # relative to the manifest
 
 `md5` then pins that file. The converted glTF is what's imported.
+`from = "gltf"` round-trips Poly Haven's own glTF through Blender, for a
+hook that only reshapes the model (`hooks/rollershutter_door.py` splits
+the shutter's curtain from its frame).
 
 A model can also be written as a one-prefab library (`engine import
 --prefab`), with the manifest's component settings merged in like a kit's.
@@ -186,7 +189,7 @@ def restore_alpha(gltf_path, aid, res, files):
     return path
 
 
-CONVERT_FORMATS = ("blend", "fbx")
+CONVERT_FORMATS = ("blend", "fbx", "gltf")
 CONVERTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_convert.py")
 
 

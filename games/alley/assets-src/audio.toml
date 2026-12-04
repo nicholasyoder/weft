@@ -28,3 +28,22 @@ length = 96.0
 crossfade = 4.0
 peak_db = -6.0
 sha256 = "5022f43453b7b056f9679979a1c61816cca5b28e61cdc4c952d17e38b135fb17"
+
+# The errand's locked doors (M3): someone rattling an iron gate, one
+# rattle (a second and a half, with its ring) cut from the recording's
+# last, played where a locked door is clicked.
+[[asset]]
+id = "gate_rattle"
+url = "https://cdn.freesound.org/previews/274/274766_389377-hq.ogg"
+sha256 = "b73b97a9d4c0eb84c5472c8e424c81548b638d93ea2c70e9ad045ef7069e3c00"
+license = "CC0-1.0"
+source = "https://freesound.org/people/launemax/sounds/274766/"
+author = "launemax"
+title = "Rattling at an iron gate"
+[asset.clip]
+start = 31.65
+length = 1.6
+fade_in = 0.01
+fade_out = 0.3
+peak_db = -3.0
+sha256 = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7"

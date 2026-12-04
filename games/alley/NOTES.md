@@ -1,6 +1,6 @@
 # Alley
 
-A back alley at dusk between an apartment block and an old brick factory, walked in first person. A few windows are lit and the iron gate at the far end is shut. The street lamps come on in the first seconds, and over about three minutes dusk fades to night, then stays night. There's nothing to do yet: this is the slice's first build, for looking around.
+A back alley at dusk between an apartment block and an old brick factory, walked in first person. A few windows are lit and the iron gate at the far end is shut. The street lamps come on in the first seconds, and over about three minutes dusk fades to night, then stays night. There's an errand: a small key lies somewhere in the alley; it opens the roller shutter in the factory wall, and behind it hangs the key to the iron gate, which opens onto the yard. The two keys are the game's own, built from simple shapes.
 
 ## Controls
 
@@ -10,6 +10,7 @@ A back alley at dusk between an apartment block and an old brick factory, walked
 | W A S D | Walk |
 | Shift | Jog |
 | Space | Jump |
+| Left click | Take a key, or try a door (look at it, within reach) |
 | Esc | Quit |
 
 ## Credits
@@ -42,5 +43,6 @@ Most are from Poly Haven's "Hidden Alley" collection.
 ### Sound: [Freesound](https://freesound.org) (CC0)
 
 - City at night: [AMB-Night,Quiet,DistantTraffic,Lisbon,Portugal](https://freesound.org/people/soundandmelodies/sounds/776263/) by soundandmelodies
+- A locked door: [Rattling at an iron gate](https://freesound.org/people/launemax/sounds/274766/) by launemax
 
-The sound is Freesound's public preview encoding, cut into a seamless loop and levelled; the models are re-encoded into the engine's asset store, the facade kits' modules are reassembled into walls, the fire escape, gutters and poles are assembled from their kits' pieces, the wires between the poles are the game's own, and the rat's skeleton and its two animations were rebuilt from its skin weights and authored for the game. None of that changes their licence.
+The sounds are Freesound's public preview encoding, cut into a seamless loop or a single rattle and levelled; the models are re-encoded into the engine's asset store, the roller shutter's curtain is split from its frame, the facade kits' modules are reassembled into walls, the fire escape, gutters and poles are assembled from their kits' pieces, the wires between the poles are the game's own, and the rat's skeleton and its two animations were rebuilt from its skin weights and authored for the game. None of that changes their licence.
