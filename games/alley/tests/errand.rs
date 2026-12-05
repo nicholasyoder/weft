@@ -428,3 +428,27 @@ fn the_yard_holds_the_player_in() {
         );
     }
 }
+
+#[test]
+fn a_key_a_little_off_the_view_centre_is_still_found() {
+    let (mut sim, _) = standing_at(Vec2::new(1.75, 7.4));
+    // 6 degrees off the key, down and to the side, which a ray
+    // straight ahead misses.
+    look_at(&mut sim, SMALL_KEY);
+    {
+        let entity = player(&sim);
+        let mut fp = sim.world.get::<&mut FirstPerson>(entity).unwrap();
+        fp.pitch -= 4.3_f32.to_radians();
+        fp.yaw += 4.3_f32.to_radians();
+    }
+    sim.run(2).unwrap();
+    assert_eq!(errand(&sim).target, "key:shutter_key");
+    // Further off is too far.
+    {
+        let entity = player(&sim);
+        let mut fp = sim.world.get::<&mut FirstPerson>(entity).unwrap();
+        fp.pitch -= 7.0_f32.to_radians();
+    }
+    sim.run(2).unwrap();
+    assert_eq!(errand(&sim).target, "");
+}

@@ -670,6 +670,19 @@ size = 28.0
 [entity.components.ErrandPrompt]
 centre = 640.0
 
+# A small cross at the middle of the view, where the errand's ray goes:
+# without it the keys, a hand's width across and low in dark corners,
+# were hard to aim at. The text block's top-left is half a glyph up and
+# left of the centre (the prompt's 0.5 x size glyph width).
+[[entity]]
+name = "crosshair"
+[entity.components.Text]
+content = "+"
+x = 635.0
+y = 350.0
+size = 20.0
+color = [0.85, 0.85, 0.85]
+
 [[system]]
 name = "nightfall"
 [[system]]

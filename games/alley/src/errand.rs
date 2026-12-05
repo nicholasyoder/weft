@@ -381,10 +381,55 @@ fn looked_at(
     if direction == Vec3::ZERO {
         return None;
     }
-    resources
-        .get::<PhysicsState>()?
+    let physics = resources.get::<PhysicsState>()?;
+    let hit = physics
         .cast_ray(origin, direction, reach, Some(player))
-        .map(|hit| (hit.entity, hit.point))
+        .map(|hit| (hit.entity, hit.point));
+    if hit.is_some_and(|(entity, _)| is_usable(world, entity)) {
+        return hit;
+    }
+    near_key(world, physics, player, origin, direction, reach).or(hit)
+}
+
+/// Whether the view can use `entity`: a key not yet taken, or a door.
+fn is_usable(world: &hecs::World, entity: hecs::Entity) -> bool {
+    world.get::<&ErrandKey>(entity).is_ok_and(|k| !k.taken) || world.get::<&Door>(entity).is_ok()
+}
+
+/// How far off the view's centre a key still counts as looked at, in
+/// radians (8 degrees). The keys are a hand's width across and lie low
+/// in dark corners, so aiming dead on them is fiddly.
+pub const KEY_AIM_SLACK: f32 = 8.0 * std::f32::consts::PI / 180.0;
+
+/// The key nearest the view's centre within [`KEY_AIM_SLACK`] whose
+/// sensor's centre is in reach and in sight (a ray to it finds it
+/// first): the entity and the point hit.
+fn near_key(
+    world: &hecs::World,
+    physics: &PhysicsState,
+    player: hecs::Entity,
+    origin: Vec3,
+    direction: Vec3,
+    reach: f32,
+) -> Option<(hecs::Entity, Vec3)> {
+    let mut keys: Vec<(f32, hecs::Entity, Vec3)> = world
+        .query::<(&ErrandKey, &Transform, &Collider)>()
+        .iter()
+        .filter(|(_, (key, ..))| !key.taken)
+        .filter_map(|(entity, (_, t, collider))| {
+            let centre = t.position + t.rotation * collider.offset;
+            let to = centre - origin;
+            let angle = to.normalize_or_zero().angle_between(direction);
+            (to.length() <= reach && angle <= KEY_AIM_SLACK).then_some((angle, entity, centre))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.to_bits().cmp(&b.1.to_bits())));
+    keys.into_iter().find_map(|(_, entity, centre)| {
+        physics
+            .cast_ray(origin, (centre - origin).normalize(), reach, Some(player))
+            .filter(|hit| hit.entity == entity)
+            .map(|hit| (hit.entity, hit.point))
+    })
 }
 
 /// Whether the left button is held this tick. Batch commands have no
