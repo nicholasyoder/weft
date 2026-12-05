@@ -76,13 +76,13 @@ FIT_TOLERANCE = 0.08
 BOX_DEPTH = 0.5      # half thickness
 
 # Firs: at most one per FIR_SPACING, all of them within FIR_NEAR of the
-# trail and FIR_FAR_KEEP of them further out. Each costs ~0.15 ms of GPU a
-# frame wherever it's in view (2.3 million triangles on average, no LOD),
-# and the whole hill at the near density (1,370 firs) made 650 ms frames
-# and once hung the GPU (P5, P6), so the far wood is thinned.
+# trail and FIR_FAR_KEEP of them further out. With levels of detail and
+# impostors (ADR-0068, ADR-0069) the whole hill is at the full density
+# (1,399 firs, ~20 ms a frame); without them it was thinned to a tenth
+# beyond FIR_NEAR (732 firs, 353 ms; P5, P6).
 FIR_SPACING = 6.5
 FIR_NEAR = 20.0
-FIR_FAR_KEEP = 0.1
+FIR_FAR_KEEP = 1.0
 SAPLING_TRIES = 1500
 # Fir trunks, measured from the glTF: ~0.13 m radius at chest height.
 FIRS = ["fir_tree_01_a_LOD0", "fir_tree_01_b_LOD0", "fir_tree_01_c_LOD0"]

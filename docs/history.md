@@ -1729,3 +1729,51 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - A meshopt call with an empty lock slice read a dangling pointer and crashed; every call passes one `false` per vertex.
 - Mid-distance firs look a little fuller and lighter than the full mesh at 1280×720. A 5× supersampled render of the full mesh (sky showing through the canopy region: 39% native, 30% supersampled, 34% with levels) says the levels are closer to the converged look: needle cards lose coverage to alpha-test mipmapping when small, and scaled-up cards don't.
 - Without impostors a fir at its coarsest still draws ~20,000 triangles. With the wood at full density (1,399 firs) the start view is 32 ms, ~17 ms of which is the rest of the frame (terrain, sky, ~5 ms of CPU syncing 21,000 entities): impostors are next (ADR-0069).
+
+---
+
+## Phase 74 — Impostors, and the trail's full wood — **done** (2026-12-05)
+
+**Goal**: the second half of the trail's M1 blocker "Mesh LOD and impostors" (*trail P5, P6*): the farthest copies of a detailed object drawn as a picture of it on one card, baked at import, so the trail's wood can go back to its full density. See [ADR-0069](decisions/0069-impostors-baked-at-import-as-the-last-level.md).
+
+- `engine_assets::impostor`: a CPU bake of 8×8 views over the upper hemisphere (hemi-octahedral, horizon to zenith), each an orthographic capture of the level sphere, 256 texels across and 2×2 supersampled, on every core. Two 2048² PNG atlases: sRGB base color with coverage, and a linear normal (hemi-octahedral in its view's frame) with a visibility (the cosine-weighted share of the views in front of a texel that see it) and the depth. Uncovered texels are dilated from their neighbours. Pure, so re-imports store the same hashes. — **done**
+- `engine import --lod` bakes one for each group (kit node, or file) of at least 20,000 triangles, not skinned, from each part's finest level under 300,000 triangles. It becomes the last level of the group's first part at screen size 0.237 (one texel a pixel at 1080 lines), with an empty last level on the other parts. Mesh levels within its crossfade margin are dropped. `parts[].lod.impostor` is `{below, color_hash, normal_hash, views}`. — **done**
+- `LodLevel.impostor = { color, normal, views }`: the last level only, never with a `mesh`, 2–16 views. Checked at load (`SCENE_COMPONENT_ERROR`) and by the renderer (`RENDER_INVALID_MESH_LOD`). — **done**
+- Renderer: an impostor is one more kept drawable (the entity's transform times the sphere, a shared four-vertex card, the atlases in the material's color and normal slots), so every far fir is one instanced draw.
+  - `vs_impostor`/`fs_impostor`: the card faces the camera. Each fragment blends the four grid views around its direction, weighted by coverage, picks its mip from the card's derivative, and turns coverage into a dithered sample mask ANDed with the crossfade's. It's lit with the mesh path's `direct_light` and `image_based_lighting` at the depth-offset position, both scaled by the visibility.
+  - `vs_impostor_shadow`/`fs_impostor_shadow`: the card faces the light, with a dithered coverage test, and writes `frag_depth` from the baked depth, so a crown shades its own far side.
+  - Impostors stay out of light probes. — **done**
+- Trail: the wood back at full density (`FIR_FAR_KEEP = 1.0` in `assets-src/hillside.py`: 1,399 firs, one every 6.5 m or more over the whole hill), the kits re-imported. Impostors for the three firs, the three saplings, the fallen trunk and the stump. `tools/asset-fetch/polyhaven.py` writes integers as integers (`views = 8`, not `8.0`). — **done**
+
+**Definition of done**:
+- Tests:
+  - New `crates/engine-render/tests/impostor.rs`. A baked box's impostor draws at its level instead of the mesh, covers as much of the frame within 20%, looks closer to the mesh than to nothing, and casts a shadow (and not when `casts_shadow = false`). Near the switch it crossfades with the mesh, deterministically. A reused context draws a sweep of distances as fresh ones do. An impostor with a mesh, before the last level, or with one view is `RENDER_INVALID_MESH_LOD`.
+  - `engine-cli/tests/import.rs`: a 43,264-triangle sphere imports an impostor (8 views, square atlases in the store, every level switching before it, in the fragment, the same hashes twice), and pasted far away it draws it. Three more bad `lod` tables fail the load.
+  - Two unit tests in `engine_assets::impostor`: the grid covers the hemisphere, and a quad bakes to its color, coverage, decoded normal and full visibility, deterministically.
+- The campsite and the alley render byte-identically to Phase 73, with the same stats.
+- Measured on the trail at full density (1,399 firs; release, radv on an RX 9060 XT, 1280×720, medians on a reused context), levels alone → levels and impostors:
+
+  | View | Levels alone | Levels and impostors |
+  |---|---|---|
+  | Start | 40.8 ms | 20.2 ms |
+  | Switchback | 29.4 ms | 24.6 ms |
+  | Down | 28.8 ms | 25.1 ms |
+  | Top | 38.1 ms | 23.9 ms |
+  | Tread | 15.2 ms | 15.2 ms |
+  | Walking | 70.3 ms | 47.4 ms |
+
+  The M0 scaffold's 732-fir wood took 353 / 116 / 145 / 321 / 17.9 ms and 624 ms walking. Walking, the frame-to-frame difference stays even (mean 12.87, max 14.57 per channel): nothing pops. The start view's main pass is 5,743 instances in 116 draws, 519 fading.
+- Store and import:
+  - The trail's referenced store is 600 MB at M0, 786 MB with levels and 811 MB with impostors. 8 impostors are 16 atlases, 36 MB, and fewer levels are kept.
+  - The fir kit's import takes 1.8 s at M0, 4.9 s with levels and 6.0 s with impostors (1.2 GB peak). The whole fetch takes 12.4 s.
+- Screenshots, reviewed: `games/trail/screenshots/2026-12-05-impostors.jpg` (`trail render`), `-switchback`, `-down`, `-top` and `-tread` (the bench's views). The M0 `2026-12-05-baseline*.jpg` are kept.
+- Gate: `cargo nextest run -p engine-assets -p engine-render -p engine-cli -p engine-mcp -p campsite -p alley -p trail`, doc-tests for those crates, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The first look was 20–30% brighter and greener than the meshes. The impostor has only its outer surface, lit as if open to the sky and sun, while a mesh crown's visible needles are mostly inner ones in each other's shade.
+  - Baking the material's occlusion map (Poly Haven's ARM) times the visibility into the ambient light matched a front-lit view, but backlit firs turned near black.
+  - The visibility on both the sun and the ambient, with no occlusion map, comes closest to a 3× supersampled render of the meshes at every view (the start view's crown band, mean sRGB 69/71/60 against 71/72/56).
+- Coverage-preserving mips (ADR-0048) made impostors solid at a distance: they're for an alpha test, and an impostor's coverage is a dithered fraction. Impostor atlases get plain mips.
+- An impostor at first cast a flat card's shadow and wasn't shaded on its far side. `frag_depth` from the baked depth fixed both.
+- The four-view blend is soft near the switch, and crowns read a little fuller and greener than a native-resolution mesh render. That's closer to a supersampled one, where thin needle cards don't drop out. A look to confirm in play (trail P20).
+- Measured with a temporary bench (a game example on a reused context), deleted before the commit.
