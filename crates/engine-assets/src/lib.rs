@@ -21,4 +21,4 @@ pub use gltf_import::{
     ImportedClip, ImportedPart, MeshSpace, NodeTransform, UvTransform,
 };
 pub use store::AssetStore;
-pub use texture_import::import_texture;
+pub use texture_import::{decode_texture, import_texture, TextureFormat};

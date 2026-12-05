@@ -1,9 +1,9 @@
 //! HDR environment maps: equirectangular `.hdr`/`.exr` images stored as
 //! linear RGB in GPU-ready `RGB9E5` (shared-exponent) texels.
 //!
-//! Loose LDR textures go through `texture_import`, which re-encodes them as
-//! 8-bit PNG. That can't hold radiance above 1.0, so environment maps get
-//! their own blob format (see ADR-0025):
+//! Loose LDR textures go through `texture_import`, which stores them as
+//! 8-bit PNG or JPEG (ADR-0066). Neither can hold radiance above 1.0, so
+//! environment maps get their own blob format (see ADR-0025):
 //!
 //! ```text
 //! b"WEFTENV1" | width: u32 LE | height: u32 LE | width*height x u32 LE texels

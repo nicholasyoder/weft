@@ -6360,16 +6360,12 @@ fn load_rgba_view(
     coverage_cutoff: Option<f32>,
 ) -> Result<wgpu::TextureView, RenderError> {
     let bytes = store.get(hash)?;
-    let decoded = image::load_from_memory(&bytes).map_err(|source| {
-        RenderError::AssetLoadFailed(engine_assets::AssetError::ImageDecodeFailed {
-            path: hash.to_string(),
-            source,
-        })
-    })?;
+    // A PNG or a JPEG, whichever import stored (ADR-0066).
+    let rgba = engine_assets::decode_texture(&bytes, hash)?;
     Ok(upload_rgba_texture(
         device,
         queue,
-        &decoded.to_rgba8(),
+        &rgba,
         kind,
         coverage_cutoff,
     ))

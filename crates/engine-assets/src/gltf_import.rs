@@ -8,8 +8,9 @@ use crate::error::AssetError;
 use crate::mesh::{self, MeshData};
 use crate::skeleton::{self, Joint, Skeleton, Trs};
 use crate::skin::{self, SkinData};
-use crate::store::AssetStore;
+use crate::store::{self, AssetStore};
 use crate::tangent::{self, TangentData};
+use crate::texture_import::store_texture_bytes;
 
 /// One imported mesh+material pair, ready to emit as its own scene-text-
 /// file entity. A glTF file with several mesh nodes and/or several
@@ -275,11 +276,17 @@ pub fn import_gltf_with(
     options: GltfImportOptions,
 ) -> Result<ImportedAsset, AssetError> {
     let label = path.display().to_string();
-    let (document, buffers, images) =
-        gltf::import(path).map_err(|source| AssetError::GltfParseFailed {
-            path: label.clone(),
-            source,
-        })?;
+    // Buffers only: each texture's image is read from its encoded bytes
+    // when a material uses it (`TextureImages`), so a JPEG can be stored
+    // as itself (ADR-0066).
+    let parse_error = |source| AssetError::GltfParseFailed {
+        path: label.clone(),
+        source,
+    };
+    let base = path.parent().unwrap_or_else(|| Path::new("./"));
+    let gltf::Gltf { document, blob } = gltf::Gltf::open(path).map_err(parse_error)?;
+    let buffers = gltf::import_buffers(&document, Some(base), blob).map_err(parse_error)?;
+    let mut images = TextureImages::new(base, &buffers, &label, store);
 
     if document.skins().count() > 1 {
         return Err(unsupported(
@@ -425,28 +432,19 @@ pub fn import_gltf_with(
             let double_sided = material.double_sided();
 
             let texture_hash = match pbr.base_color_texture() {
-                Some(info) => {
-                    let image_data = &images[info.texture().source().index()];
-                    Some(store_embedded_image(image_data, &label, store)?)
-                }
+                Some(info) => Some(images.store(info.texture().source())?),
                 None => None,
             };
 
             let metallic_factor = pbr.metallic_factor();
             let roughness_factor = pbr.roughness_factor();
             let metallic_roughness_texture_hash = match pbr.metallic_roughness_texture() {
-                Some(info) => {
-                    let image_data = &images[info.texture().source().index()];
-                    Some(store_embedded_image(image_data, &label, store)?)
-                }
+                Some(info) => Some(images.store(info.texture().source())?),
                 None => None,
             };
 
             let normal_texture_hash = match material.normal_texture() {
-                Some(info) => {
-                    let image_data = &images[info.texture().source().index()];
-                    Some(store_embedded_image(image_data, &label, store)?)
-                }
+                Some(info) => Some(images.store(info.texture().source())?),
                 None => None,
             };
             let normal_scale = material
@@ -460,10 +458,7 @@ pub fn import_gltf_with(
             let strength = material.emissive_strength().unwrap_or(1.0);
             let emissive = material.emissive_factor().map(|c| c * strength);
             let emissive_texture_hash = match material.emissive_texture() {
-                Some(info) => {
-                    let image_data = &images[info.texture().source().index()];
-                    Some(store_embedded_image(image_data, &label, store)?)
-                }
+                Some(info) => Some(images.store(info.texture().source())?),
                 None => None,
             };
 
@@ -472,13 +467,10 @@ pub fn import_gltf_with(
             // `metallicRoughnessTexture`'s R is unused, so a file that
             // doesn't reference it as occlusion gets none.
             let (occlusion_texture_hash, occlusion_strength) = match material.occlusion_texture() {
-                Some(info) => {
-                    let image_data = &images[info.texture().source().index()];
-                    (
-                        Some(store_embedded_image(image_data, &label, store)?),
-                        info.strength(),
-                    )
-                }
+                Some(info) => (
+                    Some(images.store(info.texture().source())?),
+                    info.strength(),
+                ),
                 None => (None, 1.0),
             };
 
@@ -1020,81 +1012,87 @@ fn walk_node_parents(node: &gltf::Node, parents: &mut HashMap<usize, usize>) {
     }
 }
 
-fn store_embedded_image(
-    data: &gltf::image::Data,
-    label: &str,
-    store: &AssetStore,
-) -> Result<String, AssetError> {
-    use gltf::image::Format;
+/// A file's images, each read and stored the first time a material uses
+/// it (ADR-0066): its encoded bytes, from a buffer view, a `data:` URI or
+/// a file beside the glTF, go through [`store_texture_bytes`] like a
+/// standalone image's, so a JPEG is stored as itself.
+struct TextureImages<'a> {
+    base: &'a Path,
+    buffers: &'a [gltf::buffer::Data],
+    label: &'a str,
+    store: &'a AssetStore,
+    /// Hash by image index, so an image several materials share is read
+    /// once.
+    stored: HashMap<usize, String>,
+}
 
-    let invalid_buffer = || AssetError::GltfUnsupported {
-        path: label.to_string(),
-        reason: "embedded image has an invalid pixel buffer for its declared format".to_string(),
-    };
-
-    let rgba = match data.format {
-        Format::R8G8B8A8 => {
-            image::RgbaImage::from_raw(data.width, data.height, data.pixels.clone())
-                .ok_or_else(invalid_buffer)?
+impl<'a> TextureImages<'a> {
+    fn new(
+        base: &'a Path,
+        buffers: &'a [gltf::buffer::Data],
+        label: &'a str,
+        store: &'a AssetStore,
+    ) -> Self {
+        Self {
+            base,
+            buffers,
+            label,
+            store,
+            stored: HashMap::new(),
         }
-        Format::R8G8B8 => image::DynamicImage::ImageRgb8(
-            image::RgbImage::from_raw(data.width, data.height, data.pixels.clone())
-                .ok_or_else(invalid_buffer)?,
-        )
-        .to_rgba8(),
-        Format::R8 => image::DynamicImage::ImageLuma8(
-            image::GrayImage::from_raw(data.width, data.height, data.pixels.clone())
-                .ok_or_else(invalid_buffer)?,
-        )
-        .to_rgba8(),
-        Format::R8G8 => image::DynamicImage::ImageLumaA8(
-            image::GrayAlphaImage::from_raw(data.width, data.height, data.pixels.clone())
-                .ok_or_else(invalid_buffer)?,
-        )
-        .to_rgba8(),
-        // 16 bits a channel (Blender writes a float map, such as an EXR
-        // normal or roughness map, as a 16-bit PNG): rounded to 8, the
-        // precision every material texture is stored at (ADR-0061).
-        Format::R16 | Format::R16G16 | Format::R16G16B16 | Format::R16G16B16A16 => {
-            let wide: Vec<u16> = data
-                .pixels
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&b| u16::from_ne_bytes(b))
-                .collect();
-            let (w, h) = (data.width, data.height);
-            let image =
-                match data.format {
-                    Format::R16 => image::ImageBuffer::from_raw(w, h, wide)
-                        .map(image::DynamicImage::ImageLuma16),
-                    Format::R16G16 => image::ImageBuffer::from_raw(w, h, wide)
-                        .map(image::DynamicImage::ImageLumaA16),
-                    Format::R16G16B16 => image::ImageBuffer::from_raw(w, h, wide)
-                        .map(image::DynamicImage::ImageRgb16),
-                    _ => image::ImageBuffer::from_raw(w, h, wide)
-                        .map(image::DynamicImage::ImageRgba16),
+    }
+
+    fn store(&mut self, image: gltf::Image) -> Result<String, AssetError> {
+        if let Some(hash) = self.stored.get(&image.index()) {
+            return Ok(hash.clone());
+        }
+        let bytes = self.encoded(&image)?;
+        let label = format!("{} (image {})", self.label, image.index());
+        let hash = store_texture_bytes(&bytes, &label, self.store)?;
+        self.stored.insert(image.index(), hash.clone());
+        Ok(hash)
+    }
+
+    /// The image's encoded bytes, resolved as the gltf crate resolves a
+    /// buffer's URI.
+    fn encoded(&self, image: &gltf::Image) -> Result<Vec<u8>, AssetError> {
+        let unsupported = |reason: String| AssetError::GltfUnsupported {
+            path: self.label.to_string(),
+            reason: format!("image {}: {reason}", image.index()),
+        };
+        match image.source() {
+            gltf::image::Source::View { view, .. } => {
+                let buffer = &self.buffers[view.buffer().index()].0;
+                buffer
+                    .get(view.offset()..view.offset() + view.length())
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| unsupported("its buffer view is out of range".to_string()))
+            }
+            gltf::image::Source::Uri { uri, .. } => {
+                if let Some(rest) = uri.strip_prefix("data:") {
+                    use base64::Engine as _;
+                    let data = rest.split_once(";base64,").map_or(rest, |(_, data)| data);
+                    return base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .map_err(|e| unsupported(format!("its data URI isn't base64: {e}")));
+                }
+                let file = if let Some(rest) = uri
+                    .strip_prefix("file://")
+                    .or_else(|| uri.strip_prefix("file:"))
+                {
+                    std::path::PathBuf::from(rest)
+                } else if uri.contains(':') {
+                    return Err(unsupported(format!("unsupported URI scheme in '{uri}'")));
+                } else {
+                    let decoded = urlencoding::decode(uri).map_err(|_| {
+                        unsupported(format!("'{uri}' isn't a valid percent-encoded path"))
+                    })?;
+                    self.base.join(&*decoded)
                 };
-            image.ok_or_else(invalid_buffer)?.to_rgba8()
+                store::read_file(&file)
+            }
         }
-        other => {
-            return Err(AssetError::GltfUnsupported {
-                path: label.to_string(),
-                reason: format!("unsupported embedded image pixel format {other:?}"),
-            })
-        }
-    };
-
-    let mut png_bytes = Vec::new();
-    rgba.write_to(
-        &mut std::io::Cursor::new(&mut png_bytes),
-        image::ImageFormat::Png,
-    )
-    .map_err(|source| AssetError::ImageDecodeFailed {
-        path: label.to_string(),
-        source,
-    })?;
-    store.put(&png_bytes)
+    }
 }
 
 /// One texture slot's UV set and `KHR_texture_transform`, as read from

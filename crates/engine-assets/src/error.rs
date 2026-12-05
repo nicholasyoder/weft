@@ -32,6 +32,10 @@ pub enum AssetError {
         #[source]
         source: image::ImageError,
     },
+    /// A texture blob that is neither a PNG nor a JPEG, the two encodings
+    /// import stores textures in (ADR-0066).
+    #[error("texture '{path}' is neither a PNG nor a JPEG")]
+    TextureFormatUnknown { path: String },
     #[error(
         "environment map '{path}' is {width}x{height} — at most {max}x{max} is supported",
         max = crate::environment_map::MAX_DIMENSION
@@ -73,7 +77,9 @@ impl AssetError {
             Self::GltfParseFailed { .. } => "ASSET_GLTF_PARSE_ERROR",
             Self::GltfUnsupported { .. } => "ASSET_GLTF_UNSUPPORTED",
             Self::GltfTextureTransform { .. } => "ASSET_GLTF_TEXTURE_TRANSFORM",
-            Self::ImageDecodeFailed { .. } => "ASSET_IMAGE_ERROR",
+            Self::ImageDecodeFailed { .. } | Self::TextureFormatUnknown { .. } => {
+                "ASSET_IMAGE_ERROR"
+            }
             Self::EnvironmentMapTooLarge { .. } | Self::EnvironmentMapDecodeFailed(_) => {
                 "ASSET_ENVIRONMENT_MAP_ERROR"
             }
