@@ -3893,6 +3893,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "trail"
+version = "0.1.0"
+dependencies = [
+ "assert_cmd",
+ "engine-cli",
+ "engine-controller",
+ "engine-core",
+ "engine-mcp",
+ "engine-physics",
+ "engine-render",
+ "engine-scene",
+ "glam 0.33.6",
+ "hecs",
+ "rmcp",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "triple_buffer"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

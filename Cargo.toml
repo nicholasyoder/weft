@@ -16,6 +16,7 @@ members = [
     "games/sandbox",
     "games/campsite",
     "games/alley",
+    "games/trail",
 ]
 
 [workspace.package]

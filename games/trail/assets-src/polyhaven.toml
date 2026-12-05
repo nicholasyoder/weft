@@ -1,0 +1,100 @@
+# Every Poly Haven asset in this game, all CC0 (https://polyhaven.com,
+# license: https://polyhaven.com/license). Nearly all are from Poly
+# Haven's "pine_forest" collection. Rebuild the store with:
+#
+#   cargo build --release -p engine-cli --bin engine
+#   python3 tools/asset-fetch/polyhaven.py games/trail/assets-src/polyhaven.toml \
+#       --assets-dir games/trail/assets --engine target/release/engine
+#   python3 games/trail/assets-src/hillside.py      # the generated terrain
+#
+# (The release engine: the firs are ~7 million triangles, and a debug
+# import of them is slow.) The store (games/trail/assets/) is gitignored,
+# as the other games' are (ADR-0027). Models and textures at 1K, the sky
+# at 2K.
+
+# The sky and its light: a partly cloudy midday, the sun 48 degrees up.
+# A "pure sky" with no ground, so the scene sets [environment]
+# ground_albedo (ADR-0045), and its clipped sun stands in as the scene's
+# directional Light (as in the campsite).
+[[asset]]
+id = "kloofendal_48d_partly_cloudy_puresky"
+kind = "hdri"
+res = "2k"
+
+# The woodland floor: leaf and needle litter, twigs and dry grass (a
+# 1.5 m scan).
+[[asset]]
+id = "forest_leaves_04"
+kind = "texture"
+
+# The trail's tread: dark packed earth and small stones (a 3.15 m scan).
+[[asset]]
+id = "forest_ground_04"
+kind = "texture"
+
+# The canopy: three tall firs (19, 17 and 12 m) with real needle geometry,
+# ~7 million triangles between them, one prefab each (fir_a, fir_b,
+# fir_c). Their twigs are BLEND in the glTF, and the engine draws blend
+# as an opaque stand-in (ADR-0048), so they're cutouts here.
+[[asset]]
+id = "fir_tree_01"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/firs.toml"
+
+arm_occlusion = true
+[asset.kit.parts.twig.components.Material]
+alpha_mode = "mask"
+alpha_cutoff = 0.5
+
+# The understorey: fir saplings about a metre tall, three variants.
+[[asset]]
+id = "fir_sapling"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/saplings.toml"
+
+arm_occlusion = true
+
+# Ferns, four variants, cut-out fronds.
+[[asset]]
+id = "fern_02"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/ferns.toml"
+
+arm_occlusion = true
+
+# Mossy rocks, two sets of several stones each.
+[[asset]]
+id = "rock_moss_set_01"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/rocks_01.toml"
+
+arm_occlusion = true
+
+[[asset]]
+id = "rock_moss_set_02"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/rocks_02.toml"
+
+arm_occlusion = true
+
+# Deadwood: a fallen trunk and a stump.
+[[asset]]
+id = "dead_tree_trunk"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/deadwood.toml"
+
+arm_occlusion = true
+
+[[asset]]
+id = "tree_stump_01"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/stump.toml"
+
+arm_occlusion = true

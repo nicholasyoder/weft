@@ -1,0 +1,120 @@
+# The third vertical slice (games/trail/ROADMAP.md): a trail up a wooded
+# hillside in daylight, ~560 m long and climbing ~50 m, through a fir
+# wood built from Poly Haven's CC0 "pine_forest" collection
+# (assets-src/polyhaven.toml), walked in first person. Mouse (or the arrow
+# keys) looks, WASD walks, Shift jogs, Space jumps, Esc quits.
+#
+# Nearly everything is generated: assets-src/hillside.py writes the hill
+# (a terrain mesh, the trail's tread, ~10,000 tilted boxes standing in
+# for the ground's collider, the walls around it) and the woodland
+# scattered over it into scenes/hillside.toml, a prefab library this file
+# places, once per prefab. Edit the generator's constants, not that file.
+#
+# System order: "first_person" stages the character move that "physics"
+# consumes; "first_person_camera" reads the post-physics position.
+
+prefab_files = ["hillside.toml"]
+
+# A partly cloudy midday (kloofendal_48d_partly_cloudy_puresky): the sky
+# and the light (IBL, ADR-0031). Its sun is clipped on import, cut out of
+# the lighting by the lighting clamp, and stands in as the "sun" Light
+# below, which casts the shadows; the sky draws the visible sun as a disc
+# where that Light comes from (ADR-0042). A "pure sky" with no ground, so
+# ground_albedo stands in for its lower half in the lighting (ADR-0045):
+# forest_leaves_04's mean linear albedo, the forest floor below. Keep the
+# two in step if the ground changes.
+[environment]
+map = "1e79f2c272830071d59b279bc720e45b22e6bd01d5f5582d326cf8caeb566410"
+ground_albedo = [0.24, 0.13, 0.06]
+
+# Points away from the HDRI's sun disc: 47.9 degrees up, at atan2(z, x) =
+# 34.2 degrees in the map's frame (the map's brightest texels, as for the
+# campsite's P12). Walking up the trail (toward -Z) the sun is behind and
+# to the right. Change both together if the map is rotated or swapped.
+[[entity]]
+name = "sun"
+[entity.components.Transform]
+[entity.components.Light]
+type = "directional"
+direction = [-0.5548, -0.7420, -0.3775]
+color = [1.0, 0.96, 0.9]
+intensity = 5.0
+casts_shadow = true
+
+# The player starts at the bottom of the trail, facing up it. The ground
+# there is at y ~ 0.78 (hillside.toml's header gives the trail's ends).
+# step_height: the ground's boxes meet in seams a few centimetres high,
+# which stop the capsule on a steep slope without it (P4).
+[[entity]]
+name = "player"
+[entity.components.Transform]
+position = [0.45, 2.0, 185.05]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.FirstPerson]
+yaw = 0.1245
+pitch = 0.0
+step_height = 0.25
+
+# Far reaches past the hill's far corner from anywhere on it; the sun's
+# shadows reach 100 m (the default).
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+position = [0.45, 2.43, 185.05]
+[entity.components.Camera]
+target = [0.33, 2.43, 184.06]
+fov_y_degrees = 60.0
+far = 500.0
+exposure = -0.5
+[entity.components.FirstPersonCamera]
+
+# The hillside, from hillside.toml. Each prefab is in world coordinates.
+[[entity]]
+name = "terrain"
+prefab = "terrain"
+components.Transform = {}
+
+[[entity]]
+name = "tread"
+prefab = "tread"
+components.Transform = {}
+
+[[entity]]
+name = "ground"
+prefab = "ground"
+components.Transform = {}
+
+[[entity]]
+name = "bounds"
+prefab = "bounds"
+components.Transform = {}
+
+[[entity]]
+name = "firs"
+prefab = "firs"
+components.Transform = {}
+
+[[entity]]
+name = "understorey"
+prefab = "understorey"
+components.Transform = {}
+
+[[entity]]
+name = "rocks"
+prefab = "rocks"
+components.Transform = {}
+
+[[entity]]
+name = "deadwood"
+prefab = "deadwood"
+components.Transform = {}
+
+[[system]]
+name = "first_person"
+[[system]]
+name = "physics"
+[[system]]
+name = "first_person_camera"
