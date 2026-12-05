@@ -1647,3 +1647,37 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 **Implementation notes**:
 - No engine change, no fixes needed: the package found nothing missing.
 - The build at `dist/alley` is for the M4 play-test, the user playing it in a window; that's not done here.
+
+## Phase 71 — Store JPEG sources as JPEG — **done** (2026-12-05)
+
+**Goal**: the Now item pulled forward before the trail (*campsite P5, alley P15*). Import decoded every texture and stored it as an RGBA PNG, about 2.5× a JPEG source, so the packaged alley was 291 MB, 181 MB of it 101 1K textures. Store a JPEG as itself instead, with the same pixels on screen, and measure the alley's package before and after. See [ADR-0066](decisions/0066-jpeg-textures-stored-as-jpeg.md).
+
+- **JPEG stored as its own bytes**: `store_texture_bytes` (`texture_import.rs`) is the one path for a loose image and for a glTF material's. A JPEG is checked to decode and stored byte for byte; anything else is decoded and stored as an RGBA PNG, as before, with its hash unchanged. — **done**
+- **glTF images from their encoded bytes**: `gltf::import`, which decodes every image and drops the bytes, is replaced by `gltf::import_buffers` and `TextureImages`, which reads each image a material uses from a buffer view, a `data:` URI or a file beside the glTF, once per import. — **done**
+- **One decode for the renderer**: `decode_texture` sniffs the signature (`TextureFormat`, PNG or JPEG) and decodes to RGBA8. `load_rgba_view` calls it; a blob in neither format is `ASSET_IMAGE_ERROR`. Old PNG stores load as before. — **done**
+- **Both games migrated**: the stores rebuilt from their manifests and the download caches, and the scene, prefab and kit files moved to the new hashes (125 textures). — **done**
+- Storing every source as-is, PNGs too, and recording the format in a header. — **rejected** (ADR-0066)
+
+**Definition of done**:
+- New `crates/engine-assets/tests/texture_formats.rs`: a loose JPEG is stored byte for byte under its own sha256; a JPEG blob decodes to the pixels its PNG re-encoding held; a PNG keeps its old hash (engine-cli's fixture store holds it), loose or in a glTF; a glTF's JPEG is stored as itself from a percent-encoded file path, a `data:` URI and a buffer view in a second buffer; a truncated JPEG fails the import with `ASSET_IMAGE_ERROR` and stores nothing; a blob that's neither is `ASSET_IMAGE_ERROR` naming it; `sniff` reads both signatures.
+- New `crates/engine-cli/tests/jpeg_texture.rs`: `engine import` of a JPEG stores the file's bytes, and `engine render` of a cube textured with it is pixel-identical to one textured with its PNG re-encoding.
+- Both games' main scenes, 1280×720 at ticks 60 and 900: the old binary on the old store and the new binary on the new store render byte-identical frames. So does the packaged alley at tick 60. All goldens pass unchanged.
+- The re-fetch reproduces: the old engine re-imported both manifests into fresh stores holding every hash the scenes name, with the generated kit libraries unchanged. The new engine's re-import writes the new libraries, and its JSON maps each changed hash one to one (every one a PNG that became a JPEG).
+- Measured (`<game> package --format json`, release):
+
+  | | before | after |
+  |---|---|---|
+  | packaged alley | 291.2 MB, 447 files | 186.7 MB, 447 files |
+  | its textures | 101 PNG, 180.8 MB | 95 JPEG, 66.1 MB, and 6 PNG, 10.2 MB |
+  | packaged campsite | 122.2 MB, 55 files | 94.2 MB, 55 files |
+  | its textures | 24 PNG, 43.6 MB | 24 JPEG, 15.7 MB |
+  | alley store (`games/alley/assets`) | 346.1 MB, 2,320 files (343.3 MB rebuilt fresh, 2,313) | 232.9 MB, 2,313 files |
+  | campsite store | 93.5 MB, 49 files | 65.5 MB, 49 files |
+
+- Gate: `cargo nextest run --workspace` and the games' ignored tests, `cargo test --doc` on `engine-assets` and `engine-render`, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The decoder is `zune-jpeg`, which picks AVX2, SSE4.1 or scalar code at run time, and the JPEG is now decoded by the machine rendering rather than the one importing. All 139 JPEGs in both games' caches decode to the same pixels natively (AVX2) and under `qemu-x86_64-static -cpu Nehalem` (no AVX2) and `-cpu qemu64` (no SSE4.1). ARM isn't checked; ADR-0066's revisit.
+- Decoding at upload costs what the PNGs did: 7.3 ms a texture for the alley's 95 JPEGs, 6.4 ms for its 101 PNGs before (release, one thread). Re-importing both games' manifests from the caches takes 13 s instead of 60 s.
+- The alley's 10 textures that stay PNG are the 8 color and alpha maps the fetch merges (`restore_alpha`) and the rat's normal and roughness maps, which Blender writes as PNG. The fetch tooling needed no change: it calls `engine import`.
+- The old live alley store held 7 blobs the fresh rebuild doesn't (2,320 files against 2,313), unreferenced leftovers of earlier imports. The stores are gitignored, so nothing was removed from git; the rebuilt stores replace them.

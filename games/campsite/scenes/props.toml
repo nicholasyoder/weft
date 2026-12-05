@@ -28,12 +28,12 @@ mesh = { asset = "ee140967f5a3136ff2f5655f63bdfadb0baa9cbc7ff4bafe1905140fd996bc
 tangent = "a4c56ba0e415092f40f96fd58efec72ce2d5a61476c2aa0f9f73b465fb89952a"
 [prefab.fire_pit.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "b8bc2d7fc84f296797c97b848b66f4d6e30cc27362d92c1c00ead5fb33a18b31"
+texture = "3f2a2340a7dc7207d5b24deb7697c11c43bbd1963533b8f7c41644d32872d1ff"
 roughness = 1.000000
 metallic = 0.000000
-metallic_roughness_texture = "305d3a735a311e8985f140ff6f7e39aea8eac9c32a652d1e47d4451ad958386c"
-occlusion_texture = "305d3a735a311e8985f140ff6f7e39aea8eac9c32a652d1e47d4451ad958386c"
-normal_texture = "bcd9b18cb0e2a44bdfa1e4769a3987d97da803a86a0451bac55d7c616bc17e5d"
+metallic_roughness_texture = "9812f7511ccbddcb8340fd47a6fffcf3897820fad31004241639d6d2ea523e2c"
+occlusion_texture = "9812f7511ccbddcb8340fd47a6fffcf3897820fad31004241639d6d2ea523e2c"
+normal_texture = "6ba240fbdc1ab6dac4b06ac342e7fca9fa6064c7d4f98e75cfccad44214c533a"
 normal_scale = 1.000000
 
 [prefab.bench.components.RigidBody]
@@ -46,12 +46,12 @@ mesh = { asset = "b8c3ae070553111231f413636368c1a0432f6d298c1d55345ff2be17564be2
 tangent = "0944da1bb08dc3c02ba4b6970e9e8bae1b83c9399ae66a3c875761362721703e"
 [prefab.bench.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "2e38f0e5b7a4e72c9c8bde2029dfc8aba1a21f3abf65c95180dd36708fcb6229"
+texture = "9bc533313091ee71eaca5fa6334b71d27935d9d75311f64df6a53c28a67c435c"
 roughness = 1.000000
 metallic = 0.000000
-metallic_roughness_texture = "eb6010362ca2db89555341f4afcda71ec6953e7e8b34bc95e1fba65a37aa739f"
-occlusion_texture = "eb6010362ca2db89555341f4afcda71ec6953e7e8b34bc95e1fba65a37aa739f"
-normal_texture = "a2aa9ab852e71fb4227e386d5fceb182c1b7b0e1a6aa222fb16c087f63731cea"
+metallic_roughness_texture = "878785565eeff706b8f1e4db7e3d794a544e9cf0e56cee424d9a271ab4ead47e"
+occlusion_texture = "878785565eeff706b8f1e4db7e3d794a544e9cf0e56cee424d9a271ab4ead47e"
+normal_texture = "a0f53740d77fc61aac01de0b7e1ae6109445d1756839f739ae31fdf10c9911f2"
 normal_scale = 1.000000
 
 # Three parts sharing one material, in the order the import emits them.
@@ -59,12 +59,12 @@ normal_scale = 1.000000
 # no Transform of their own. The body's collider covers all three.
 [prefab.crate.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "7c0f05d5c5ba86e0f1c05b1235e2f2f9c91fbb1ea897132413f4f2077b4b8c72"
+texture = "16653f4abaf4c1d9bca94bde3bd8c54d0ea9a5298d1648abcf57de1f7ecc34cc"
 roughness = 1.000000
 metallic = 1.000000
-metallic_roughness_texture = "410f34e3aaa6892ccb988081ea0faa5ba1cc9053664cfdf703a2742e1f793910"
-occlusion_texture = "410f34e3aaa6892ccb988081ea0faa5ba1cc9053664cfdf703a2742e1f793910"
-normal_texture = "1d891cce0f7f65478abdcd4452b1730535b4446ba7415ea7b5d4c40d8553374a"
+metallic_roughness_texture = "cd0b031c3924905e16ffd78ead062c2cc274148c4104d09635310097738b4679"
+occlusion_texture = "cd0b031c3924905e16ffd78ead062c2cc274148c4104d09635310097738b4679"
+normal_texture = "f4ea44c7dc1686123d337039cb713d74e8a2dbc6d1bd2beeac276d06f5df3fab"
 normal_scale = 1.000000
 
 [[prefab.crate.part]]
@@ -100,12 +100,12 @@ mesh = { asset = "999dc203335a1e38e7c2f1925f93901634cb7655cd9fed1d9586c8737ed891
 tangent = "85bb96a6d37f21a9a9ec0128ffe7cf1c93e1530270df9ab8a33f2876ec76b59b"
 [prefab.barrel.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "aaf8e9ec6b3efa81ee4b1468f1965f50fcff9223e46590e5fd8e327373856218"
+texture = "a7e5a7b03bbe0c9c56bf1ac09b24121a5d19148428e9e6eac326c803fc297098"
 roughness = 1.000000
 metallic = 1.000000
-metallic_roughness_texture = "6a0f745b8f3a95ea670163d7682a89c81780f5101a05223ea5ea614f28162b83"
-occlusion_texture = "6a0f745b8f3a95ea670163d7682a89c81780f5101a05223ea5ea614f28162b83"
-normal_texture = "9c2d21217f387924c9fda104dedba2c88593dd0d12c3668c8432bcdcc7195ecf"
+metallic_roughness_texture = "eab507df7719f0e7a3615bd22bb7bc0c09fed83bfc44e72a51451f8069c2d374"
+occlusion_texture = "eab507df7719f0e7a3615bd22bb7bc0c09fed83bfc44e72a51451f8069c2d374"
+normal_texture = "fa4750d64c6f568c8de3e36bc631348710329cf2d6d9c8c87bd2e47a96bc4fcb"
 normal_scale = 1.000000
 
 # The rocks are placed at several sizes, and colliders don't scale with
@@ -122,12 +122,12 @@ mesh = { asset = "ad4a06863975eac5a6420e1e10bd667b9b7eafb7a1fb6e9132ce0d655387ae
 tangent = "8e2ca74a8d8ace0fc742476c4ccb39db6c081c974494efd1baedbecfe60a482f"
 [prefab.boulder.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "eb57b7d694763af7fd4e53507fca87508a89c74d1f43b63d0a711eb00cd12308"
+texture = "8ff1965aa1664cc4abcc0131c44ee2b97ab14d6e131d7a51429ff261eeb101c8"
 roughness = 2.7
 metallic = 0.000000
-metallic_roughness_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
-occlusion_texture = "cd11dd27639b932abe7dc044cde04233891e29b7d1f83bfabcb48950b34a7921"
-normal_texture = "b7fd82b6c23576e5a25339df3a014cb65e2e1917f58b09939fd79a297f9bcf71"
+metallic_roughness_texture = "1ed76e9a8542c76bdc6b7b018720ae1f52cd75d9f5ae719f613de3f5032cf4da"
+occlusion_texture = "1ed76e9a8542c76bdc6b7b018720ae1f52cd75d9f5ae719f613de3f5032cf4da"
+normal_texture = "57cb2210951aeb376164fce5f7c65f03e5599def04873b56cad0f173c275d78d"
 normal_scale = 1.000000
 
 [prefab.stone.components.RigidBody]
@@ -137,12 +137,12 @@ mesh = { asset = "a5c1b852fdaf9772870e1811c8fc4036dbb548aa076a1a854cb242c7dfd409
 tangent = "86c95a7013b9aeb39b5eb7b7af656c25e345e54e25074574cbae5b60d95aa964"
 [prefab.stone.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "ae17fce78a892f5191b6ebcbb4c46b778a3bd84274c0bd6178ed931fe7a0abe4"
+texture = "afb7ae5ae82238d304aba589391ac6bc87f7cf1dbfe50980c21f762cfdd87efd"
 roughness = 2.0
 metallic = 0.000000
-metallic_roughness_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
-occlusion_texture = "17db3d1b9c79830990581f469a7057676d71bd20eb5148e2d6ef751d3fbd9f85"
-normal_texture = "ba5858e3300bf31529979dd7d5a7c4ebff9a53847a771d046be847975f87872f"
+metallic_roughness_texture = "594e2cec49e6bb40bd9bab2649e37dcc261079456cf4d6f680f56770c19db5ea"
+occlusion_texture = "594e2cec49e6bb40bd9bab2649e37dcc261079456cf4d6f680f56770c19db5ea"
+normal_texture = "2195b5c7da3a23af2a5f93dbb20f38bc069028509b106397bc8d2aee0bc55729"
 normal_scale = 1.000000
 
 # Firewood (M3): a dead quiver-tree branch, 53 cm long and 20-29 cm across,
@@ -167,12 +167,12 @@ mesh = { asset = "b17d902311d39e8082667d259b3a6e8195742336b0952e62495de52a27b8c4
 tangent = "dcde7f28902371325305e3e7eaaf87b90f0225406743cc4d515a82e1e483896f"
 [prefab.firewood.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
+texture = "6519bf7082bb3849c94a43a1f615a4a94547edd59217e05ab1351205eafd88da"
 roughness = 1.000000
 metallic = 0.000000
-metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
-occlusion_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
-normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
+metallic_roughness_texture = "4cc11b6d5ffd457280ffc2652f40f27c25352447f03afaa0f3e8920b5f597280"
+occlusion_texture = "4cc11b6d5ffd457280ffc2652f40f27c25352447f03afaa0f3e8920b5f597280"
+normal_texture = "27007d93991058dcead6a52b877d86bc7f5b27a13e397d5a99e8f00562166533"
 normal_scale = 1.000000
 
 # A log in the fire pit (M3's fire): the firewood scan again, laid the same
@@ -192,12 +192,12 @@ tangent = "dcde7f28902371325305e3e7eaaf87b90f0225406743cc4d515a82e1e483896f"
 visible = false
 [prefab.ember_log.components.Material]
 color = [1.000000, 1.000000, 1.000000]
-texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
+texture = "6519bf7082bb3849c94a43a1f615a4a94547edd59217e05ab1351205eafd88da"
 roughness = 1.000000
 metallic = 0.000000
-metallic_roughness_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
-occlusion_texture = "43f969e8fd205790016f47ca9d546b3bae6de72f781fc38aff6b5a01a1e580f1"
-normal_texture = "78afb51af985d67641f3dae1a75629fe11d6d0a81237d4e9b575543e32e4df36"
+metallic_roughness_texture = "4cc11b6d5ffd457280ffc2652f40f27c25352447f03afaa0f3e8920b5f597280"
+occlusion_texture = "4cc11b6d5ffd457280ffc2652f40f27c25352447f03afaa0f3e8920b5f597280"
+normal_texture = "27007d93991058dcead6a52b877d86bc7f5b27a13e397d5a99e8f00562166533"
 normal_scale = 1.000000
 emissive = [0.0, 0.0, 0.0]
-emissive_texture = "551afc90a196e9afc2073d0586b13dd10be102dc1367a732dd08aadfa6f6b9d1"
+emissive_texture = "6519bf7082bb3849c94a43a1f615a4a94547edd59217e05ab1351205eafd88da"

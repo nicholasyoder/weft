@@ -124,10 +124,10 @@ shape = { kind = "half_space" }
 mesh = "plane"
 [entity.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "80091b8fc745e4b4c650676430deb27d561b5f5402a6414c9a267a6180fcbbe6"
-metallic_roughness_texture = "25e86e1f9e45075446e9589f13338db75245ed42e6f477652e7d92df5cb8769a"
-occlusion_texture = "25e86e1f9e45075446e9589f13338db75245ed42e6f477652e7d92df5cb8769a"
-normal_texture = "8b8657ce2da8ac235c6be0b63a2112a72ff8c9893b70fad4e7af722582e77c56"
+texture = "2bcfe6e3de263e50c236b1e7db09b674a4385e79f8906c94dce4c9d10afa7e18"
+metallic_roughness_texture = "5e2f5aa8199c1b8979701be2c472ee733280b338e3b12fc54e75d131496fe02c"
+occlusion_texture = "5e2f5aa8199c1b8979701be2c472ee733280b338e3b12fc54e75d131496fe02c"
+normal_texture = "73d28252b149b46c9274b3da84d2ffb6b7749ad9e2cf1c73906811dd90643822"
 roughness = 1.0
 uv_scale = [200.0, 200.0]
 

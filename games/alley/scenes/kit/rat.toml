@@ -10,5 +10,5 @@
 
 [prefab.rat]
 components.MeshRef = { mesh = { asset = "287113fe80f68c7fb10a042f205e57fdaf4d3914499ab32907251c265434f91f" }, skin = "1faaaba4d63ac334cdb538702d7a01930da80ca5a05d01bbb6beedfee2b9fee4", tangent = "82d9a2acefedd6c4ee2f39ac63bd09b932a4478631df6de2d46c928b1f1a580e", in_light_probes = false }
-components.Material = { color = [1.0, 1.0, 1.0], texture = "78c0fa1c821c06ca2cc19d297824cb10d40c44a650ca5729ad53f1b46bcf48ba", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "a660bbcd056118cf354f8608983ffea56fb433fee4fa2ba770e7fa7a728c04b7", normal_texture = "d1f197634a8e28ed155b688ecd2809f00bb7a3de0b3cdd5c8046303a30406954", normal_scale = 1.0 }
+components.Material = { color = [1.0, 1.0, 1.0], texture = "afdbbe2bb1dd7176561c2dce1bf401930e109c5669ad6496384d0fbae24d62a7", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "a660bbcd056118cf354f8608983ffea56fb433fee4fa2ba770e7fa7a728c04b7", normal_texture = "d1f197634a8e28ed155b688ecd2809f00bb7a3de0b3cdd5c8046303a30406954", normal_scale = 1.0 }
 components.Animator = { skeleton = "ffcc9121023c1ac28cace20b2686cd6ea319a9e9524bc7abe8316002b9e4e2d9", clip = "a4134cf7de27ba793495094eb7f2db808b6097825a875d8bd09ee986320e795e" }

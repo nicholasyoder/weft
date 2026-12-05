@@ -471,10 +471,10 @@ part = [
 # colliders.
 [prefab.sidewalks.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "92bfb7ca18c9b195e01d59fd652b92d9c8f0de3f50d919dd38ad77ea13a8b920"
-metallic_roughness_texture = "84dee3d213d9f00ae1a0e05f2456627397cc61806b712a45f394533e07b0d0a8"
-occlusion_texture = "84dee3d213d9f00ae1a0e05f2456627397cc61806b712a45f394533e07b0d0a8"
-normal_texture = "9435d4275d5dc7e57b12516af8a22b4c1b0750d36aa719998ea888a2cbeff710"
+texture = "70d3ff969a7421c7ae057b5d16386d11f5e59c6740db643352e1039413f419c4"
+metallic_roughness_texture = "2895506708adad25d64c3d7c3d0f922a6df0468af4a9afe3d5d3a0fb35bb3afd"
+occlusion_texture = "2895506708adad25d64c3d7c3d0f922a6df0468af4a9afe3d5d3a0fb35bb3afd"
+normal_texture = "a5009e409ff0f7b2d19e1316fe5e2b2b4f28e4a6b79990a664be69d4e8a0e690"
 roughness = 1.0
 
 [prefab.sidewalks.components.MeshRef]
