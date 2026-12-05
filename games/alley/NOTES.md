@@ -1,6 +1,14 @@
 # Alley
 
-A back alley at dusk between an apartment block and an old brick factory, walked in first person. A few windows are lit and the iron gate at the far end is shut. The street lamps come on in the first seconds, and over about three minutes dusk fades to night, then stays night. There's an errand: a small key lies somewhere in the alley; it opens the roller shutter in the factory wall, and behind it hangs the key to the iron gate, which opens onto the yard. The two keys are the game's own, built from simple shapes.
+A back alley at dusk between an apartment block and an old brick factory, walked in first person. A few windows are lit and the iron gate at the far end is shut. The street lamps come on in the first seconds, and over about three minutes dusk fades to night, then stays night.
+
+## What to do
+
+There's an errand, found by looking around: a small key lies somewhere in the alley. It opens the roller shutter in the factory wall, and behind the shutter hangs the key to the iron gate, which opens onto the yard. Once the gate is open the errand is done, and the alley is yours to wander.
+
+Walk up to a key or a door and put the small cross in the middle of the view on it: within reach (about two metres) a line under it says what a click will do. A locked door rattles and says so. The keys are the game's own, built from simple shapes: the first is a small brass key on a red tag, easy to walk past in the dark.
+
+To start it, run `./alley` in this directory (see `README.md` for what it needs). Headphones help: the sounds come from where they are in the alley.
 
 ## Controls
 
@@ -8,9 +16,9 @@ A back alley at dusk between an apartment block and an old brick factory, walked
 |---|---|
 | Mouse, or the arrow keys | Look |
 | W A S D | Walk |
-| Shift | Jog |
+| Shift | Jog (while walking forward) |
 | Space | Jump |
-| Left click | Take a key, or try a door (look at it, within reach) |
+| Left click | Take a key, or try a door (aim the cross at it, within reach) |
 | Esc | Quit |
 
 ## Credits

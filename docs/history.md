@@ -1631,3 +1631,19 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 
 **Implementation notes**:
 - No engine change. The ~2 ms is the shadow layers the rat is in, redrawn in full each frame with their static casters; split static/dynamic shadow layers (ADR-0065's revisit) would take it away. Kept at that price: the frame stays well under budget, and the dusk shadow grounds the rat.
+
+## Phase 70 — Alley: the package and its notes — **done** (2026-12-05)
+
+**Goal**: the rest of alley M4's game-side work: a standalone build someone who has never seen the alley can run, as the campsite's M4 was (phase 40, ADR-0044). `NOTES.md` for a first-time player, the package built and its size checked, and the package run from its own directory with the repo's store out of reach.
+
+- **`NOTES.md`**: a new "What to do" section says the errand in one paragraph (a small key opens the shutter, behind it the gate key, the gate onto the yard) without saying where the first key lies, how a click works (the cross, about 2 m reach, the line under it saying what a click will do), and that the first key is small brass on a red tag. The controls were checked against `engine-controller` and `errand.rs` (Shift jogs only while walking forward, now said). Every credit was checked against Poly Haven's API (names and authors of all 25 assets) and `assets-src/audio.toml` (9 Freesound sounds, CC0, authors and pages); nothing was wrong or missing. `Game::with_notes` already named it. — **done**
+- **The package**: `cargo run --release -p alley -- package --out dist/alley` (`/dist/` was already gitignored). — **done**
+
+**Definition of done**:
+- Size: 447 files, 291 MB, 226 MB as `.tar.gz`. The binary is 29 MB, `scenes/` (the scene and its 13 prefab files) 0.7 MB, and `assets/` 429 of the store's 2,320 files, 262 MB of its 346 MB. The 1,891 files left out (84 MB) are the kit modules no wall places, named only by the kit libraries; every hash in the scene's own files is in the package, and the rat's second clip with it. What's in: 101 textures as 1K PNG (181 MB), the 9 sounds as WAV (49 MB), the two skies (17 MB) and the meshes. Nothing to trim game-side; the size is alley P15 (PNG instead of the sources' JPEG), already in the assets backlog, now with these numbers.
+- Run from its own directory: copied to a scratch directory outside the repo and run with the repo hidden behind an empty tmpfs (`bwrap --tmpfs /home/.../weft`) and another `HOME`, from an unrelated working directory and from the package's own: `render` writes PNGs byte-identical to the repo's at ticks 60, 720 and 10800 (lamps off, on, and the night sky, which the night map from the tick-0 dump proves packaged), `test` passes at 60 and 600 ticks, `inspect` dumps 2,527 entities, `mix` writes 10 s, and `play --max-ticks 120` under `xvfb-run` with lavapipe's ICD exits 0.
+- Gate: `cargo nextest run -p alley` (`notes_credit_every_fetched_asset` keeps `NOTES.md` in step with the manifests), clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change, no fixes needed: the package found nothing missing.
+- The build at `dist/alley` is for the M4 play-test, the user playing it in a window; that's not done here.
