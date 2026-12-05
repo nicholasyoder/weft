@@ -1535,3 +1535,25 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The scurry clip's stride is small for the rat's size (fore paws sweep 1.2 cm a stride unscaled), so keeping the feet on the ground means 7.8 strides a second scurrying and 17 bolting. A look question for the play-test, with the rat's size (37 cm reads small from the start view) and its shyness.
 - A clip switch resets `Animator.time` to 0, so a sniff always starts at its beginning; the crossfade starts from where the scurry was.
 - Not play-tested in a window here. The look questions are in the alley roadmap.
+
+## Phase 66 — Alley: the sounds placed in the space — **done** (2026-12-04)
+
+**Goal**: game-side alley M3 work, the last item: sound placed in the alley with spatial audio (ADR-0062). The city heard through the mouth and the gate, the aircon units' hum where they hang, the lamps' buzz once they're on; and, since suitable CC0 recordings were easy to find, the doors opening and the rat squeaking as it bolts.
+
+- **Seven CC0 Freesound recordings** (`games/alley/assets-src/audio.toml`, cut by `direct.py` into five seamless loops and three one-shots, credited in `NOTES.md`): distant night traffic, a far freeway, two air conditioners, an outdoor bulb's buzz, a metal shutter, a gate's hinge, a pet rat. — **done**
+- **The city through the openings**: a placed traffic loop out in the cross street past the fence and a far freeway up over the yard past the gate, each full within 6 m. The unplaced city-night bed stays, lowered to 0.2, as the floor under them. — **done**
+- **The hums and the buzz**: a `hum` part on the `aircon` prefab (the unit by the shutter overriding its clip with the second recording) and a `buzz` part on both lamp prefabs. `LightsOn` (`src/nightfall.rs`) now starts and stops an `AudioSource` with the light, so a lamp's buzz starts in the tick it comes on. — **done**
+- **The doors and the rat**: `Door.open_sound`/`open_volume` played at the click when a door opens (`src/errand.rs`); `Rat.squeak`/`squeak_volume` played where the rat is in the tick it bolts (`src/rat.rs`), with an `AudioSpatial` on the rat. — **done**
+- A car passing the mouth. — **skipped** (a user decision, 2026-12-04)
+
+**Definition of done**:
+- `games/alley/tests/sound.rs`: every source placed where its thing is and the bed unplaced; each buzz playing exactly while its lamp is on, starting in the tick it switches (6 s, 10 s); walking up the west side to an aircon unit, its `AudioHeard.gain` never falls and it's on the right, the street's gain rises and the far traffic's falls; the street loudest at the fence and the far traffic at the gate, both under 0.2 in the middle; opening the shutter and the gate each play their sound once; the rat squeaks once as it bolts and not again before it's hidden. An ignored test, needing the fetched store, mixes 12 s twice: byte-identical, peak under full scale.
+- `alley mix` levels (44.1 kHz, the player placed at each spot, the last 5 s of 15 s): RMS from −22.7 dBFS at the fence (a car passing) and −25.3 at the start to −34.3 in the middle and −29.9 at the gate; the loudest peak −10.4 dBFS. A scripted walk from the fence to the gate: −25 → −37 → −29.5 dBFS RMS over 2 s windows, peak −12.9. Byte-identical run to run.
+- `alley test --ticks 300` passes; `check_layout.py` runs as before (the sound parts have no mesh or collider for it to check).
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change. Two engine backlog items in the audio line: a loop's start offset, so copies of one loop don't play in step (*alley P55*), and a listener override for `mix` (*alley P56*: auditioning a spot or a walk took scratch scenes, one with its camera moved by a Lua script).
+- The bed's level was chosen from mixes with it at 0, 0.2 and 0.35: alone it's about −38 dBFS RMS at 0.2, two dB under the placed sounds in the middle of the alley; at 0.35 it was louder than them there and cut the openings' contrast with the middle from 9 dB to 7. Whether to keep it is a play-test question.
+- Placed sounds have no occlusion, so a hum is heard through its wall; no spot the player reaches is behind one, so it doesn't show.
+- Not play-tested in a window here. The M3 play-test list in the alley roadmap merges the errand's, the rat's and the sounds' questions.

@@ -47,3 +47,146 @@ fade_in = 0.01
 fade_out = 0.3
 peak_db = -3.0
 sha256 = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7"
+
+# The sounds placed in the alley (M3, scenes/alley.toml and props.toml).
+# Loops are cut and crossfaded like the bed; one-shots are clipped. Each
+# is played placed (ADR-0062), so in mono.
+
+# The cross street at the mouth: distant light traffic at night, a car
+# passing once a loop (recorded far off; no birds or crickets). Placed
+# out in the cross street, so the mouth is where the city is loudest.
+[[asset]]
+id = "street_traffic"
+url = "https://cdn.freesound.org/previews/871/871593_300738-hq.ogg"
+sha256 = "228a768a680c167305a6f369df7036a018e0221809508d0b5f73acf25d158933"
+license = "CC0-1.0"
+source = "https://freesound.org/people/brunoboselli/sounds/871593/"
+author = "brunoboselli"
+title = "Quiet Night Traffic"
+[asset.loop]
+start = 1.0
+length = 61.0
+crossfade = 4.0
+peak_db = -3.0
+sha256 = "1fe108257a0087919f122e8a644a313896b552b71915a7b881f63dc8b6ca78b2"
+
+# Beyond the gate: a freeway's steady wash heard from far away at night,
+# placed past the yard, so the gate is the alley's other opening.
+[[asset]]
+id = "far_traffic"
+url = "https://cdn.freesound.org/previews/391/391680_123355-hq.ogg"
+sha256 = "a8b57f164b759df821fa5f961ede6a49a6cc4044f0a5d8be09ef881096e52ae1"
+license = "CC0-1.0"
+source = "https://freesound.org/people/hz37/sounds/391680/"
+author = "hz37"
+title = "Distant freeway at night april 2010"
+[asset.loop]
+start = 3.5
+length = 58.0
+crossfade = 4.0
+peak_db = -6.0
+sha256 = "e6eb48ef8236dbf1beef1d265735d86063cd674567ab9ac8fb3f8574f23f8753"
+
+# The aircon units' hum: an air-conditioning unit outside an apartment
+# window, a steady low drone (two of the three units)...
+[[asset]]
+id = "aircon_hum"
+url = "https://cdn.freesound.org/previews/148/148906_2578041-hq.ogg"
+sha256 = "0657a55ec3d8bb61a11af9e8a76ff99128d88071dc1a585d2e104407281c0cc1"
+license = "CC0-1.0"
+source = "https://freesound.org/people/timgormly/sounds/148906/"
+author = "timgormly"
+title = "A/C Hum.aif"
+[asset.loop]
+start = 0.0
+length = 19.9
+crossfade = 2.0
+peak_db = -6.0
+sha256 = "e2fc2895e175ce56e58c369d41624f685be5467732a2aec531498b4521971960"
+
+# ...and one on a terrace, a brighter fan (the unit by the shutter), so
+# two units heard at once aren't the same recording.
+[[asset]]
+id = "aircon_fan"
+url = "https://cdn.freesound.org/previews/232/232701_3756058-hq.ogg"
+sha256 = "b1e9fd2f9f925d54fc1534427bb1d26291b1179ca3afc79765c3f5a5748b1fbb"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Ottomaani138/sounds/232701/"
+author = "Ottomaani138"
+title = "air_conditioner.wav"
+[asset.loop]
+start = 0.5
+length = 12.1
+crossfade = 1.5
+peak_db = -6.0
+sha256 = "51077be9e14150cac95dd2d53568208cfbee500fd519246016bfc716505f2bec"
+
+# The lamps' buzz: an outdoor bulb's mains buzz, recorded as a loop. Each
+# lamp plays it once it has switched on (LightsOn), heard only close by.
+[[asset]]
+id = "lamp_buzz"
+url = "https://cdn.freesound.org/previews/553/553075_9250976-hq.ogg"
+sha256 = "500a22b5c2a0880cf38cf2ae5b5973c92d3c218432dd7e6e3c4165b0f8cdffc2"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Nox_Sound/sounds/553075/"
+author = "Nox_Sound"
+title = "Foley_Mechanism_Light_Buzz_Short_Loop_Mono_DR05.wav"
+[asset.loop]
+start = 0.0
+length = 19.9
+crossfade = 1.0
+peak_db = -6.0
+sha256 = "fca504b9767a7024f8cbd37bc293bb2eb034732d17e3ea9b000b8ca91eda274b"
+
+# The shutter opening: a shop's metal shutter rolling (the recording's
+# first roll, 2.8 s, against the curtain's 2.5 s).
+[[asset]]
+id = "shutter_roll"
+url = "https://cdn.freesound.org/previews/524/524695_11519060-hq.ogg"
+sha256 = "34855af107d8278f6bb890c8d9a2880df418273b72d22992d6007cd062709f3e"
+license = "CC0-1.0"
+source = "https://freesound.org/people/bruno.auzet/sounds/524695/"
+author = "bruno.auzet"
+title = "metal shutter.wav"
+[asset.clip]
+start = 1.15
+length = 2.8
+fade_in = 0.05
+fade_out = 0.6
+peak_db = -3.0
+sha256 = "4f2a2246c3fe24f3df18483f509170fcb35b8e31f0185e20d6b561463c587900"
+
+# The gate opening: a metal gate's hinge squealing (the second of five
+# squeaks, 2.6 s, against the leaves' 3 s swing).
+[[asset]]
+id = "gate_creak"
+url = "https://cdn.freesound.org/previews/566/566398_9250976-hq.ogg"
+sha256 = "f7e7b894bd1ff3b04a3c5f5c1ff1cae9f4ef98bca118b41edbe25ff5e5059f5f"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Nox_Sound/sounds/566398/"
+author = "Nox_Sound"
+title = "Foley_Gate_Metal_Squeak_Stereo.wav"
+[asset.clip]
+start = 2.45
+length = 2.55
+fade_in = 0.02
+fade_out = 0.3
+peak_db = -3.0
+sha256 = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542"
+
+# The rat bolting: two squeaks of a pet rat, half a second apart.
+[[asset]]
+id = "rat_squeak"
+url = "https://cdn.freesound.org/previews/143/143125_2580450-hq.ogg"
+sha256 = "c7a1988fc105603fd7a24e0718fb1e192c8158e6d8c79c7ae611df3ffc5e030a"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Zabuhailo/sounds/143125/"
+author = "Zabuhailo"
+title = "ratSqueak.wav"
+[asset.clip]
+start = 6.85
+length = 0.8
+fade_in = 0.02
+fade_out = 0.15
+peak_db = -3.0
+sha256 = "03aa2f3cc2145bf60fd044780410112b1ad0161e5d884f2a1d72467af3ec9731"

@@ -19,7 +19,7 @@
 //!   (`MeshRef.visible = false`, ADR-0060; the rat is out of the light
 //!   probes, so hiding it recaptures nothing). After a random time, once
 //!   the player is more than twice `wary` from that end, it comes out,
-//!   sniffs, and carries on.
+//!   sniffs, and carries on. Bolting plays its `squeak` where it is.
 //!
 //! Everything is a pure function of the scene, the seed and the player's
 //! moves, so `alley test` holds with the rat in the scene.
@@ -27,7 +27,7 @@
 use engine_anim::Animator;
 use engine_controller::FirstPerson;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::Transform;
+use engine_core::{SoundEvent, SoundEventQueue, Transform};
 use engine_render::MeshRef;
 use glam::{Quat, Vec2};
 use rand::Rng;
@@ -81,6 +81,11 @@ pub struct Rat {
     /// The clips (store hashes, from `scenes/kit/rat.toml`).
     pub scurry_clip: String,
     pub sniff_clip: String,
+    /// The one-shot it plays where it is when it bolts (a store hash; a
+    /// squeak), and its volume. Placed by the rat's `AudioSpatial`, if it
+    /// has one (ADR-0062).
+    pub squeak: Option<String>,
+    pub squeak_volume: f32,
     /// What it's doing.
     pub state: RatState,
     /// Metres along the path.
@@ -111,6 +116,10 @@ struct RatFields {
     scurry_clip: String,
     sniff_clip: String,
     #[serde(default)]
+    squeak: Option<String>,
+    #[serde(default = "one")]
+    squeak_volume: f32,
+    #[serde(default)]
     state: RatState,
     #[serde(default)]
     at: f32,
@@ -124,6 +133,10 @@ struct RatFields {
 
 fn yes() -> bool {
     true
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 /// Whether `[low, high]` is a finite, positive, non-empty range.
@@ -164,6 +177,12 @@ impl TryFrom<RatFields> for Rat {
         if !(f.wary.is_finite() && f.wary >= 0.0) {
             return Err(format!("Rat: wary must be non-negative (got {})", f.wary));
         }
+        if !(f.squeak_volume.is_finite() && f.squeak_volume >= 0.0) {
+            return Err(format!(
+                "Rat: squeak_volume must be non-negative (got {})",
+                f.squeak_volume
+            ));
+        }
         let rat = Self {
             path: f.path,
             speed: f.speed,
@@ -175,6 +194,8 @@ impl TryFrom<RatFields> for Rat {
             wary: f.wary,
             scurry_clip: f.scurry_clip,
             sniff_clip: f.sniff_clip,
+            squeak: f.squeak,
+            squeak_volume: f.squeak_volume,
             state: f.state,
             at: f.at,
             forward: f.forward,
@@ -402,11 +423,26 @@ pub fn rat_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 "a Rat needs a Transform and an Animator on the same entity",
             ));
         };
+        let was = rat.state;
         let visible = step(rat, args.rng, args.dt, player);
 
         let (p, _) = rat.along(rat.at);
         transform.position.x = p.x;
         transform.position.z = p.y;
+        if let (Some(clip), true) = (
+            &rat.squeak,
+            was != RatState::Flee && rat.state == RatState::Flee,
+        ) {
+            args.resources
+                .get_or_insert_with(SoundEventQueue::default)
+                .0
+                .push(SoundEvent {
+                    entity,
+                    clip: clip.clone(),
+                    volume: rat.squeak_volume,
+                    position: Some(transform.position),
+                });
+        }
         transform.rotation = Quat::from_rotation_y(rat.heading.unwrap_or(0.0));
 
         let (clip, speed) = match rat.state {

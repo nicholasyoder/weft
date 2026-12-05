@@ -12,8 +12,10 @@
 //!   part slides or swings from where the scene put it, over `seconds`,
 //!   eased in and out. The moving parts are kinematic bodies (or meshes
 //!   with no body), so writing their `Transform` moves their colliders
-//!   too (ADR-0059), and they're out of the light probes. Clicked without
-//!   its key it rattles (a one-shot at the click) and says it's locked.
+//!   too (ADR-0059), and they're out of the light probes. Opening plays
+//!   its `open_sound` at the click (the shutter's roll, the gate's
+//!   creak). Clicked without its key it rattles (a one-shot at the
+//!   click) and says it's locked.
 //! - The player's side is the [`Errand`] on the `FirstPerson` body: what
 //!   it reaches, the keys it carries and the doors it has opened, in
 //!   order, so `inspect` shows how far the errand has got.
@@ -172,6 +174,10 @@ pub struct Door {
     /// its volume.
     pub locked_sound: Option<String>,
     pub locked_volume: f32,
+    /// The one-shot a click plays when it unlocks and opens (a store
+    /// hash), and its volume.
+    pub open_sound: Option<String>,
+    pub open_volume: f32,
     /// Unlocked and opening (or open).
     pub open: bool,
     /// How far open, `0..=1`, linear in time (written every tick it moves).
@@ -197,6 +203,10 @@ struct DoorFields {
     locked_sound: Option<String>,
     #[serde(default = "default_volume")]
     locked_volume: f32,
+    #[serde(default)]
+    open_sound: Option<String>,
+    #[serde(default = "default_volume")]
+    open_volume: f32,
     #[serde(default)]
     open: bool,
     #[serde(default)]
@@ -238,11 +248,16 @@ impl TryFrom<DoorFields> for Door {
                 f.name, f.progress
             ));
         }
-        if !(f.locked_volume.is_finite() && f.locked_volume >= 0.0) {
-            return Err(format!(
-                "Door {:?}: locked_volume must be finite and non-negative (got {})",
-                f.name, f.locked_volume
-            ));
+        for (what, volume) in [
+            ("locked_volume", f.locked_volume),
+            ("open_volume", f.open_volume),
+        ] {
+            if !(volume.is_finite() && volume >= 0.0) {
+                return Err(format!(
+                    "Door {:?}: {what} must be finite and non-negative (got {volume})",
+                    f.name
+                ));
+            }
         }
         Ok(Self {
             name: f.name,
@@ -254,6 +269,8 @@ impl TryFrom<DoorFields> for Door {
             hide_open: f.hide_open,
             locked_sound: f.locked_sound,
             locked_volume: f.locked_volume,
+            open_sound: f.open_sound,
+            open_volume: f.open_volume,
             open: f.open,
             progress: f.progress,
             closed: f.closed,
@@ -432,6 +449,20 @@ fn take_key(world: &mut hecs::World, name: &str) -> Result<(), SystemError> {
     Ok(())
 }
 
+/// Queues a one-shot at `at`, attenuated by the player's `AudioSpatial`
+/// (or the default; ADR-0062).
+fn play_at(resources: &mut Resources, player: hecs::Entity, clip: &str, volume: f32, at: Vec3) {
+    resources
+        .get_or_insert_with(SoundEventQueue::default)
+        .0
+        .push(SoundEvent {
+            entity: player,
+            clip: clip.to_owned(),
+            volume,
+            position: Some(at),
+        });
+}
+
 /// Takes a key, tries a door, or does nothing, on a fresh click at
 /// `target`, and writes the notice and any one-shot.
 fn click(
@@ -452,11 +483,14 @@ fn click(
             errand.notice_ticks = notice_ticks;
         }
         Target::Door { door, .. } if door.open => {}
-        Target::Door { door, .. } if errand.has_key(&door.key) => {
+        Target::Door { door, at } if errand.has_key(&door.key) => {
             for (_, d) in world.query::<&mut Door>().iter() {
                 if d.name == door.name {
                     d.open = true;
                 }
+            }
+            if let Some(clip) = &door.open_sound {
+                play_at(resources, player, clip, door.open_volume, at);
             }
             if !errand.has_opened(&door.name) {
                 errand.opened.push(door.name.clone());
@@ -466,15 +500,7 @@ fn click(
         }
         Target::Door { door, at } => {
             if let Some(clip) = &door.locked_sound {
-                resources
-                    .get_or_insert_with(SoundEventQueue::default)
-                    .0
-                    .push(SoundEvent {
-                        entity: player,
-                        clip: clip.clone(),
-                        volume: door.locked_volume,
-                        position: Some(at),
-                    });
+                play_at(resources, player, clip, door.locked_volume, at);
             }
             errand.notice = locked_notice(&door.label);
             errand.notice_ticks = notice_ticks;
@@ -605,6 +631,8 @@ mod tests {
             hide_open: false,
             locked_sound: None,
             locked_volume: 1.0,
+            open_sound: None,
+            open_volume: 1.0,
             open: false,
             progress: 0.0,
             closed: None,

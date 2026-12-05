@@ -58,6 +58,16 @@ name = "light"
 components.Transform = { position = [0.0, 0.674, 0.614] }
 components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 150.0, range = 16.0, casts_shadow = true }
 
+# The lamp's buzz (assets-src/audio.toml, lamp_buzz), at the bulb: a
+# faint mains buzz heard only under it, from when the lamp switches on
+# (LightsOn starts the loop). Silent past 7 m, so from the street the
+# bulb, ~2 m above the head, is a near thing.
+[[prefab.wall_lamp.part]]
+name = "buzz"
+components.Transform = { position = [0.0, 0.674, 0.614] }
+components.AudioSource = { clip = "fca504b9767a7024f8cbd37bc293bb2eb034732d17e3ea9b000b8ca91eda274b", playing = false, volume = 0.2 }
+components.AudioSpatial = { min_distance = 1.0, max_distance = 7.0 }
+
 # A street lamp on a 3.9 m pole (street_lamp_01), its base at the origin.
 # The light is a part at the bulb, 3.26 m up: a spot straight down under
 # the lantern's cap, casting shadows, as the wall lamp's; its lantern and
@@ -86,6 +96,13 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "8f148fd56852594764a5
 name = "light"
 components.Transform = { position = [0.0, 3.26, 0.0] }
 components.Light = { type = "spot", direction = [0.0, -1.0, 0.0], inner_cone_degrees = 55.0, outer_cone_degrees = 85.0, color = [1.0, 0.62, 0.3], intensity = 150.0, range = 16.0, casts_shadow = true }
+
+# Its buzz, as the wall lamp's, at the bulb.
+[[prefab.pole_lamp.part]]
+name = "buzz"
+components.Transform = { position = [0.0, 3.26, 0.0] }
+components.AudioSource = { clip = "fca504b9767a7024f8cbd37bc293bb2eb034732d17e3ea9b000b8ca91eda274b", playing = false, volume = 0.2 }
+components.AudioSpatial = { min_distance = 1.0, max_distance = 7.0 }
 
 [[prefab.pole_lamp.part]]
 name = "collider"
@@ -150,8 +167,8 @@ components.Collider = { shape = { kind = "cylinder", half_height = 0.0965, radiu
 # M3's errand opens it (src/errand.rs): each leaf is a kinematic body
 # with its own collider (the two overlap 7 cm at the middle, so a body
 # jogging at the seam meets one flat face, not a corner), and swings 70 degrees about its hinge onto the
-# yard (-Z) over 3 s once it's clicked with the gate key; locked, it
-# rattles. The bolt goes with the right leaf. The rail is one mesh across
+# yard (-Z) over 3 s once it's clicked with the gate key, its hinges
+# squealing (open_sound); locked, it rattles. The bolt goes with the right leaf. The rail is one mesh across
 # both leaves, so each leaf carries a copy squeezed to its half (a plain
 # bar, so the squeeze doesn't show). Every moving part is out of the light
 # probes (ADR-0059), so the probes never see the gate move.
@@ -162,13 +179,13 @@ components.MeshRef = { mesh = { asset = "ac051395755d19c1f02e28768175f19a056bd54
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
 components.RigidBody = { body_type = "kinematic_position_based" }
 components.Collider = { shape = { kind = "box", half_extents = [0.735, 1.46, 0.035] }, offset = [0.699, 1.46, 0.0] }
-components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 [[prefab.iron_gate.part]]
 name = "bolt"
 components.MeshRef = { mesh = { asset = "da51f3f2d9b4bdea50aef711c0e96d5a4d27f773cc5547c98658a17d16dbb315" }, tangent = "ae3da673e81790aeabb6c6942721780accdd9b91e40feb2527f797b749963b3a", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
-components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 [[prefab.iron_gate.part]]
 name = "left_leaf"
@@ -176,21 +193,21 @@ components.MeshRef = { mesh = { asset = "f9e1635c8b8e37fad097d145a86c3cad0a3f4aa
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
 components.RigidBody = { body_type = "kinematic_position_based" }
 components.Collider = { shape = { kind = "box", half_extents = [0.735, 1.46, 0.035] }, offset = [-0.699, 1.46, 0.0] }
-components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-1.43, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-1.43, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 [[prefab.iron_gate.part]]
 name = "rail_right"
 components.Transform = { position = [0.7375, 0.0, 0.0], scale = [0.5, 1.0, 1.0] }
 components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
-components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [0.6925, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [0.6925, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 [[prefab.iron_gate.part]]
 name = "rail_left"
 components.Transform = { position = [-0.7375, 0.0, 0.0], scale = [0.5, 1.0, 1.0] }
 components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "dead86184c4ef131f28c519a3ca3cf30f880b7b34cb73e4e2600b42b24a39285", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f", normal_texture = "4a2805061e0d2df7a1862b204cdac98969206c623c6881d4f946eccfed192e97", normal_scale = 1.0, occlusion_texture = "4c6d8d4458df86386f29272ff09c8a2b069cb728b64927419c783faa51b5d39f" }
-components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-0.6925, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
+components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-0.6925, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 # A pedestrian roller shutter, sprayed with graffiti (rollershutter_door's
 # second variant, recentred by its parts' Transforms), 1.08 m wide and
@@ -204,7 +221,7 @@ components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3
 # just behind the wall's face, so that rising it passes behind the box
 # and the wall above the hole, as into the roller; it's a kinematic body
 # with its collider, out of the light probes, and once up (2.5 s) it's
-# hidden. Locked, it rattles.
+# hidden. Opening, it plays a metal shutter's roll; locked, it rattles.
 [[prefab.roller_shutter.part]]
 name = "shutter"
 components.Transform = { position = [-2.0, 0.0, 0.0] }
@@ -218,7 +235,7 @@ components.MeshRef = { mesh = { asset = "555b73f817447b5b45d1d18ce27d368de3db2f8
 components.Material = { color = [1.0, 1.0, 1.0], texture = "bfa8404768ee4520b15d7e771523bb29721fc18578986ebff190123f9f50cae0", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245", normal_texture = "7bee8b2ec704a4cb590f5f4f101b8e00ab8da37febd088b7bb0e0252f2cf99b2", normal_scale = 1.0, occlusion_texture = "473b22035c47c9027b701dec4995cf28d4880a6be3d2ad5b19f15e0e7965c245" }
 components.RigidBody = { body_type = "kinematic_position_based" }
 components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.05, 0.01] }, offset = [2.0, 1.05, 0.01] }
-components.Door = { name = "shutter", key = "shutter_key", label = "shutter", seconds = 2.5, slide = [0.0, 2.1, 0.0], hide_open = true, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8 }
+components.Door = { name = "shutter", key = "shutter_key", label = "shutter", seconds = 2.5, slide = [0.0, 2.1, 0.0], hide_open = true, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "4f2a2246c3fe24f3df18483f509170fcb35b8e31f0185e20d6b561463c587900", open_volume = 0.6 }
 
 [[prefab.roller_shutter.part]]
 name = "roller"
@@ -456,6 +473,16 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "5c7da0ed2edabb2623b5
 name = "collider"
 components.RigidBody = { body_type = "fixed" }
 components.Collider = { shape = { kind = "box", half_extents = [0.4, 0.319, 0.187] }, offset = [-0.493, 0.289, -0.029] }
+
+# Its hum (assets-src/audio.toml, aircon_hum; an instance can swap the
+# clip), at the unit's middle: a steady drone, full within 1.5 m, about
+# half 3 m off, silent past 15 m. Placed sounds have no occlusion, so a
+# unit is heard through the wall it's on, too.
+[[prefab.aircon.part]]
+name = "hum"
+components.Transform = { position = [-0.493, 0.289, 0.0] }
+components.AudioSource = { clip = "e2fc2895e175ce56e58c369d41624f685be5467732a2aec531498b4521971960", volume = 0.25 }
+components.AudioSpatial = { min_distance = 1.5, max_distance = 15.0 }
 
 # An old tyre lying flat (old_tyre, turned onto its side), 0.6 m across
 # and 0.17 m tall.

@@ -14,10 +14,11 @@
 //!   in the whole fade. Its direction never changes.
 //!
 //! Lamps switch on partway: every entity with [`LightsOn`] has its
-//! `Light` and its `Material`'s glow off until `at` seconds into the fade,
-//! then on at the values the scene gave them. A lamp prefab carries one
-//! `LightsOn` on every part, so its light, glass and bulb switch together,
-//! in one tick (one recapture for every lamp that shares the time).
+//! `Light` and its `Material`'s glow off, and its `AudioSource` stopped,
+//! until `at` seconds into the fade, then on at the values the scene gave
+//! them (the source playing). A lamp prefab carries one `LightsOn` on
+//! every part, so its light, glass, bulb and buzz switch together, in one
+//! tick (one recapture for every lamp that shares the time).
 //!
 //! Progress is a pure function of the tick: after `n` ticks it's
 //! `(start + n * dt) / duration`, clamped to 1, so the fade is
@@ -30,6 +31,7 @@
 //! What the two share (progress from the tick, a crossfade and an
 //! exposure ramp) is a few lines; see docs/history.md, Phase 50.
 
+use engine_audio::AudioSource;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::EnvironmentSettings;
 use engine_render::{Camera, Light, Material};
@@ -262,9 +264,14 @@ pub fn nightfall_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     }
 
     let elapsed = fade.as_ref().map(|(_, f)| f.elapsed);
-    for (_, (switch, light, material)) in args
+    for (_, (switch, light, material, source)) in args
         .world
-        .query::<(&mut LightsOn, Option<&mut Light>, Option<&mut Material>)>()
+        .query::<(
+            &mut LightsOn,
+            Option<&mut Light>,
+            Option<&mut Material>,
+            Option<&mut AudioSource>,
+        )>()
         .iter()
     {
         if let Some(light) = &light {
@@ -279,6 +286,11 @@ pub fn nightfall_system(args: &mut SystemArgs) -> Result<(), SystemError> {
         }
         if let (Some(material), Some(on)) = (material, switch.emissive) {
             material.emissive = if switch.on { on } else { [0.0; 3] };
+        }
+        if let Some(source) = source {
+            if source.playing != switch.on {
+                source.playing = switch.on;
+            }
         }
     }
     Ok(())

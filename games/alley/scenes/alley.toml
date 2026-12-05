@@ -36,7 +36,8 @@
 # "errand" casts the view's ray from that camera, and moves the doors,
 # whose colliders follow at the next physics step (ADR-0059). "rat" reads
 # the player's post-physics body and picks the rat's clip, which
-# "animation" then plays (ADR-0061); "audio" plays the errand's rattle.
+# "animation" then plays (ADR-0061); "audio" plays the doors' and the
+# rat's one-shots and places every sound, heard from the camera (ADR-0062).
 
 prefab_files = ["props.toml", "walls.toml", "fittings.toml", "poles.toml", "wires.toml", "street.toml", "kit/rat.toml"]
 
@@ -326,10 +327,15 @@ name = "aircon"
 prefab = "aircon"
 components.Transform = { position = [-3.0, 1.9, 16.5], rotation = [0, 0.7071068, 0, 0.7071068] }
 
+# The unit by the shutter hums with the other recording (a brighter
+# fan), so it and the unit across from it aren't the same loop.
 [[entity]]
 name = "aircon_2"
 prefab = "aircon"
 components.Transform = { position = [3.0, 1.9, -10.5], rotation = [0, -0.7071068, 0, 0.7071068] }
+[entity.parts.hum.components.AudioSource]
+clip = "51077be9e14150cac95dd2d53568208cfbee500fd519246016bfc716505f2bec"
+volume = 0.5
 
 [[entity]]
 name = "aircon_3"
@@ -398,6 +404,13 @@ hide = [8.0, 15.0]
 wary = 2.0
 scurry_clip = "a4134cf7de27ba793495094eb7f2db808b6097825a875d8bd09ee986320e795e"
 sniff_clip = "41c29cccb170e3067fa6343f8a4000dbd27295d1381602d5b69ca3b464e0e4df"
+# Two squeaks where it bolts (assets-src/audio.toml, rat_squeak), faint:
+# full within a metre, silent past 12.
+squeak = "03aa2f3cc2145bf60fd044780410112b1ad0161e5d884f2a1d72467af3ec9731"
+squeak_volume = 0.35
+[entity.components.AudioSpatial]
+min_distance = 1.0
+max_distance = 12.0
 
 # Past the mouth (street.toml): the cross street, 12 m from the alley's
 # buildings to those across it, x = -45..45. The two buildings' street
@@ -601,15 +614,48 @@ position = [0.0, 9.0, 16.5]
 size = [8.0, 10.0, 13.0]
 blend_distance = [1.0, 1.0, 2.0]
 
-# Ambience (assets-src/audio.toml): a quiet city night, distant traffic
-# and air-conditioning hum, a 96 s loop. Its loop peaks at -6 dBFS and
-# sits around -23 dBFS (RMS), the recording's hiss lifted with it, so it
-# plays well down. A loop, so it goes through [audio] music (campsite P26).
+# Ambience (assets-src/audio.toml). Loops go through [audio] music
+# (campsite P26).
+#
+# The bed, unplaced: a quiet city night, distant traffic and
+# air-conditioning hum, a 92 s loop. It peaks at -6 dBFS and sits around
+# -23 dBFS (RMS), the recording's hiss lifted with it. Since M3 it's the
+# quiet floor under the placed sounds below, so no spot in the alley is
+# dead.
 [[entity]]
 name = "city"
 [entity.components.AudioSource]
 clip = "5022f43453b7b056f9679979a1c61816cca5b28e61cdc4c952d17e38b135fb17"
-volume = 0.35
+volume = 0.2
+
+# The city heard through the alley's two openings (ADR-0062). Out in the
+# cross street past the fence: distant light traffic, a car passing once
+# a 57 s loop. Full within 6 m (the fence is 7 m off), about half at the
+# start, a tenth halfway up the alley, silent past 60 m.
+[[entity]]
+name = "street_sound"
+[entity.components.Transform]
+position = [0.0, 1.5, 28.0]
+[entity.components.AudioSource]
+clip = "1fe108257a0087919f122e8a644a313896b552b71915a7b881f63dc8b6ca78b2"
+volume = 0.8
+[entity.components.AudioSpatial]
+min_distance = 6.0
+max_distance = 60.0
+
+# Past the gate, up over the yard: a far freeway's steady wash, so the
+# gate end has its own opening onto the city. Full within 6 m (the whole
+# yard), most of it at the gate, a tenth by the middle of the alley.
+[[entity]]
+name = "yard_sound"
+[entity.components.Transform]
+position = [0.0, 3.0, -27.0]
+[entity.components.AudioSource]
+clip = "e6eb48ef8236dbf1beef1d265735d86063cd674567ab9ac8fb3f8574f23f8753"
+volume = 0.8
+[entity.components.AudioSpatial]
+min_distance = 6.0
+max_distance = 40.0
 
 # The errand's prompt (src/errand.rs), in pixels for the 1280x720 window:
 # centred just below the middle of the view, where the campsite's is. It

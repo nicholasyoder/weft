@@ -44,5 +44,12 @@ Most are from Poly Haven's "Hidden Alley" collection.
 
 - City at night: [AMB-Night,Quiet,DistantTraffic,Lisbon,Portugal](https://freesound.org/people/soundandmelodies/sounds/776263/) by soundandmelodies
 - A locked door: [Rattling at an iron gate](https://freesound.org/people/launemax/sounds/274766/) by launemax
+- The cross street at the mouth: [Quiet Night Traffic](https://freesound.org/people/brunoboselli/sounds/871593/) by brunoboselli
+- The city past the gate: [Distant freeway at night april 2010](https://freesound.org/people/hz37/sounds/391680/) by hz37
+- The aircon units: [A/C Hum.aif](https://freesound.org/people/timgormly/sounds/148906/) by timgormly and [air_conditioner.wav](https://freesound.org/people/Ottomaani138/sounds/232701/) by Ottomaani138
+- The lamps' buzz: [Foley_Mechanism_Light_Buzz_Short_Loop_Mono_DR05.wav](https://freesound.org/people/Nox_Sound/sounds/553075/) by Nox_Sound
+- The shutter opening: [metal shutter.wav](https://freesound.org/people/bruno.auzet/sounds/524695/) by bruno.auzet
+- The gate opening: [Foley_Gate_Metal_Squeak_Stereo.wav](https://freesound.org/people/Nox_Sound/sounds/566398/) by Nox_Sound
+- The rat: [ratSqueak.wav](https://freesound.org/people/Zabuhailo/sounds/143125/) by Zabuhailo
 
-The sounds are Freesound's public preview encoding, cut into a seamless loop or a single rattle and levelled; the models are re-encoded into the engine's asset store, the roller shutter's curtain is split from its frame, the facade kits' modules are reassembled into walls, the fire escape, gutters and poles are assembled from their kits' pieces, the wires between the poles are the game's own, and the rat's skeleton and its two animations were rebuilt from its skin weights and authored for the game. None of that changes their licence.
+The sounds are Freesound's public preview encoding, cut into seamless loops or single one-shots and levelled; the models are re-encoded into the engine's asset store, the roller shutter's curtain is split from its frame, the facade kits' modules are reassembled into walls, the fire escape, gutters and poles are assembled from their kits' pieces, the wires between the poles are the game's own, and the rat's skeleton and its two animations were rebuilt from its skin weights and authored for the game. None of that changes their licence.

@@ -17,6 +17,7 @@ engine-render = { path = "../../crates/engine-render" }
 engine-physics = { path = "../../crates/engine-physics" }
 engine-controller = { path = "../../crates/engine-controller" }
 engine-anim = { path = "../../crates/engine-anim" }
+engine-audio = { path = "../../crates/engine-audio" }
 glam.workspace = true
 serde.workspace = true
 hecs.workspace = true
