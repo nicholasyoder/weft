@@ -345,6 +345,9 @@ impl CliError {
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::InvalidMeshLod { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
             engine_render::RenderError::InvalidLightProbe { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

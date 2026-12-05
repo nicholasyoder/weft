@@ -15,6 +15,9 @@ struct VertexOutput {
     // xyz tangent direction, w handedness — passed through unchanged, see
     // `fs_main`'s TBN construction.
     @location(3) world_tangent: vec4<f32>,
+    // The instance's fade code (ADR-0068, `instance_fade`): read only by
+    // the `_faded` entry points.
+    @location(4) @interpolate(flat) fade: u32,
 };
 
 // The material's UV transform (ADR-0028, ADR-0049), used by both vertex
@@ -837,6 +840,82 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
 fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let base_color = base_color_at(in.uv);
     return vec4<f32>(shade(in, base_color, front) * base_color.a, 1.0);
+}
+
+// Levels of detail crossfading (ADR-0068). Near a switch both levels are
+// drawn, each keeping the samples the other leaves: a fade code's low
+// seven bits are the finer level's weight `w` in 127ths, and its top bit
+// says this is the coarser level, which keeps the rest. Sample `j` of a
+// pixel keeps for the finer level when `(j + b) / n < w`, `b` the pixel's
+// place in a 4x4 ordered (Bayer) dither, so `n` samples and 16 pixels
+// give `16 n` steps of coverage. The kept samples are rotated by another
+// per-pixel number, so they don't always line up with the low samples a
+// cutout's coverage keeps. Fixed patterns, no noise: every frame, and
+// every driver, keeps the same samples.
+fn bayer4(p: vec2<u32>) -> f32 {
+    let m = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    return (f32(m[(p.y & 3u) * 4u + (p.x & 3u)]) + 0.5) / 16.0;
+}
+
+// The samples of the pixel at `position` (a fragment's framebuffer
+// position) a level with fade code `code` covers, of `samples`.
+fn fade_mask(code: u32, position: vec2<f32>, samples: u32) -> u32 {
+    let all = (1u << samples) - 1u;
+    if (code == 0u) {
+        return all;
+    }
+    let p = vec2<u32>(position);
+    let w = f32(code & 127u) / 127.0;
+    let n = f32(samples);
+    let kept = u32(clamp(ceil(n * w - bayer4(p)), 0.0, n));
+    var mask = (1u << kept) - 1u;
+    let r = (p.x * 3u + p.y * 5u + (p.x >> 2u) * 7u) % samples;
+    mask = ((mask << r) | (mask >> (samples - r))) & all;
+    if ((code & 128u) != 0u) {
+        mask = ~mask & all;
+    }
+    return mask;
+}
+
+// `fs_main`, `fs_main_mask` and `fs_main_blend` for a crossfading level
+// of detail: the same surface, covering only its fade's samples.
+@fragment
+fn fs_main_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
+    let mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
+    var out: CutoutOutput;
+    out.color = vec4<f32>(shade(in, base_color_at(in.uv), front), 1.0);
+    out.mask = mask;
+    if (mask == 0u) {
+        discard;
+    }
+    return out;
+}
+
+@fragment
+fn fs_main_mask_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
+    let samples = u32(view.camera_pos.w);
+    let base_color = base_color_at(in.uv);
+    let covered = cutout_samples(base_color.a, u.emissive.w, samples);
+    var out: CutoutOutput;
+    out.color = vec4<f32>(shade(in, base_color, front), 1.0);
+    out.mask = ((1u << covered) - 1u) & fade_mask(in.fade, in.clip_position.xy, samples);
+    if (out.mask == 0u) {
+        discard;
+    }
+    return out;
+}
+
+@fragment
+fn fs_main_blend_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
+    let mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
+    let base_color = base_color_at(in.uv);
+    var out: CutoutOutput;
+    out.color = vec4<f32>(shade(in, base_color, front) * base_color.a, 1.0);
+    out.mask = mask;
+    if (mask == 0u) {
+        discard;
+    }
+    return out;
 }
 
 // The capture's entry points (ADR-0054), one per alpha mode, as the main

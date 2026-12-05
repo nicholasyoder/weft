@@ -46,7 +46,17 @@ var<storage, read> models: array<mat4x4<f32>>;
 @group(0) @binding(3)
 var<storage, read> visible: array<u32>;
 
+// A visible-list entry is a drawable's index in its low 24 bits and, in
+// the top eight, its fade code (ADR-0068): 0 drawn whole, else a level of
+// detail crossfading with its neighbour (`fade_mask` in
+// pbr_fragment.wgsl).
+
 // The model matrix of the instance `instance_index` draws.
 fn instance_model(instance: u32) -> mat4x4<f32> {
-    return models[visible[instance]];
+    return models[visible[instance] & 0xffffffu];
+}
+
+// The fade code of the instance `instance_index` draws.
+fn instance_fade(instance: u32) -> u32 {
+    return visible[instance] >> 24u;
 }

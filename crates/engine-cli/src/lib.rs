@@ -624,12 +624,46 @@ pub struct ImportedPartSummary {
     pub mesh_name: Option<String>,
     pub material_name: Option<String>,
     pub mesh_hash: String,
+    /// The stored mesh's triangle count.
+    pub triangles: usize,
+    /// Its levels of detail (ADR-0068), with `--lod` and when the mesh is
+    /// big enough for any; `null` otherwise. What the fragment's
+    /// `MeshRef.lod` holds, plus each level's size and method.
+    pub lod: Option<LodSummary>,
     /// The stored mesh's axis-aligned bounds, in the space it was stored
     /// in: the file's model space, or the node's own in a kit.
     pub bounds: BoundsSummary,
     /// The node's world transform in the file (baked into the mesh unless
     /// it's a kit, or the mesh is skinned).
     pub node_transform: NodeTransformSummary,
+}
+
+/// A part's levels of detail (ADR-0068), as `ImportedPartSummary::lod`
+/// reports them.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LodSummary {
+    /// The sphere its screen size is measured by, in the stored mesh's
+    /// space: its group's (the file, or a kit's node), shared by the
+    /// group's parts so they switch together.
+    pub center: [f32; 3],
+    pub radius: f32,
+    /// Finest first.
+    pub levels: Vec<LodLevelSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LodLevelSummary {
+    pub mesh_hash: String,
+    pub tangent_hash: Option<String>,
+    pub triangles: usize,
+    /// `"prune"` (a subset of its small pieces, each scaled up) or
+    /// `"simplify"` (edge collapse).
+    pub method: &'static str,
+    /// A simplified level's geometric error, in the mesh's units; 0 when
+    /// pruned.
+    pub error: f32,
+    /// The screen size below which it's drawn.
+    pub below: f32,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -658,11 +692,14 @@ pub struct ImportOptions {
     /// node's own space (a kit's module at its own origin), its primitives
     /// as parts named after their materials.
     pub kit: bool,
+    /// Generate levels of detail for every unskinned part (ADR-0068): each
+    /// part's `MeshRef.lod` in the fragment, and `lod` in its summary.
+    pub lod: bool,
 }
 
 impl ImportOptions {
     fn is_default(&self) -> bool {
-        self.prefab.is_none() && !self.kit
+        self.prefab.is_none() && !self.kit && !self.lod
     }
 
     fn validate(&self) -> Result<(), CliError> {
@@ -718,13 +755,14 @@ pub fn import_asset_with(
         let given: Vec<&str> = [
             options.prefab.as_ref().map(|_| "prefab"),
             options.kit.then_some("kit"),
+            options.lod.then_some("lod"),
         ]
         .into_iter()
         .flatten()
         .collect();
         return Err(CliError::invalid_import_options(
             format!(
-                "'prefab' and 'kit' only apply to a glTF file, not '{}'",
+                "'prefab', 'kit' and 'lod' only apply to a glTF file, not '{}'",
                 input.display()
             ),
             serde_json::json!({
@@ -744,7 +782,10 @@ pub fn import_asset_with(
             let imported = engine_assets::import_gltf_with(
                 input,
                 &store,
-                engine_assets::GltfImportOptions { space },
+                engine_assets::GltfImportOptions {
+                    space,
+                    lod: options.lod,
+                },
             )
             .map_err(|e| CliError::from_asset_error(&e))?;
             let layout = match (&options.prefab, options.kit) {
@@ -769,6 +810,23 @@ pub fn import_asset_with(
                     mesh_name: p.mesh_name.clone(),
                     material_name: p.material_name.clone(),
                     mesh_hash: p.mesh_hash.clone(),
+                    triangles: p.triangles,
+                    lod: p.lod_sphere.map(|sphere| LodSummary {
+                        center: sphere.center,
+                        radius: sphere.radius,
+                        levels: p
+                            .lods
+                            .iter()
+                            .map(|l| LodLevelSummary {
+                                mesh_hash: l.mesh_hash.clone(),
+                                tangent_hash: l.tangent_hash.clone(),
+                                triangles: l.triangles,
+                                method: l.method.as_str(),
+                                error: l.error,
+                                below: l.below,
+                            })
+                            .collect(),
+                    }),
                     bounds: BoundsSummary {
                         min: p.bounds.min,
                         max: p.bounds.max,

@@ -45,6 +45,7 @@ fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: [0.8, 0.2, 0.2],
@@ -260,6 +261,7 @@ fn rendering_an_imported_textured_mesh_produces_non_blank_output() {
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: part.base_color,
@@ -303,6 +305,7 @@ fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: [1.0, 1.0, 1.0],
@@ -769,6 +772,7 @@ fn alpha_cube_world(cube: Option<Material>) -> hecs::World {
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: [0.7, 0.7, 0.7],
@@ -1222,6 +1226,7 @@ fn environment_lit_sphere(
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color,
@@ -1409,6 +1414,7 @@ fn crossfade_world() -> hecs::World {
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: [0.95, 0.95, 0.95],
@@ -1866,6 +1872,7 @@ fn local_shadow_world(spot_shadow: bool, point_shadow: bool, sun: bool) -> hecs:
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: [0.7, 0.7, 0.7],

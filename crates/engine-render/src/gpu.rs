@@ -15,8 +15,9 @@ use crate::components::{
     AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, Text, Tonemap,
 };
 use crate::drawables::{
-    fresh_generation, CullInput, DrawIds, Drawable, DrawableCache, FrameTables, Prepared, ViewKey,
-    ViewMemo, ViewSlot, NO_MATERIAL,
+    count_view, encode_visible, expand_levels, fresh_generation, CullInput, DrawIds, Drawable,
+    DrawableCache, FrameTables, LodEye, Prepared, ViewKey, ViewMemo, ViewSlot, WorldLod,
+    INDEX_MASK, NO_MATERIAL,
 };
 use crate::error::RenderError;
 use crate::ibl;
@@ -547,6 +548,11 @@ struct MainPipelines {
     /// and skinning: the same as the six above with no culling. Built on
     /// first use, since most scenes have no double-sided material.
     two_sided: HashMap<(AlphaMode, bool), wgpu::RenderPipeline>,
+    /// Levels of detail while they crossfade (ADR-0068), keyed by alpha
+    /// mode and double-sidedness: the same pipelines with a dithered
+    /// fragment entry point. Built on first use, for the scenes that have
+    /// levels. Never skinned.
+    faded: HashMap<(AlphaMode, bool), wgpu::RenderPipeline>,
     sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     particles: wgpu::RenderPipeline,
@@ -2470,6 +2476,24 @@ impl RenderContext {
             pipelines.two_sided.insert(key, pipeline);
             built = true;
         }
+        // The crossfade's dithered pipelines (ADR-0068), for every alpha
+        // mode and sidedness a level of detail needs.
+        for drawable in drawables.iter().filter(|d| d.lod.is_some()) {
+            let key = (drawable.alpha_mode, drawable.double_sided);
+            if pipelines.faded.contains_key(&key) {
+                continue;
+            }
+            let entry_point = match drawable.alpha_mode {
+                AlphaMode::Opaque => "fs_main_faded",
+                AlphaMode::Mask => "fs_main_mask_faded",
+                AlphaMode::Blend => "fs_main_blend_faded",
+            };
+            let cull = (!drawable.double_sided).then_some(wgpu::Face::Back);
+            let pipeline =
+                self.build_mesh_pipeline("weft-faded-pipeline", false, entry_point, cull, samples);
+            pipelines.faded.insert(key, pipeline);
+            built = true;
+        }
         if built {
             self.main_pipelines.insert(samples, pipelines.clone());
         }
@@ -2575,6 +2599,7 @@ impl RenderContext {
             static_blend,
             skinned_blend,
             two_sided: HashMap::new(),
+            faded: HashMap::new(),
             sky,
             particles,
         };
@@ -3228,12 +3253,26 @@ impl RenderContext {
                     material,
                 })
             });
+            // A level of detail's crossfading draw (ADR-0068): the same,
+            // through the dithered pipeline.
+            let fade = (d.visible && d.lod.is_some()).then(|| {
+                interned.main.id(DrawKey {
+                    pipeline: main_pipelines.faded[&(d.alpha_mode, d.double_sided)].clone(),
+                    vertex: p.vertex.clone(),
+                    index: p.index.clone(),
+                    count: p.count,
+                    textures: Some(p.textures.clone()),
+                    joints: None,
+                    material,
+                })
+            });
             let shadow = self
                 .shadow_key(d, p, material, NO_MATERIAL)
                 .map(|key| interned.shadow.id(key));
             cache.ids[i] = Some(DrawIds {
                 material,
                 main,
+                fade,
                 shadow,
             });
         }
@@ -3245,6 +3284,7 @@ impl RenderContext {
         let mut offsets = vec![u32::MAX; interned.materials.keys.len()];
         let mut main_number = vec![u32::MAX; interned.main.keys.len()];
         let mut main_keys = Vec::new();
+        let mut fade_class = Vec::with_capacity(ids.len());
         let main_class = ids
             .iter()
             .map(|ids| {
@@ -3253,16 +3293,21 @@ impl RenderContext {
                     let words = interned.materials.keys[ids.material as usize];
                     *offset = template.material(bytemuck::cast(words));
                 }
-                let main = ids.main? as usize;
-                let class = &mut main_number[main];
-                if *class == u32::MAX {
-                    *class = main_keys.len() as u32;
-                    main_keys.push(DrawKey {
-                        material: *offset,
-                        ..interned.main.keys[main].clone()
-                    });
-                }
-                Some(*class)
+                let offset = *offset;
+                let mut number = |id: u32| {
+                    let class = &mut main_number[id as usize];
+                    if *class == u32::MAX {
+                        *class = main_keys.len() as u32;
+                        main_keys.push(DrawKey {
+                            material: offset,
+                            ..interned.main.keys[id as usize].clone()
+                        });
+                    }
+                    *class
+                };
+                let main = ids.main.map(&mut number);
+                fade_class.push(ids.fade.map(&mut number));
+                main
             })
             .collect();
         let mut shadow_number = vec![u32::MAX; interned.shadow.keys.len()];
@@ -3287,12 +3332,26 @@ impl RenderContext {
             })
             .collect();
         let bounds = cache.prepared().map(|p| p.bounds).collect();
+        // Levels of detail (ADR-0068): each level's band in the world.
+        let lod: Vec<Option<WorldLod>> = cache
+            .drawables
+            .iter()
+            .zip(cache.prepared())
+            .map(|(d, p)| d.lod.as_ref().map(|band| WorldLod::new(band, p.model)))
+            .collect();
+        let has_lod = lod.iter().any(Option::is_some);
+        let level = cache.drawables.iter().map(|d| d.level).collect();
+        let mut span = vec![0; cache.drawables.len()];
+        for (n, s) in cache.spans.iter().enumerate() {
+            span[s.first as usize..(s.first + s.count) as usize].fill(n as u32);
+        }
         // Batches depend only on the classes (ADR-0065): when a rebuild
         // left every drawable in the class it had (an animated or moving
         // drawable), the views' kept batches still hold, so the id stays.
         let id = match &cache.tables {
             Some(old)
                 if old.main_class == main_class
+                    && old.fade_class == fade_class
                     && old.shadow_class == shadow_class
                     && old.main_keys == main_keys
                     && old.shadow_keys == shadow_keys =>
@@ -3307,9 +3366,14 @@ impl RenderContext {
             template,
             main_keys,
             main_class,
+            fade_class,
             shadow_keys,
             shadow_class,
             bounds,
+            lod,
+            has_lod,
+            level,
+            span,
         });
     }
 
@@ -3552,10 +3616,42 @@ impl RenderContext {
             ),
         };
         let bounds: Vec<_> = prepared.iter().map(|p| p.bounds).collect();
+        // Levels of detail (ADR-0068), chosen from the probes, switched
+        // outright: each face's from its probe, the shadows' from the
+        // nearest probe.
+        let lod: Vec<Option<WorldLod>> = seen
+            .iter()
+            .zip(&prepared)
+            .map(|(d, p)| d.lod.as_ref().map(|band| WorldLod::new(band, p.model)))
+            .collect();
+        let level: Vec<u8> = seen.iter().map(|d| d.level).collect();
+        let span: Vec<u32> = seen
+            .iter()
+            .scan((0u32, None), |(n, last), d| {
+                if last.is_some_and(|e| e != d.entity) {
+                    *n += 1;
+                }
+                *last = Some(d.entity);
+                Some(*n)
+            })
+            .collect();
+        let probe_eye = |points: Vec<Vec3>| LodEye {
+            points,
+            // A capture face's field of view is 90 degrees.
+            scale: 1.0,
+            fade: false,
+        };
+        let shadow_eye = probe_eye(probes.iter().map(|p| p.center).collect());
         let shadow_views: Vec<ShadowViewDraws> = shadow_view_batches(
-            &bounds,
-            &shadow_class,
-            shadow_classes.keys.len(),
+            &ShadowCasters {
+                bounds: &bounds,
+                classes: &shadow_class,
+                class_count: shadow_classes.keys.len(),
+                lod: &lod,
+                level: &level,
+                span: &span,
+                eye: &shadow_eye,
+            },
             &shadow_targets,
             &mut frame,
             &mut PassStats::default(),
@@ -3581,7 +3677,9 @@ impl RenderContext {
         }
         let mut face_draws: Vec<(u32, Vec<Batch>)> = Vec::with_capacity(6 * probes.len());
         let mut stats = PassStats::default();
+        let entities = level.iter().filter(|&&l| l == 0).count() as u32;
         for probe in probes {
+            let eye = probe_eye(vec![probe.center]);
             for face in 0..6 {
                 let view_proj = capture_face_view_proj(probe.center, face);
                 let view = frame.view(ViewUniform {
@@ -3589,12 +3687,20 @@ impl RenderContext {
                     camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
                 });
                 let planes = frustum_planes(view_proj);
-                let items = prepared.iter().enumerate().filter_map(|(i, p)| {
-                    let seen = p.bounds.is_none_or(|b| b.in_frustum(&planes));
-                    seen.then_some((i as u32, class[i]))
-                });
+                let visible: Vec<u32> = prepared
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| {
+                        let fade = lod_select(&lod[i], &eye)?;
+                        let shown = p.bounds.is_none_or(|b| b.in_frustum(&planes));
+                        shown.then(|| encode_visible(i, fade))
+                    })
+                    .collect();
+                let items = visible
+                    .iter()
+                    .map(|&v| (v, class[(v & INDEX_MASK) as usize]));
                 let batches = frame.batch(classes.keys.len(), items);
-                stats.add_view(&batches, prepared.len() as u32);
+                stats.add_view(&batches, entities, count_view(&visible, &level, &span));
                 face_draws.push((view, batches));
             }
         }
@@ -3884,6 +3990,7 @@ impl RenderContext {
             &scene.texts,
             scene.view_proj,
             scene.camera_pos,
+            scene.lod_scale,
             &scene.lights,
             &scene.ibl_source,
             scene.ibl_source_b.as_ref(),
@@ -3910,6 +4017,7 @@ impl RenderContext {
         texts: &[TextDrawable],
         view_proj: Mat4,
         camera_pos: Vec3,
+        lod_scale: f32,
         lights: &Lights,
         ibl_source: &IblSource,
         ibl_source_b: Option<&IblSource>,
@@ -3927,7 +4035,7 @@ impl RenderContext {
         check_msaa_supported(msaa, &self.msaa_supported)?;
         let asset_store = engine_assets::AssetStore::new(assets_dir);
         self.stats = RenderStats {
-            drawables: cache.drawables.len() as u32,
+            drawables: cache.spans.len() as u32,
             ..RenderStats::default()
         };
         // Light probes first (ADR-0054): a capture renders with this
@@ -4042,37 +4150,70 @@ impl RenderContext {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, msaa as f32],
         });
-        let main_class = |i: usize| tables.main_class[i];
+        // Levels of detail (ADR-0068) are chosen from the camera: the
+        // camera's view crossfades them, the shadow views switch outright
+        // at the same sizes, so a shadow is cast by the level drawn.
+        let main_eye = LodEye {
+            points: vec![camera_pos],
+            scale: lod_scale,
+            fade: true,
+        };
+        let shadow_eye = LodEye {
+            fade: false,
+            ..main_eye.clone()
+        };
+        let main_select = |i: usize| {
+            tables.main_class[i]?;
+            lod_select(&tables.lod[i], &main_eye)
+        };
+        let main_class = |i: usize, faded: bool| match faded {
+            true => tables.fade_class[i].expect("a faded drawable has levels"),
+            false => tables.main_class[i].expect("selected only when drawn"),
+        };
         let main_input = CullInput {
             cache_structure: *structure,
             cache_list: *list,
             stamps,
             tables,
+            select: &main_select,
             class: &main_class,
             class_count: tables.main_keys.len(),
         };
-        let shadow_class = |i: usize| tables.shadow_class[i];
+        let shadow_select = |i: usize| {
+            tables.shadow_class[i]?;
+            lod_select(&tables.lod[i], &shadow_eye)
+        };
+        let shadow_class = |i: usize, _| tables.shadow_class[i].expect("selected only when cast");
         let shadow_input = CullInput {
+            select: &shadow_select,
             class: &shadow_class,
             class_count: tables.shadow_keys.len(),
             ..main_input
         };
         let planes = frustum_planes(view_proj);
-        let (main_batches, _) = ViewMemo::batches(
+        let (main_batches, main_memo) = ViewMemo::batches(
             memos,
             ViewSlot::Main,
-            ViewKey::new(view_proj, None),
+            ViewKey::new(view_proj, None).with_lod(tables.has_lod.then_some(&main_eye)),
             &main_input,
             |b| b.in_frustum(&planes),
             &mut frame,
         );
-        // Hidden drawables (ADR-0060) aren't candidates, so aren't culled.
-        let shown = tables.main_class.iter().flatten().count() as u32;
-        self.stats.main.add_view(&main_batches, shown);
+        // Hidden drawables (ADR-0060) aren't candidates, so aren't culled;
+        // an entity is one candidate whatever its levels.
+        let shown = candidates(&tables.main_class, &tables.level);
+        let count = count_view(&main_memo.seen, &tables.level, &tables.span);
+        self.stats.main.add_view(&main_batches, shown, count);
         let shadow_views = shadow_view_batches(
-            &tables.bounds,
-            &tables.shadow_class,
-            tables.shadow_keys.len(),
+            &ShadowCasters {
+                bounds: &tables.bounds,
+                classes: &tables.shadow_class,
+                class_count: tables.shadow_keys.len(),
+                lod: &tables.lod,
+                level: &tables.level,
+                span: &tables.span,
+                eye: &shadow_eye,
+            },
             &shadow_targets,
             &mut frame,
             &mut self.stats.shadow,
@@ -4553,23 +4694,35 @@ type ShadowLayerKey = (ViewKey, Vec<u64>);
 /// its view-projection, a spot's cone, and which layer it is.
 type ShadowTarget = (wgpu::TextureView, Mat4, Option<SpotCone>, ShadowLayer);
 
+/// The casters a set of shadow views draws from: each drawable's bounds
+/// and class (`None` for one that casts no shadow), and its level of
+/// detail's band, level and entity (ADR-0068), chosen from `eye`.
+struct ShadowCasters<'a> {
+    bounds: &'a [Option<WorldBounds>],
+    classes: &'a [Option<u32>],
+    class_count: usize,
+    lod: &'a [Option<WorldLod>],
+    level: &'a [u8],
+    span: &'a [u32],
+    eye: &'a LodEye,
+}
+
 /// Every shadow view's batches (ADR-0051, ADR-0052, ADR-0055): each
-/// target's view entry, and the casters (`classes`, from
-/// `RenderContext::shadow_classes`) whose bounds reach its own frustum
-/// and, for a spot's view, its cone. Never the camera's frustum: a caster
+/// target's view entry, and the casters whose bounds reach its own
+/// frustum and, for a spot's view, its cone, at the level of detail the
+/// casters' `eye` picks (ADR-0068). Never the camera's frustum: a caster
 /// out of sight still shadows what's in it. With `memo`, the views' memos
 /// and what they cull from (ADR-0058), each view is its memo brought up
 /// to date, and comes with its casters' stamps.
 fn shadow_view_batches(
-    bounds: &[Option<WorldBounds>],
-    classes: &[Option<u32>],
-    class_count: usize,
+    casters: &ShadowCasters,
     targets: &[ShadowTarget],
     frame: &mut FrameDraws,
     stats: &mut PassStats,
     mut memo: Option<(&mut HashMap<ViewSlot, ViewMemo>, &CullInput)>,
 ) -> Vec<(ShadowViewDraws, Vec<u64>)> {
-    let casters = classes.iter().flatten().count() as u32;
+    let candidates = candidates(casters.classes, casters.level);
+    let has_lod = casters.lod.iter().any(Option::is_some);
     targets
         .iter()
         .enumerate()
@@ -4582,27 +4735,57 @@ fn shadow_view_batches(
             let test = |b: &WorldBounds| {
                 b.in_frustum(&planes) && cone.is_none_or(|cone| cone.reaches(b.sphere))
             };
-            let (batches, stamps) = match memo.as_mut() {
+            let (batches, stamps, count) = match memo.as_mut() {
                 Some((memos, input)) => {
-                    let key = ViewKey::new(*view_proj, cone.map(|c| c.words()));
+                    let key = ViewKey::new(*view_proj, cone.map(|c| c.words()))
+                        .with_lod(has_lod.then_some(casters.eye));
                     let (batches, memo) =
                         ViewMemo::batches(memos, ViewSlot::Shadow(i), key, input, test, frame);
-                    (batches, memo.stamps.clone())
+                    let count = count_view(&memo.seen, casters.level, casters.span);
+                    (batches, memo.stamps.clone(), count)
                 }
                 None => {
-                    let items = bounds.iter().zip(classes).enumerate().filter_map(
-                        |(i, (bounds, class))| {
-                            let class = (*class)?;
-                            bounds.is_none_or(|b| test(&b)).then_some((i as u32, class))
-                        },
-                    );
-                    (frame.batch(class_count, items), Vec::new())
+                    let seen: Vec<u32> = (0..casters.classes.len())
+                        .filter_map(|i| {
+                            casters.classes[i]?;
+                            let fade = lod_select(&casters.lod[i], casters.eye)?;
+                            let shown = casters.bounds[i].is_none_or(|b| test(&b));
+                            shown.then(|| encode_visible(i, fade))
+                        })
+                        .collect();
+                    let items = seen.iter().map(|&v| {
+                        let class = casters.classes[(v & INDEX_MASK) as usize];
+                        (v, class.expect("selected only when cast"))
+                    });
+                    let batches = frame.batch(casters.class_count, items);
+                    let count = count_view(&seen, casters.level, casters.span);
+                    (batches, Vec::new(), count)
                 }
             };
-            stats.add_view(&batches, casters);
+            stats.add_view(&batches, candidates, count);
             ((target.clone(), view, batches), stamps)
         })
         .collect()
+}
+
+/// Whether a view whose levels of detail are chosen from `eye` draws a
+/// drawable with the band `lod` (ADR-0068), and its fade code: always
+/// drawn whole without one.
+fn lod_select(lod: &Option<WorldLod>, eye: &LodEye) -> Option<u8> {
+    match lod {
+        None => Some(0),
+        Some(lod) => lod.select(eye),
+    }
+}
+
+/// How many entities a pass could draw: those whose own mesh (level 0)
+/// it has a class for (ADR-0068).
+fn candidates(classes: &[Option<u32>], level: &[u8]) -> u32 {
+    classes
+        .iter()
+        .zip(level)
+        .filter(|(class, &level)| class.is_some() && level == 0)
+        .count() as u32
 }
 
 /// Each prepared drawable's main-pass pipeline: its alpha mode's
@@ -4638,6 +4821,9 @@ fn main_pipeline<'p>(
 struct ExtractedScene {
     view_proj: Mat4,
     camera_pos: Vec3,
+    /// The projection's vertical scale, `1 / tan(fov_y / 2)`: how levels
+    /// of detail measure screen size (ADR-0068).
+    lod_scale: f32,
     texts: Vec<TextDrawable>,
     lights: Lights,
     ibl_source: IblSource,
@@ -5412,7 +5598,7 @@ fn extract_scene(
     // The drawables, into the context's cache (ADR-0058): only new or
     // changed ones are built and validated, in entity order.
     cache.sync(world, &mut |e, t, m, mat, palette| {
-        Ok(Drawable {
+        let base = Drawable {
             entity: e,
             transform: *t,
             mesh: m.mesh.clone(),
@@ -5441,7 +5627,23 @@ fn extract_scene(
             skin: m.skin.clone(),
             joint_matrices: palette.map(|p| p.matrices.clone()),
             tangent: m.tangent.clone(),
-        })
+            level: 0,
+            lod: None,
+        };
+        // Levels of detail (ADR-0068): a drawable per level with a mesh.
+        if let Some(lod) = &m.lod {
+            let invalid = |reason: String| RenderError::InvalidMeshLod {
+                entity: format!("{e:?}"),
+                reason,
+            };
+            lod.validate().map_err(invalid)?;
+            if m.skin.is_some() {
+                return Err(invalid(
+                    "a skinned mesh can't have levels of detail".to_string(),
+                ));
+            }
+        }
+        Ok(expand_levels(base, m.lod.as_ref()))
     })?;
 
     let mut texts: Vec<_> = world
@@ -5679,6 +5881,7 @@ fn extract_scene(
     Ok(ExtractedScene {
         view_proj,
         camera_pos: camera_transform.position,
+        lod_scale: 1.0 / cascade_camera.tan_half_fov_y,
         texts: texts.into_iter().map(|(_, t)| t).collect(),
         lights,
         ibl_source: environment_lighting.source,
@@ -5997,7 +6200,6 @@ pub fn render_scene_with_context(
         height,
         assets_dir,
     )?;
-
     read_back(
         &ctx.core.device,
         &ctx.core.queue,
@@ -6942,6 +7144,7 @@ mod tests {
                     two_sided_shadow: false,
                     in_light_probes: true,
                     visible: true,
+                    lod: None,
                 },
                 Material::default(),
             )
@@ -7908,6 +8111,7 @@ mod tests {
                     two_sided_shadow: false,
                     in_light_probes,
                     visible: true,
+                    lod: None,
                 },
                 Material::default(),
             )

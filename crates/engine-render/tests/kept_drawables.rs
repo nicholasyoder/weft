@@ -39,6 +39,7 @@ fn mesh(mesh: MeshKind) -> MeshRef {
         two_sided_shadow: false,
         in_light_probes: true,
         visible: true,
+        lod: None,
     }
 }
 

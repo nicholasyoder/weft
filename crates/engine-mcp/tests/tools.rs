@@ -169,6 +169,24 @@ async fn every_tool_succeeds_against_a_fixture() {
         .as_str()
         .unwrap()
         .contains("[[prefab.wall_window_01.part]]"));
+
+    // Levels of detail (ADR-0068): asked for, but a 12-triangle cube is
+    // too small to have any.
+    let lod = client
+        .call_tool(
+            CallToolRequestParams::new("weft_import").with_arguments(args(json!({
+                "input": "../engine-assets/tests/fixtures/kit.gltf",
+                "assets_dir": import_assets_dir.to_str().unwrap(),
+                "kit": true,
+                "lod": true,
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(lod.is_error, Some(true), "weft_import lod: {lod:?}");
+    let lod = lod.structured_content.unwrap();
+    assert_eq!(lod["parts"][0]["triangles"], 12);
+    assert!(lod["parts"][0]["lod"].is_null());
     std::fs::remove_dir_all(&import_assets_dir).ok();
 
     client.cancel().await.ok();

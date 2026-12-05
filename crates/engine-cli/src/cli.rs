@@ -133,6 +133,10 @@ enum Command {
         /// mesh in its node's own space (at its own origin).
         #[arg(long)]
         kit: bool,
+        /// glTF only: generate levels of detail for every unskinned part
+        /// (ADR-0068), written into each part's `MeshRef.lod`.
+        #[arg(long)]
+        lod: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -391,12 +395,13 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             out,
             prefab,
             kit,
+            lod,
             format,
         } => commands::import::run(
             &input,
             &assets_dir,
             out.as_deref(),
-            &crate::ImportOptions { prefab, kit },
+            &crate::ImportOptions { prefab, kit, lod },
             format,
         ),
         Command::Inspect {

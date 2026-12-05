@@ -54,6 +54,7 @@ winit = "0.30"
 kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "ogg", "vorbis", "pcm"] }
 hound = "3"
 lru = "0.18.3"
+meshopt = "0.7"
 
 # Local dev-loop speed: full debug info's cost (link time, target dir size)
 # outweighs its value here — this codebase surfaces failures as structured

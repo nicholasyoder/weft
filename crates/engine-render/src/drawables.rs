@@ -19,8 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use engine_core::{JointPalette, Transform};
 use glam::Mat4;
 
-use crate::batch::{Batch, DrawKey, FrameDraws, MaterialUniform, WorldBounds, MATERIAL_WORDS};
-use crate::components::{AlphaMode, Material, MeshKind, MeshRef};
+use crate::batch::{
+    Batch, DrawKey, FrameDraws, MaterialUniform, ViewCount, WorldBounds, MATERIAL_WORDS,
+};
+use crate::components::{
+    AlphaMode, Material, MeshKind, MeshLod, MeshRef, LOD_FADE, MAX_LOD_LEVELS,
+};
 use crate::error::RenderError;
 
 /// A number no other call in this process returns: a generation.
@@ -29,6 +33,7 @@ pub(crate) fn fresh_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone)]
 pub(crate) struct Drawable {
     /// Identifies this drawable's ECS entity across frames — the key
     /// `draw()`'s joint-matrix pool (Phase 6) uses to reuse a skinned
@@ -101,6 +106,65 @@ pub(crate) struct Drawable {
     /// mesh with no normal map assigned (see `MeshRef.tangent`'s doc
     /// comment).
     pub tangent: Option<String>,
+    /// Which of its entity's levels of detail this is (ADR-0068): 0 for the
+    /// `MeshRef`'s own mesh, `k` for `lod.levels[k - 1]`.
+    pub level: u8,
+    /// The screen sizes it's drawn at, for an entity with levels of detail.
+    pub lod: Option<LodBand>,
+}
+
+/// The screen sizes one level of detail is drawn at (ADR-0068): from `lo`
+/// up to `hi`, crossfading with its neighbours near each end. A screen
+/// size is measured by the entity's sphere, `center` and `radius` in its
+/// mesh's space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LodBand {
+    pub center: glam::Vec3,
+    pub radius: f32,
+    /// 0 for the coarsest level with a mesh.
+    pub lo: f32,
+    /// Infinite for the mesh itself, level 0.
+    pub hi: f32,
+}
+
+/// An entity's drawables: its `MeshRef`'s mesh, then one per level of
+/// detail that has a mesh (ADR-0068), each with its band of screen sizes.
+/// A level without a mesh draws nothing, so has no drawable; the band
+/// before it ends where it starts.
+pub(crate) fn expand_levels(base: Drawable, lod: Option<&MeshLod>) -> Vec<Drawable> {
+    let Some(lod) = lod else {
+        return vec![base];
+    };
+    let center = glam::Vec3::from(lod.center);
+    // Level k is drawn from the next level's `below` (0 past the last) up
+    // to its own (infinite for the mesh itself).
+    let below = |k: usize| match k {
+        0 => f32::INFINITY,
+        k => lod.levels[k - 1].below,
+    };
+    let band = |k: usize| LodBand {
+        center,
+        radius: lod.radius,
+        lo: lod.levels.get(k).map_or(0.0, |l| l.below),
+        hi: below(k),
+    };
+    let mut out = Vec::with_capacity(1 + lod.levels.len());
+    out.push(Drawable {
+        level: 0,
+        lod: Some(band(0)),
+        ..base.clone()
+    });
+    for (k, level) in lod.levels.iter().enumerate() {
+        let Some(mesh) = &level.mesh else { continue };
+        out.push(Drawable {
+            mesh: MeshKind::Asset(mesh.clone()),
+            tangent: level.tangent.clone(),
+            level: (k + 1) as u8,
+            lod: Some(band(k + 1)),
+            ..base.clone()
+        });
+    }
+    out
 }
 
 impl Drawable {
@@ -183,7 +247,7 @@ impl Source {
         palette: Option<&JointPalette>,
     ) -> bool {
         same_transform(&self.transform, t)
-            && self.mesh == *m
+            && same_mesh_ref(&self.mesh, m)
             && same_material(&self.material, mat)
             && match (&self.palette, palette) {
                 (None, None) => true,
@@ -213,6 +277,51 @@ fn same_transform(a: &Transform, b: &Transform) -> bool {
     bits(position.to_array()) == bits(b.position.to_array())
         && bits(rotation.to_array()) == bits(b.rotation.to_array())
         && bits(scale.to_array()) == bits(b.scale.to_array())
+}
+
+fn same_mesh_ref(a: &MeshRef, b: &MeshRef) -> bool {
+    // Destructured, so a new field can't be left out of the comparison.
+    let MeshRef {
+        mesh,
+        skin,
+        tangent,
+        casts_shadow,
+        two_sided_shadow,
+        in_light_probes,
+        visible,
+        lod,
+    } = a;
+    *mesh == b.mesh
+        && *skin == b.skin
+        && *tangent == b.tangent
+        && *casts_shadow == b.casts_shadow
+        && *two_sided_shadow == b.two_sided_shadow
+        && *in_light_probes == b.in_light_probes
+        && *visible == b.visible
+        && match (lod, &b.lod) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                let MeshLod {
+                    center,
+                    radius,
+                    levels,
+                } = a;
+                bits(*center) == bits(b.center)
+                    && radius.to_bits() == b.radius.to_bits()
+                    && levels.len() == b.levels.len()
+                    && levels.iter().zip(&b.levels).all(|(a, b)| {
+                        let crate::components::LodLevel {
+                            below,
+                            mesh,
+                            tangent,
+                        } = a;
+                        below.to_bits() == b.below.to_bits()
+                            && *mesh == b.mesh
+                            && *tangent == b.tangent
+                    })
+            }
+            _ => false,
+        }
 }
 
 fn same_material(a: &Material, b: &Material) -> bool {
@@ -255,7 +364,8 @@ fn same_material(a: &Material, b: &Material) -> bool {
         && *double_sided == b.double_sided
 }
 
-/// Builds a drawable from its components, validating them; `extract_scene`
+/// Builds an entity's drawables from its components, validating them:
+/// one, or one per level of detail (`expand_levels`). `extract_scene`
 /// passes its own.
 pub(crate) type BuildDrawable<'a> = dyn FnMut(
         hecs::Entity,
@@ -263,13 +373,19 @@ pub(crate) type BuildDrawable<'a> = dyn FnMut(
         &MeshRef,
         &Material,
         Option<&JointPalette>,
-    ) -> Result<Drawable, RenderError>
+    ) -> Result<Vec<Drawable>, RenderError>
     + 'a;
 
 /// Every drawable the last frame saw, and what was derived from them.
+///
+/// An entity is one drawable, or one per level of detail (ADR-0068), side
+/// by side: its *span*.
 pub(crate) struct DrawableCache {
-    /// The drawables, in entity order.
+    /// The drawables, in entity order, an entity's levels finest first.
     pub drawables: Vec<Drawable>,
+    /// Each entity's span of `drawables`, in entity order.
+    pub spans: Vec<Span>,
+    /// Each entity's components, by span.
     sources: Vec<Source>,
     /// Each drawable's GPU state, `None` until `RenderContext::prepare_cached`
     /// fills it.
@@ -284,7 +400,7 @@ pub(crate) struct DrawableCache {
     /// it still holds by comparing stamps.
     pub stamps: Vec<u64>,
     /// For each item of the world's query, in the query's order, its index
-    /// in `drawables`: what lets a frame compare in place.
+    /// in `spans`: what lets a frame compare in place.
     query_order: Vec<u32>,
     /// Replaced whenever the entities change (one added or removed), which
     /// moves the drawables' indices.
@@ -306,6 +422,7 @@ impl Default for DrawableCache {
     fn default() -> Self {
         Self {
             drawables: Vec::new(),
+            spans: Vec::new(),
             sources: Vec::new(),
             prepared: Vec::new(),
             ids: Vec::new(),
@@ -319,6 +436,14 @@ impl Default for DrawableCache {
             views: HashMap::new(),
         }
     }
+}
+
+/// One entity's drawables in the cache: `count` of them from `first`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub entity: hecs::Entity,
+    pub first: u32,
+    pub count: u32,
 }
 
 /// What a sync changed, to replace the generations that stand for it.
@@ -359,33 +484,41 @@ impl DrawableCache {
         let mut query = world.query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>();
         let mut changes = Changes::default();
         // The common case: the same entities in the same order. Compared
-        // in place, and a changed drawable rebuilt in place; nothing else
-        // moves.
+        // in place, and a changed entity rebuilt in place while it keeps
+        // its number of drawables; nothing else moves.
         let mut count = 0;
         let mut same_entities = true;
         for (e, (t, m, mat, palette)) in query.iter() {
-            let Some(&i) = self.query_order.get(count) else {
+            let Some(&n) = self.query_order.get(count) else {
                 same_entities = false;
                 break;
             };
             count += 1;
-            let i = i as usize;
-            if self.drawables[i].entity != e {
+            let n = n as usize;
+            let span = self.spans[n];
+            if span.entity != e {
                 same_entities = false;
                 break;
             }
-            if !self.sources[i].same(t, m, mat, palette) {
-                let drawable = build(e, t, m, mat, palette)?;
-                changes.touched(&self.drawables[i]);
-                changes.touched(&drawable);
-                self.drawables[i] = drawable;
-                self.sources[i] = Source::of(t, m, mat, palette);
-                self.prepared[i] = None;
-                self.ids[i] = None;
-                self.stamps[i] = fresh_generation();
+            if !self.sources[n].same(t, m, mat, palette) {
+                let built = build(e, t, m, mat, palette)?;
+                if built.len() != span.count as usize {
+                    same_entities = false;
+                    break;
+                }
+                for (k, drawable) in built.into_iter().enumerate() {
+                    let i = span.first as usize + k;
+                    changes.touched(&self.drawables[i]);
+                    changes.touched(&drawable);
+                    self.drawables[i] = drawable;
+                    self.prepared[i] = None;
+                    self.ids[i] = None;
+                    self.stamps[i] = fresh_generation();
+                }
+                self.sources[n] = Source::of(t, m, mat, palette);
             }
         }
-        if !(same_entities && count == self.drawables.len()) {
+        if !(same_entities && count == self.spans.len()) {
             self.rebuild(&mut query, build, &mut changes)?;
         }
         if changes.list {
@@ -398,68 +531,87 @@ impl DrawableCache {
     }
 
     /// Rebuilds the list when the entities changed (or only their order in
-    /// the query), keeping every entry that's unchanged.
+    /// the query, or an entity's number of levels), keeping every entity
+    /// whose components are unchanged.
     fn rebuild(
         &mut self,
         query: &mut hecs::QueryBorrow<'_, (&Transform, &MeshRef, &Material, Option<&JointPalette>)>,
         build: &mut BuildDrawable<'_>,
         changes: &mut Changes,
     ) -> Result<(), RenderError> {
-        type Entry = (Drawable, Source, Option<Prepared>, Option<DrawIds>, u64);
+        type Item = (Drawable, Option<Prepared>, Option<DrawIds>, u64);
+        type Entry = (hecs::Entity, Source, Vec<Item>);
         let index: HashMap<hecs::Entity, usize> = self
-            .drawables
+            .spans
             .iter()
             .enumerate()
-            .map(|(i, d)| (d.entity, i))
+            .map(|(n, span)| (span.entity, n))
             .collect();
         let before: Vec<hecs::Entity> = self.drawables.iter().map(|d| d.entity).collect();
-        let mut old: Vec<Option<Entry>> = std::mem::take(&mut self.drawables)
+        let mut items = std::mem::take(&mut self.drawables)
             .into_iter()
-            .zip(std::mem::take(&mut self.sources))
             .zip(std::mem::take(&mut self.prepared))
             .zip(std::mem::take(&mut self.ids))
             .zip(std::mem::take(&mut self.stamps))
-            .map(|((((d, s), p), ids), stamp)| Some((d, s, p, ids, stamp)))
+            .map(|(((d, p), ids), stamp)| (d, p, ids, stamp));
+        let mut old: Vec<Option<Entry>> = std::mem::take(&mut self.spans)
+            .into_iter()
+            .zip(std::mem::take(&mut self.sources))
+            .map(|(span, source)| {
+                let entity_items: Vec<Item> = items.by_ref().take(span.count as usize).collect();
+                Some((span.entity, source, entity_items))
+            })
             .collect();
         let mut entries: Vec<Entry> = Vec::with_capacity(old.len());
         for (e, (t, m, mat, palette)) in query.iter() {
-            let slot = index.get(&e).map(|&i| &mut old[i]);
+            let slot = index.get(&e).map(|&n| &mut old[n]);
             let kept = slot.and_then(|s| s.take_if(|entry| entry.1.same(t, m, mat, palette)));
             match kept {
                 Some(entry) => entries.push(entry),
                 None => {
-                    if let Some(gone) = index.get(&e).and_then(|&i| old[i].take()) {
-                        changes.touched(&gone.0);
+                    if let Some(gone) = index.get(&e).and_then(|&n| old[n].take()) {
+                        gone.2.iter().for_each(|item| changes.touched(&item.0));
                     }
-                    let drawable = build(e, t, m, mat, palette)?;
-                    changes.touched(&drawable);
+                    let built = build(e, t, m, mat, palette)?;
+                    built.iter().for_each(|d| changes.touched(d));
                     let source = Source::of(t, m, mat, palette);
-                    entries.push((drawable, source, None, None, fresh_generation()));
+                    let built = built
+                        .into_iter()
+                        .map(|d| (d, None, None, fresh_generation()))
+                        .collect();
+                    entries.push((e, source, built));
                 }
             }
         }
         // Whatever wasn't claimed is gone.
         for gone in old.iter().flatten() {
-            changes.touched(&gone.0);
+            gone.2.iter().for_each(|item| changes.touched(&item.0));
         }
 
         // Entity order, as `extract_scene` always sorted them; the query's
         // own order is the archetypes', which a component added elsewhere
         // can change.
         let mut order: Vec<u32> = (0..entries.len() as u32).collect();
-        order.sort_by_key(|&q| entries[q as usize].0.entity.to_bits());
+        order.sort_by_key(|&q| entries[q as usize].0.to_bits());
         self.query_order = vec![0; entries.len()];
         for (sorted, &q) in order.iter().enumerate() {
             self.query_order[q as usize] = sorted as u32;
         }
         let mut entries: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
         for &q in &order {
-            let (d, s, p, ids, stamp) = entries[q as usize].take().unwrap();
-            self.drawables.push(d);
-            self.sources.push(s);
-            self.prepared.push(p);
-            self.ids.push(ids);
-            self.stamps.push(stamp);
+            let (entity, source, entity_items) = entries[q as usize].take().unwrap();
+            self.spans.push(Span {
+                entity,
+                first: self.drawables.len() as u32,
+                count: entity_items.len() as u32,
+            });
+            self.sources.push(source);
+            for (d, p, ids, stamp) in entity_items {
+                self.drawables.push(d);
+                self.prepared.push(p);
+                self.ids.push(ids);
+                self.stamps.push(stamp);
+            }
         }
         if self.drawables.iter().map(|d| d.entity).ne(before) {
             self.structure = fresh_generation();
@@ -504,6 +656,9 @@ pub(crate) struct DrawIds {
     pub material: u32,
     /// `None` for a hidden drawable (ADR-0060).
     pub main: Option<u32>,
+    /// Its crossfading main draw (ADR-0068): `None` without levels of
+    /// detail, or hidden.
+    pub fade: Option<u32>,
     /// `None` for a drawable that casts no shadow.
     pub shadow: Option<u32>,
 }
@@ -579,10 +734,129 @@ pub(crate) struct FrameTables {
     pub main_keys: Vec<DrawKey>,
     /// `None` for a hidden drawable (ADR-0060).
     pub main_class: Vec<Option<u32>>,
+    /// A level of detail's class while it crossfades (ADR-0068): the same
+    /// draw through its pipeline's dithered variant. `None` for a drawable
+    /// without levels, or a hidden one.
+    pub fade_class: Vec<Option<u32>>,
     pub shadow_keys: Vec<DrawKey>,
     /// `None` for a drawable that casts no shadow.
     pub shadow_class: Vec<Option<u32>>,
     pub bounds: Vec<Option<WorldBounds>>,
+    /// Each drawable's band of screen sizes in the world (ADR-0068), for
+    /// an entity with levels of detail.
+    pub lod: Vec<Option<WorldLod>>,
+    /// Whether any drawable has one: only then does a view's culling
+    /// depend on where it's seen from.
+    pub has_lod: bool,
+    /// Each drawable's level (`Drawable::level`) and its entity's span,
+    /// for the stats.
+    pub level: Vec<u8>,
+    pub span: Vec<u32>,
+}
+
+/// A level of detail's band (`LodBand`) with its sphere in the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WorldLod {
+    pub center: glam::Vec3,
+    pub radius: f32,
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl WorldLod {
+    /// The band moved into the world by `model`: the sphere's centre
+    /// moved, its radius scaled by the largest axis scale.
+    pub fn new(band: &LodBand, model: Mat4) -> Self {
+        let (center, radius) = crate::batch::world_sphere(model, (band.center, band.radius));
+        Self {
+            center,
+            radius,
+            lo: band.lo,
+            hi: band.hi,
+        }
+    }
+
+    /// Whether `eye` draws this level, and how: `Some(0)` whole, a fade
+    /// code (`fade_code`) while it crossfades with a neighbour, `None` not
+    /// at all.
+    pub fn select(&self, eye: &LodEye) -> Option<u8> {
+        let s = eye.screen_size(self.center, self.radius);
+        if !eye.fade {
+            return (s >= self.lo && s < self.hi).then_some(0);
+        }
+        let f = LOD_FADE;
+        if s >= self.hi * f || s < self.lo / f {
+            return None;
+        }
+        // The finer level's weight across a switch at `t`: 0 at `t / f`,
+        // 1 at `t * f`, in 127ths. Both levels round the same number, so
+        // their samples are exact complements.
+        let weight = |t: f32| -> u8 {
+            let w = ((s / t).ln() / f.ln() + 1.0) * 0.5;
+            (w.clamp(0.0, 1.0) * 127.0).round() as u8
+        };
+        if self.hi.is_finite() && s >= self.hi / f {
+            // The coarser side of the switch above: what the finer level
+            // leaves.
+            let q = weight(self.hi);
+            return (q < 127).then_some(FADE_INVERT | q);
+        }
+        if self.lo > 0.0 && s < self.lo * f {
+            // The finer side of the switch below.
+            let q = weight(self.lo);
+            return (q > 0).then_some(q);
+        }
+        Some(0)
+    }
+}
+
+/// A fade code's flag for "keep the samples the threshold doesn't"
+/// (ADR-0068); its low seven bits are the threshold in 127ths. 0 is no
+/// fade. The shader's `fade_mask` reads it.
+pub(crate) const FADE_INVERT: u8 = 0x80;
+
+/// The bits of a visible-list entry that are a drawable's index; the top
+/// eight are its fade code (`draw_bindings.wgsl`'s `instance_model`).
+pub(crate) const INDEX_MASK: u32 = 0x00ff_ffff;
+
+/// A visible-list entry: a drawable's index and its fade code.
+pub(crate) fn encode_visible(index: usize, fade: u8) -> u32 {
+    debug_assert!(index as u32 <= INDEX_MASK);
+    index as u32 | (u32::from(fade) << 24)
+}
+
+/// Where a view's levels of detail are chosen from (ADR-0068): the
+/// points it's seen from (the screen size is the largest from any of
+/// them), the projection's vertical scale (`1 / tan(fov_y / 2)`), and
+/// whether levels crossfade or switch outright.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LodEye {
+    pub points: Vec<glam::Vec3>,
+    pub scale: f32,
+    pub fade: bool,
+}
+
+impl LodEye {
+    /// The share of the view's height a sphere covers: its diameter over
+    /// the view's height at its distance.
+    pub fn screen_size(&self, center: glam::Vec3, radius: f32) -> f32 {
+        self.points
+            .iter()
+            .map(|p| radius * self.scale / p.distance(center).max(1e-6))
+            .fold(0.0, f32::max)
+    }
+
+    /// The eye in bits, for a view's key.
+    fn words(&self) -> Vec<u32> {
+        let mut words: Vec<u32> = self
+            .points
+            .iter()
+            .flat_map(|p| bits(p.to_array()))
+            .collect();
+        words.push(self.scale.to_bits());
+        words.push(u32::from(self.fade));
+        words
+    }
 }
 
 /// Which of a frame's views a memo is for.
@@ -594,12 +868,14 @@ pub(crate) enum ViewSlot {
     Shadow(usize),
 }
 
-/// A view as culling sees it, in bits: its view-projection and, for a
-/// spot's view, its cone.
+/// A view as culling sees it, in bits: its view-projection, for a spot's
+/// view its cone, and where its levels of detail are chosen from, when
+/// any drawable has them (ADR-0068).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ViewKey {
     pub view_proj: [u32; 16],
     pub cone: Option<[u32; 7]>,
+    pub lod: Option<Vec<u32>>,
 }
 
 impl ViewKey {
@@ -607,7 +883,14 @@ impl ViewKey {
         Self {
             view_proj: bits(view_proj.to_cols_array()),
             cone: cone.map(bits),
+            lod: None,
         }
+    }
+
+    /// The key with the view's levels of detail chosen from `eye`.
+    pub fn with_lod(mut self, eye: Option<&LodEye>) -> Self {
+        self.lod = eye.map(LodEye::words);
+        self
     }
 }
 
@@ -625,8 +908,9 @@ pub(crate) struct ViewMemo {
     structure: u64,
     /// `DrawableCache::list` when `seen` was last brought up to date.
     current: u64,
-    /// The drawables that pass, in drawable order.
-    seen: Vec<u32>,
+    /// The drawables that pass, in drawable order, as visible-list
+    /// entries (`encode_visible`): each with its fade code.
+    pub seen: Vec<u32>,
     /// Their stamps, in the same order: what a shadow map drawn from this
     /// view holds (`seen` names the casters; their stamps, their content).
     pub stamps: Vec<u64>,
@@ -648,9 +932,13 @@ pub(crate) struct CullInput<'a> {
     pub cache_list: u64,
     pub stamps: &'a [u64],
     pub tables: &'a FrameTables,
-    /// Each drawable's class in this view's pass, `None` for one it never
-    /// draws (a drawable that casts no shadow, in a shadow view).
-    pub class: &'a dyn Fn(usize) -> Option<u32>,
+    /// Whether this view draws a drawable, before culling: its fade code
+    /// (0 whole, `WorldLod::select`), `None` for one it never draws (a
+    /// drawable that casts no shadow, in a shadow view) or a level of
+    /// detail it doesn't draw from where it's seen.
+    pub select: &'a dyn Fn(usize) -> Option<u8>,
+    /// A drawn drawable's class, faded or not.
+    pub class: &'a dyn Fn(usize, bool) -> u32,
     pub class_count: usize,
 }
 
@@ -668,8 +956,10 @@ impl ViewMemo {
         test: impl Fn(&WorldBounds) -> bool,
         frame: &mut FrameDraws,
     ) -> (Vec<Batch>, &'m ViewMemo) {
-        let passes = |i: usize| {
-            (input.class)(i).is_some() && input.tables.bounds[i].is_none_or(|b| test(&b))
+        let pick = |i: usize| -> Option<u32> {
+            let fade = (input.select)(i)?;
+            let shown = input.tables.bounds[i].is_none_or(|b| test(&b));
+            shown.then(|| encode_visible(i, fade))
         };
         let memo = memos.entry(slot).or_insert_with(|| ViewMemo {
             view: key.clone(),
@@ -683,10 +973,7 @@ impl ViewMemo {
             // A new view, or the indices moved: cull it whole.
             memo.view = key;
             memo.structure = input.cache_structure;
-            memo.seen = (0..input.stamps.len())
-                .filter(|&i| passes(i))
-                .map(|i| i as u32)
-                .collect();
+            memo.seen = (0..input.stamps.len()).filter_map(pick).collect();
             memo.current = 0;
             memo.batched = None;
         } else if memo.current != input.cache_list {
@@ -700,10 +987,10 @@ impl ViewMemo {
                     .seen
                     .iter()
                     .copied()
-                    .filter(|i| rebuilt.binary_search(i).is_err());
-                let now = rebuilt.iter().copied().filter(|&i| passes(i as usize));
+                    .filter(|v| rebuilt.binary_search(&(v & INDEX_MASK)).is_err());
+                let now = rebuilt.iter().filter_map(|&i| pick(i as usize));
                 let mut seen: Vec<u32> = kept.chain(now).collect();
-                seen.sort_unstable();
+                seen.sort_unstable_by_key(|v| v & INDEX_MASK);
                 if seen != memo.seen {
                     memo.seen = seen;
                     memo.batched = None;
@@ -715,7 +1002,7 @@ impl ViewMemo {
             memo.stamps = memo
                 .seen
                 .iter()
-                .map(|&i| input.stamps[i as usize])
+                .map(|&v| input.stamps[(v & INDEX_MASK) as usize])
                 .collect();
         }
         let batches = match &memo.batched {
@@ -727,7 +1014,7 @@ impl ViewMemo {
                 let items = memo
                     .seen
                     .iter()
-                    .map(|&i| (i, (input.class)(i as usize).expect("seen only when drawn")));
+                    .map(|&v| (v, (input.class)((v & INDEX_MASK) as usize, v > INDEX_MASK)));
                 let batches = frame.batch(input.class_count, items);
                 memo.batched = Some(Batched {
                     tables: input.tables.id,
@@ -739,4 +1026,25 @@ impl ViewMemo {
         };
         (batches, memo)
     }
+}
+
+/// What one view drew, as `PassStats::add_view` counts it (ADR-0068):
+/// the entities it drew at least one level of, the instances at each
+/// level, and those that crossfade. `seen` is the view's visible-list
+/// entries in drawable order.
+/// `level` and `span` are each drawable's level and entity.
+pub(crate) fn count_view(seen: &[u32], level: &[u8], span: &[u32]) -> ViewCount {
+    let mut count = ViewCount::default();
+    let mut last_span = u32::MAX;
+    for &v in seen {
+        let i = (v & INDEX_MASK) as usize;
+        if span[i] != last_span {
+            count.entities += 1;
+            last_span = span[i];
+        }
+        let level = (level[i] as usize).min(MAX_LOD_LEVELS);
+        count.levels[level] += 1;
+        count.faded += u32::from(v > INDEX_MASK);
+    }
+    count
 }

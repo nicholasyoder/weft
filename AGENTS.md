@@ -33,7 +33,7 @@ Each row: CLI subcommand, its args, and the equivalent MCP tool + params. Args n
 | `engine replay <recording>` | `--format` | `weft_replay` | `recording` (required) |
 | `engine render <scene> --to <file.png>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--width 256`, `--height 256`, `--format` | `weft_render` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `width`, `height` |
 | `engine mix <scene> --to <file.wav>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--sample-rate 44100`, `--format` | `weft_mix` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `sample_rate` |
-| `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--prefab <name>`, `--kit` (glTF only; see below), `--format` | `weft_import` | `input` (required), `assets_dir`, `prefab`, `kit` |
+| `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--prefab <name>`, `--kit`, `--lod` (glTF only; see below), `--format` | `weft_import` | `input` (required), `assets_dir`, `prefab`, `kit`, `lod` |
 
 Two deliberate differences, not omissions:
 
@@ -45,7 +45,9 @@ Two deliberate differences, not omissions:
 - `--prefab <name>` / `prefab`: one `[prefab.<name>]` with a part per glTF part. The meshes and hashes are the default's.
 - `--kit` / `kit: true`: a prefab library, one `[prefab.<node>]` per mesh node, each node's mesh in **its own space**, so a kit's module sits at its own origin and identical copies store once. A node's primitives become parts named after their materials (a one-primitive node has none), and a comment gives each prefab's bounds. Paste it into a library file and place modules with `prefab = "<node>"` ([nested prefabs](#prefabs-in-scene-files)).
 
-Using both options together, using either on a file that isn't glTF, or giving an invalid prefab name fails with `IMPORT_INVALID_OPTIONS` (`context.options`). The JSON from `engine import --format json` and from `weft_import` is the same object (the CLI adds `out`). Alongside `fragment` and every hash, it has `parts`, one entry per glTF part: `{name, node, primitive, prefab, node_index, node_name, mesh_name, material_name, mesh_hash, bounds: {min, max}, node_transform: {translation, rotation, scale}}`. `bounds` is in the stored mesh's space, which is what to size a collider from. A skinned file also has `skeleton_hash` and `clips`, one `{name, hash, duration}` per glTF animation in file order, named like parts (`clip_<index>` when unnamed); `clip_hash` is the first, which the fragment's `Animator` plays, and the fragment lists the rest in a comment. Switching `Animator.clip` cuts, or crossfades over `Animator.fade` seconds ([ADR-0061](docs/decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md)). Animation channels must be linear (`ASSET_GLTF_UNSUPPORTED` otherwise).
+**Levels of detail** ([ADR-0068](docs/decisions/0068-mesh-lod-generated-at-import-and-chosen-by-screen-size.md)): `--lod` / `lod: true`, with any layout, also stores up to four coarser levels per part, each ~1/4 the triangles of the one before, and writes them as the part's `MeshRef.lod` ([below](#levels-of-detail)). Needle cards and leaves (many tiny separate pieces) are pruned to a seeded subset scaled up to keep their coverage; anything else is simplified with meshoptimizer. A part too small to reduce, or a skinned one, gets none. The parts of one kit node (or of the whole file) share one sphere, so they switch together. A fetch manifest's `[asset.kit] lod = true` passes it (`tools/asset-fetch/polyhaven.py`).
+
+Using both `--prefab` and `--kit` together, using any of the three on a file that isn't glTF, or giving an invalid prefab name fails with `IMPORT_INVALID_OPTIONS` (`context.options`). The JSON from `engine import --format json` and from `weft_import` is the same object (the CLI adds `out`). Alongside `fragment` and every hash, it has `parts`, one entry per glTF part: `{name, node, primitive, prefab, node_index, node_name, mesh_name, material_name, mesh_hash, triangles, bounds: {min, max}, node_transform: {translation, rotation, scale}, lod}`. `lod` is `null` or `{center, radius, levels: [{mesh_hash, tangent_hash, triangles, method, error, below}]}` (`method` is `"prune"` or `"simplify"`, `error` a simplified level's, in the mesh's units). `bounds` is in the stored mesh's space, which is what to size a collider from. A skinned file also has `skeleton_hash` and `clips`, one `{name, hash, duration}` per glTF animation in file order, named like parts (`clip_<index>` when unnamed); `clip_hash` is the first, which the fragment's `Animator` plays, and the fragment lists the rest in a comment. Switching `Animator.clip` cuts, or crossfades over `Animator.fade` seconds ([ADR-0061](docs/decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md)). Animation channels must be linear (`ASSET_GLTF_UNSUPPORTED` otherwise).
 
 `run`/`render`/`mix` only ever take a scene file (no `--scenario`); `test`/`inspect` accept either a built-in scenario name or a scene file, defaulting to the `basic` scenario if neither is given (a game binary with a default scene uses that scene instead — see below).
 
@@ -104,7 +106,7 @@ dist/campsite/campsite render --to shot.png               # every headless subco
 ```json
 {"status": "ok", "scene": "...", "seed": 1, "ticks": 60, "world": {"tick": 60, "seed": 1, "entities": [...]}}
 ```
-`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass.
+`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass. Each pass also has `levels` (instances drawn at each level of detail, `[0]` being meshes' own, every mesh without levels included) and `faded` (instances drawn dithered in a crossfade, both sides counted); `drawables` and `culled` count entities, whatever their levels.
 
 A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot) always has the same five keys ([ADR-0041](docs/decisions/0041-scene-settings-in-the-world-dump.md)):
 ```json
@@ -163,6 +165,23 @@ components.Material = { roughness = 0.6 }      # optional per-field override
 - Failures: `SCENE_UNKNOWN_PREFAB` (`context.available` lists the defined prefabs; `context.entity`, or `in_prefab`/`part` for a nested part), `SCENE_DUPLICATE_PREFAB`, `SCENE_PREFAB_READ_ERROR`/`SCENE_PREFAB_PARSE_ERROR` (`context.prefab_file`, plus `included_from` for a library reached through others), `SCENE_PREFAB_ERROR` (a bad definition, checked even when unused; `context.part` for a nested part's override path), `SCENE_PREFAB_INSTANCE_ERROR` (a bad instance or override; `context.entity`/`part`), `SCENE_PREFAB_CYCLE` (prefabs placing each other; `context.chain`), and `SCENE_PREFAB_INCLUDE_CYCLE` (libraries including each other; `context.chain` of files). An expanded entity missing what its components need (a collider-only part of an instance placed without a `Transform`) is `SCENE_MISSING_COMPONENT` (see [Errors](#errors--the-one-contract-that-matters-most)). Unknown keys in `[[entity]]` and prefab tables are `SCENE_PARSE_ERROR`.
 
 `games/campsite/scenes/props.toml` is a working library. `crates/engine-cli/tests/fixtures/scenes/kit_alley.toml` (with `kit/`) is a small kit: module prefabs, a wall library including them, and overrides at depth.
+
+## Levels of detail
+
+A `MeshRef` can carry coarser stand-ins, drawn as it gets small on screen ([ADR-0068](docs/decisions/0068-mesh-lod-generated-at-import-and-chosen-by-screen-size.md)). `engine import --lod` writes it; by hand it is:
+
+```toml
+components.MeshRef = { mesh = { asset = "<hash>" }, lod = { center = [0, 9.4, 0], radius = 10.5, levels = [
+  { below = 0.9, mesh = "<hash>", tangent = "<hash>" },
+  { below = 0.2, mesh = "<hash>" },
+  { below = 0.05 },                              # no mesh: draws nothing below this
+] } }
+```
+
+- A *screen size* is the share of the view's height the sphere (`center` in the mesh's space, moved by the `Transform`) covers: `radius / (distance * tan(fov/2))`. It doesn't depend on resolution. The mesh itself draws down to the first `below`, then each level down to the next.
+- The camera's view crossfades two levels, dithered, from `below / 1.1` to `below * 1.1`. Shadow views switch outright at `below`, chosen from the camera; light-probe captures choose from the probe. Nothing depends on earlier frames, so `render` is deterministic.
+- The `Material`, `visible`, `casts_shadow` and `in_light_probes` apply to every level. Not for a skinned mesh.
+- Failures: `SCENE_COMPONENT_ERROR` at load (1–4 levels, each `below` positive and at most 0.8 of the one before, a positive `radius`, a finite `center`, no `tangent` without a `mesh`), and `RENDER_INVALID_MESH_LOD` (`context.entity`) for the same, or levels on a skinned mesh, in a world built in Rust.
 
 ## Moving bodies (doors, curtains, platforms)
 

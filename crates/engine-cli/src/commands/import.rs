@@ -186,6 +186,11 @@ fn vec3(v: [f32; 3]) -> String {
     format!("[{}, {}, {}]", f(v[0]), f(v[1]), f(v[2]))
 }
 
+/// A point as a TOML array, six decimals.
+fn vec3_toml(v: [f32; 3]) -> String {
+    format!("[{:.6}, {:.6}, {:.6}]", v[0], v[1], v[2])
+}
+
 /// A part's `MeshRef`, `Material` and (skinned) `Animator` tables, each
 /// headed `[<c>.<Component>]`.
 fn component_tables(
@@ -203,6 +208,26 @@ fn component_tables(
     }
     if let Some(tangent_hash) = &part.tangent_hash {
         out.push_str(&format!("tangent = \"{tangent_hash}\"\n"));
+    }
+    // Levels of detail (ADR-0068), with `--lod`: the group's sphere and
+    // each level's mesh and switch size, finest first.
+    if let Some(sphere) = &part.lod_sphere {
+        out.push_str(&format!(
+            "lod = {{ center = {}, radius = {:.6}, levels = [\n",
+            vec3_toml(sphere.center),
+            sphere.radius
+        ));
+        for level in &part.lods {
+            out.push_str(&format!(
+                "  {{ below = {:.6}, mesh = \"{}\"",
+                level.below, level.mesh_hash
+            ));
+            if let Some(tangent_hash) = &level.tangent_hash {
+                out.push_str(&format!(", tangent = \"{tangent_hash}\""));
+            }
+            out.push_str(" },\n");
+        }
+        out.push_str("] }\n");
     }
     out.push('\n');
     out.push_str(&format!(

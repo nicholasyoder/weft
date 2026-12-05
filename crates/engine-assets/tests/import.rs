@@ -686,6 +686,7 @@ fn node_space_stores_each_mesh_without_its_node_transform() {
         &store,
         GltfImportOptions {
             space: MeshSpace::Node,
+            lod: false,
         },
     )
     .unwrap();

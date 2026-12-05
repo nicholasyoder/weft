@@ -15,8 +15,9 @@ use std::path::Path;
 
 pub use batch::{PassStats, RenderStats};
 pub use components::{
-    AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Text, Tonemap,
-    DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE,
+    AlphaMode, Camera, Light, LightKind, LightProbe, LodLevel, Material, MeshKind, MeshLod,
+    MeshRef, Text, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE, LOD_MIN_RATIO,
+    MAX_LOD_LEVELS,
 };
 pub use engine_core::EnvironmentSettings;
 pub use error::RenderError;

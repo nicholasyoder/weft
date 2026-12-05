@@ -16,7 +16,7 @@ pub enum MeshKind {
 ///
 /// Unknown keys are rejected (`deny_unknown_fields`, ADR-0051), so a
 /// misspelled `casts_shadow` fails to load instead of being ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshRef {
     pub mesh: MeshKind,
@@ -69,6 +69,130 @@ pub struct MeshRef {
     /// (`in_light_probes = false`) never does.
     #[serde(default = "default_visible")]
     pub visible: bool,
+    /// Coarser stand-ins for `mesh`, drawn as it gets small on screen
+    /// (ADR-0068). `None` by default: the mesh is drawn as it is at any
+    /// distance. `engine import --lod` writes it. Not for a skinned mesh.
+    #[serde(default)]
+    pub lod: Option<MeshLod>,
+}
+
+/// Levels of detail for a mesh (ADR-0068): coarser meshes drawn in its
+/// place as its *screen size* falls. A screen size is the share of the
+/// view's height the sphere at `center` (in the mesh's own space, moved
+/// and scaled by the entity's `Transform`) with `radius` covers: its
+/// diameter over the height of the view at its distance, so 1 fills the
+/// screen top to bottom, whatever the resolution.
+///
+/// `levels` are finest first: the mesh itself is drawn while the screen
+/// size is at least the first level's `below`, then each level until the
+/// next one's. A level with no `mesh` draws nothing (another part's
+/// impostor stands in, or the mesh is simply too small to matter). Near
+/// each switch the two levels crossfade, dithered, over a band from
+/// `below / LOD_FADE` to `below * LOD_FADE`; the sun's shadows and light
+/// probes switch at `below` exactly. Parts of one object share `center`
+/// and `radius` so they switch together.
+///
+/// Fails to load (`SCENE_COMPONENT_ERROR`) unless there are 1 to
+/// `MAX_LOD_LEVELS` levels, each `below` finite and positive and at most
+/// `LOD_MIN_RATIO` of the one before (so crossfades don't overlap), the
+/// radius finite and positive and the center finite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "MeshLodFields")]
+pub struct MeshLod {
+    pub center: [f32; 3],
+    pub radius: f32,
+    pub levels: Vec<LodLevel>,
+}
+
+/// One level of a [`MeshLod`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LodLevel {
+    /// The screen size below which this level is drawn.
+    pub below: f32,
+    /// The level's mesh, a content hash like `MeshKind::Asset`'s, drawn
+    /// with the entity's `Material`. `None` draws nothing.
+    #[serde(default)]
+    pub mesh: Option<String>,
+    /// The level's tangents (`MeshRef.tangent`), when the material has a
+    /// normal map.
+    #[serde(default)]
+    pub tangent: Option<String>,
+}
+
+/// At most this many levels in a [`MeshLod`].
+pub const MAX_LOD_LEVELS: usize = 4;
+
+/// Two levels crossfade over screen sizes from `below / LOD_FADE` to
+/// `below * LOD_FADE` (ADR-0068).
+pub const LOD_FADE: f32 = 1.1;
+
+/// Each level's `below` is at most this ratio of the one before's: the
+/// crossfade bands then never overlap (`LOD_FADE^2` is 1.21).
+pub const LOD_MIN_RATIO: f32 = 0.8;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeshLodFields {
+    center: [f32; 3],
+    radius: f32,
+    levels: Vec<LodLevel>,
+}
+
+impl TryFrom<MeshLodFields> for MeshLod {
+    type Error = String;
+
+    fn try_from(f: MeshLodFields) -> Result<Self, String> {
+        let lod = MeshLod {
+            center: f.center,
+            radius: f.radius,
+            levels: f.levels,
+        };
+        lod.validate()?;
+        Ok(lod)
+    }
+}
+
+impl MeshLod {
+    /// Whether these levels can be drawn: what loading a scene checks, and
+    /// the renderer again for a world built in Rust.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.center.iter().all(|c| c.is_finite()) {
+            return Err(format!("lod.center {:?} must be finite", self.center));
+        }
+        if !(self.radius.is_finite() && self.radius > 0.0) {
+            return Err(format!(
+                "lod.radius {} must be finite and positive",
+                self.radius
+            ));
+        }
+        if self.levels.is_empty() || self.levels.len() > MAX_LOD_LEVELS {
+            return Err(format!(
+                "lod.levels has {} levels; it must have 1 to {MAX_LOD_LEVELS}",
+                self.levels.len()
+            ));
+        }
+        let mut before = f32::INFINITY;
+        for (i, level) in self.levels.iter().enumerate() {
+            if !(level.below.is_finite() && level.below > 0.0) {
+                return Err(format!(
+                    "lod.levels[{i}].below {} must be finite and positive",
+                    level.below
+                ));
+            }
+            if before.is_finite() && level.below > before * LOD_MIN_RATIO {
+                return Err(format!(
+                    "lod.levels[{i}].below {} must be at most {LOD_MIN_RATIO} of the level before's ({before}), so the crossfades don't overlap",
+                    level.below
+                ));
+            }
+            if level.mesh.is_none() && level.tangent.is_some() {
+                return Err(format!("lod.levels[{i}] has a tangent but no mesh"));
+            }
+            before = level.below;
+        }
+        Ok(())
+    }
 }
 
 fn default_visible() -> bool {

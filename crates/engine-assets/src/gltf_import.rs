@@ -93,6 +93,39 @@ pub struct ImportedPart {
     /// WEIGHTS_0 are vertex attributes), unlike `skeleton_hash`/`clip_hash`
     /// on `ImportedAsset`, which are shared by every skinned part.
     pub skin_hash: Option<String>,
+    /// The stored mesh's triangle count.
+    pub triangles: usize,
+    /// Its levels of detail (ADR-0068), finest first, when the import
+    /// asked for them ([`GltfImportOptions::lod`]) and the mesh is big
+    /// enough to have any. Never for a skinned mesh.
+    pub lods: Vec<ImportedLod>,
+    /// The sphere the renderer measures the part's screen size by, in the
+    /// stored mesh's space: its group's (the whole file's, or in a kit its
+    /// node's), so every part of the group switches levels together.
+    /// `Some` exactly when `lods` isn't empty.
+    pub lod_sphere: Option<LodSphere>,
+}
+
+/// One generated level of detail of an imported part (ADR-0068).
+#[derive(Debug, Clone)]
+pub struct ImportedLod {
+    pub mesh_hash: String,
+    pub tangent_hash: Option<String>,
+    pub triangles: usize,
+    pub method: crate::lod::LodMethod,
+    /// A simplified level's error in the mesh's units; 0 when pruned.
+    pub error: f32,
+    /// The screen size (the share of the view's height the part's
+    /// `lod_sphere` covers) below which this level is drawn.
+    pub below: f32,
+}
+
+/// A sphere in a stored mesh's space: the centre and the half diagonal of
+/// a box, as the renderer bounds meshes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodSphere {
+    pub center: [f32; 3],
+    pub radius: f32,
 }
 
 /// glTF's `alphaMode` (ADR-0048), as `engine import` passes it on to a
@@ -167,6 +200,8 @@ pub enum MeshSpace {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GltfImportOptions {
     pub space: MeshSpace,
+    /// Generate levels of detail for every unskinned part (ADR-0068).
+    pub lod: bool,
 }
 
 /// An axis-aligned box: the min and max corners.
@@ -485,8 +520,8 @@ pub fn import_gltf_with(
             // with; a tangent is an ordinary embedded direction, not a
             // normal, so it uses the plain 3x3 (`transform`'s linear part),
             // not `normal_matrix`'s inverse-transpose.
-            let tangent_hash = if normal_texture_hash.is_some() {
-                let tangents: Vec<[f32; 4]> = match reader.read_tangents() {
+            let tangents: Option<Vec<[f32; 4]>> = if normal_texture_hash.is_some() {
+                Some(match reader.read_tangents() {
                     Some(iter) => {
                         let rotation = Mat3::from_mat4(transform);
                         iter.map(|t| {
@@ -497,19 +532,32 @@ pub fn import_gltf_with(
                         .collect()
                     }
                     None => tangent::generate(&positions, &normals, &uvs, &indices),
-                };
-                Some(store.put(&tangent::encode(&TangentData { tangents })?)?)
+                })
             } else {
                 None
             };
+            let tangent_hash = match &tangents {
+                Some(tangents) => Some(store.put(&tangent::encode(&TangentData {
+                    tangents: tangents.clone(),
+                })?)?),
+                None => None,
+            };
 
             let bounds = Bounds::of(&positions);
-            let mesh_hash = store.put(&mesh::encode(&MeshData {
+            let mesh_data = MeshData {
                 positions,
                 normals,
                 uvs,
                 indices,
-            })?)?;
+            };
+            let triangles = mesh_data.indices.len() / 3;
+            // Levels of detail (ADR-0068): never for a skinned mesh, whose
+            // levels would need their own skin data.
+            let lods = match options.lod && mesh_node.skin.is_none() {
+                true => store_lods(&mesh_data, tangents.as_deref(), store)?,
+                false => Vec::new(),
+            };
+            let mesh_hash = store.put(&mesh::encode(&mesh_data)?)?;
 
             let skin_hash = match (&mesh_node.skin, &ordering) {
                 (Some(_), Some(ordering)) => {
@@ -587,11 +635,17 @@ pub fn import_gltf_with(
                 double_sided,
                 tangent_hash,
                 skin_hash,
+                triangles,
+                lods,
+                lod_sphere: None,
             });
             primitive_counts.push(primitive_count);
         }
     }
     crate::naming::name_parts(&mut parts, &primitive_counts);
+    if options.lod {
+        settle_lods(&mut parts, options.space);
+    }
 
     Ok(ImportedAsset {
         parts,
@@ -599,6 +653,65 @@ pub fn import_gltf_with(
         clip_hash: clips.first().map(|c| c.hash.clone()),
         clips,
     })
+}
+
+/// A part's levels of detail (ADR-0068), each level's mesh and tangents
+/// stored; `below` is filled in by `settle_lods` once the part's group is
+/// known.
+fn store_lods(
+    mesh: &MeshData,
+    tangents: Option<&[[f32; 4]]>,
+    store: &AssetStore,
+) -> Result<Vec<ImportedLod>, AssetError> {
+    crate::lod::generate(mesh, tangents)
+        .into_iter()
+        .map(|level| {
+            let tangent_hash = match level.tangents {
+                Some(tangents) => Some(store.put(&tangent::encode(&TangentData { tangents })?)?),
+                None => None,
+            };
+            Ok(ImportedLod {
+                triangles: level.mesh.indices.len() / 3,
+                mesh_hash: store.put(&mesh::encode(&level.mesh)?)?,
+                tangent_hash,
+                method: level.method,
+                error: level.error,
+                below: 0.0,
+            })
+        })
+        .collect()
+}
+
+/// Gives every part with levels its group's sphere and each level its
+/// switch size (ADR-0068). A group is the whole file, or in a kit
+/// (`MeshSpace::Node`) a node: its parts share the sphere, the box around
+/// all of them, so they switch levels together.
+fn settle_lods(parts: &mut [ImportedPart], space: MeshSpace) {
+    let group = |p: &ImportedPart| match space {
+        MeshSpace::Node => Some(p.node_index),
+        MeshSpace::Model => None,
+    };
+    let mut spheres: HashMap<Option<usize>, Bounds> = HashMap::new();
+    for part in parts.iter() {
+        spheres
+            .entry(group(part))
+            .and_modify(|b| *b = b.union(part.bounds))
+            .or_insert(part.bounds);
+    }
+    for part in parts.iter_mut().filter(|p| !p.lods.is_empty()) {
+        let b = spheres[&group(part)];
+        let (min, max) = (Vec3::from(b.min), Vec3::from(b.max));
+        let sphere = LodSphere {
+            center: ((min + max) * 0.5).to_array(),
+            radius: (max - min).length() * 0.5,
+        };
+        let levels: Vec<(usize, f32)> = part.lods.iter().map(|l| (l.triangles, l.error)).collect();
+        let sizes = crate::lod::switch_sizes(part.triangles, &levels, sphere.radius);
+        for (lod, below) in part.lods.iter_mut().zip(sizes) {
+            lod.below = below;
+        }
+        part.lod_sphere = Some(sphere);
+    }
 }
 
 /// A node reachable from the default scene that references a mesh: which

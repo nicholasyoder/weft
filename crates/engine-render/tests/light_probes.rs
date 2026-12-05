@@ -36,6 +36,7 @@ fn mesh(
             two_sided_shadow: false,
             in_light_probes,
             visible: true,
+            lod: None,
         },
         Material {
             color,
@@ -344,6 +345,7 @@ fn an_animated_skinned_mesh_out_of_the_probes_never_recaptures_them() {
                 two_sided_shadow: false,
                 in_light_probes,
                 visible: true,
+                lod: None,
             },
             Material {
                 color: [0.2, 0.8, 0.3],

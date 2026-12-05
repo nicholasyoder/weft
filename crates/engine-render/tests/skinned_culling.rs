@@ -67,6 +67,7 @@ impl Arm {
                 two_sided_shadow: false,
                 in_light_probes: false,
                 visible: true,
+                lod: None,
             },
             Material {
                 color: [0.9, 0.2, 0.2],
@@ -138,6 +139,7 @@ fn stage() -> hecs::World {
             two_sided_shadow: false,
             in_light_probes: true,
             visible: true,
+            lod: None,
         },
         Material {
             color: [0.6; 3],

@@ -34,6 +34,9 @@ generated file, so the library is rebuilt from the manifest alone:
     [asset.kit.parts.windows_glass.components.Material]   # into parts named so
     color = [0.4, 0.4, 0.4]
 
+`lod = true` in `[asset.kit]` imports with `--lod` (ADR-0068): each part's
+`MeshRef.lod` holds its generated levels of detail.
+
 A key set in `components` or `parts` replaces the import's value. A
 `parts` entry that names no part in the kit is an error. `exclude` lists
 node-name prefixes to leave out of the library, such as a kit's
@@ -397,8 +400,9 @@ def main():
             if entry["kind"] != "model":
                 sys.exit(f"error: {entry['id']}: only a model can be imported as a kit")
             path = fetched[0]
+            lod = ["--lod"] if entry["kit"].get("lod") else []
             r = subprocess.run(
-                [args.engine, "import", path, "--kit", "--assets-dir", args.assets_dir, "--format", "json"],
+                [args.engine, "import", path, "--kit", *lod, "--assets-dir", args.assets_dir, "--format", "json"],
                 capture_output=True,
                 text=True,
             )

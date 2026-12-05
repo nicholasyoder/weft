@@ -42,6 +42,7 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/firs.toml"
 
+lod = true
 arm_occlusion = true
 [asset.kit.parts.twig.components.Material]
 alpha_mode = "mask"
@@ -54,6 +55,7 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/saplings.toml"
 
+lod = true
 arm_occlusion = true
 
 # Ferns, four variants, cut-out fronds.
@@ -63,6 +65,7 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/ferns.toml"
 
+lod = true
 arm_occlusion = true
 
 # Mossy rocks, two sets of several stones each.
@@ -72,6 +75,7 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/rocks_01.toml"
 
+lod = true
 arm_occlusion = true
 
 [[asset]]
@@ -80,6 +84,7 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/rocks_02.toml"
 
+lod = true
 arm_occlusion = true
 
 # Deadwood: a fallen trunk and a stump.
@@ -89,6 +94,7 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/deadwood.toml"
 
+lod = true
 arm_occlusion = true
 
 [[asset]]
@@ -97,4 +103,5 @@ kind = "model"
 [asset.kit]
 out = "../scenes/kit/stump.toml"
 
+lod = true
 arm_occlusion = true

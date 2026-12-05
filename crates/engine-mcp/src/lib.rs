@@ -185,6 +185,10 @@ pub struct ImportParams {
     /// each mesh in its node's own space (a module at its own origin), its
     /// primitives as parts named after their materials. Not with `prefab`.
     pub kit: Option<bool>,
+    /// glTF only: generate levels of detail for every unskinned part
+    /// (ADR-0068), written into each part's `MeshRef.lod` and listed in
+    /// `parts[].lod`.
+    pub lod: Option<bool>,
 }
 
 /// The MCP server for one [`Game`]: every tool runs against that game's
@@ -482,13 +486,14 @@ impl WeftServer {
     /// written out).
     #[tool(
         name = "weft_import",
-        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin."
+        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
         let assets_dir = self.assets_dir(p.assets_dir);
         let options = engine_cli::ImportOptions {
             prefab: p.prefab,
             kit: p.kit.unwrap_or(false),
+            lod: p.lod.unwrap_or(false),
         };
         match engine_cli::import_asset_with(p.input.as_ref(), &assets_dir, &options) {
             Ok(result) => ok(result.to_json(p.input.as_ref(), &assets_dir)),

@@ -421,3 +421,250 @@ fn every_animation_is_a_clip_in_the_json_and_the_fragment() {
     assert_eq!(inspect_names(&scene), ["mesh"]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ADR-0068: levels of detail, generated at import.
+
+/// Writes a UV sphere of radius 1 (`rings` x `2 * rings` quads, ~4,000
+/// triangles at 32) as a glTF with its buffer beside it, and returns the
+/// glTF's path.
+fn write_sphere(dir: &std::path::Path, rings: u32) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let segments = rings * 2;
+    let (mut positions, mut normals, mut indices) = (vec![], vec![], vec![]);
+    for r in 0..=rings {
+        let theta = std::f32::consts::PI * r as f32 / rings as f32;
+        for s in 0..=segments {
+            let phi = std::f32::consts::TAU * s as f32 / segments as f32;
+            let p = [
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            ];
+            positions.push(p);
+            normals.push(p);
+        }
+    }
+    let row = segments + 1;
+    for r in 0..rings {
+        for s in 0..segments {
+            let (a, b) = (r * row + s, (r + 1) * row + s);
+            indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+    let mut bin: Vec<u8> = vec![];
+    for p in positions.iter().chain(&normals) {
+        for c in p {
+            bin.extend(c.to_le_bytes());
+        }
+    }
+    let index_offset = bin.len();
+    for i in &indices {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(dir.join("sphere.bin"), &bin).unwrap();
+    let n = positions.len();
+    let gltf = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "ball", "mesh": 0}],
+        "meshes": [{"name": "ball", "primitives": [{
+            "attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": n, "type": "VEC3",
+             "min": [-1.0, -1.0, -1.0], "max": [1.0, 1.0, 1.0]},
+            {"bufferView": 1, "componentType": 5126, "count": n, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5125, "count": indices.len(), "type": "SCALAR"}
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": n * 12},
+            {"buffer": 0, "byteOffset": n * 12, "byteLength": n * 12},
+            {"buffer": 0, "byteOffset": index_offset, "byteLength": indices.len() * 4}
+        ],
+        "buffers": [{"uri": "sphere.bin", "byteLength": bin.len()}]
+    });
+    let path = dir.join("sphere.gltf");
+    std::fs::write(&path, serde_json::to_string(&gltf).unwrap()).unwrap();
+    path
+}
+
+fn render_stats(scene: &std::path::Path, assets_dir: &std::path::Path) -> serde_json::Value {
+    let out = scene.with_extension("png");
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            scene.to_str().unwrap(),
+            "--to",
+            out.to_str().unwrap(),
+        ])
+        .args(["--assets-dir", assets_dir.to_str().unwrap()])
+        .args(["--width", "64", "--height", "64", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    json["stats"].clone()
+}
+
+#[test]
+fn lod_imports_coarser_levels_that_a_scene_draws_by_screen_size() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let sphere = write_sphere(&dir.join("src"), 32);
+
+    // Without --lod, no levels, but the triangle count.
+    let plain = import_json(&[sphere.to_str().unwrap()], &assets_dir);
+    assert_eq!(plain["parts"][0]["triangles"], 32 * 64 * 2);
+    assert!(plain["parts"][0]["lod"].is_null());
+    assert!(!plain["fragment"].as_str().unwrap().contains("lod"));
+
+    let json = import_json(&[sphere.to_str().unwrap(), "--lod"], &assets_dir);
+    let part = &json["parts"][0];
+    // The same mesh, with levels of about a quarter the triangles each,
+    // switching at falling screen sizes.
+    assert_eq!(part["mesh_hash"], plain["parts"][0]["mesh_hash"]);
+    let lod = &part["lod"];
+    // The sphere around the part's bounds, the unit cube's.
+    assert!(
+        (lod["radius"].as_f64().unwrap() - 3f64.sqrt()).abs() < 0.01,
+        "{lod}"
+    );
+    let levels = lod["levels"].as_array().unwrap();
+    assert!(levels.len() >= 2, "{lod}");
+    let (mut triangles, mut below) = (part["triangles"].as_u64().unwrap(), f64::INFINITY);
+    for level in levels {
+        assert_eq!(level["method"], "simplify");
+        let t = level["triangles"].as_u64().unwrap();
+        let b = level["below"].as_f64().unwrap();
+        assert!(t < triangles && b <= below * 0.8, "{lod}");
+        assert!(level["error"].as_f64().unwrap() >= 0.0);
+        let hash = level["mesh_hash"].as_str().unwrap();
+        assert!(assets_dir.join(&hash[..2]).join(hash).exists(), "{hash}");
+        (triangles, below) = (t, b);
+    }
+    let fragment = json["fragment"].as_str().unwrap();
+    assert!(fragment.contains("lod = { center = "), "{fragment}");
+
+    // Pasted into a scene, near and far: the near one draws the mesh
+    // itself, the far one its coarsest level.
+    let entity = fragment.replacen("name = \"ball\"", "name = \"near\"", 1);
+    let far = fragment
+        .replacen("name = \"ball\"", "name = \"far\"", 1)
+        .replacen(
+            "position = [0.0, 0.0, 0.0]",
+            "position = [0.0, 0.0, -400.0]",
+            1,
+        );
+    let scene = dir.join("balls.toml");
+    std::fs::write(
+        &scene,
+        format!(
+            "[[entity]]\nname = \"camera\"\n[entity.components.Transform]\nposition = [0.0, 0.0, 4.0]\n\
+             [entity.components.Camera]\ntarget = [0.0, 0.0, 0.0]\nfar = 1000.0\n\n{entity}\n{far}"
+        ),
+    )
+    .unwrap();
+    let stats = render_stats(&scene, &assets_dir);
+    let drawn = stats["main"]["levels"].as_array().unwrap();
+    assert_eq!(drawn[0], 1, "{stats}");
+    assert_eq!(drawn[levels.len()], 1, "{stats}");
+    assert_eq!(stats["main"]["instances"], 2, "{stats}");
+    assert_eq!(stats["drawables"], 2, "{stats}");
+
+    // The kit layout carries the levels too.
+    let kit = import_json(&[sphere.to_str().unwrap(), "--kit", "--lod"], &assets_dir);
+    assert!(kit["fragment"]
+        .as_str()
+        .unwrap()
+        .contains("lod = { center = "));
+    assert_eq!(kit["parts"][0]["lod"]["levels"], part["lod"]["levels"]);
+
+    // --lod on a file that isn't glTF.
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args([
+            "import",
+            "../engine-assets/tests/fixtures/sample.wav",
+            "--lod",
+        ])
+        .args([
+            "--assets-dir",
+            assets_dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let error: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(error["error"]["code"], "IMPORT_INVALID_OPTIONS");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn levels_that_cant_be_drawn_fail_the_scene_load() {
+    let dir = scratch_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (what, lod) in [
+        (
+            "rising sizes",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2 }, { below = 0.3 }] }",
+        ),
+        (
+            "crossfades overlapping",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2 }, { below = 0.19 }] }",
+        ),
+        (
+            "no radius",
+            "{ center = [0, 0, 0], radius = 0, levels = [{ below = 0.2 }] }",
+        ),
+        (
+            "no levels",
+            "{ center = [0, 0, 0], radius = 1, levels = [] }",
+        ),
+        (
+            "a tangent without a mesh",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2, tangent = \"ab\" }] }",
+        ),
+        (
+            "an unknown key",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2, mseh = \"ab\" }] }",
+        ),
+    ] {
+        let scene = dir.join("bad.toml");
+        std::fs::write(
+            &scene,
+            format!(
+                "[[entity]]\nname = \"ball\"\ncomponents.Transform = {{}}\n\
+                 components.Material = {{}}\ncomponents.MeshRef = {{ mesh = \"sphere\", lod = {lod} }}\n"
+            ),
+        )
+        .unwrap();
+        let output = Command::cargo_bin("engine")
+            .unwrap()
+            .args([
+                "inspect",
+                "--scene",
+                scene.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let error: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(
+            error["error"]["code"], "SCENE_COMPONENT_ERROR",
+            "{what}: {error}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

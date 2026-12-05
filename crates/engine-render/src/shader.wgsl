@@ -176,6 +176,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // transforms by the model matrix's plain linear part, not the
     // inverse-transpose `world_normal` uses.
     out.world_tangent = vec4<f32>((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.fade = instance_fade(in.instance);
     return out;
 }
 

@@ -1703,3 +1703,29 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - Without `step_height`, the capsule stalled at a 4 m box seam on a 30° slope (P4).
 - Every number in the log came from a temporary bench (a game example rendering on a reused context, the camera still or moving at walking pace), deleted before the commit: nothing in the engine reports frame time (P16).
 - Not play-tested in a window here; at ~3 frames a second it's for looking around, not walking.
+
+---
+
+## Phase 73 — Mesh levels of detail — **done** (2026-12-05)
+
+**Goal**: the first half of the trail's M1 blocker "Mesh LOD and impostors" (*trail P5*): distant copies of a mesh drawn with a fraction of its triangles, generated at import, so the fir wood stops costing ~0.45 ms a fir wherever it stands. See [ADR-0068](decisions/0068-mesh-lod-generated-at-import-and-chosen-by-screen-size.md).
+
+- `engine_assets::lod`: up to four levels per mesh, ~1/4 the triangles each. Aggregate detail (≥256 pieces, median ≤16 triangles: needle cards, leaves) is pruned to a seeded, nested subset, each kept piece scaled about its centre to keep the total area (Cook et al. 2007); anything else is simplified with meshoptimizer (`meshopt` 0.7, normals weighted, seams kept). Switch sizes from one triangle per pixel and a one-pixel error at a 1080-pixel reference height, at least 0.8 apart. Pure, so re-imports store the same hashes. — **done**
+- `engine import --lod` / `weft_import`'s `lod`: the levels in the fragment as `MeshRef.lod`, one sphere per kit node (or per file) so a fir's parts switch together; `parts[]` gains `triangles` and `lod`. `IMPORT_INVALID_OPTIONS` on a file that isn't glTF. Skinned parts get none. — **done**
+- `MeshRef.lod = { center, radius, levels = [{ below, mesh?, tangent? }] }`, checked at load (`SCENE_COMPONENT_ERROR`) and by the renderer (`RENDER_INVALID_MESH_LOD`, also for levels on a skinned mesh). A level without a mesh draws nothing. — **done**
+- Renderer: each level a kept drawable of its own (ADR-0058), so levels batch and instance like any mesh; the camera crossfades two levels over `below / 1.1` to `below · 1.1` with complementary dithered MSAA sample masks (the weight in the visible list's top 8 bits, three faded fragment entry points); shadow views switch outright from the camera's eye, light-probe faces from their probe's; a view's kept culling is keyed by its eye too. — **done**
+- Stats: each pass's `levels` (instances per level) and `faded` (instances drawn dithered). — **done**
+- Trail: `lod = true` on every `[asset.kit]` in `assets-src/polyhaven.toml` (`tools/asset-fetch/polyhaven.py` passes `--lod`), the kits re-imported. Fir a's twigs: 4.07 M triangles, then 1.02 M, 254 k, 63.5 k and 15.9 k, switching below screen sizes 1.87, 0.93, 0.47 and 0.23 (about 10, 20, 39 and 78 m). — **done**
+
+**Definition of done**:
+- New `crates/engine-render/tests/lod.rs`: each level draws exactly what its mesh alone draws (and the empty one nothing); near a switch both levels draw dithered, differently from either, the same every time, while the shadows draw one; a reused context draws each level and crossfade as a fresh one does, levels changed under a kept drawable included; a light probe captures the level its distance chooses; invalid levels and levels on a skinned mesh are `RENDER_INVALID_MESH_LOD`. `engine-cli/tests/import.rs`: a generated 4,096-triangle sphere imports levels with falling triangles and sizes, stored, in the fragment and the kit; pasted near and far it draws its mesh and its coarsest level; `--lod` on a WAV and six bad `lod` tables fail. `engine-mcp/tests/tools.rs`: `weft_import` takes `lod`. Six unit tests in `engine_assets::lod` (pruning's nesting and area, simplification, the switch rules).
+- The campsite and the alley render byte-identically (`render` at their defaults, before and after); their stats only gain `levels` and `faded`.
+- Measured on the trail, same 732-fir wood (release, radv on an RX 9060 XT, 1280×720, medians on a reused context): the start view 353 → 23.7 ms; along the second switchback 116 → 22.5 ms; down the hill 145 → 26.4 ms; near the top 321 → 28.3 ms; at the tread 17.9 → 15.4 ms. Walking up from the start (0.1 m a frame, the shadows redrawn every frame) 624 → 47 ms, and the frame-to-frame difference is the same with levels as without (mean 12.2 vs 11.9 per channel, max 12.8 vs 12.5): no frame pops. The start view's main pass: 8,082 instances in 197 draws, 762 at the full mesh, 2,057 / 3,039 / 760 / 1,464 at levels 1–4, 1,395 fading.
+- Fir kit import 1.8 → 4.9 s (1.2 GB peak); the whole fetch's imports 10.4 s; the store 792 → 969 MB.
+- Gate: `cargo nextest run -p engine-assets -p engine-render -p engine-cli -p engine-mcp -p campsite -p alley -p trail`, doc-tests for those crates, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- meshoptimizer can't reduce 812,000 disconnected needle cards: it collapses cards to nothing and stops at its error limit with most of them left. Pruning is the method the shape asks for.
+- A meshopt call with an empty lock slice read a dangling pointer and crashed; every call passes one `false` per vertex.
+- Mid-distance firs look a little fuller and lighter than the full mesh at 1280×720. A 5× supersampled render of the full mesh (sky showing through the canopy region: 39% native, 30% supersampled, 34% with levels) says the levels are closer to the converged look: needle cards lose coverage to alpha-test mipmapping when small, and scaled-up cards don't.
+- Without impostors a fir at its coarsest still draws ~20,000 triangles. With the wood at full density (1,399 firs) the start view is 32 ms, ~17 ms of which is the rest of the frame (terrain, sky, ~5 ms of CPU syncing 21,000 entities): impostors are next (ADR-0069).

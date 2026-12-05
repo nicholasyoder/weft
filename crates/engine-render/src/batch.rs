@@ -325,21 +325,45 @@ impl Batch {
 /// How much one kind of pass drew in a frame (ADR-0055): the views it
 /// drew, its draw calls, the drawables they drew, and the drawables it
 /// could have drawn but culled. Summed over views.
+///
+/// With levels of detail (ADR-0068) a candidate is an entity, and it's
+/// culled when it draws no level at all (out of the view, or at a level
+/// with no mesh); `instances` counts the levels drawn, so an entity
+/// crossfading between two counts twice. `levels[k]` is the instances
+/// drawn at level `k` (0 is a `MeshRef`'s own mesh, every drawable
+/// without levels included), and `faded` those drawn dithered,
+/// crossfading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct PassStats {
     pub views: u32,
     pub draws: u32,
     pub instances: u32,
     pub culled: u32,
+    pub levels: [u32; crate::components::MAX_LOD_LEVELS + 1],
+    pub faded: u32,
+}
+
+/// One view's draws as `PassStats` counts them (`drawables::count_view`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ViewCount {
+    pub entities: u32,
+    pub levels: [u32; crate::components::MAX_LOD_LEVELS + 1],
+    pub faded: u32,
 }
 
 impl PassStats {
-    pub(crate) fn add_view(&mut self, batches: &[Batch], candidates: u32) {
+    /// Adds a view of `candidates` entities, its `batches`, and what they
+    /// drew (`count`).
+    pub(crate) fn add_view(&mut self, batches: &[Batch], candidates: u32, count: ViewCount) {
         let instances: u32 = batches.iter().map(|b| b.instances).sum();
         self.views += 1;
         self.draws += batches.len() as u32;
         self.instances += instances;
-        self.culled += candidates - instances;
+        self.culled += candidates - count.entities;
+        for (sum, n) in self.levels.iter_mut().zip(count.levels) {
+            *sum += n;
+        }
+        self.faded += count.faded;
     }
 }
 

@@ -45,6 +45,10 @@ pub enum RenderError {
     InvalidMaterial { entity: String, reason: String },
     #[error("entity {entity} has an invalid Light: {reason}")]
     InvalidLight { entity: String, reason: String },
+    /// A `MeshRef.lod` that can't be drawn (ADR-0068): one a scene file
+    /// would have failed to load, built in Rust, or one on a skinned mesh.
+    #[error("entity {entity} has an invalid MeshRef.lod: {reason}")]
+    InvalidMeshLod { entity: String, reason: String },
     #[error("entity {entity} has an invalid LightProbe: {reason}")]
     InvalidLightProbe { entity: String, reason: String },
     #[error(
@@ -101,6 +105,7 @@ impl RenderError {
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
             Self::InvalidLight { .. } => "RENDER_INVALID_LIGHT",
+            Self::InvalidMeshLod { .. } => "RENDER_INVALID_MESH_LOD",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
