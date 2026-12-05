@@ -1,10 +1,11 @@
 # Games
 
-The games in this directory are the engine's concrete consumers. The vertical slices decide what the engine builds next ([ADR-0027](../docs/decisions/0027-vertical-slice-and-pain-point-loop.md), [ADR-0047](../docs/decisions/0047-the-alley-as-the-second-vertical-slice.md)):
+The games in this directory are the engine's concrete consumers. The vertical slices decide what the engine builds next ([ADR-0027](../docs/decisions/0027-vertical-slice-and-pain-point-loop.md), [ADR-0047](../docs/decisions/0047-the-alley-as-the-second-vertical-slice.md), [ADR-0067](../docs/decisions/0067-the-trail-as-the-third-vertical-slice.md)):
 
 - [`sandbox`](sandbox): the first test game, a physics playground (third person, pickups, a lever and a gate).
 - [`campsite`](campsite/ROADMAP.md): the first vertical slice, a sunlit clearing walked in first person. Finished (M4 signed off 2026-12-02); kept as a regression scene.
-- [`alley`](alley/ROADMAP.md): the second vertical slice, a back alley at dusk going into night.
+- [`alley`](alley/ROADMAP.md): the second vertical slice, a back alley at dusk going into night. Finished (M4 signed off 2026-12-05); kept as a regression scene.
+- [`trail`](trail/ROADMAP.md): the third vertical slice, a footpath up a wooded hillside in daylight, a few hundred metres long. Its hill is generated (`assets-src/hillside.py`) until the engine has terrain.
 
 Each game is a crate whose binary is the engine's shared CLI and MCP server over its own registry (`engine_cli::Game`, [ADR-0029](../docs/decisions/0029-game-registry-aware-cli-mcp.md)), so `cargo run -p <game> -- render|inspect|test|mcp|package ...` works the same for all of them. The first-person controller is the engine's (`engine-controller`, [ADR-0046](../docs/decisions/0046-shared-first-person-controller.md)).
 
