@@ -649,6 +649,18 @@ pub struct LodSummary {
     pub radius: f32,
     /// Finest first.
     pub levels: Vec<LodLevelSummary>,
+    /// The impostor standing in for the part's group below `below`
+    /// (ADR-0069), after the levels: its atlases on the group's first
+    /// part, nothing (the hashes `null`) on the others.
+    pub impostor: Option<ImpostorSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImpostorSummary {
+    pub below: f32,
+    pub color_hash: Option<String>,
+    pub normal_hash: Option<String>,
+    pub views: Option<u32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -826,6 +838,12 @@ pub fn import_asset_with(
                                 below: l.below,
                             })
                             .collect(),
+                        impostor: p.impostor.as_ref().map(|i| ImpostorSummary {
+                            below: i.below,
+                            color_hash: i.atlas.as_ref().map(|a| a.color_hash.clone()),
+                            normal_hash: i.atlas.as_ref().map(|a| a.normal_hash.clone()),
+                            views: i.atlas.as_ref().map(|a| a.views),
+                        }),
                     }),
                     bounds: BoundsSummary {
                         min: p.bounds.min,

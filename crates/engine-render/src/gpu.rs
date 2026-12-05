@@ -553,6 +553,9 @@ struct MainPipelines {
     /// fragment entry point. Built on first use, for the scenes that have
     /// levels. Never skinned.
     faded: HashMap<(AlphaMode, bool), wgpu::RenderPipeline>,
+    /// Impostors (ADR-0069): a card facing the camera, coverage and
+    /// crossfade as sample masks. Built on first use.
+    impostor: Option<wgpu::RenderPipeline>,
     sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     particles: wgpu::RenderPipeline,
@@ -787,6 +790,9 @@ pub struct RenderContext {
     flat_normal_view: wgpu::TextureView,
     white_bind_group: wgpu::BindGroup,
     cube_buffers: MeshBuffers,
+    /// An impostor's card (ADR-0069): four corners whose UVs place them on
+    /// the card, at corners of the unit sphere's box, which bounds it.
+    impostor_buffers: MeshBuffers,
     plane_buffers: MeshBuffers,
     sphere_buffers: MeshBuffers,
     // Keyed by (mesh_hash, tangent_hash) — Phase 3 lets a `MeshRef`
@@ -871,6 +877,8 @@ pub struct RenderContext {
     // depth-only. Double-sided materials (ADR-0049) and meshes with
     // `MeshRef.two_sided_shadow` (ADR-0053) draw with no culling.
     shadow_pipelines: [[[wgpu::RenderPipeline; 2]; 2]; 2],
+    /// Impostors' shadows (ADR-0069): their cards facing the light.
+    impostor_shadow_pipeline: wgpu::RenderPipeline,
     // The sun's cascades (ADR-0052): the array view the lighting group
     // binds (binding 1) and one render target per cascade.
     shadow_map_view: wgpu::TextureView,
@@ -1073,7 +1081,11 @@ fn build_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            // An impostor's card (ADR-0069) has its own vertex stage.
+            entry_point: Some(match fragment_entry_point {
+                "fs_impostor" => "vs_impostor",
+                _ => "vs_main",
+            }),
             buffers: &[Some(vertex_buffer_layout)],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
@@ -1394,7 +1406,9 @@ impl RenderContext {
                 concat!(
                     include_str!("draw_bindings.wgsl"),
                     include_str!("shader.wgsl"),
-                    include_str!("pbr_fragment.wgsl")
+                    include_str!("pbr_fragment.wgsl"),
+                    include_str!("impostor_common.wgsl"),
+                    include_str!("impostor.wgsl")
                 )
                 .into(),
             ),
@@ -1712,7 +1726,8 @@ impl RenderContext {
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("draw_bindings.wgsl"),
-                    include_str!("shadow_cutout_shader.wgsl")
+                    include_str!("shadow_cutout_shader.wgsl"),
+                    include_str!("impostor_common.wgsl")
                 )
                 .into(),
             ),
@@ -1772,6 +1787,17 @@ impl RenderContext {
                 })
             })
         });
+        let impostor_shadow_pipeline = build_shadow_pipeline(
+            device,
+            "weft-impostor-shadow-pipeline",
+            &shadow_cutout_pipeline_layout,
+            &shadow_cutout_shader,
+            "vs_impostor_shadow",
+            Some("fs_impostor_shadow"),
+            vertex_layout(),
+            shadow_bias,
+            None,
+        );
         // The sun's cascades (ADR-0052), one layer each.
         let (shadow_map_view, cascade_layers) = shadow_map_array(
             device,
@@ -1791,6 +1817,7 @@ impl RenderContext {
         });
 
         let cube_buffers = upload_mesh(device, &mesh::cube());
+        let impostor_buffers = upload_mesh(device, &mesh::impostor_card());
         let plane_buffers = upload_mesh(device, &mesh::plane());
         let sphere_buffers = upload_mesh(device, &mesh::sphere());
 
@@ -2290,6 +2317,7 @@ impl RenderContext {
             flat_normal_view,
             white_bind_group,
             cube_buffers,
+            impostor_buffers,
             plane_buffers,
             sphere_buffers,
             mesh_cache: LruCache::new(CACHE_CAPACITY),
@@ -2314,6 +2342,7 @@ impl RenderContext {
             local_shadow_array_view,
             shadow_views_buffer,
             shadow_pipelines,
+            impostor_shadow_pipeline,
             shadow_map_view,
             cascade_layers,
             tonemap_shader,
@@ -2478,7 +2507,10 @@ impl RenderContext {
         }
         // The crossfade's dithered pipelines (ADR-0068), for every alpha
         // mode and sidedness a level of detail needs.
-        for drawable in drawables.iter().filter(|d| d.lod.is_some()) {
+        for drawable in drawables
+            .iter()
+            .filter(|d| d.lod.is_some() && d.impostor.is_none())
+        {
             let key = (drawable.alpha_mode, drawable.double_sided);
             if pipelines.faded.contains_key(&key) {
                 continue;
@@ -2492,6 +2524,16 @@ impl RenderContext {
             let pipeline =
                 self.build_mesh_pipeline("weft-faded-pipeline", false, entry_point, cull, samples);
             pipelines.faded.insert(key, pipeline);
+            built = true;
+        }
+        if pipelines.impostor.is_none() && drawables.iter().any(|d| d.impostor.is_some()) {
+            pipelines.impostor = Some(self.build_mesh_pipeline(
+                "weft-impostor-pipeline",
+                false,
+                "fs_impostor",
+                None,
+                samples,
+            ));
             built = true;
         }
         if built {
@@ -2600,6 +2642,7 @@ impl RenderContext {
             skinned_blend,
             two_sided: HashMap::new(),
             faded: HashMap::new(),
+            impostor: None,
             sky,
             particles,
         };
@@ -3119,6 +3162,10 @@ impl RenderContext {
                     .clone();
                     (vb, ib, count, bounds, Some(joints))
                 }
+                (_, _, _) if drawable.impostor.is_some() => {
+                    let (vb, ib, count, bounds) = self.impostor_buffers.clone();
+                    (vb, ib, count, bounds, None)
+                }
                 (mesh, _, _) => {
                     let (vb, ib, count, bounds) = match mesh {
                         MeshKind::Cube => self.cube_buffers.clone(),
@@ -3257,7 +3304,14 @@ impl RenderContext {
             // through the dithered pipeline.
             let fade = (d.visible && d.lod.is_some()).then(|| {
                 interned.main.id(DrawKey {
-                    pipeline: main_pipelines.faded[&(d.alpha_mode, d.double_sided)].clone(),
+                    pipeline: match d.impostor {
+                        // An impostor's one pipeline crossfades too.
+                        Some(_) => main_pipelines
+                            .impostor
+                            .clone()
+                            .expect("built for impostors"),
+                        None => main_pipelines.faded[&(d.alpha_mode, d.double_sided)].clone(),
+                    },
                     vertex: p.vertex.clone(),
                     index: p.index.clone(),
                     count: p.count,
@@ -3411,8 +3465,12 @@ impl RenderContext {
         let cutout = d.alpha_mode == AlphaMode::Mask;
         let two_sided = d.double_sided || d.two_sided_shadow;
         let sided = &self.shadow_pipelines[two_sided as usize];
+        let pipeline = match d.impostor {
+            Some(_) => &self.impostor_shadow_pipeline,
+            None => &sided[cutout as usize][p.joints.is_some() as usize],
+        };
         Some(DrawKey {
-            pipeline: sided[cutout as usize][p.joints.is_some() as usize].clone(),
+            pipeline: pipeline.clone(),
             vertex: p.vertex.clone(),
             index: p.index.clone(),
             count: p.count,
@@ -4796,6 +4854,9 @@ fn main_pipeline<'p>(
     drawable: &Drawable,
     skinned: bool,
 ) -> &'p wgpu::RenderPipeline {
+    if drawable.impostor.is_some() {
+        return pipelines.impostor.as_ref().expect("built for impostors");
+    }
     let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
         AlphaMode::Opaque => (&pipelines.static_mesh, &pipelines.skinned),
         AlphaMode::Mask => (&pipelines.static_mask, &pipelines.skinned_mask),
@@ -5629,6 +5690,7 @@ fn extract_scene(
             tangent: m.tangent.clone(),
             level: 0,
             lod: None,
+            impostor: None,
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
         if let Some(lod) = &m.lod {
@@ -6680,8 +6742,12 @@ fn material_bind_group(
         normal: drawable.normal_texture.clone(),
         emissive: drawable.emissive_texture.clone(),
         occlusion: drawable.occlusion_texture.clone(),
+        // An impostor's alpha is a coverage to average, not a cutout's
+        // (ADR-0069).
         coverage_cutoff: match (drawable.alpha_mode, &drawable.texture) {
-            (AlphaMode::Mask, Some(_)) => Some(drawable.alpha_cutoff.to_bits()),
+            (AlphaMode::Mask, Some(_)) if drawable.impostor.is_none() => {
+                Some(drawable.alpha_cutoff.to_bits())
+            }
             _ => None,
         },
     };

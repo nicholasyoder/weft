@@ -607,6 +607,75 @@ fn lod_imports_coarser_levels_that_a_scene_draws_by_screen_size() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// An object of at least `IMPOSTOR_MIN_TRIANGLES` gets an impostor as its
+/// last level (ADR-0069): its atlases in the store, in the JSON and the
+/// fragment, and drawn for the far copy.
+#[test]
+fn lod_bakes_an_impostor_for_a_detailed_object_that_a_far_copy_draws() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    // 104 rings: 43,264 triangles.
+    let sphere = write_sphere(&dir.join("src"), 104);
+    let json = import_json(&[sphere.to_str().unwrap(), "--lod"], &assets_dir);
+    let lod = &json["parts"][0]["lod"];
+    let impostor = &lod["impostor"];
+    let below = impostor["below"].as_f64().unwrap();
+    assert!(below > 0.0 && below < 1.0, "{lod}");
+    assert_eq!(impostor["views"], 8, "{lod}");
+    for key in ["color_hash", "normal_hash"] {
+        let hash = impostor[key].as_str().unwrap();
+        let image = image::load_from_memory(
+            &std::fs::read(assets_dir.join(&hash[..2]).join(hash)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(image.width(), image.height(), "{key}");
+    }
+    // Every level switches before the impostor, by the crossfade margin.
+    let levels = lod["levels"].as_array().unwrap();
+    for level in levels {
+        assert!(
+            level["below"].as_f64().unwrap() * 0.8 >= below - 1e-6,
+            "{lod}"
+        );
+    }
+    let fragment = json["fragment"].as_str().unwrap();
+    assert!(
+        fragment.contains(&format!(
+            "impostor = {{ color = \"{}\", normal = \"{}\", views = 8 }}",
+            impostor["color_hash"].as_str().unwrap(),
+            impostor["normal_hash"].as_str().unwrap()
+        )),
+        "{fragment}"
+    );
+    // The same bytes again: the bake is deterministic.
+    let again = import_json(&[sphere.to_str().unwrap(), "--lod"], &assets_dir);
+    assert_eq!(again["parts"][0]["lod"], *lod);
+
+    // A near copy draws the mesh, a far one the impostor, the last level.
+    let entity = fragment.replacen("name = \"ball\"", "name = \"near\"", 1);
+    let far = fragment
+        .replacen("name = \"ball\"", "name = \"far\"", 1)
+        .replacen(
+            "position = [0.0, 0.0, 0.0]",
+            "position = [0.0, 0.0, -400.0]",
+            1,
+        );
+    let scene = dir.join("balls.toml");
+    std::fs::write(
+        &scene,
+        format!(
+            "[[entity]]\nname = \"camera\"\n[entity.components.Transform]\nposition = [0.0, 0.0, 4.0]\n\
+             [entity.components.Camera]\ntarget = [0.0, 0.0, 0.0]\nfar = 1000.0\n\n{entity}\n{far}"
+        ),
+    )
+    .unwrap();
+    let stats = render_stats(&scene, &assets_dir);
+    let drawn = stats["main"]["levels"].as_array().unwrap();
+    assert_eq!(drawn[0], 1, "{stats}");
+    assert_eq!(drawn[levels.len() + 1], 1, "{stats}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn levels_that_cant_be_drawn_fail_the_scene_load() {
     let dir = scratch_dir();
@@ -635,6 +704,18 @@ fn levels_that_cant_be_drawn_fail_the_scene_load() {
         (
             "an unknown key",
             "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2, mseh = \"ab\" }] }",
+        ),
+        (
+            "an impostor and a mesh",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2, mesh = \"ab\", impostor = { color = \"cd\", normal = \"ef\", views = 8 } }] }",
+        ),
+        (
+            "an impostor before the last level",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2, impostor = { color = \"cd\", normal = \"ef\", views = 8 } }, { below = 0.1 }] }",
+        ),
+        (
+            "an impostor of one view",
+            "{ center = [0, 0, 0], radius = 1, levels = [{ below = 0.2, impostor = { color = \"cd\", normal = \"ef\", views = 1 } }] }",
         ),
     ] {
         let scene = dir.join("bad.toml");

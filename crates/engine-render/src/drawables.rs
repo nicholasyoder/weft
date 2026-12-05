@@ -111,6 +111,11 @@ pub(crate) struct Drawable {
     pub level: u8,
     /// The screen sizes it's drawn at, for an entity with levels of detail.
     pub lod: Option<LodBand>,
+    /// An impostor (ADR-0069): its grid's views along a side. Drawn on a
+    /// camera-facing card, with `texture` and `normal_texture` its color
+    /// and normal atlases, `transform` taking the unit sphere to the
+    /// level's sphere.
+    pub impostor: Option<u32>,
 }
 
 /// The screen sizes one level of detail is drawn at (ADR-0068): from `lo`
@@ -155,6 +160,16 @@ pub(crate) fn expand_levels(base: Drawable, lod: Option<&MeshLod>) -> Vec<Drawab
         ..base.clone()
     });
     for (k, level) in lod.levels.iter().enumerate() {
+        if let Some(impostor) = &level.impostor {
+            out.push(impostor_drawable(
+                &base,
+                lod,
+                impostor,
+                (k + 1) as u8,
+                band(k + 1),
+            ));
+            continue;
+        }
         let Some(mesh) = &level.mesh else { continue };
         out.push(Drawable {
             mesh: MeshKind::Asset(mesh.clone()),
@@ -165,6 +180,60 @@ pub(crate) fn expand_levels(base: Drawable, lod: Option<&MeshLod>) -> Vec<Drawab
         });
     }
     out
+}
+
+/// An impostor level's drawable (ADR-0069): the entity's transform moved
+/// and scaled to the level's sphere, so the card's model matrix takes the
+/// unit sphere to it (and its band is the unit sphere's); the atlases as
+/// its textures; a two-sided cutout lit with the material's roughness.
+/// Light probes don't capture it.
+fn impostor_drawable(
+    base: &Drawable,
+    lod: &MeshLod,
+    impostor: &crate::components::Impostor,
+    level: u8,
+    band: LodBand,
+) -> Drawable {
+    let t = base.transform;
+    let center = glam::Vec3::from(lod.center);
+    Drawable {
+        transform: Transform {
+            position: t.position + t.rotation * (t.scale * center),
+            rotation: t.rotation,
+            scale: t.scale * lod.radius,
+        },
+        mesh: MeshKind::Cube,
+        color: [1.0; 3],
+        metallic: 0.0,
+        texture: Some(impostor.color.clone()),
+        metallic_roughness_texture: None,
+        normal_texture: Some(impostor.normal.clone()),
+        // The grid's size, for the shaders (`u.material.z`).
+        normal_scale: impostor.views as f32,
+        emissive_texture: None,
+        emissive: [0.0; 3],
+        occlusion_texture: None,
+        occlusion_strength: 0.0,
+        uv_transform: [1.0, 1.0, 0.0, 0.0],
+        uv_rotation: [1.0, 0.0],
+        double_sided: true,
+        two_sided_shadow: true,
+        in_light_probes: false,
+        alpha_mode: AlphaMode::Mask,
+        alpha: 1.0,
+        alpha_cutoff: 0.5,
+        skin: None,
+        joint_matrices: None,
+        tangent: None,
+        level,
+        lod: Some(LodBand {
+            center: glam::Vec3::ZERO,
+            radius: 1.0,
+            ..band
+        }),
+        impostor: Some(impostor.views),
+        ..base.clone()
+    }
 }
 
 impl Drawable {
@@ -314,10 +383,12 @@ fn same_mesh_ref(a: &MeshRef, b: &MeshRef) -> bool {
                             below,
                             mesh,
                             tangent,
+                            impostor,
                         } = a;
                         below.to_bits() == b.below.to_bits()
                             && *mesh == b.mesh
                             && *tangent == b.tangent
+                            && *impostor == b.impostor
                     })
             }
             _ => false,

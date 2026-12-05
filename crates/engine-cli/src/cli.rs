@@ -134,7 +134,8 @@ enum Command {
         #[arg(long)]
         kit: bool,
         /// glTF only: generate levels of detail for every unskinned part
-        /// (ADR-0068), written into each part's `MeshRef.lod`.
+        /// (ADR-0068), and an impostor for each group of 20,000 triangles
+        /// or more (ADR-0069), written into each part's `MeshRef.lod`.
         #[arg(long)]
         lod: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]

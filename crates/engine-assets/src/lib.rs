@@ -4,6 +4,7 @@ pub mod environment_map;
 mod error;
 mod font_import;
 mod gltf_import;
+pub mod impostor;
 pub mod lod;
 pub mod mesh;
 mod naming;
@@ -19,7 +20,8 @@ pub use error::AssetError;
 pub use font_import::import_font;
 pub use gltf_import::{
     import_gltf, import_gltf_with, AlphaMode, Bounds, GltfImportOptions, ImportedAsset,
-    ImportedClip, ImportedLod, ImportedPart, LodSphere, MeshSpace, NodeTransform, UvTransform,
+    ImportedClip, ImportedLod, ImportedPart, ImpostorAtlas, LodSphere, MeshSpace, NodeTransform,
+    PartImpostor, UvTransform,
 };
 pub use store::AssetStore;
 pub use texture_import::{decode_texture, import_texture, TextureFormat};

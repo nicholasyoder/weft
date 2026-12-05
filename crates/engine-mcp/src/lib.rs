@@ -186,8 +186,9 @@ pub struct ImportParams {
     /// primitives as parts named after their materials. Not with `prefab`.
     pub kit: Option<bool>,
     /// glTF only: generate levels of detail for every unskinned part
-    /// (ADR-0068), written into each part's `MeshRef.lod` and listed in
-    /// `parts[].lod`.
+    /// (ADR-0068), and an impostor for each group of 20,000 triangles or
+    /// more (ADR-0069), written into each part's `MeshRef.lod` and listed
+    /// in `parts[].lod`.
     pub lod: Option<bool>,
 }
 
@@ -486,7 +487,7 @@ impl WeftServer {
     /// written out).
     #[tool(
         name = "weft_import",
-        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail."
+        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail and impostors."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
         let assets_dir = self.assets_dir(p.assets_dir);

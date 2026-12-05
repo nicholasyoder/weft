@@ -111,11 +111,13 @@ fn levels(store: &Store) -> MeshLod {
                 below: BELOW[0],
                 mesh: Some(store.half.clone()),
                 tangent: None,
+                impostor: None,
             },
             LodLevel {
                 below: BELOW[1],
                 mesh: None,
                 tangent: None,
+                impostor: None,
             },
         ],
     }

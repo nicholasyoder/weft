@@ -118,7 +118,32 @@ pub struct LodLevel {
     /// normal map.
     #[serde(default)]
     pub tangent: Option<String>,
+    /// An impostor (ADR-0069) drawn instead of a mesh: the object baked
+    /// from many directions, on one card facing the camera. Only the last
+    /// level can have one.
+    #[serde(default)]
+    pub impostor: Option<Impostor>,
 }
+
+/// An impostor's atlases (ADR-0069), as `engine import --lod` bakes them:
+/// `views` × `views` views of the object over the upper hemisphere, on a
+/// hemi-octahedral grid, each an orthographic capture of the level's
+/// sphere. `color` is the sRGB base color with coverage in alpha;
+/// `normal` holds the normal (hemi-octahedral in its view's frame) in red
+/// and green, visibility in blue and depth toward the viewer in
+/// alpha (`engine_assets::impostor` has the exact layout). Lit with the
+/// entity's `Material.roughness`; its other textures and factors don't
+/// apply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Impostor {
+    pub color: String,
+    pub normal: String,
+    pub views: u32,
+}
+
+/// An impostor's grid has 2 to this many views along each side.
+pub const MAX_IMPOSTOR_VIEWS: u32 = 16;
 
 /// At most this many levels in a [`MeshLod`].
 pub const MAX_LOD_LEVELS: usize = 4;
@@ -185,6 +210,22 @@ impl MeshLod {
                     "lod.levels[{i}].below {} must be at most {LOD_MIN_RATIO} of the level before's ({before}), so the crossfades don't overlap",
                     level.below
                 ));
+            }
+            if let Some(impostor) = &level.impostor {
+                if level.mesh.is_some() {
+                    return Err(format!("lod.levels[{i}] has both a mesh and an impostor"));
+                }
+                if i + 1 != self.levels.len() {
+                    return Err(format!(
+                        "lod.levels[{i}] has an impostor, but only the last level can"
+                    ));
+                }
+                if !(2..=MAX_IMPOSTOR_VIEWS).contains(&impostor.views) {
+                    return Err(format!(
+                        "lod.levels[{i}].impostor.views {} must be 2 to {MAX_IMPOSTOR_VIEWS}",
+                        impostor.views
+                    ));
+                }
             }
             if level.mesh.is_none() && level.tangent.is_some() {
                 return Err(format!("lod.levels[{i}] has a tangent but no mesh"));

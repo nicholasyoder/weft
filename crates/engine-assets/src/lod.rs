@@ -79,6 +79,24 @@ pub const MAX_ERROR_PIXELS: f32 = 1.0;
 /// crossfade bands (ADR-0068) never overlap.
 pub const MIN_SWITCH_RATIO: f32 = 0.8;
 
+/// A group of parts (a kit node, or a whole file) of at least this many
+/// triangles gets an impostor as its last level (ADR-0069).
+pub const IMPOSTOR_MIN_TRIANGLES: usize = 20_000;
+
+/// An impostor is baked from each part's finest level of at most this
+/// many triangles.
+pub const IMPOSTOR_BAKE_TRIANGLES: usize = 300_000;
+
+/// Screen pixels (of the reference height) per impostor texel at which the
+/// impostor takes over.
+pub const IMPOSTOR_PIXELS_PER_TEXEL: f32 = 1.0;
+
+/// The screen size below which an impostor stands in: where its sphere's
+/// diameter is `IMPOSTOR_PIXELS_PER_TEXEL` reference pixels per texel of
+/// a view (ADR-0069).
+pub const IMPOSTOR_SIZE: f32 =
+    crate::impostor::TILE as f32 * IMPOSTOR_PIXELS_PER_TEXEL / REFERENCE_HEIGHT;
+
 /// How a level was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LodMethod {

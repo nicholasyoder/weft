@@ -227,6 +227,18 @@ fn component_tables(
             }
             out.push_str(" },\n");
         }
+        // The impostor (ADR-0069): the atlases on the group's first part,
+        // an empty level on the others.
+        if let Some(impostor) = &part.impostor {
+            out.push_str(&format!("  {{ below = {:.6}", impostor.below));
+            if let Some(atlas) = &impostor.atlas {
+                out.push_str(&format!(
+                    ", impostor = {{ color = \"{}\", normal = \"{}\", views = {} }}",
+                    atlas.color_hash, atlas.normal_hash, atlas.views
+                ));
+            }
+            out.push_str(" },\n");
+        }
         out.push_str("] }\n");
     }
     out.push('\n');

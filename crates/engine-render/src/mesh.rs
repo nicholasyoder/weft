@@ -257,6 +257,32 @@ pub fn plane() -> MeshData {
     MeshData { vertices, indices }
 }
 
+/// An impostor's card (ADR-0069): the vertex stage places each corner on a
+/// card facing the viewer from its UV (`(0, 0)` to `(1, 1)`), so the
+/// positions only bound it: four corners of the unit sphere's box, which
+/// span the whole box.
+pub fn impostor_card() -> MeshData {
+    let corners = [
+        ([-1.0, -1.0, -1.0], [0.0, 0.0]),
+        ([1.0, 1.0, -1.0], [1.0, 0.0]),
+        ([1.0, -1.0, 1.0], [1.0, 1.0]),
+        ([-1.0, 1.0, 1.0], [0.0, 1.0]),
+    ];
+    let vertices = corners
+        .iter()
+        .map(|&(position, uv)| Vertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            uv,
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        })
+        .collect();
+    MeshData {
+        vertices,
+        indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

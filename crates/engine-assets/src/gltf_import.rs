@@ -104,6 +104,32 @@ pub struct ImportedPart {
     /// node's), so every part of the group switches levels together.
     /// `Some` exactly when `lods` isn't empty.
     pub lod_sphere: Option<LodSphere>,
+    /// The impostor that stands in for the part's whole group below a
+    /// screen size (ADR-0069): the last level of every part in a group
+    /// big enough to bake one. The group's first part draws the baked
+    /// atlases; the others draw nothing there.
+    pub impostor: Option<PartImpostor>,
+}
+
+/// A part's last level of detail when its group has an impostor
+/// (ADR-0069).
+#[derive(Debug, Clone)]
+pub struct PartImpostor {
+    /// The screen size below which the impostor stands in.
+    pub below: f32,
+    /// The baked atlases, on the group's first part; `None` on the rest.
+    pub atlas: Option<ImpostorAtlas>,
+}
+
+/// An impostor's two atlases in the store (`engine_assets::impostor`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImpostorAtlas {
+    /// sRGB base color, alpha the coverage.
+    pub color_hash: String,
+    /// The mesh-space normal, alpha the depth.
+    pub normal_hash: String,
+    /// Views along each side of the hemi-octahedral grid.
+    pub views: u32,
 }
 
 /// One generated level of detail of an imported part (ADR-0068).
@@ -638,6 +664,7 @@ pub fn import_gltf_with(
                 triangles,
                 lods,
                 lod_sphere: None,
+                impostor: None,
             });
             primitive_counts.push(primitive_count);
         }
@@ -645,6 +672,7 @@ pub fn import_gltf_with(
     crate::naming::name_parts(&mut parts, &primitive_counts);
     if options.lod {
         settle_lods(&mut parts, options.space);
+        bake_impostors(&mut parts, options.space, store, &label)?;
     }
 
     Ok(ImportedAsset {
@@ -712,6 +740,120 @@ fn settle_lods(parts: &mut [ImportedPart], space: MeshSpace) {
         }
         part.lod_sphere = Some(sphere);
     }
+}
+
+/// Bakes an impostor (ADR-0069) for every group (the whole file, or in a
+/// kit a node) of at least `IMPOSTOR_MIN_TRIANGLES` unskinned triangles,
+/// from each part's finest level of at most `IMPOSTOR_BAKE_TRIANGLES`, and
+/// makes it every part's last level: the first part's draws the atlases,
+/// the others' nothing. Levels that would switch in within the
+/// impostor's crossfade are dropped.
+fn bake_impostors(
+    parts: &mut [ImportedPart],
+    space: MeshSpace,
+    store: &AssetStore,
+    label: &str,
+) -> Result<(), AssetError> {
+    let group = |p: &ImportedPart| match space {
+        MeshSpace::Node => Some(p.node_index),
+        MeshSpace::Model => None,
+    };
+    let mut groups: Vec<Option<usize>> = Vec::new();
+    for part in parts.iter() {
+        if !groups.contains(&group(part)) {
+            groups.push(group(part));
+        }
+    }
+    for g in groups {
+        let members: Vec<usize> = (0..parts.len())
+            .filter(|&i| group(&parts[i]) == g)
+            .collect();
+        let triangles: usize = members.iter().map(|&i| parts[i].triangles).sum();
+        if triangles < crate::lod::IMPOSTOR_MIN_TRIANGLES
+            || members.iter().any(|&i| parts[i].skin_hash.is_some())
+        {
+            continue;
+        }
+        let Some(sphere) = members.iter().find_map(|&i| parts[i].lod_sphere) else {
+            continue;
+        };
+        // The finest level of each part within the bake's budget.
+        let mut meshes = Vec::new();
+        let mut textures = Vec::new();
+        for &i in &members {
+            let part = &parts[i];
+            let levels: Vec<(&String, usize)> = std::iter::once((&part.mesh_hash, part.triangles))
+                .chain(part.lods.iter().map(|l| (&l.mesh_hash, l.triangles)))
+                .collect();
+            let (hash, _) = levels
+                .iter()
+                .find(|(_, t)| *t <= crate::lod::IMPOSTOR_BAKE_TRIANGLES)
+                .unwrap_or(levels.last().expect("the mesh itself"));
+            meshes.push(mesh::decode(&store.get(hash)?)?);
+            textures.push(match &part.texture_hash {
+                Some(hash) => Some(crate::decode_texture(&store.get(hash)?, hash)?),
+                None => None,
+            });
+        }
+        let bake_parts: Vec<crate::impostor::BakePart> = members
+            .iter()
+            .zip(meshes.iter().zip(&textures))
+            .map(|(&i, (mesh, texture))| {
+                let part = &parts[i];
+                let [r, g, b] = part.base_color;
+                crate::impostor::BakePart {
+                    mesh,
+                    color: [r, g, b, part.alpha],
+                    texture: texture.as_ref(),
+                    uv_transform: (
+                        part.uv_transform.scale,
+                        part.uv_transform.rotation,
+                        part.uv_transform.offset,
+                    ),
+                    // A blended material (foliage cards, in practice) is
+                    // baked as a cutout at glTF's default cutoff.
+                    cutoff: match part.alpha_mode {
+                        AlphaMode::Opaque => None,
+                        AlphaMode::Mask => Some(part.alpha_cutoff),
+                        AlphaMode::Blend => Some(0.5),
+                    },
+                }
+            })
+            .collect();
+        let atlas = crate::impostor::bake(&bake_parts, Vec3::from(sphere.center), sphere.radius);
+        let put_png = |image: &image::RgbaImage| -> Result<String, AssetError> {
+            let mut bytes = Vec::new();
+            image
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .map_err(|source| AssetError::ImageDecodeFailed {
+                    path: format!("{label} (impostor)"),
+                    source,
+                })?;
+            store.put(&bytes)
+        };
+        let atlas = ImpostorAtlas {
+            color_hash: put_png(&atlas.color)?,
+            normal_hash: put_png(&atlas.normal)?,
+            views: crate::impostor::VIEWS,
+        };
+        let below = crate::lod::IMPOSTOR_SIZE;
+        for (k, &i) in members.iter().enumerate() {
+            let part = &mut parts[i];
+            part.lod_sphere = Some(sphere);
+            // A level switching in within the impostor's reach is dropped:
+            // the level before stays until the impostor takes over.
+            part.lods
+                .retain(|l| l.below * crate::lod::MIN_SWITCH_RATIO >= below);
+            part.impostor = Some(PartImpostor {
+                below,
+                atlas: (k == 0).then(|| atlas.clone()),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A node reachable from the default scene that references a mesh: which
