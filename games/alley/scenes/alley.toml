@@ -34,10 +34,11 @@
 # consumes; "first_person_camera" reads the post-physics position. Both
 # are the engine's shared controller (engine-controller, ADR-0046).
 # "errand" casts the view's ray from that camera, and moves the doors,
-# whose colliders follow at the next physics step (ADR-0059); "audio"
-# plays its rattle.
+# whose colliders follow at the next physics step (ADR-0059). "rat" reads
+# the player's post-physics body and picks the rat's clip, which
+# "animation" then plays (ADR-0061); "audio" plays the errand's rattle.
 
-prefab_files = ["props.toml", "walls.toml", "fittings.toml", "poles.toml", "wires.toml", "street.toml"]
+prefab_files = ["props.toml", "walls.toml", "fittings.toml", "poles.toml", "wires.toml", "street.toml", "kit/rat.toml"]
 
 # Dusk: the sun has just set, leaving a pink-orange band low in the sky
 # under a lilac one. The band's brightest stretch is at atan2(z, x) = 45
@@ -350,6 +351,54 @@ name = "manhole"
 prefab = "manhole"
 components.Transform = { position = [0.4, -0.03, 1.5] }
 
+# The rat (src/rat.rs, prefab from kit/rat.toml): Poly Haven's 15 cm scan
+# at 2.5x, a 37 cm brown rat. It runs along the foot of the west wall,
+# 16 cm out from it (its centre), from behind the bins (north) to behind
+# the barrier at the mouth (south): out round the bins on the alley side,
+# round the downpipe's shoe at z = 12, and through the 10 cm gap between
+# the barrier and the wall. It stops to sniff now and then and turns
+# back at the ends. Both ends are where it hides when the player comes
+# within `wary` metres. Out of the light probes (the prefab), so moving
+# and hiding it recaptures nothing. It casts no shadow: a skinned mesh is
+# never culled, so its shadow drew into all 34 shadow views, ~4 ms a frame
+# (P54), and its shadow under it hardly shows. `gait` is the scurry clip's ground
+# speed at Animator speed 1 and scale 1, from its fore paws' mid-stance
+# speed, so the clip runs at speed / (gait * 2.5) and the feet keep up.
+# It starts at z = 13.8, by the door, running north along the wall in
+# the start view.
+[[entity]]
+name = "rat"
+prefab = "rat"
+components.Transform = { position = [-2.84, 0.0, 13.8], scale = [2.5, 2.5, 2.5] }
+components.Animator = { fade = 0.15 }
+components.MeshRef = { casts_shadow = false }
+[entity.components.Rat]
+path = [
+  [-2.82, 2.62],   # behind the bins, against the wall: a hiding place
+  [-1.86, 2.85],
+  [-1.86, 4.85],   # round the bins on the alley side
+  [-2.84, 5.35],
+  [-2.84, 11.5],
+  [-2.52, 11.82],  # round the downpipe's shoe
+  [-2.52, 12.18],
+  [-2.84, 12.5],
+  [-2.84, 20.0],
+  [-2.93, 20.15],  # between the barrier and the wall
+  [-2.93, 20.62],
+  [-2.72, 20.86],  # behind the barrier: the other hiding place
+]
+at = 12.8
+forward = false
+speed = 0.7
+flee_speed = 1.5
+gait = 0.12
+run = [1.0, 3.5]
+sniff = [1.5, 4.0]
+hide = [8.0, 15.0]
+wary = 2.0
+scurry_clip = "a4134cf7de27ba793495094eb7f2db808b6097825a875d8bd09ee986320e795e"
+sniff_clip = "41c29cccb170e3067fa6343f8a4000dbd27295d1381602d5b69ca3b464e0e4df"
+
 # Past the mouth (street.toml): the cross street, 12 m from the alley's
 # buildings to those across it, x = -45..45. The two buildings' street
 # sides run from the alley's corners (x = -3, 3) along z = 21, facing the
@@ -585,5 +634,9 @@ name = "physics"
 name = "first_person_camera"
 [[system]]
 name = "errand"
+[[system]]
+name = "rat"
+[[system]]
+name = "animation"
 [[system]]
 name = "audio"

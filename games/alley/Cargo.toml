@@ -16,14 +16,17 @@ engine-core = { path = "../../crates/engine-core" }
 engine-render = { path = "../../crates/engine-render" }
 engine-physics = { path = "../../crates/engine-physics" }
 engine-controller = { path = "../../crates/engine-controller" }
+engine-anim = { path = "../../crates/engine-anim" }
 glam.workspace = true
 serde.workspace = true
 hecs.workspace = true
+rand.workspace = true
 engine-scene = { path = "../../crates/engine-scene" }
 engine-cli = { path = "../../crates/engine-cli" }
 engine-mcp = { path = "../../crates/engine-mcp" }
 
 [dev-dependencies]
+rand_chacha.workspace = true
 assert_cmd.workspace = true
 serde_json.workspace = true
 toml.workspace = true

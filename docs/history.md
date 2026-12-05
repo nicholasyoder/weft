@@ -1509,3 +1509,29 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - `PhysicsState::cast_ray` hits sensors, so a key's sensor is despawned on pickup rather than left behind.
 - The gate's leaves' colliders overlap 7 cm at the middle, so the closed gate has no seam for the capsule to slide into.
 - Not play-tested in a window here. The M3 look questions are in the alley roadmap.
+
+## Phase 65 — Alley: the rat along the west wall — **done** (2026-12-04)
+
+**Goal**: game-side alley M3 work, the second item: the rat scurrying along the wall, built on the animated rat (ADR-0061) and the visibility switch (ADR-0060). It runs along the foot of the west wall, stops to sniff, and bolts for cover when the player comes near.
+
+- **The component** (`games/alley/src/rat.rs`, system `rat` after `errand`, then `animation`): `Rat` on the `prefab = "rat"` instance at 2.5×: a path of `[x, z]` waypoints, speeds, `gait`, the `run`/`sniff`/`hide` ranges, `wary`, and its state (`scurry`/`sniff`/`flee`/`hidden`, metres along the path, direction, what's left of the state, heading), all in `inspect`. Every random draw is from the sim's seeded RNG. — **done**
+- **Behaviour**: runs a random 1–3.5 m at 0.7 m/s, sniffs 1.5–4 s, turns back at the path's ends after a sniff; faces its way, turning at up to 12 rad/s. Within 2 m of the player it bolts at 1.5 m/s for the end away from them, hides (`MeshRef.visible = false`) for 8–15 s, and comes back out once the player is more than 4 m from that end. — **done**
+- **The feet**: `Animator.speed` is the ground speed over `gait` × scale, `gait` = 0.12 m/s being the scurry clip's fore-paw speed in mid-stance at speed 1, measured from the clip; the sniff plays at 1, crossfaded over 0.15 s. — **done**
+- **The route**: 20 m along the west wall, 16 cm out, from behind the bins round their alley side, round the downpipe's shoe, past a door, to the mouth and through the gap between the barrier and the wall to behind it. Both ends are the hiding places. — **done**
+- **A fixture store** for the CLI tests (`games/alley/tests/fixtures/store`, the rat's skeleton and two clips): `animation` reads clips every tick, so `alley inspect` without the fetched store failed (*alley P53*). — **done**
+- **No shadow on the rat**: a skinned mesh is never culled, and its shadow in all 34 shadow views cost 4 ms a frame (*alley P54*). — **done** (game workaround; engine item in the rendering backlog)
+- A collider on the rat. Not needed: nothing touches it. — **skipped**
+
+**Definition of done**:
+- `games/alley/tests/rat.rs`: the rat placed at 2.5× out of the probes, its path's ends behind the bins and the barrier; rays along every leg at its width and height hit no collider; a minute alone: on the path, at most its speed, facing its way (over 90% of moving ticks within 8°), five or more sniffs, the scurry clip at the gait's speed and the sniff at 1, and a turnaround; bolting from a player on either side, hiding at that end, staying hidden while the player waits by it, coming back facing the other way; the same seed twice is the same rat, another seed differs; the fixture store holds exactly the kit's skeleton and clips; `alley test --ticks 300` passes. `rat.rs` unit tests: the path's geometry, headings and turning, a run and a sniff and a turnaround, a bolt and a hide, bad values failing to load.
+- `games/alley/tests/cli.rs` passes with the store moved away (the fixture store instead).
+- `check_layout.py`: unchanged from phase 64 (the rat skipped; its path is checked by the test).
+- radv (RX 9060 XT), 1280×720, release, medians of 40 frames on a reused context (a temporary bench, deleted): the start view 8.79 ms without the rat, 9.09 ms with it (12.8 ms when it cast a shadow); the sniff close-up 7.26 → 7.55 ms; ~0.01 ms a tick for the `rat` and `animation` systems.
+- Screenshots (the game's exposure): `games/alley/screenshots/2026-12-04-m3-rat-{start,sniff,scurry}.jpg`.
+- Gate: `cargo nextest run --workspace` and `cargo test --doc --workspace` pass, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change. Two engine backlog items: skinned meshes that cull (*alley P54*), and stepping a scene without its animation assets (*alley P53*).
+- The scurry clip's stride is small for the rat's size (fore paws sweep 1.2 cm a stride unscaled), so keeping the feet on the ground means 7.8 strides a second scurrying and 17 bolting. A look question for the play-test, with the rat's size (37 cm reads small from the start view) and its shyness.
+- A clip switch resets `Animator.time` to 0, so a sniff always starts at its beginning; the crossfade starts from where the scurry was.
+- Not play-tested in a window here. The look questions are in the alley roadmap.

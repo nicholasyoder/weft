@@ -2,6 +2,10 @@
 //! game's registry (ADR-0029): the documented subcommands and tools load
 //! the real alley scene and fail with the same structured errors as
 //! `engine`. No window, GPU, or asset store needed: nothing here renders.
+//! The one exception is the rat's clips and skeleton, which "animation"
+//! reads every tick (ADR-0015), so the commands that step the scene get
+//! `--assets-dir` pointing at a fixture store holding just those
+//! (`tests/fixtures/store`, P53).
 
 use assert_cmd::Command;
 use glam::{Quat, Vec3};
@@ -28,12 +32,18 @@ const STREET_BUILDINGS: &[&str] = &[
     "yard_south_east/",
 ];
 
+/// The rat's skeleton and clips, copied from the store (P53).
+const STORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store");
+
+/// `alley <args>`, with the fixture store for the commands that step the
+/// scene.
 fn alley(args: &[&str]) -> std::process::Output {
-    Command::cargo_bin("alley")
-        .unwrap()
-        .args(args)
-        .output()
-        .unwrap()
+    let mut command = Command::cargo_bin("alley").unwrap();
+    command.args(args);
+    if matches!(args.first(), Some(&("run" | "test" | "inspect" | "replay"))) {
+        command.args(["--assets-dir", STORE]);
+    }
+    command.output().unwrap()
 }
 
 fn stdout_json(args: &[&str]) -> Value {
@@ -445,7 +455,8 @@ async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
 
     let inspect = client
         .call_tool(
-            CallToolRequestParams::new("weft_inspect").with_arguments(args(json!({ "ticks": 2 }))),
+            CallToolRequestParams::new("weft_inspect")
+                .with_arguments(args(json!({ "ticks": 2, "assets_dir": STORE }))),
         )
         .await
         .unwrap();

@@ -340,6 +340,10 @@ def check_props(alley, found, scene):
         c = e["components"]
         if "MeshRef" not in c:
             continue
+        # The rat runs along the west wall: tests/rat.rs checks its path
+        # against the colliders, at its width and height.
+        if "Rat" in c:
+            continue
         if c["MeshRef"]["mesh"] == "cube":  # the sidewalks' slabs and curbs
             mesh = {"bounds": {"min": [-0.5] * 3, "max": [0.5] * 3}, "node": "cube"}
         elif isinstance(c["MeshRef"]["mesh"], dict):

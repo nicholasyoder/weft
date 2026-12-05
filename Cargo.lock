@@ -51,6 +51,7 @@ name = "alley"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "engine-anim",
  "engine-cli",
  "engine-controller",
  "engine-core",
@@ -60,6 +61,8 @@ dependencies = [
  "engine-scene",
  "glam 0.33.6",
  "hecs",
+ "rand",
+ "rand_chacha",
  "rmcp",
  "serde",
  "serde_json",
