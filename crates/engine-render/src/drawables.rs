@@ -571,7 +571,8 @@ impl Interned {
 pub(crate) struct FrameTables {
     /// `(DrawableCache::list, msaa)` it was built for.
     pub key: (u64, u32),
-    /// A generation of its own, which batches key on.
+    /// A generation of its own, which batches key on. Kept by a rebuild
+    /// that leaves every class as it was (ADR-0065).
     pub id: u64,
     /// The frame's group 0 before any view: models and materials.
     pub template: FrameDraws,
@@ -616,7 +617,8 @@ impl ViewKey {
 /// While the view and the entities hold, only drawables rebuilt since the
 /// memo was last brought up to date (a stamp newer than `current`) are
 /// tested again; any other drawable's bounds, and so its visibility, are
-/// what they were. The batches are kept while the tables are.
+/// what they were. The batches are kept while the drawables that pass and
+/// the tables' classes are (ADR-0065).
 pub(crate) struct ViewMemo {
     view: ViewKey,
     /// `DrawableCache::structure` when `seen` was culled whole.
@@ -655,7 +657,8 @@ pub(crate) struct CullInput<'a> {
 impl ViewMemo {
     /// `slot`'s batches for the view `key` (ADR-0058): its memo brought up
     /// to date (only changed drawables tested again with `test`) or culled
-    /// whole, then batched, or replayed when the tables haven't changed.
+    /// whole, then batched, or replayed when what passes and the tables'
+    /// classes haven't changed.
     /// Appends to `frame`'s visible list. Returns the memo, for its stamps.
     pub fn batches<'m>(
         memos: &'m mut HashMap<ViewSlot, ViewMemo>,
@@ -701,9 +704,11 @@ impl ViewMemo {
                 let now = rebuilt.iter().copied().filter(|&i| passes(i as usize));
                 let mut seen: Vec<u32> = kept.chain(now).collect();
                 seen.sort_unstable();
-                memo.seen = seen;
+                if seen != memo.seen {
+                    memo.seen = seen;
+                    memo.batched = None;
+                }
             }
-            memo.batched = None;
         }
         if memo.current != input.cache_list {
             memo.current = input.cache_list;

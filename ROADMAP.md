@@ -56,7 +56,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 
 - [ ] **Alley M4 blockers** (ship it), in order:
   - [x] **A physics body without a `Transform` fails loudly.** Components declare the companions they do nothing without (`ComponentRegistry::require`), and a scene entity missing one fails to load with `SCENE_MISSING_COMPONENT`, naming it; no identity default. The audit covered bodies, meshes, cameras, lights, probes, emitters, placed sound, the animator and the first-person rig. `physics_step` checks Rust-built bodies too (`PHYSICS_BODY_INCOMPLETE`). *alley P51.* → [ADR-0064](docs/decisions/0064-components-declare-what-they-need.md), [history](docs/history.md#phase-67--components-declare-what-they-need--done-2026-12-05)
-  - [ ] **Skinned meshes that cull**: bounds that hold the animation (the bind pose padded, or the posed joints'), so a skinned mesh is culled from views it isn't in like any other; today it draws into every view, and the alley's one rat cost 4 ms a frame in its 34 shadow views, so its shadow is off. Then profile the skinned draw itself (~0.1 ms each on radv). *alley P54.*
+  - [x] **Skinned meshes that cull**: a box per joint around the bind-pose vertices it moves, posed by the `JointPalette` each frame, which holds any pose (a clip, a crossfade, a hand-written palette); a skinned mesh is culled from the views it isn't in like any other. The skinned draw itself costs almost nothing; what an animated drawable cost was every view rebatched each frame, now kept while its classes and what passes are. The rat with its shadow on: 13.1 → 10.9 ms at the start view (7 of 34 shadow views, not 34). *alley P54.* → [ADR-0065](docs/decisions/0065-skinned-meshes-cull-by-their-posed-joint-boxes.md), [history](docs/history.md#phase-68--skinned-meshes-that-cull--done-2026-12-05)
 
 ### Not blocking a game milestone
 
@@ -80,7 +80,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 - [ ] An option to draw `ground_albedo`'s ground below the horizon in the visible sky, not only in the lighting ([ADR-0045](docs/decisions/0045-ground-occluded-lower-hemisphere.md)), for pure skies seen past a scene's edge. *alley P9.*
 - [ ] Particles beyond additive emitters ([ADR-0039](docs/decisions/0039-additive-particles-as-a-function-of-age.md)): sorted alpha-blended smoke, lit particles, soft-particle depth fade, world interaction (collisions, wind), GPU evaluation for large counts.
 - [ ] Cables: a thin tube (or camera-facing ribbon) along a sagging curve between two points, for overhead wires, hanging cables and ropes, so they're round close up and follow their anchors when one moves. The alley's line is 70 stretched cubes written by a script today. *alley P44.*
-- [ ] Skinned meshes that cull: moved to Now for alley M4. *alley P54.*
+- [x] Skinned meshes that cull: moved to Now for alley M4 and done ([ADR-0065](docs/decisions/0065-skinned-meshes-cull-by-their-posed-joint-boxes.md)). *alley P54.*
 - [ ] Decals.
 - [ ] Volumetric fog / light shafts.
 - [ ] Global illumination beyond IBL (baked lightmaps/probes, then possibly real-time).

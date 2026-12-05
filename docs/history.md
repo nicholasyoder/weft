@@ -1578,3 +1578,35 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 **Implementation notes**:
 - The audit found two silent skips in the engine's own tests: `kit_alley.toml`'s directional moon had no `Transform`, so it never lit the fixture (the renderer used its fallback light instead), and the many-lights render test's cube had no `Material`, so it was never drawn. Both fixed; the import and package tests' prefab instances gained a `Transform`.
 - No game scene changed: the alley's yard already had its `Transform` (phase 64).
+
+## Phase 68 — Skinned meshes that cull — **done** (2026-12-05)
+
+**Goal**: the second engine item blocking alley M4 (*alley P54*). A skinned mesh was never culled, since its bind-pose bounds don't hold its animation, so the alley's one rat drew into every view. With its shadow on, it redrew all 34 shadow layers every frame (4 ms), so its shadow was off. Then profile the skinned draw itself. See [ADR-0065](decisions/0065-skinned-meshes-cull-by-their-posed-joint-boxes.md).
+
+- **Profiled first.** A temporary bench (the alley at tick 720, the rat animating, a reused context, medians of 30 frames, 1280×720 on radv) with CPU timers per phase. The skinned draw itself costs almost nothing: a frame with the rat's shadow off is 9.1 ms whether the rat is drawn or hidden, 8.7 ms with it frozen. The 4 ms with its shadow on is the 34 shadow layers drawn again in full because a caster they hold changed. The 0.4 ms without it is CPU: the tables rebuilt (0.06 ms) and all 35 views rebatched (0.26 ms) because one drawable changed. — **done**
+- **Bounds that hold any pose**: `SkinBounds` (`batch.rs`) keeps a box per joint around the bind-pose vertices it weighs, and the range of the weight sums. Each frame `posed` moves each box by its palette matrix and takes the box around them. A skinned vertex is a weighted sum of points in those boxes, so the bound always holds, for a clip, a crossfade or a palette written by hand. It's widened for weights that don't sum to one. When it can't hold (a missing or projective matrix, a negative weight), the mesh isn't culled, as before. — **done**
+- **Kept batches survive a pose**: the frame tables keep their id when a rebuild leaves every class as it was, and a view keeps its batches when the drawables that pass it are unchanged. An animated or moving drawable no longer rebatches every view. — **done**
+- **Bind pose padded** and **per-clip bounds at import**: no pad is right for every rig or for root motion, and a crossfade or a hand-written palette isn't any one clip's. — **rejected** (ADR-0065)
+- Shadow layers split into a kept static part and a redrawn dynamic part, which would take the rat's remaining shadow cost away. A feature of its own. — **deferred** (ADR-0065's revisit)
+- Turning the rat's shadow back on and measuring it in the game. — **deferred** (game-side, alley M4)
+
+**Definition of done**:
+- `engine-render` unit tests in `batch.rs`: every skinned vertex of three poses (a bend, a twist, a 10 m reach) is inside the posed box; weights summing to 1.2 and 0.9 are held; a missing matrix, a projective matrix and a negative weight give no bound; a joint no vertex weighs needs no matrix.
+- New `crates/engine-render/tests/skinned_culling.rs`: an arm 200 m away is culled from the main view and from every shadow view (`stats` one more culled in each, instances unchanged) and leaves the empty scene's pixels; placed in view, it's drawn and casts. An arm whose bind pose is 200 m away and whose joints carry it to the origin draws as the arm placed there, with equal `stats`. One whose forearm alone reaches into view is drawn, and culled when unposed. One reused context follows a pose out of view, into it, bent three ways and out again, each frame and its `stats` equal to a fresh context's.
+- All goldens pass unchanged, and so do the kept-drawables tests and the alley's.
+- Gate: `cargo nextest run` on `engine-render`, `engine-cli`, `engine-anim` and `alley`, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- radv (RX 9060 XT), the alley at tick 720, 1280×720, release, a reused context, offscreen with readback, medians of 30 frames, the rat animating (temporary bench, deleted):
+
+  | view | rat's shadow | before | after |
+  |---|---|---|---|
+  | start | off | 9.1 ms | 8.8 ms |
+  | start | on | 13.1 ms | 10.9 ms |
+  | looking away (south) | off | 9.0 ms | 8.3 ms |
+  | looking away (south) | on | 12.3 ms | 9.9 ms |
+
+  With its shadow on, the rat is a caster in 7 of the 34 shadow views at the start (6 looking away), and looking away it's culled from the main view too. With its shadow off it now costs ~0.05 ms over the rat hidden.
+- What the rat's shadow still costs (~2.1 ms at the start view) is the 7 layers it's in, drawn again in full each frame with all their static casters. Any caster moving every frame costs this. The game-side item can turn it on at that price, or wait for split shadow layers.
+- The views' culling and batching on the CPU, with the rat animating: 0.29 → 0.16 ms a frame (0.03 ms with nothing changing). What's left is each view scanning the drawables' stamps for the rebuilt one.
+- The alley's scene comment on the rat ("a skinned mesh is never culled") is left for the game-side item, which turns its shadow on.

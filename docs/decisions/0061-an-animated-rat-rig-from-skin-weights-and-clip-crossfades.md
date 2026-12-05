@@ -71,7 +71,7 @@ A rat's joints change every tick. With `in_light_probes = false` (ADR-0059), a s
 - The rat is in the alley's asset pipeline (`games/alley/assets-src/polyhaven.toml`, `scenes/kit/rat.toml`) and ready to place. Its path along the wall, and when it scurries or sniffs, are game work.
 - `Animator` dumps two engine-written fields once it has played, the way `JointPalette` is engine-written.
 - An interrupted fade (the clip changed again mid-fade) starts a new fade from the clip that was fading in, so the oldest pose pops out. A three-way blend wasn't needed.
-- A skinned mesh is still never frustum-culled (ADR-0055: its bind-pose bounds don't hold its animation), which is fine for one rat.
+- A skinned mesh is still never frustum-culled (ADR-0055: its bind-pose bounds don't hold its animation), which is fine for one rat. *(Superseded by [ADR-0065](0065-skinned-meshes-cull-by-their-posed-joint-boxes.md) as of 2026-12-05.)*
 
 ## Revisit when
 

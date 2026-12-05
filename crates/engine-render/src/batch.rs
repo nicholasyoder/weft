@@ -77,6 +77,20 @@ impl Aabb {
         )
     }
 
+    /// The axis-aligned box around this box moved by the affine `m`: its
+    /// center moved, its half sizes through the absolute value of `m`'s
+    /// linear part (Arvo).
+    pub fn transformed(self, m: Mat4) -> Self {
+        let center = m.transform_point3((self.min + self.max) * 0.5);
+        let half = (self.max - self.min) * 0.5;
+        let abs = |v: Vec4| v.truncate().abs();
+        let extents = abs(m.x_axis) * half.x + abs(m.y_axis) * half.y + abs(m.z_axis) * half.z;
+        Self {
+            min: center - extents,
+            max: center + extents,
+        }
+    }
+
     /// The box moved into the world by `model`, as both a sphere and a
     /// world-axis-aligned box. Each encloses the mesh however it's rotated
     /// or scaled, so a view may cull on either.
@@ -93,6 +107,104 @@ impl Aabb {
             center: model.transform_point3(center),
             extents,
         }
+    }
+}
+
+/// A skinned mesh's bounds, per joint (ADR-0065): for each joint, the box
+/// around the bind-pose vertices it moves (any weight above zero), and the
+/// range of the vertices' weight sums. Found once when the mesh is
+/// uploaded; `posed` turns them into the mesh's box for any pose.
+///
+/// A skinned vertex lands at `Σ wᵢ Mᵢ v`. Each `Mᵢ v` is inside joint `i`'s
+/// box moved by `Mᵢ`, so with weights summing to one the vertex is inside
+/// the box around every moved joint box, whatever the pose: a clip, a
+/// crossfade or a palette written by a script. Weights summing to `s`
+/// scale that point by `s` about the mesh's origin, so the box is widened
+/// to hold it scaled by the smallest and the largest sum.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SkinBounds {
+    /// Indexed by joint; `None` for a joint no vertex weighs.
+    joints: Vec<Option<Aabb>>,
+    /// The smallest and largest weight sum of a weighted vertex.
+    weight_sum: (f32, f32),
+    /// A negative or non-finite weight or position, for which the bound
+    /// doesn't hold: such a mesh is never culled, as before.
+    unbounded: bool,
+}
+
+impl SkinBounds {
+    /// The bounds of a skinned mesh's vertices, each `(position, joints,
+    /// weights)`. A vertex with no weight lands at the origin with `w = 0`,
+    /// which clips away; it's left out.
+    pub fn new(vertices: impl Iterator<Item = ([f32; 3], [u32; 4], [f32; 4])>) -> Self {
+        let mut joints: Vec<Option<(Vec3, Vec3)>> = Vec::new();
+        let mut weight_sum: Option<(f32, f32)> = None;
+        let mut unbounded = false;
+        for (position, ids, weights) in vertices {
+            let p = Vec3::from(position);
+            if !p.is_finite() || weights.iter().any(|w| !(w.is_finite() && *w >= 0.0)) {
+                unbounded = true;
+                continue;
+            }
+            let sum: f32 = weights.iter().sum();
+            if sum <= 0.0 {
+                continue;
+            }
+            weight_sum = Some(match weight_sum {
+                None => (sum, sum),
+                Some((lo, hi)) => (lo.min(sum), hi.max(sum)),
+            });
+            for (&joint, &w) in ids.iter().zip(&weights) {
+                if w <= 0.0 {
+                    continue;
+                }
+                let j = joint as usize;
+                if joints.len() <= j {
+                    joints.resize(j + 1, None);
+                }
+                joints[j] = Some(match joints[j] {
+                    None => (p, p),
+                    Some((min, max)) => (min.min(p), max.max(p)),
+                });
+            }
+        }
+        Self {
+            joints: joints
+                .into_iter()
+                .map(|b| b.map(|(min, max)| Aabb { min, max }))
+                .collect(),
+            weight_sum: weight_sum.unwrap_or((1.0, 1.0)),
+            unbounded,
+        }
+    }
+
+    /// The mesh's box in its own space posed by `matrices` (a
+    /// `JointPalette`'s, each a joint's skinning matrix): the box around
+    /// each weighted joint's box moved by its matrix. `None` when the
+    /// bound doesn't hold (a weighted joint has no matrix, a matrix isn't
+    /// affine or finite, or the weights are bad), and the mesh is then
+    /// never culled.
+    pub fn posed(&self, matrices: &[[[f32; 4]; 4]]) -> Option<Aabb> {
+        if self.unbounded {
+            return None;
+        }
+        let mut posed: Option<(Vec3, Vec3)> = None;
+        for (joint, aabb) in self.joints.iter().enumerate() {
+            let Some(aabb) = aabb else { continue };
+            let m = Mat4::from_cols_array_2d(matrices.get(joint)?);
+            if m.row(3) != Vec4::W {
+                return None;
+            }
+            let moved = aabb.transformed(m);
+            posed = Some(match posed {
+                None => (moved.min, moved.max),
+                Some((min, max)) => (min.min(moved.min), max.max(moved.max)),
+            });
+        }
+        let (min, max) = posed?;
+        let (lo, hi) = self.weight_sum;
+        let (min, max) = ((min * lo).min(min * hi), (max * lo).max(max * hi));
+        (min.is_finite() && max.is_finite()).then_some(Aabb { min, max })
     }
 }
 
@@ -576,5 +688,105 @@ mod tests {
         .to_world(Mat4::from_translation(Vec3::new(8.0, 0.0, -2.0)));
         assert!(sphere_in_frustum(&planes, wall.sphere));
         assert!(!wall.in_frustum(&planes));
+    }
+
+    /// The skinned positions `Σ wᵢ Mᵢ v`, as the shaders compute them.
+    fn skinned(
+        vertices: &[([f32; 3], [u32; 4], [f32; 4])],
+        matrices: &[[[f32; 4]; 4]],
+    ) -> Vec<Vec3> {
+        vertices
+            .iter()
+            .map(|(p, joints, weights)| {
+                let v = Vec3::from(*p).extend(1.0);
+                let mut sum = Vec4::ZERO;
+                for (&j, &w) in joints.iter().zip(weights) {
+                    sum += Mat4::from_cols_array_2d(&matrices[j as usize]) * v * w;
+                }
+                sum.truncate()
+            })
+            .collect()
+    }
+
+    fn contains(aabb: &Aabb, p: Vec3) -> bool {
+        let eps = 1e-5;
+        p.cmpge(aabb.min - eps).all() && p.cmple(aabb.max + eps).all()
+    }
+
+    #[test]
+    fn posed_skin_bounds_hold_every_vertex_of_any_pose() {
+        // A three-joint strip: a root, a middle and a tip, with vertices
+        // weighted to one, to two in between, and one with three.
+        let vertices = [
+            ([-0.5, 0.0, 0.0], [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            ([0.5, 0.0, 0.0], [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            ([-0.5, 1.0, 0.0], [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]),
+            ([0.5, 1.0, 0.2], [0, 1, 2, 0], [0.2, 0.5, 0.3, 0.0]),
+            ([-0.5, 2.0, 0.0], [1, 2, 0, 0], [0.25, 0.75, 0.0, 0.0]),
+            ([0.5, 2.0, -0.1], [2, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        ];
+        let bounds = SkinBounds::new(vertices.into_iter());
+        // The bind pose: the box around the vertices.
+        let identity = [Mat4::IDENTITY.to_cols_array_2d(); 3];
+        let bind = bounds.posed(&identity).unwrap();
+        assert!((bind.min - Vec3::new(-0.5, 0.0, -0.1)).abs().max_element() < 1e-6);
+        assert!((bind.max - Vec3::new(0.5, 2.0, 0.2)).abs().max_element() < 1e-6);
+        // Poses bending the middle and tip far out, and one throwing the
+        // tip 10 m away: every skinned vertex stays inside.
+        let bend = |a: f32, b: f32, reach: Vec3| {
+            let middle = Mat4::from_translation(Vec3::Y)
+                * Mat4::from_rotation_z(a)
+                * Mat4::from_translation(-Vec3::Y);
+            let tip = middle
+                * Mat4::from_translation(Vec3::Y * 2.0 + reach)
+                * Mat4::from_rotation_x(b)
+                * Mat4::from_translation(-Vec3::Y * 2.0);
+            [Mat4::IDENTITY, middle, tip].map(|m| m.to_cols_array_2d())
+        };
+        for pose in [
+            bend(0.5, 0.0, Vec3::ZERO),
+            bend(-2.0, 1.3, Vec3::ZERO),
+            bend(3.0, -2.5, Vec3::new(10.0, 0.0, 0.0)),
+        ] {
+            let aabb = bounds.posed(&pose).unwrap();
+            for p in skinned(&vertices, &pose) {
+                assert!(contains(&aabb, p), "{p} outside {aabb:?}");
+            }
+        }
+        let far = bend(0.0, 0.0, Vec3::new(10.0, 0.0, 0.0));
+        assert!(bounds.posed(&far).unwrap().max.x >= 10.5);
+    }
+
+    #[test]
+    fn skin_bounds_widen_for_weights_off_one_and_give_up_when_they_cannot_hold() {
+        // Weights summing to 1.2 and 0.9 scale the skinned point about the
+        // origin; the box holds both.
+        let vertices = [
+            ([0.0, 1.0, 0.0], [0, 0, 0, 0], [1.2, 0.0, 0.0, 0.0]),
+            ([0.0, -1.0, 0.0], [0, 0, 0, 0], [0.9, 0.0, 0.0, 0.0]),
+        ];
+        let bounds = SkinBounds::new(vertices.into_iter());
+        let shift = [Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)).to_cols_array_2d()];
+        let aabb = bounds.posed(&shift).unwrap();
+        for p in skinned(&vertices, &shift) {
+            assert!(contains(&aabb, p), "{p} outside {aabb:?}");
+        }
+        // A weighted joint with no matrix, a projective matrix, and a
+        // negative weight: no bound, so never culled.
+        assert_eq!(bounds.posed(&[]), None);
+        let mut projective = Mat4::IDENTITY;
+        projective.x_axis.w = 0.5;
+        assert_eq!(bounds.posed(&[projective.to_cols_array_2d()]), None);
+        let negative =
+            SkinBounds::new([([0.0; 3], [0, 1, 0, 0], [1.5, -0.5, 0.0, 0.0])].into_iter());
+        assert_eq!(
+            negative.posed(&[Mat4::IDENTITY.to_cols_array_2d(); 2]),
+            None
+        );
+        // Joints no vertex weighs need no matrix: the palette can be
+        // shorter than the skeleton past the last weighted joint.
+        let first =
+            SkinBounds::new([([1.0, 0.0, 0.0], [0, 5, 0, 0], [1.0, 0.0, 0.0, 0.0])].into_iter());
+        assert!(first.posed(&[Mat4::IDENTITY.to_cols_array_2d()]).is_some());
     }
 }

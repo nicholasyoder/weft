@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use lru::LruCache;
@@ -8,7 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::batch::{
     draw_bind_group_layout, frustum_planes, Aabb, Batch, Classes, DrawBuffers, DrawKey, FrameDraws,
-    MaterialUniform, PassStats, RenderStats, ViewUniform, WorldBounds,
+    MaterialUniform, PassStats, RenderStats, SkinBounds, ViewUniform, WorldBounds,
 };
 use crate::components::{
     AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, Text, Tonemap,
@@ -600,11 +601,15 @@ fn check_msaa_supported(samples: u32, supported: &[u32]) -> Result<(), RenderErr
     }
 }
 
-/// A mesh's vertex and index buffers, its index count, and its bounding
-/// sphere in its own space (center, radius), which the shadow passes cull
-/// with (ADR-0051). `None` for a skinned mesh, whose bind-pose bounds
-/// don't hold once it's posed: it's never culled.
+/// A mesh's vertex and index buffers, its index count, and its box in its
+/// own space, which every pass culls with (ADR-0055); `None` for a mesh
+/// with no vertices.
 type MeshBuffers = (wgpu::Buffer, wgpu::Buffer, u32, Option<Aabb>);
+
+/// A skinned mesh's vertex and index buffers, its index count, and its
+/// bounds per joint (ADR-0065), which its `JointPalette` poses into its
+/// box each frame.
+type SkinnedBuffers = (wgpu::Buffer, wgpu::Buffer, u32, Arc<SkinBounds>);
 
 /// Instance/adapter/device/queue — the part of the GPU setup that a live
 /// windowed loop and a one-shot offscreen render share identically.
@@ -795,7 +800,7 @@ pub struct RenderContext {
     // Keyed by (mesh_hash, skin_hash) — a mesh could in principle be
     // referenced with different skins, though `engine import` never
     // produces that today.
-    skin_cache: LruCache<(String, String, Option<String>), MeshBuffers>,
+    skin_cache: LruCache<(String, String, Option<String>), SkinnedBuffers>,
     // The skinned meshes' joint matrices, one buffer per entity (Phase 6),
     // updated in place each frame and evicted at the end of `draw()` once
     // its entity is gone. Shared by the main, shadow and capture passes,
@@ -3068,7 +3073,10 @@ impl RenderContext {
                         )?;
                         self.assets_evicted |= self.skin_cache.push(key.clone(), buffers).is_some();
                     }
-                    let (vb, ib, count, bounds) = self.skin_cache.get(&key).unwrap().clone();
+                    let (vb, ib, count, skin_bounds) = self.skin_cache.get(&key).unwrap().clone();
+                    // The box this pose fills (ADR-0065), or none (never
+                    // culled) when the bound can't hold.
+                    let bounds = skin_bounds.posed(matrices);
                     // Shared with the main pass (Phase 6): both fill
                     // the same entity's slot from the identical
                     // `matrices`, so whichever runs first creates it
@@ -3279,9 +3287,23 @@ impl RenderContext {
             })
             .collect();
         let bounds = cache.prepared().map(|p| p.bounds).collect();
+        // Batches depend only on the classes (ADR-0065): when a rebuild
+        // left every drawable in the class it had (an animated or moving
+        // drawable), the views' kept batches still hold, so the id stays.
+        let id = match &cache.tables {
+            Some(old)
+                if old.main_class == main_class
+                    && old.shadow_class == shadow_class
+                    && old.main_keys == main_keys
+                    && old.shadow_keys == shadow_keys =>
+            {
+                old.id
+            }
+            _ => fresh_generation(),
+        };
         cache.tables = Some(FrameTables {
             key,
-            id: fresh_generation(),
+            id,
             template,
             main_keys,
             main_class,
@@ -6052,7 +6074,7 @@ fn load_mesh_buffers(
     Ok(upload_mesh(device, &render_mesh))
 }
 
-fn upload_skinned_mesh(device: &wgpu::Device, data: &mesh::SkinnedMeshData) -> MeshBuffers {
+fn upload_skinned_mesh(device: &wgpu::Device, data: &mesh::SkinnedMeshData) -> SkinnedBuffers {
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weft-skinned-mesh-vertices"),
         contents: bytemuck::cast_slice(&data.vertices),
@@ -6063,7 +6085,17 @@ fn upload_skinned_mesh(device: &wgpu::Device, data: &mesh::SkinnedMeshData) -> M
         contents: bytemuck::cast_slice(&data.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
-    (vertex_buffer, index_buffer, data.indices.len() as u32, None)
+    let bounds = SkinBounds::new(
+        data.vertices
+            .iter()
+            .map(|v| (v.position, v.joints, v.weights)),
+    );
+    (
+        vertex_buffer,
+        index_buffer,
+        data.indices.len() as u32,
+        Arc::new(bounds),
+    )
 }
 
 fn load_skinned_mesh_buffers(
@@ -6072,7 +6104,7 @@ fn load_skinned_mesh_buffers(
     tangent_hash: Option<&str>,
     device: &wgpu::Device,
     store: &engine_assets::AssetStore,
-) -> Result<MeshBuffers, RenderError> {
+) -> Result<SkinnedBuffers, RenderError> {
     let mesh_bytes = store.get(mesh_hash)?;
     let mesh_data = engine_assets::mesh::decode(&mesh_bytes)?;
     let skin_bytes = store.get(skin_hash)?;

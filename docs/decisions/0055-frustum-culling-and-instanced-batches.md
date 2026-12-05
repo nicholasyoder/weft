@@ -31,7 +31,7 @@ There were two constraints. The output had to stay as it was, with 30 goldens, a
 - The **main view** now culls to the camera's frustum.
 - **Shadow views** cull to their own frusta, as before, and a spot's view also to its cone. A caster out of the camera's view still casts into it.
 - **Capture faces** cull to their own frusta.
-- **Skinned meshes are never culled.** Their bind-pose bounds don't hold their animation. Particles, the sky and text aren't drawables and are drawn as before.
+- **Skinned meshes are never culled.** Their bind-pose bounds don't hold their animation. *(Superseded by [ADR-0065](0065-skinned-meshes-cull-by-their-posed-joint-boxes.md) as of 2026-12-05: a skinned mesh culls by its joints' bind-pose boxes posed each frame.)* Particles, the sky and text aren't drawables and are drawn as before.
 
 **The capture goes through the same path**, with its own draw buffers, since it submits before the frame's. It covers its shadow views and its six faces per probe.
 
