@@ -12,6 +12,7 @@ components.Camera = { target = [0.0, 3.0, 0.0], fov_y_degrees = 60.0 }
 
 [[entity]]
 name = "moon"
+components.Transform = {}
 components.Light = { type = "directional", direction = [-0.3, -0.8, -0.5], color = [0.8, 0.85, 1.0], intensity = 0.6 }
 
 [[entity]]

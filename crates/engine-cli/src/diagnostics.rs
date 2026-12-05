@@ -212,7 +212,9 @@ impl CliError {
     /// prefab names the prefab too, since the bad value may live there.
     /// Nested prefabs and library includes (ADR-0056) add the chain: a
     /// cycle's `chain`, a library's `included_from`, and an unknown prefab
-    /// placed by another prefab's part (`in_prefab`, `part`).
+    /// placed by another prefab's part (`in_prefab`, `part`). A missing
+    /// companion component (ADR-0064) names the `component` that needs it
+    /// and every one `missing`.
     pub fn from_scene_error(path: &std::path::Path, source: &engine_scene::SceneError) -> Self {
         use engine_scene::SceneError;
         let mut context = serde_json::json!({ "path": path.display().to_string() });
@@ -231,6 +233,20 @@ impl CliError {
             } => {
                 context["entity"] = entity.as_str().into();
                 context["component"] = component.as_str().into();
+                if let Some(prefab) = prefab {
+                    context["prefab"] = prefab.as_str().into();
+                }
+            }
+            SceneError::MissingComponent {
+                entity,
+                prefab,
+                component,
+                missing,
+                ..
+            } => {
+                context["entity"] = entity.as_str().into();
+                context["component"] = component.as_str().into();
+                context["missing"] = serde_json::json!(missing);
                 if let Some(prefab) = prefab {
                     context["prefab"] = prefab.as_str().into();
                 }

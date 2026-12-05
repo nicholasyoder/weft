@@ -331,7 +331,7 @@ fn a_prefab_import_is_one_prefab_with_the_default_imports_meshes() {
     let scene = dir.join("scene.toml");
     std::fs::write(
         &scene,
-        "prefab_files = [\"lib.toml\"]\n\n[[entity]]\nname = \"p\"\nprefab = \"pair\"\n",
+        "prefab_files = [\"lib.toml\"]\n\n[[entity]]\nname = \"p\"\nprefab = \"pair\"\ncomponents.Transform = {}\n",
     )
     .unwrap();
     assert_eq!(inspect_names(&scene), ["p/MeshA", "p/MeshB"]);

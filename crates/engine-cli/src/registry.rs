@@ -160,6 +160,24 @@ pub fn components() -> ComponentRegistry {
         load::<FirstPersonCamera>,
         dump::<FirstPersonCamera>,
     );
+
+    // What each built-in does nothing without (ADR-0064): the systems
+    // that read these query for the whole set and skip an entity missing
+    // part of it, so a scene that leaves one out fails to load instead
+    // (SCENE_MISSING_COMPONENT). A `Material` alone, a `Transform` alone
+    // and a looping `AudioSource` alone are complete; a prefab's shared
+    // components reach collider-only parts too.
+    registry.require("RigidBody", &["Transform", "Collider"]);
+    registry.require("Collider", &["Transform", "RigidBody"]);
+    registry.require("MeshRef", &["Transform", "Material"]);
+    registry.require("Camera", &["Transform"]);
+    registry.require("Light", &["Transform"]);
+    registry.require("LightProbe", &["Transform"]);
+    registry.require("ParticleEmitter", &["Transform"]);
+    registry.require("AudioSpatial", &["Transform"]);
+    registry.require("Animator", &["MeshRef"]);
+    registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
+    registry.require("FirstPersonCamera", &["Transform", "Camera"]);
     registry
 }
 

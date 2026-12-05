@@ -8,6 +8,19 @@ pub enum PhysicsError {
     /// rejects it as `SCENE_COMPONENT_ERROR`): built in Rust, say.
     #[error("entity {entity} has an invalid Collider: {reason}")]
     InvalidCollider { entity: String, reason: String },
+    /// An entity with a `RigidBody` or a `Collider` but not all three of
+    /// `RigidBody`, `Collider` and `Transform` (ADR-0064), which physics
+    /// can't place: spawned so in Rust, or a registered body that lost one.
+    /// A scene file never gets here (`SCENE_MISSING_COMPONENT` at load).
+    #[error(
+        "entity {entity} has {has} but no {}: a physics body needs RigidBody, Collider and Transform",
+        .missing.join(" or ")
+    )]
+    IncompleteBody {
+        entity: String,
+        has: String,
+        missing: Vec<String>,
+    },
     /// A `fixed` or `dynamic` body's `Transform` moved or turned since
     /// physics last wrote it. Only a `kinematic_position_based` body
     /// follows its `Transform` (ADR-0059); a fixed body's collider would
@@ -36,6 +49,7 @@ impl PhysicsError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidCollider { .. } => "PHYSICS_INVALID_COLLIDER",
+            Self::IncompleteBody { .. } => "PHYSICS_BODY_INCOMPLETE",
             Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
             Self::PoseConflict { .. } => "PHYSICS_POSE_CONFLICT",
             Self::InvalidPose { .. } => "PHYSICS_INVALID_POSE",

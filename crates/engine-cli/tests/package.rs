@@ -273,7 +273,7 @@ fn prefab_files_and_notes_are_carried() {
     std::fs::create_dir_all(dir.join("src/lib")).unwrap();
     std::fs::write(
         dir.join("src/lib/props.toml"),
-        "[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
+        "[prefab.cube.components]\nTransform = {}\nMaterial = { color = [1.0, 1.0, 1.0] }\n[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -321,7 +321,7 @@ fn transitively_included_libraries_are_carried() {
     std::fs::create_dir_all(dir.join("src/shared")).unwrap();
     std::fs::write(
         dir.join("src/shared/modules.toml"),
-        "[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
+        "[prefab.cube.components]\nTransform = {}\nMaterial = { color = [1.0, 1.0, 1.0] }\n[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
     )
     .unwrap();
     // `../shared` from the library, which is still inside the scene's
@@ -372,7 +372,7 @@ fn an_included_library_outside_the_scene_directory_is_unportable() {
     std::fs::create_dir_all(dir.join("scenes/lib")).unwrap();
     std::fs::write(
         dir.join("outside.toml"),
-        "[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
+        "[prefab.cube.components]\nTransform = {}\nMaterial = { color = [1.0, 1.0, 1.0] }\n[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -439,7 +439,7 @@ fn paths_that_would_leave_the_package_fail_loudly() {
     std::fs::create_dir_all(dir.join("scenes")).unwrap();
     std::fs::write(
         dir.join("props.toml"),
-        "[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
+        "[prefab.cube.components]\nTransform = {}\nMaterial = { color = [1.0, 1.0, 1.0] }\n[prefab.cube.components.MeshRef]\nmesh = \"cube\"\n",
     )
     .unwrap();
     std::fs::write(

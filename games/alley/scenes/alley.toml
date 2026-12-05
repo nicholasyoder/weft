@@ -529,8 +529,8 @@ name = "yard_south_east"
 prefab = "yard_south_east"
 components.Transform = { position = [12.0, 0.0, -21.0], rotation = [0, 1, 0, 0] }
 
-# (A body needs a Transform to be registered at all, even at the origin:
-# without one, physics skips it silently, P51.)
+# (A body needs a Transform, even at the origin: without one the scene
+# fails to load with SCENE_MISSING_COMPONENT, ADR-0064, P51.)
 [[entity]]
 name = "yard_solids"
 prefab = "yard_solids"

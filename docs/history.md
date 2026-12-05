@@ -1557,3 +1557,24 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - The bed's level was chosen from mixes with it at 0, 0.2 and 0.35: alone it's about −38 dBFS RMS at 0.2, two dB under the placed sounds in the middle of the alley; at 0.35 it was louder than them there and cut the openings' contrast with the middle from 9 dB to 7. Whether to keep it is a play-test question.
 - Placed sounds have no occlusion, so a hum is heard through its wall; no spot the player reaches is behind one, so it doesn't show.
 - Not play-tested in a window here. The M3 play-test list in the alley roadmap merges the errand's, the rat's and the sounds' questions.
+
+## Phase 67 — Components declare what they need — **done** (2026-12-05)
+
+**Goal**: the first engine item blocking alley M4: a physics body without a `Transform` fails loudly instead of being left out of physics (*alley P51*: the yard's walls, collider-only parts in a prefab placed without a `Transform`, let the player through without a word), and everything else silently skipped the same way. See [ADR-0064](decisions/0064-components-declare-what-they-need.md).
+
+- **`ComponentRegistry::require(component, needs)`**: a component declares the companions it does nothing without. `engine_scene::load` checks each expanded entity after its components deserialize and fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`), with a placement hint for a prefab's entity missing its `Transform`. — **done**
+- **The audit**, declared for the built-ins: `RigidBody` and `Collider` need each other and a `Transform`; `MeshRef` needs a `Transform` and a `Material`; `Camera`, `Light`, `LightProbe`, `ParticleEmitter` and `AudioSpatial` a `Transform`; `Animator` a `MeshRef`; `FirstPerson` a `Transform`, `RigidBody` and `Collider`; `FirstPersonCamera` a `Transform` and a `Camera`. Each was skipped by its system's query before. — **done**
+- **`PHYSICS_BODY_INCOMPLETE`**: `physics_step` checks every entity with a `RigidBody` or `Collider`, and every registered body, for all three, for entities built or changed in Rust. — **done**
+- **No identity default** for an instance placed without a `Transform`: one rule for every entity, no component in the dump that no file wrote, and the error says what to add. — **decided**
+- **The alley** declares its own: `ErrandKey` and `Door` need a `Transform`, `ErrandPrompt` a `Text`, `Rat` a `Transform` and an `Animator`. Its yard comment now names the error. — **done**
+- Runtime checks in the renderer, audio and controller for Rust-built entities. Nothing builds those at runtime yet. — **deferred** (ADR-0064's revisit)
+
+**Definition of done**:
+- `engine-cli` `tests/missing_components.rs`: the yard as it was fails with `SCENE_MISSING_COMPONENT` naming `yard_solids/west`, its prefab, `RigidBody` and `["Transform"]`, and the hint; placed at the origin it loads both walls; each built-in names its missing companions in order (eight cases); a bad value is still `SCENE_COMPONENT_ERROR`; a lone `Material`, `Transform` and `AudioSource` load.
+- `engine-physics` unit tests: a Rust-built body missing its `Transform`, `RigidBody` or `Collider` fails the tick with nothing registered; a registered body that loses its `Transform`, or both its `RigidBody` and `Collider`, fails the next one. `engine-scene` unit test: declaration order and merged repeats.
+- Every scene in the repo was inspected before and after: the same errors, none new. The alley, campsite and sandbox tests pass unchanged.
+- Gate: `cargo nextest run` on the touched crates and the games, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- The audit found two silent skips in the engine's own tests: `kit_alley.toml`'s directional moon had no `Transform`, so it never lit the fixture (the renderer used its fallback light instead), and the many-lights render test's cube had no `Material`, so it was never drawn. Both fixed; the import and package tests' prefab instances gained a `Transform`.
+- No game scene changed: the alley's yard already had its `Transform` (phase 64).

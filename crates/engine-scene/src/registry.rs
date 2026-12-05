@@ -10,6 +10,9 @@ pub type ComponentLoader =
 #[derive(Default)]
 pub struct ComponentRegistry {
     entries: Vec<(&'static str, ComponentLoader, ComponentDumper)>,
+    /// Component -> the components an entity with it must also have
+    /// (ADR-0064), in declaration order.
+    requires: Vec<(&'static str, &'static [&'static str])>,
 }
 
 impl ComponentRegistry {
@@ -34,6 +37,51 @@ impl ComponentRegistry {
             .iter()
             .find(|(n, _, _)| *n == name)
             .map(|(_, l, _)| *l)
+    }
+
+    /// Declares that an entity with `component` must also have every one
+    /// of `needs` (ADR-0064): a scene entity that has it without them fails
+    /// to load with `SCENE_MISSING_COMPONENT`, instead of being skipped by
+    /// whichever system needed the pair (a `RigidBody` without a
+    /// `Transform`, left out of physics). Declare it for a component that
+    /// does nothing, silently, without its companions. Calling it again for
+    /// the same component adds to its list.
+    pub fn require(
+        &mut self,
+        component: &'static str,
+        needs: &'static [&'static str],
+    ) -> &mut Self {
+        self.requires.push((component, needs));
+        self
+    }
+
+    /// The first component `has` reports present whose declared companions
+    /// (see [`Self::require`]) aren't all present, with the missing ones in
+    /// declaration order. Components are checked in declaration order, so
+    /// the result is deterministic.
+    pub(crate) fn first_missing(
+        &self,
+        has: impl Fn(&str) -> bool,
+    ) -> Option<(&'static str, Vec<&'static str>)> {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for &(component, _) in &self.requires {
+            if seen.contains(&component) || !has(component) {
+                continue;
+            }
+            seen.push(component);
+            let mut missing: Vec<&'static str> = Vec::new();
+            for &(_, needs) in self.requires.iter().filter(|(c, _)| *c == component) {
+                for &need in needs {
+                    if !has(need) && !missing.contains(&need) {
+                        missing.push(need);
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                return Some((component, missing));
+            }
+        }
+        None
     }
 
     pub(crate) fn dumpers(&self) -> Vec<ComponentDumper> {
@@ -61,5 +109,38 @@ impl SystemRegistry {
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, s)| *s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_missing_follows_declaration_order_and_merges_repeats() {
+        let mut registry = ComponentRegistry::new();
+        registry
+            .require("Door", &["Transform"])
+            .require("Body", &["Transform", "Shape"])
+            .require("Door", &["Body", "Transform"]);
+        let has = |present: &'static [&'static str]| move |name: &str| present.contains(&name);
+
+        assert_eq!(registry.first_missing(has(&["Transform"])), None);
+        assert_eq!(
+            registry.first_missing(has(&["Door"])),
+            Some(("Door", vec!["Transform", "Body"]))
+        );
+        assert_eq!(
+            registry.first_missing(has(&["Door", "Body"])),
+            Some(("Door", vec!["Transform"]))
+        );
+        assert_eq!(
+            registry.first_missing(has(&["Door", "Transform"])),
+            Some(("Door", vec!["Body"]))
+        );
+        assert_eq!(
+            registry.first_missing(has(&["Body", "Door", "Transform"])),
+            Some(("Body", vec!["Shape"]))
+        );
     }
 }

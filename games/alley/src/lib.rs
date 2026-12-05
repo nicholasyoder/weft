@@ -34,6 +34,12 @@ pub fn components() -> ComponentRegistry {
     components.register("Door", load::<Door>, dump::<Door>);
     components.register("ErrandPrompt", load::<ErrandPrompt>, dump::<ErrandPrompt>);
     components.register("Rat", load::<Rat>, dump::<Rat>);
+    // What the errand's and the rat's systems skip an entity without
+    // (ADR-0064), so a scene that leaves one out fails to load.
+    components.require("ErrandKey", &["Transform"]);
+    components.require("Door", &["Transform"]);
+    components.require("ErrandPrompt", &["Text"]);
+    components.require("Rat", &["Transform", "Animator"]);
     components
 }
 

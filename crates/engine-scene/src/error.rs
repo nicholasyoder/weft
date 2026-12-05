@@ -19,6 +19,19 @@ fn included(from: &[String]) -> String {
     format!(" (included from {})", chain.join(" <- "))
 }
 
+/// For an entity expanded from a prefab and missing its `Transform`, how
+/// to place it: an instance with no `Transform` anywhere in its layers has
+/// none (ADR-0064), even when everything in it is in world coordinates.
+fn placement_hint(prefab: &Option<String>, missing: &[String]) -> String {
+    if prefab.is_some() && missing.iter().any(|m| m == "Transform") {
+        " (give the instance or the prefab a Transform; \
+         `components.Transform = {}` places it at the origin)"
+            .to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// What placed an unknown prefab (ADR-0056).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrefabUser {
@@ -74,6 +87,25 @@ pub enum SceneError {
         component: String,
         #[source]
         source: serde_json::Error,
+    },
+    /// An entity with a component that does nothing without others it
+    /// lacks (ADR-0064): a `RigidBody` with no `Transform`, a `MeshRef`
+    /// with no `Material`. The registry declares which
+    /// (`ComponentRegistry::require`). `missing` is in declaration order.
+    #[error(
+        "scene '{path}': entity '{entity}'{} has {component} but no {}: {component} needs {}{}",
+        via(.prefab),
+        .missing.join(" or "),
+        .missing.join(" and "),
+        placement_hint(.prefab, .missing)
+    )]
+    MissingComponent {
+        path: String,
+        entity: String,
+        /// The prefab the entity was expanded from, if any (ADR-0035).
+        prefab: Option<String>,
+        component: String,
+        missing: Vec<String>,
     },
     #[error("scene '{path}': references unknown system '{system}'")]
     UnknownSystem { path: String, system: String },
@@ -172,6 +204,7 @@ impl SceneError {
             Self::ParseFailed { .. } => "SCENE_PARSE_ERROR",
             Self::UnknownComponent { .. } => "SCENE_UNKNOWN_COMPONENT",
             Self::ComponentDeserializeFailed { .. } => "SCENE_COMPONENT_ERROR",
+            Self::MissingComponent { .. } => "SCENE_MISSING_COMPONENT",
             Self::UnknownSystem { .. } => "SCENE_UNKNOWN_SYSTEM",
             Self::PrefabReadFailed { .. } => "SCENE_PREFAB_READ_ERROR",
             Self::PrefabParseFailed { .. } => "SCENE_PREFAB_PARSE_ERROR",

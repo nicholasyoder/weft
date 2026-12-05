@@ -110,6 +110,7 @@ pub fn load_with_files(
         if let Some(prefab) = &entity.prefab {
             builder.add(ScenePrefab(prefab.clone()));
         }
+        let names: Vec<String> = entity.components.keys().cloned().collect();
         for (component_name, json) in entity.components {
             let loader =
                 components
@@ -127,6 +128,21 @@ pub fn load_with_files(
                 component: component_name.clone(),
                 source: e,
             })?;
+        }
+        // By name, after every component has loaded (so a bad value is
+        // reported first): an entity missing a companion its components
+        // need fails the load (ADR-0064), rather than being skipped by the
+        // system that needed both.
+        if let Some((component, missing)) =
+            components.first_missing(|name| names.iter().any(|n| n == name))
+        {
+            return Err(SceneError::MissingComponent {
+                path: path_str.clone(),
+                entity: entity.name.clone(),
+                prefab: entity.prefab.clone(),
+                component: component.to_string(),
+                missing: missing.into_iter().map(String::from).collect(),
+            });
         }
         sim.world.spawn(builder.build());
     }

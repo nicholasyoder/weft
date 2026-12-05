@@ -937,7 +937,8 @@ fn n_light_scene(n: usize) -> PathBuf {
         "[[entity]]\nname = \"camera\"\n[entity.components.Transform]\nposition = [2.5, 2.0, 4.0]\n\
          [entity.components.Camera]\ntarget = [0.0, 0.0, 0.0]\nfov_y_degrees = 45.0\n\n\
          [[entity]]\nname = \"cube\"\n[entity.components.Transform]\nposition = [0.0, 0.0, 0.0]\n\
-         [entity.components.MeshRef]\nmesh = \"cube\"\n\n",
+         [entity.components.MeshRef]\nmesh = \"cube\"\n\
+         [entity.components.Material]\ncolor = [1.0, 1.0, 1.0]\n\n",
     );
     for i in 0..n {
         scene.push_str(&format!(
