@@ -89,7 +89,7 @@ fn off_path(r: &Rat, p: Vec2) -> f32 {
 }
 
 /// The rat in the scene: the prefab at 2.5×, out of the light probes,
-/// on its path along the west wall, behind the bins at one end and the
+/// casting its shadow (culled since ADR-0065, P54), on its path along the west wall, behind the bins at one end and the
 /// barrier at the other.
 #[test]
 fn the_rat_is_placed_along_the_west_wall() {
@@ -103,6 +103,7 @@ fn the_rat_is_placed_along_the_west_wall() {
         "a moving mesh stays out of the probes"
     );
     assert!(mesh.visible);
+    assert!(mesh.casts_shadow, "the rat casts its shadow (P54)");
     let r = rat(&sim);
     for p in &r.path {
         assert!(

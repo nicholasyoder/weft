@@ -1610,3 +1610,24 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - What the rat's shadow still costs (~2.1 ms at the start view) is the 7 layers it's in, drawn again in full each frame with all their static casters. Any caster moving every frame costs this. The game-side item can turn it on at that price, or wait for split shadow layers.
 - The views' culling and batching on the CPU, with the rat animating: 0.29 → 0.16 ms a frame (0.03 ms with nothing changing). What's left is each view scanning the drawables' stamps for the rebuilt one.
 - The alley's scene comment on the rat ("a skinned mesh is never culled") is left for the game-side item, which turns its shadow on.
+
+## Phase 69 — Alley: the rat's shadow back on — **done** (2026-12-05)
+
+**Goal**: the first game-side alley M4 item (*alley P54*). The rat cast no shadow because a skinned mesh was never culled and drew into all 34 shadow views; with skinned meshes culled by their posed joints (phase 68, ADR-0065), turn it back on and measure it in the game.
+
+- **The shadow on**: the rat's instance in `scenes/alley.toml` drops its `MeshRef = { casts_shadow = false }` override, so it casts like every other mesh; the scene comment says why it can now. — **done**
+
+**Definition of done**:
+- `games/alley/tests/rat.rs`: the placed rat casts its shadow, alongside the existing checks (out of the probes, visible). `alley test --ticks 300` passes.
+- radv (RX 9060 XT), the alley at tick 720, 1280×720, release, a reused context, offscreen with readback, medians of 30 frames, the rat animating (a temporary bench, deleted):
+
+  | view | rat's shadow off | on | rat in shadow views |
+  |---|---|---|---|
+  | start | 8.8 ms | 11.0 ms | 7 of 34 |
+  | looking south, away from it | 8.5 ms | 10.0 ms | 6 of 34 |
+
+- Screenshots, a 10° view from 2.8 m (a scratch copy of the scene, deleted), with befores: `games/alley/screenshots/2026-12-05-m4-rat-shadow-{dusk,night}[-before].jpg` (tick 720, sniffing at z = 8.2; tick 10800, at z = 16). At dusk the shadow is a soft dark patch under its belly, between its legs and at the tail's root, touching the feet, with no acne on the rat or the ground; at night it hardly shows.
+- Gate: `cargo nextest run -p alley` (and its ignored tests) passes, and clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- No engine change. The ~2 ms is the shadow layers the rat is in, redrawn in full each frame with their static casters; split static/dynamic shadow layers (ADR-0065's revisit) would take it away. Kept at that price: the frame stays well under budget, and the dusk shadow grounds the rat.

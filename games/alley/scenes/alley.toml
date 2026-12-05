@@ -365,9 +365,10 @@ components.Transform = { position = [0.4, -0.03, 1.5] }
 # the barrier and the wall. It stops to sniff now and then and turns
 # back at the ends. Both ends are where it hides when the player comes
 # within `wary` metres. Out of the light probes (the prefab), so moving
-# and hiding it recaptures nothing. It casts no shadow: a skinned mesh is
-# never culled, so its shadow drew into all 34 shadow views, ~4 ms a frame
-# (P54), and its shadow under it hardly shows. `gait` is the scurry clip's ground
+# and hiding it recaptures nothing. It casts a shadow: a skinned mesh is
+# culled by its posed joints' boxes (ADR-0065), so it draws only into the
+# shadow views it's in (7 of 34 at the start view), ~2 ms a frame (P54).
+# `gait` is the scurry clip's ground
 # speed at Animator speed 1 and scale 1, from its fore paws' mid-stance
 # speed, so the clip runs at speed / (gait * 2.5) and the feet keep up.
 # It starts at z = 13.8, by the door, running north along the wall in
@@ -377,7 +378,6 @@ name = "rat"
 prefab = "rat"
 components.Transform = { position = [-2.84, 0.0, 13.8], scale = [2.5, 2.5, 2.5] }
 components.Animator = { fade = 0.15 }
-components.MeshRef = { casts_shadow = false }
 [entity.components.Rat]
 path = [
   [-2.82, 2.62],   # behind the bins, against the wall: a hiding place
