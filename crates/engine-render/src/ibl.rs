@@ -66,6 +66,9 @@ pub(crate) struct Ibl {
     /// how bright the sky is for a light probe's bounce (ADR-0054). The
     /// gradient fallback's is its closed form.
     pub sky_up: Rgb,
+    /// The sky's color for distance haze (ADR-0071), in the map's own
+    /// frame: [`haze_sky`]'s table, [`HAZE_MAP_AZIMUTHS`] per row.
+    pub haze_sky: Vec<Rgb>,
 }
 
 /// Lighting from an imported environment map. Every texel brighter than
@@ -97,6 +100,7 @@ pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32, ground: bool) -> Ibl {
     }
     let irradiance_sh = fold_irradiance(project_sh(&source));
     let sky_up = upward_irradiance(&source);
+    let haze_sky = haze_sky(&source);
 
     let chain = cube_chain(&source);
     let mut specular = vec![chain[0].pack()];
@@ -107,6 +111,7 @@ pub(crate) fn from_map(map: &EnvironmentMap, clamp: f32, ground: bool) -> Ibl {
         irradiance_sh,
         specular,
         sky_up,
+        haze_sky,
     }
 }
 
@@ -225,10 +230,26 @@ pub(crate) fn from_gradient(sky: Rgb, ground: Rgb) -> Ibl {
         .collect();
     // ∫ (mean + half_diff · y) · y dΩ / π over the upper hemisphere.
     let sky_up = std::array::from_fn(|i| mean[i] + half_diff[i] * 2.0 / 3.0);
+    // The haze's sky is measured like a map's, on the gradient drawn out.
+    let (width, height) = (HAZE_SOURCE_WIDTH, HAZE_SOURCE_WIDTH / 2);
+    let mut gradient = Equirect {
+        width,
+        height,
+        texels: Vec::with_capacity((width * height) as usize),
+    };
+    for y in 0..height {
+        let (dir, _) = gradient.texel_direction(0, y);
+        let t = dir[1] * 0.5 + 0.5;
+        let radiance: Rgb = std::array::from_fn(|i| ground[i] + (sky[i] - ground[i]) * t);
+        gradient
+            .texels
+            .extend(std::iter::repeat_n(radiance, width as usize));
+    }
     Ibl {
         irradiance_sh,
         specular,
         sky_up,
+        haze_sky: haze_sky(&gradient),
     }
 }
 
@@ -240,6 +261,98 @@ fn clamp_radiance(rgb: Rgb, clamp: f32) -> Rgb {
     } else {
         rgb
     }
+}
+
+// --------------------------------------------------------------------- haze
+
+/// Elevations, in degrees, of the rows of the haze's sky table (ADR-0071):
+/// close together near the horizon, where far ground is seen.
+pub(crate) const HAZE_ELEVATIONS: [f32; 5] = [0.0, 10.0, 25.0, 45.0, 90.0];
+/// Entries per row of a map's own haze table, in its frame; the frame's
+/// table, turned into the world, has `gpu.rs`'s `HAZE_AZIMUTHS`.
+pub(crate) const HAZE_MAP_AZIMUTHS: usize = 48;
+/// The blur's sharpness `κ`: each entry weights the sky by
+/// `exp(κ (cos θ − 1))`, θ from its direction, so `1/e` at ~10°. Wide
+/// enough that a cloud doesn't tint the haze under it, narrow enough
+/// that a far ridge fades into the sky just above it.
+const HAZE_LOBE_SHARPNESS: f64 = 64.0;
+/// The table is measured on the source box-downsampled to this width
+/// (2.8° texels).
+const HAZE_SOURCE_WIDTH: u32 = 128;
+
+/// The unit direction at `azimuth` radians (from +X toward +Z, the
+/// equirect's convention) and `elevation` degrees above the horizon.
+pub(crate) fn haze_direction(azimuth: f32, elevation: f32) -> [f32; 3] {
+    let e = elevation.to_radians();
+    [e.cos() * azimuth.cos(), e.sin(), e.cos() * azimuth.sin()]
+}
+
+/// Entry `k`'s azimuth in a row of `n`: from −π, every `2π / n`.
+pub(crate) fn haze_azimuth(k: usize, n: usize) -> f32 {
+    -PI + 2.0 * PI * k as f32 / n as f32
+}
+
+/// The sky's color for haze (ADR-0071): for each of [`HAZE_ELEVATIONS`]
+/// and [`HAZE_MAP_AZIMUTHS`] (row-major), the environment above the
+/// horizon averaged around that direction by a ~10° lobe. Only texels
+/// above the horizon count, so a map's lower half (or a ground's zeroed
+/// one) never darkens the horizon row: haze seen looking down takes the
+/// horizon's color. Accumulated in f64 in a fixed order.
+fn haze_sky(source: &Equirect) -> Vec<Rgb> {
+    let mut small: Option<Equirect> = None;
+    loop {
+        let current = small.as_ref().unwrap_or(source);
+        if current.width <= HAZE_SOURCE_WIDTH || current.height <= 2 {
+            break;
+        }
+        small = Some(current.downsample());
+    }
+    let eq = small.as_ref().unwrap_or(source);
+    let mut sky = Vec::new();
+    for y in 0..eq.height {
+        for x in 0..eq.width {
+            let (dir, solid_angle) = eq.texel_direction(x, y);
+            if dir[1] > 0.0 {
+                sky.push((
+                    dir.map(f64::from),
+                    solid_angle,
+                    eq.texels[(y * eq.width + x) as usize],
+                ));
+            }
+        }
+    }
+    let mut table = Vec::with_capacity(HAZE_ELEVATIONS.len() * HAZE_MAP_AZIMUTHS);
+    for elevation in HAZE_ELEVATIONS {
+        for k in 0..HAZE_MAP_AZIMUTHS {
+            let center =
+                haze_direction(haze_azimuth(k, HAZE_MAP_AZIMUTHS), elevation).map(f64::from);
+            let mut sum = [0.0f64; 3];
+            let mut total = 0.0f64;
+            for (dir, solid_angle, radiance) in &sky {
+                let cos = dir[0] * center[0] + dir[1] * center[1] + dir[2] * center[2];
+                let w = (HAZE_LOBE_SHARPNESS * (cos - 1.0)).exp() * solid_angle;
+                total += w;
+                for (s, r) in sum.iter_mut().zip(radiance) {
+                    *s += w * f64::from(*r);
+                }
+            }
+            table.push(sum.map(|s| if total > 0.0 { (s / total) as f32 } else { 0.0 }));
+        }
+    }
+    table
+}
+
+/// A haze table's color in row `row` along `dir`, interpolated in
+/// azimuth between its `n` entries (wrapping).
+pub(crate) fn haze_lookup(table: &[Rgb], n: usize, row: usize, dir: [f32; 3]) -> Rgb {
+    let phi = dir[2].atan2(dir[0]);
+    let x = (phi + PI) / (2.0 * PI) * n as f32;
+    let k0f = x.floor();
+    let f = x - k0f;
+    let k0 = (k0f as i64).rem_euclid(n as i64) as usize;
+    let k1 = (k0 + 1) % n;
+    let (a, b) = (table[row * n + k0], table[row * n + k1]);
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f)
 }
 
 fn level_roughness(level: u32) -> f32 {
@@ -915,6 +1028,64 @@ mod tests {
 
     fn close(a: f32, b: f32, tolerance: f32) -> bool {
         (a - b).abs() <= tolerance
+    }
+
+    /// An equirect whose radiance is `f(direction)` at every texel.
+    fn equirect(width: u32, f: impl Fn([f32; 3]) -> Rgb) -> Equirect {
+        let mut eq = Equirect {
+            width,
+            height: width / 2,
+            texels: Vec::new(),
+        };
+        for y in 0..eq.height {
+            for x in 0..width {
+                let (dir, _) = eq.texel_direction(x, y);
+                eq.texels.push(f(dir));
+            }
+        }
+        eq
+    }
+
+    /// The haze's sky (ADR-0071) only sees above the horizon: a sky that's
+    /// uniform up there gives that color in every entry, horizon row
+    /// included, whatever is below it; a gradient's rows brighten with
+    /// elevation.
+    #[test]
+    fn the_haze_sky_is_the_sky_above_the_horizon_blurred() {
+        let sky = [0.4, 0.6, 0.9];
+        let half = equirect(512, |d| if d[1] > 0.0 { sky } else { [5.0, 0.0, 0.0] });
+        let table = haze_sky(&half);
+        assert_eq!(table.len(), HAZE_ELEVATIONS.len() * HAZE_MAP_AZIMUTHS);
+        for entry in &table {
+            for c in 0..3 {
+                assert!(close(entry[c], sky[c], 1e-4), "{entry:?}");
+            }
+        }
+        let gradient = from_gradient([1.0; 3], [0.0; 3]).haze_sky;
+        let rows: Vec<f32> = (0..HAZE_ELEVATIONS.len())
+            .map(|r| gradient[r * HAZE_MAP_AZIMUTHS][0])
+            .collect();
+        assert!(rows.windows(2).all(|w| w[0] < w[1]), "{rows:?}");
+        // The zenith row sees a cap around straight up: nearly all sky.
+        assert!(rows[4] > 0.97 && rows[0] > 0.5, "{rows:?}");
+    }
+
+    /// A lookup finds the entry for its azimuth and interpolates between
+    /// neighbours, wrapping at ±π.
+    #[test]
+    fn haze_lookup_interpolates_in_azimuth_and_wraps() {
+        // Red toward +X (azimuth 0), fading to none toward −X.
+        let eq = equirect(512, |d| [0.5 + 0.5 * d[0], 0.0, 0.0]);
+        let table = haze_sky(&eq);
+        let n = HAZE_MAP_AZIMUTHS;
+        let toward_x = haze_lookup(&table, n, 0, [1.0, 0.0, 0.0])[0];
+        let away = haze_lookup(&table, n, 0, [-1.0, 0.0, 0.0])[0];
+        let away_other_side = haze_lookup(&table, n, 0, [-1.0, 0.0, -1e-6])[0];
+        assert!(toward_x > 0.9 && away < 0.1, "{toward_x} {away}");
+        assert!(close(away, away_other_side, 1e-4));
+        let between = haze_lookup(&table, n, 0, haze_direction(PI / n as f32, 0.0))[0];
+        let mean = 0.5 * (table[n / 2][0] + table[n / 2 + 1][0]);
+        assert!(close(between, mean, 1e-5), "{between} vs {mean}");
     }
 
     #[test]

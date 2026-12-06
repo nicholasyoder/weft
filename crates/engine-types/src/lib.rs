@@ -23,7 +23,7 @@ pub use assets_dir::AssetsDir;
 pub use audio_events::{SoundEvent, SoundEventQueue};
 pub use audio_settings::AudioSettings;
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
-pub use environment_settings::EnvironmentSettings;
+pub use environment_settings::{EnvironmentSettings, Haze, HazeColor};
 pub use input::{Input, KeyCode, MouseButton};
 pub use joint_palette::JointPalette;
 pub use mouse::MouseDelta;

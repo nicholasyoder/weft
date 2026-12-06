@@ -468,10 +468,17 @@ fn engine_test_catches_a_nondeterministic_environment_write() {
 /// same settings, once the keys the dump fills in for the inactive mode
 /// are dropped: `null` maps (TOML has none), and the hemisphere fields
 /// beside a map, which ADR-0031 rejects as silently unused (ADR-0041).
+/// The haze (ADR-0071) goes back as an inline table, its `color` as
+/// written.
 #[test]
 fn the_dumped_environment_round_trips_into_a_scene() {
     let dir = scratch_dir();
     let fading = write_fading_scene(&dir);
+    let text = std::fs::read_to_string(&fading).unwrap();
+    let at = text.find("[[entity]]").unwrap();
+    let haze =
+        "[environment.haze]\ndensity = 0.002\nstart_distance = 10.0\ncolor = [0.5, 0.6, 0.7]\n\n";
+    std::fs::write(&fading, format!("{}{haze}{}", &text[..at], &text[at..])).unwrap();
     let game = fading_game();
     let assets = Path::new(ASSETS_DIR);
     let dumped = game
@@ -482,7 +489,10 @@ fn the_dumped_environment_round_trips_into_a_scene() {
     let mut table = String::from("[environment]\n");
     for (key, value) in dumped.as_object().unwrap() {
         let hemisphere = matches!(key.as_str(), "sky_color" | "ground_color" | "intensity");
-        if !value.is_null() && !hemisphere {
+        if let Some(fields) = value.as_object() {
+            let fields: Vec<String> = fields.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            table += &format!("{key} = {{ {} }}\n", fields.join(", "));
+        } else if !value.is_null() && !hemisphere {
             table += &format!("{key} = {value}\n");
         }
     }
@@ -497,6 +507,7 @@ fn the_dumped_environment_round_trips_into_a_scene() {
         .clone();
     assert_eq!(reloaded, dumped);
     assert_eq!(reloaded["map_blend"], 0.5);
+    assert_eq!(reloaded["haze"]["start_distance"], 10.0);
     std::fs::remove_dir_all(&dir).ok();
 }
 

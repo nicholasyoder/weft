@@ -276,6 +276,26 @@ fn far_away_the_impostor_stands_in_for_the_mesh_and_casts_its_shadow() {
     let (unshadowed, stats) = render(&store, &world);
     assert_eq!(stats.shadow.levels[1], 0);
     assert!(unshadowed != impostor);
+    // Thick grey haze (ADR-0071) hides the impostor like any surface.
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let hazed = render_scene_with_context(
+        &mut ctx,
+        &scene(&store, d, true),
+        SIZE,
+        SIZE,
+        Path::new(&store.dir),
+        EnvironmentSettings {
+            haze: engine_core::Haze {
+                density: 1.0,
+                color: engine_core::HazeColor::Linear([0.2; 3]),
+                ..engine_core::Haze::OFF
+            },
+            ..EnvironmentSettings::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ctx.last_stats().main.levels[1], 1, "still the impostor");
+    assert_eq!(box_pixels(&hazed), 0.0, "the impostor is hazed");
 }
 
 #[test]

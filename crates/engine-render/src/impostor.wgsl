@@ -108,6 +108,6 @@ fn fs_impostor(in: ImpostorVertex) -> CutoutOutput {
     let ambient = image_based_lighting(
         s.n, s.geometric_normal, s.v, world_position, albedo, s.roughness, 0.0, s.occlusion, 1.0
     );
-    out.color = vec4<f32>(ambient + radiance, 1.0);
+    out.color = vec4<f32>(apply_haze(ambient + radiance, world_position), 1.0);
     return out;
 }

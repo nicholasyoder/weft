@@ -781,6 +781,96 @@ fn shade_capture(in: VertexOutput, base_color: vec4<f32>, front: bool) -> Captur
     return out;
 }
 
+// Distance haze (ADR-0071): exponential height fog between the camera and
+// a surface, integrated exactly along the view ray past the start
+// distance. The extinction at height y is `density · exp(−falloff · (y −
+// base))`, so over a stretch of ray of length L that starts where it's σ
+// and climbs Δy its optical depth is `σ · L · (1 − e^(−falloff·Δy)) /
+// (falloff·Δy)`, the last factor 1 for a level ray or no falloff. The surface keeps `T = e^(−depth)` of
+// its light and the haze adds `(1 − T)` of what it scatters toward the
+// eye: the sky's color in the view direction (above the horizon; the
+// horizon's looking down), from a table the CPU blurs and turns into the
+// world each frame, plus the sun's light through a Henyey-Greenstein
+// lobe. Applied once per fragment to the final color, before MSAA's
+// resolve, bloom and tone mapping, so every sample keeps its own
+// surface's haze. Light-probe captures never apply it.
+
+// Rows of `lighting.haze_sky`, their elevations in degrees, and entries
+// per row (ibl.rs's HAZE_ELEVATIONS, gpu.rs's HAZE_AZIMUTHS).
+const HAZE_ROWS: u32 = 5u;
+
+// Whether this pipeline draws haze at all: the main pass's pipelines are
+// built both ways (gpu.rs), so a frame without haze runs a shader with
+// none of its code, exactly the one from before haze existed.
+override HAZE: bool = false;
+const HAZE_AZIMUTHS: u32 = 24u;
+
+fn haze_elevation(row: u32) -> f32 {
+    let e = array<f32, 5>(0.0, 10.0, 25.0, 45.0, 90.0);
+    return e[row];
+}
+
+fn haze_sky_row(row: u32, x: f32) -> vec3<f32> {
+    let k0 = u32(floor(x)) % HAZE_AZIMUTHS;
+    let k1 = (k0 + 1u) % HAZE_AZIMUTHS;
+    let f = x - floor(x);
+    let base = row * HAZE_AZIMUTHS;
+    return mix(lighting.haze_sky[base + k0].rgb, lighting.haze_sky[base + k1].rgb, f);
+}
+
+// The haze's sky color along unit direction `v`.
+fn haze_sky(v: vec3<f32>) -> vec3<f32> {
+    let elevation = degrees(asin(clamp(v.y, 0.0, 1.0)));
+    var row = 0u;
+    for (var r = 1u; r < HAZE_ROWS - 1u; r++) {
+        if (elevation >= haze_elevation(r)) {
+            row = r;
+        }
+    }
+    let e0 = haze_elevation(row);
+    let t = clamp((elevation - e0) / (haze_elevation(row + 1u) - e0), 0.0, 1.0);
+    let x = (atan2(v.z, v.x) + PI) / (2.0 * PI) * f32(HAZE_AZIMUTHS);
+    return mix(haze_sky_row(row, x), haze_sky_row(row + 1u, x), t);
+}
+
+// The share of the light from `world_position` that reaches the camera
+// through the haze whose uniform is `haze` (x: extinction at the camera,
+// y: falloff, z: start distance) seen from `origin`.
+// particle_shader.wgsl's `particle_haze` repeats it.
+fn haze_transmittance(haze: vec4<f32>, origin: vec3<f32>, world_position: vec3<f32>) -> f32 {
+    let ray = world_position - origin;
+    let distance = length(ray);
+    if (distance <= haze.z) {
+        return 1.0;
+    }
+    let v = ray / distance;
+    let travel = distance - haze.z;
+    let sigma = haze.x * exp(clamp(-haze.y * v.y * haze.z, -80.0, 80.0));
+    let x = clamp(haze.y * v.y * travel, -80.0, 80.0);
+    var climb = 1.0 - x * (0.5 - x / 6.0);
+    if (abs(x) > 0.01) {
+        climb = (1.0 - exp(-x)) / x;
+    }
+    return exp(-sigma * travel * climb);
+}
+
+fn apply_haze(color: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
+    if (!HAZE) {
+        return color;
+    }
+    let transmittance =
+        haze_transmittance(lighting.haze, lighting.haze_origin.xyz, world_position);
+    if (transmittance >= 1.0) {
+        return color;
+    }
+    let v = normalize(world_position - lighting.haze_origin.xyz);
+    let g = lighting.haze_sun.w;
+    let lobe = 1.0 + g * g - 2.0 * g * dot(v, lighting.haze_sun_dir.xyz);
+    let phase = (1.0 - g * g) / (4.0 * PI * pow(max(lobe, 1e-4), 1.5));
+    let inscatter = haze_sky(v) + lighting.haze_sun.rgb * phase;
+    return mix(inscatter, color, transmittance);
+}
+
 // The base color: the texture times `u.color`, whose alpha is the
 // material's `alpha` factor (ADR-0048).
 fn base_color_at(uv: vec2<f32>) -> vec4<f32> {
@@ -790,7 +880,7 @@ fn base_color_at(uv: vec2<f32>) -> vec4<f32> {
 // `alpha_mode = "opaque"`: alpha is ignored (glTF).
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return vec4<f32>(shade(in, base_color_at(in.uv), front), 1.0);
+    return vec4<f32>(apply_haze(shade(in, base_color_at(in.uv), front), in.world_position), 1.0);
 }
 
 struct CutoutOutput {
@@ -823,7 +913,7 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
     let base_color = base_color_at(in.uv);
     let covered = cutout_samples(base_color.a, u.emissive.w, u32(view.camera_pos.w));
     var out: CutoutOutput;
-    out.color = vec4<f32>(shade(in, base_color, front), 1.0);
+    out.color = vec4<f32>(apply_haze(shade(in, base_color, front), in.world_position), 1.0);
     // The lowest `covered` bits. A pass has at most 16 samples.
     out.mask = (1u << covered) - 1u;
     if (covered == 0u) {
@@ -839,7 +929,8 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
 @fragment
 fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let base_color = base_color_at(in.uv);
-    return vec4<f32>(shade(in, base_color, front) * base_color.a, 1.0);
+    let color = shade(in, base_color, front) * base_color.a;
+    return vec4<f32>(apply_haze(color, in.world_position), 1.0);
 }
 
 // Levels of detail crossfading (ADR-0068). Near a switch both levels are
@@ -883,7 +974,8 @@ fn fade_mask(code: u32, position: vec2<f32>, samples: u32) -> u32 {
 fn fs_main_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
     let mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
     var out: CutoutOutput;
-    out.color = vec4<f32>(shade(in, base_color_at(in.uv), front), 1.0);
+    let color = shade(in, base_color_at(in.uv), front);
+    out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
     out.mask = mask;
     if (mask == 0u) {
         discard;
@@ -897,7 +989,7 @@ fn fs_main_mask_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> C
     let base_color = base_color_at(in.uv);
     let covered = cutout_samples(base_color.a, u.emissive.w, samples);
     var out: CutoutOutput;
-    out.color = vec4<f32>(shade(in, base_color, front), 1.0);
+    out.color = vec4<f32>(apply_haze(shade(in, base_color, front), in.world_position), 1.0);
     out.mask = ((1u << covered) - 1u) & fade_mask(in.fade, in.clip_position.xy, samples);
     if (out.mask == 0u) {
         discard;
@@ -910,7 +1002,8 @@ fn fs_main_blend_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> 
     let mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
     let base_color = base_color_at(in.uv);
     var out: CutoutOutput;
-    out.color = vec4<f32>(shade(in, base_color, front) * base_color.a, 1.0);
+    let color = shade(in, base_color, front) * base_color.a;
+    out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
     out.mask = mask;
     if (mask == 0u) {
         discard;

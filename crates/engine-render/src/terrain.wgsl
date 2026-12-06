@@ -228,7 +228,7 @@ fn terrain_shade(in: VertexOutput) -> vec3<f32> {
 
 @fragment
 fn fs_terrain(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(terrain_shade(in), 1.0);
+    return vec4<f32>(apply_haze(terrain_shade(in), in.world_position), 1.0);
 }
 
 // A chunk's level crossfading with its neighbour (ADR-0068).
@@ -236,7 +236,7 @@ fn fs_terrain(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_terrain_faded(in: VertexOutput) -> CutoutOutput {
     let mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
     var out: CutoutOutput;
-    out.color = vec4<f32>(terrain_shade(in), 1.0);
+    out.color = vec4<f32>(apply_haze(terrain_shade(in), in.world_position), 1.0);
     out.mask = mask;
     if (mask == 0u) {
         discard;

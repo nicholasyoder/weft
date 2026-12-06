@@ -11,6 +11,12 @@ struct ParticleFrame {
     // lies in the view plane, so it faces the camera.
     right: vec4<f32>,
     up: vec4<f32>,
+    // Distance haze (ADR-0071), as the lighting uniform's `haze` and
+    // `haze_origin`: x the extinction per metre at the camera's height,
+    // y its height falloff, z its start distance, w 1 with haze (read
+    // only with the `HAZE` override); the camera's position.
+    haze: vec4<f32>,
+    haze_origin: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -47,8 +53,39 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutpu
     var out: VertexOutput;
     out.position = frame.view_proj * vec4<f32>(world, 1.0);
     out.corner = vec2<f32>(x, y);
-    out.color_textured = instance.color_textured;
+    out.color_textured = vec4<f32>(
+        instance.color_textured.rgb * particle_haze(instance.center_size.xyz),
+        instance.color_textured.w,
+    );
     return out;
+}
+
+// Whether this pipeline draws haze, as in pbr_fragment.wgsl.
+override HAZE: bool = false;
+
+// The share of a particle's light that reaches the camera through the
+// haze (ADR-0071), at its center: `apply_haze`'s transmittance in
+// pbr_fragment.wgsl, the same arithmetic. Particles add light, so the
+// haze dims it and adds nothing: its own inscatter belongs to the surface
+// behind.
+fn particle_haze(center: vec3<f32>) -> f32 {
+    if (!HAZE) {
+        return 1.0;
+    }
+    let ray = center - frame.haze_origin.xyz;
+    let distance = length(ray);
+    if (distance <= frame.haze.z) {
+        return 1.0;
+    }
+    let v = ray / distance;
+    let travel = distance - frame.haze.z;
+    let sigma = frame.haze.x * exp(clamp(-frame.haze.y * v.y * frame.haze.z, -80.0, 80.0));
+    let x = clamp(frame.haze.y * v.y * travel, -80.0, 80.0);
+    var climb = 1.0 - x * (0.5 - x / 6.0);
+    if (abs(x) > 0.01) {
+        climb = (1.0 - exp(-x)) / x;
+    }
+    return exp(-sigma * travel * climb);
 }
 
 @fragment

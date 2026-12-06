@@ -205,6 +205,45 @@ fn a_terrain_is_painted_by_its_layers_where_their_masks_lay_them() {
     assert!(image == again);
 }
 
+/// Distance haze (ADR-0071) covers the terrain like a mesh: seen from
+/// 60 m up through thick blue haze the hill is blue, and with the haze
+/// starting beyond it, it's drawn exactly as without.
+#[test]
+fn haze_fades_a_terrain_like_any_surface() {
+    let store = store();
+    let world = scene(hill(&store), Vec3::new(0.0, 60.0, 0.01), Vec3::ZERO);
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let mut frame = |haze: engine_core::Haze| {
+        let environment = EnvironmentSettings {
+            haze,
+            ..EnvironmentSettings::default()
+        };
+        render_scene_with_context(
+            &mut ctx,
+            &world,
+            SIZE,
+            SIZE,
+            Path::new(&store.dir),
+            environment,
+        )
+        .unwrap()
+    };
+    let blue = engine_core::Haze {
+        density: 0.08,
+        color: engine_core::HazeColor::Linear([0.0, 0.0, 1.0]),
+        ..engine_core::Haze::OFF
+    };
+    let clear = frame(engine_core::Haze::OFF);
+    let hazed = frame(blue.clone());
+    let left = mean(&hazed, 8..40, 30..66);
+    assert!(left[2] > left[0] + 100.0, "the hill is blue: {left:?}");
+    let beyond = frame(engine_core::Haze {
+        start_distance: 100.0,
+        ..blue
+    });
+    assert!(beyond == clear);
+}
+
 #[test]
 fn a_hidden_terrain_draws_nothing_and_one_that_casts_no_shadow_casts_none() {
     let store = store();

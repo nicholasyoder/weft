@@ -116,10 +116,13 @@ A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot
                  "map_b": "<hash>" | null, "map_b_intensity": 1.0, "map_b_rotation": 0.0,
                  "map_b_lighting_clamp": 16.0, "map_blend": 0.0,
                  "sun_disc_size": 0.53, "sun_disc_intensity": 1.0,
-                 "ground_albedo": [r, g, b] | null},
+                 "ground_albedo": [r, g, b] | null,
+                 "haze": {"density": 0.0, "height_falloff": 0.0, "base_height": 0.0,
+                          "start_distance": 0.0, "color": "sky" | [r, g, b],
+                          "sun_scatter": 0.0, "sun_anisotropy": 0.7}},
  "audio": {"master": 1.0, "music": 1.0, "sfx": 1.0}}
 ```
-`environment` and `audio` are the live `[environment]`/`[audio]` settings at that tick, so a system's writes (a day cycle's `map_blend`) show here and `engine test` diffs them. They are always present with every field, defaults included, even when the scene has no table. `f32` values widen to `f64` (`0.35` prints as `0.3499999940395355`), the same as components. To write a dumped environment back as `[environment]`, drop the `null` keys and, with a `map`, drop `sky_color`/`ground_color`/`intensity`.
+`environment` and `audio` are the live `[environment]`/`[audio]` settings at that tick, so a system's writes (a day cycle's `map_blend`) show here and `engine test` diffs them. They are always present with every field, defaults included, even when the scene has no table. `f32` values widen to `f64` (`0.35` prints as `0.3499999940395355`), the same as components. To write a dumped environment back as `[environment]`, drop the `null` keys and, with a `map`, drop `sky_color`/`ground_color`/`intensity`; `haze` goes back as an `[environment.haze]` table as it is ([below](#distance-haze)).
 
 **MCP**: each tool's `structuredContent` is exactly that same JSON object (`CallToolResult::structured`) — an agent reading a `weft_run` response sees the identical shape a CLI `--format json` caller would.
 
@@ -212,6 +215,27 @@ layers = [                                      # bottom first, 1-8
 - It's cut into 64 × 64-cell chunks, each with up to five levels chosen by screen-space error and crossfaded like mesh levels; skirts hide the cracks between levels. Every level splits its cells along the collider's diagonal, so the finest is exactly the collider. `render`'s `stats.terrain_chunks` counts the chunks, which also count in `drawables` and each pass's numbers like a mesh entity.
 - The collider needs a `Terrain` on its entity, a `fixed` body, a scale of 1 and a zero offset (`PHYSICS_INVALID_COLLIDER`), and reads the heightmap from the assets dir every operation passes in (`--assets-dir`/`assets_dir`). A `Sim` built in Rust without an `AssetsDir` resource fails with `PHYSICS_NO_ASSET_STORE`. In Rust, `engine_assets::TerrainGrid::height_at`/`normal_at` read the same surface for placement; scenes can't snap to it at load yet.
 - Failures: `SCENE_COMPONENT_ERROR` at load (a non-positive `size`, an inverted `height_range`, 0 or more than 8 layers, a mask on the first layer or none on a later one, a value out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform`, `RENDER_INVALID_TERRAIN` (`context.entity`: a scaled or non-finite `Transform`, or the same checks in a world built in Rust), `ASSET_NOT_FOUND`/`ASSET_HEIGHTMAP_ERROR` from physics and `RENDER_ASSET_ERROR` from `render` for a heightmap, mask or texture that can't be read.
+
+## Distance haze
+
+Aerial perspective: far surfaces fade toward the sky's own color, less higher up ([ADR-0071](docs/decisions/0071-distance-haze-as-analytic-height-fog-per-fragment.md)). It's part of the environment, off by default:
+
+```toml
+[environment.haze]
+density = 0.0008          # extinction per metre at base_height; 0 (the default) is off
+height_falloff = 0.015    # it's 1/e as dense every 1/height_falloff metres up; 0 (the default) is uniform
+base_height = 0.0         # world metres
+start_distance = 20.0     # the first metres of every view ray are clear; 0 by default
+color = "sky"             # the default: the sky in the view direction, blurred; or a linear radiance [r, g, b]
+sun_scatter = 0.2         # 0 (the default) to 1: the shadow-casting sun's light scattered toward the eye
+sun_anisotropy = 0.7      # its Henyey-Greenstein lobe, strictly between -1 and 1
+```
+
+- The transmittance to a surface `d` metres away over level ground is `exp(−density · (d − start_distance))`: 0.002 fades half at ~350 m. With a falloff it's integrated exactly along the ray.
+- It applies to every mesh (opaque, cutout, the blend stand-in, skinned), impostors and terrain, per fragment, before bloom and the tone map. Additive particles are dimmed by it and add nothing. The sky, shadow maps and light probes aren't hazed.
+- The world dump's `environment.haze` always has all seven keys, and a system can write it (a day cycle thinning the haze), like the rest of `[environment]`.
+- With `density = 0` a frame is byte-identical to one rendered before haze existed. With it on, the main pass costs ~0.3–0.9 ms more at 1280×720 on the trail.
+- Failures: `SCENE_PARSE_ERROR` at load for an unknown key or a `color` that isn't `"sky"` or three numbers; `RENDER_INVALID_ENVIRONMENT` at render (the message names `haze.<field>`) for a negative or non-finite value, a non-finite `base_height`, or `sun_anisotropy` outside (−1, 1).
 
 ## Moving bodies (doors, curtains, platforms)
 

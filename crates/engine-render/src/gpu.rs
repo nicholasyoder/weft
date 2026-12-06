@@ -26,7 +26,7 @@ use crate::mipmap;
 use crate::particles::{ParticleEmitter, MAX_PARTICLES};
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries, TerrainGpu};
 use crate::text::{self, GlyphAtlas};
-use engine_core::{EnvironmentSettings, Transform};
+use engine_core::{EnvironmentSettings, Haze, HazeColor, Transform};
 
 /// The offscreen output format `render_scene` reads back. The 3D passes
 /// never write it directly — see `HDR_FORMAT`.
@@ -243,6 +243,10 @@ struct Lights {
     /// The ground standing in below the horizon (ADR-0045), when
     /// `ground_albedo` is set.
     ground: Option<GroundLighting>,
+    /// What the haze scatters toward the eye (ADR-0071), when there's
+    /// haze. The sky's color depends on the prefiltered maps, so `draw()`
+    /// builds the table.
+    haze: Option<HazeColor>,
 }
 
 /// What a frame's ground radiance is made of (ADR-0045). The sky's share
@@ -310,7 +314,27 @@ struct LightingUniforms {
     /// rgb: the scale on the probes' bounce layer, the sky's irradiance
     /// on an upward plane over π (`sky_irradiance`). w: zero.
     probe_bounce: [f32; 4],
+    /// Distance haze (ADR-0071). x: the extinction per metre at the
+    /// camera's height. y: `height_falloff`. z: `start_distance`. w: 1
+    /// with haze. Only the pipelines built with the shaders' `HAZE`
+    /// override read this and what follows.
+    haze: [f32; 4],
+    /// xyz: the camera's position, where every view ray starts. w: zero.
+    haze_origin: [f32; 4],
+    /// rgb: the sun's irradiance times `sun_scatter`. w: `sun_anisotropy`.
+    haze_sun: [f32; 4],
+    /// xyz: the unit direction toward the sun. w: zero.
+    haze_sun_dir: [f32; 4],
+    /// The inscattered color by direction, in the world's frame:
+    /// `HAZE_AZIMUTHS` entries per row of `ibl::HAZE_ELEVATIONS`, rgb.
+    /// Built by `haze_sky_table` each frame.
+    haze_sky: [[f32; 4]; HAZE_SKY_VEC4S],
 }
+
+/// Entries per row of the frame's haze table (ADR-0071), every 15°.
+const HAZE_AZIMUTHS: usize = 24;
+/// `haze_sky`'s length in vec4s.
+const HAZE_SKY_VEC4S: usize = HAZE_AZIMUTHS * ibl::HAZE_ELEVATIONS.len();
 
 /// `ground_lobe`'s length in vec4s.
 const GROUND_LOBE_VEC4S: usize = ibl::SPECULAR_LEVELS as usize * ibl::GROUND_LOBE_ENTRIES / 4;
@@ -457,6 +481,10 @@ struct ParticleFrameUniform {
     view_proj: [[f32; 4]; 4],
     right: [f32; 4],
     up: [f32; 4],
+    /// `LightingUniforms::haze` and `haze_origin` (ADR-0071): a particle's
+    /// light is dimmed by the haze between it and the camera.
+    haze: [f32; 4],
+    haze_origin: [f32; 4],
 }
 
 /// Every live particle in the scene this frame (ADR-0039), evaluated on
@@ -770,9 +798,9 @@ pub struct RenderContext {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     // The 3D pipelines always target `HDR_FORMAT`, whatever the output
     // format, but their sample count follows `Camera.msaa` (ADR-0032), so
-    // they're cached per sample count and built on first use from these
-    // shaders and layouts. `main_pipelines` holds the static, skinned, and
-    // sky pipelines for each count seen; `msaa_supported` is what this
+    // they're cached per sample count, and with or without haze, and built
+    // on first use from these shaders and layouts. `main_pipelines` holds
+    // the static, skinned, and sky pipelines for each pair seen; `msaa_supported` is what this
     // device can do, checked before any of them is built.
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
@@ -780,7 +808,7 @@ pub struct RenderContext {
     skinned_pipeline_layout: wgpu::PipelineLayout,
     sky_shader: wgpu::ShaderModule,
     sky_pipeline_layout: wgpu::PipelineLayout,
-    main_pipelines: HashMap<u32, MainPipelines>,
+    main_pipelines: HashMap<(u32, bool), MainPipelines>,
     msaa_supported: Vec<u32>,
     sampler: wgpu::Sampler,
     // Shared 1x1 white view — the "no texture here" default for *any* of
@@ -942,10 +970,14 @@ pub struct RenderContext {
     /// The sky's irradiance on an upward plane (`ibl::Ibl::sky_up`), for
     /// the ground's radiance (ADR-0045).
     ibl_sky_up: [f32; 3],
+    /// The sky's color for haze, in the map's frame (`ibl::Ibl::haze_sky`,
+    /// ADR-0071).
+    ibl_haze_sky: Vec<[f32; 3]>,
     ibl_specular_b: wgpu::Texture,
     ibl_source_b: Option<IblSource>,
     ibl_irradiance_sh_b: [[f32; 4]; 9],
     ibl_sky_up_b: [f32; 3],
+    ibl_haze_sky_b: Vec<[f32; 3]>,
     // Light probes (ADR-0054). `probe_buffer` (binding 10) holds every
     // probe's box and SH, allocated once at `MAX_LIGHT_PROBES`;
     // `probe_cubes` (binding 11) is a cube array, two cubes per probe,
@@ -1083,7 +1115,15 @@ fn build_pipeline(
     cull_mode: Option<wgpu::Face>,
     depth: Option<(bool, wgpu::CompareFunction)>,
     sample_count: u32,
+    haze: bool,
 ) -> wgpu::RenderPipeline {
+    // A main-pass pipeline that draws haze (ADR-0071) sets the shaders'
+    // `HAZE` override; without it they compile as if haze didn't exist.
+    let constants: &[(&str, f64)] = if haze { &[("HAZE", 1.0)] } else { &[] };
+    let options = || wgpu::PipelineCompilationOptions {
+        constants,
+        ..Default::default()
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -1096,7 +1136,7 @@ fn build_pipeline(
                 _ => "vs_main",
             }),
             buffers: &[Some(vertex_buffer_layout)],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: options(),
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
@@ -1106,7 +1146,7 @@ fn build_pipeline(
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: options(),
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -2385,6 +2425,8 @@ impl RenderContext {
             ibl_source_b: None,
             ibl_irradiance_sh_b: [[0.0; 4]; 9],
             ibl_sky_up_b: [0.0; 3],
+            ibl_haze_sky: Vec::new(),
+            ibl_haze_sky_b: Vec::new(),
             probe_buffer,
             probe_cubes,
             probe_capacity: 0,
@@ -2442,6 +2484,7 @@ impl RenderContext {
                     None,
                     None,
                     1,
+                    false,
                 )
             })
             .clone()
@@ -2456,6 +2499,7 @@ impl RenderContext {
         entry_point: &str,
         cull_mode: Option<wgpu::Face>,
         samples: u32,
+        haze: bool,
     ) -> wgpu::RenderPipeline {
         let (layout, shader, vertex_layout) = if skinned {
             (
@@ -2478,6 +2522,7 @@ impl RenderContext {
             cull_mode,
             Some((true, wgpu::CompareFunction::Less)),
             samples,
+            haze,
         )
     }
 
@@ -2487,9 +2532,10 @@ impl RenderContext {
     fn main_pipelines_for_drawables(
         &mut self,
         samples: u32,
+        haze: bool,
         drawables: &[Drawable],
     ) -> MainPipelines {
-        let mut pipelines = self.main_pipelines_for(samples);
+        let mut pipelines = self.main_pipelines_for(samples, haze);
         let mut built = false;
         for drawable in drawables.iter().filter(|d| d.double_sided) {
             // Skinned exactly when the draw below takes the skinned path.
@@ -2512,6 +2558,7 @@ impl RenderContext {
                 entry_point,
                 None,
                 samples,
+                haze,
             );
             pipelines.two_sided.insert(key, pipeline);
             built = true;
@@ -2532,8 +2579,14 @@ impl RenderContext {
                 AlphaMode::Blend => "fs_main_blend_faded",
             };
             let cull = (!drawable.double_sided).then_some(wgpu::Face::Back);
-            let pipeline =
-                self.build_mesh_pipeline("weft-faded-pipeline", false, entry_point, cull, samples);
+            let pipeline = self.build_mesh_pipeline(
+                "weft-faded-pipeline",
+                false,
+                entry_point,
+                cull,
+                samples,
+                haze,
+            );
             pipelines.faded.insert(key, pipeline);
             built = true;
         }
@@ -2544,6 +2597,7 @@ impl RenderContext {
                 "fs_impostor",
                 None,
                 samples,
+                haze,
             ));
             built = true;
         }
@@ -2564,6 +2618,7 @@ impl RenderContext {
                     Some(wgpu::Face::Back),
                     Some((true, wgpu::CompareFunction::Less)),
                     samples,
+                    haze,
                 )
             };
             pipelines.terrain = Some(build("weft-terrain-pipeline", "fs_terrain"));
@@ -2572,16 +2627,18 @@ impl RenderContext {
             built = true;
         }
         if built {
-            self.main_pipelines.insert(samples, pipelines.clone());
+            self.main_pipelines
+                .insert((samples, haze), pipelines.clone());
         }
         pipelines
     }
 
     /// The static, skinned, and sky pipelines for a main pass with
-    /// `samples` samples per pixel, built on first use (ADR-0032).
-    fn main_pipelines_for(&mut self, samples: u32) -> MainPipelines {
+    /// `samples` samples per pixel, built on first use (ADR-0032), with or
+    /// without haze (ADR-0071).
+    fn main_pipelines_for(&mut self, samples: u32, haze: bool) -> MainPipelines {
         let device = &self.core.device;
-        if let Some(pipelines) = self.main_pipelines.get(&samples) {
+        if let Some(pipelines) = self.main_pipelines.get(&(samples, haze)) {
             return pipelines.clone();
         }
         // One opaque, depth-tested static and skinned pipeline per alpha
@@ -2592,7 +2649,14 @@ impl RenderContext {
         // (its sample mask), and the blend stand-in is opaque, so none of
         // them blends.
         let mesh_pipeline = |label, skinned: bool, entry_point| {
-            self.build_mesh_pipeline(label, skinned, entry_point, Some(wgpu::Face::Back), samples)
+            self.build_mesh_pipeline(
+                label,
+                skinned,
+                entry_point,
+                Some(wgpu::Face::Back),
+                samples,
+                haze,
+            )
         };
         let static_mesh = mesh_pipeline("weft-pipeline", false, "fs_main");
         let skinned = mesh_pipeline("weft-skinned-pipeline", true, "fs_main");
@@ -2667,6 +2731,7 @@ impl RenderContext {
             None,
             Some((false, wgpu::CompareFunction::Less)),
             samples,
+            haze,
         );
         let pipelines = MainPipelines {
             static_mesh,
@@ -2683,7 +2748,8 @@ impl RenderContext {
             sky,
             particles,
         };
-        self.main_pipelines.insert(samples, pipelines.clone());
+        self.main_pipelines
+            .insert((samples, haze), pipelines.clone());
         pipelines
     }
 
@@ -2735,6 +2801,7 @@ impl RenderContext {
         &mut self,
         particles: &ExtractedParticles,
         view_proj: Mat4,
+        lighting: &LightingUniforms,
         store: &engine_assets::AssetStore,
     ) -> Result<Option<(wgpu::Buffer, Vec<(wgpu::BindGroup, std::ops::Range<u32>)>)>, RenderError>
     {
@@ -2786,6 +2853,8 @@ impl RenderContext {
             view_proj: view_proj.to_cols_array_2d(),
             right: particles.right,
             up: particles.up,
+            haze: lighting.haze,
+            haze_origin: lighting.haze_origin,
         };
         self.core
             .queue
@@ -2942,10 +3011,12 @@ impl RenderContext {
         if slot_b {
             self.ibl_irradiance_sh_b = ibl.irradiance_sh;
             self.ibl_sky_up_b = ibl.sky_up;
+            self.ibl_haze_sky_b = ibl.haze_sky;
             self.ibl_source_b = Some(source.clone());
         } else {
             self.ibl_irradiance_sh = ibl.irradiance_sh;
             self.ibl_sky_up = ibl.sky_up;
+            self.ibl_haze_sky = ibl.haze_sky;
             self.ibl_source = Some(source.clone());
         }
         Ok(())
@@ -3327,19 +3398,26 @@ impl RenderContext {
         Ok(())
     }
 
-    /// The frame's tables (ADR-0058) for `cache`'s drawables at `msaa`
-    /// samples: kept while neither changes, else rebuilt. A rebuild interns
+    /// The frame's tables (ADR-0058) for `cache`'s drawables and the main
+    /// pipelines for `pipelines` (the sample count, and whether there's
+    /// haze, ADR-0071): kept while neither changes, else rebuilt. A rebuild interns
     /// only the drawables that changed (`DrawIds`), then numbers every
     /// material and class in first-use order through plain arrays, exactly
     /// as `FrameDraws::material` and `Classes::id` would. The views'
     /// memos key their batches on the tables' id.
-    fn frame_tables(&self, cache: &mut DrawableCache, msaa: u32, main_pipelines: &MainPipelines) {
-        let key = (cache.list, msaa);
+    fn frame_tables(
+        &self,
+        cache: &mut DrawableCache,
+        pipelines: (u32, bool),
+        main_pipelines: &MainPipelines,
+    ) {
+        let key = (cache.list, pipelines);
         if cache.tables.as_ref().is_some_and(|t| t.key == key) {
             return;
         }
-        if cache.interned.msaa != msaa || cache.interned.is_bloated(cache.drawables.len()) {
-            cache.forget_ids(msaa);
+        if cache.interned.pipelines != pipelines || cache.interned.is_bloated(cache.drawables.len())
+        {
+            cache.forget_ids(pipelines);
         }
         for i in 0..cache.drawables.len() {
             if cache.ids[i].is_some() {
@@ -4211,7 +4289,8 @@ impl RenderContext {
         if !probes.is_empty() {
             self.ensure_probes(probes, cache, lights, &asset_store)?;
         }
-        let main_pipelines = self.main_pipelines_for_drawables(msaa, &cache.drawables);
+        let main_pipelines =
+            self.main_pipelines_for_drawables(msaa, lights.haze.is_some(), &cache.drawables);
         let ui_pipeline = self.ui_pipeline_for(color_format);
         let tonemap_pipeline = self.tonemap_pipeline_for(color_format);
         let (depth_view, msaa_view, hdr_view, tonemap_bind_group, bloom_chain) = {
@@ -4302,7 +4381,7 @@ impl RenderContext {
         // to its own) replayed when their view and the tables are what they
         // were, all in one set of draw buffers.
         self.prepare_cached(cache, &asset_store)?;
-        self.frame_tables(cache, msaa, &main_pipelines);
+        self.frame_tables(cache, (msaa, lights.haze.is_some()), &main_pipelines);
         let DrawableCache {
             tables,
             views: memos,
@@ -4448,6 +4527,15 @@ impl RenderContext {
                 ([n as f32, 0.0, 0.0, 0.0], [r, g, b, 0.0])
             }
         };
+        let haze_sky = match &lights.haze {
+            None => [[0.0; 4]; HAZE_SKY_VEC4S],
+            Some(color) => haze_sky_table(
+                color,
+                &lights.uniforms,
+                &self.ibl_haze_sky,
+                &self.ibl_haze_sky_b,
+            ),
+        };
         let uniforms = LightingUniforms {
             irradiance_sh: self.ibl_irradiance_sh,
             irradiance_sh_b: self.ibl_irradiance_sh_b,
@@ -4455,6 +4543,7 @@ impl RenderContext {
             ground_lobe,
             probe_count,
             probe_bounce,
+            haze_sky,
             ..lights.uniforms
         };
         self.core
@@ -4467,7 +4556,8 @@ impl RenderContext {
             bytemuck::cast_slice(&lights.list),
         );
 
-        let particle_draws = self.prepare_particles(particles, view_proj, &asset_store)?;
+        let particle_draws =
+            self.prepare_particles(particles, view_proj, &uniforms, &asset_store)?;
 
         let mut ui_buffers: Vec<(wgpu::Buffer, wgpu::Buffer, u32)> = Vec::new();
         let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
@@ -5252,6 +5342,8 @@ struct EnvironmentLighting {
     params_b: [f32; 4],
     /// `ground_albedo`, validated (ADR-0045).
     ground_albedo: Option<[f32; 3]>,
+    /// The haze, validated, when its density is above 0 (ADR-0071).
+    haze: Option<Haze>,
 }
 
 /// `ibl::ground_lobe()` packed four to a vec4 for the lighting uniform,
@@ -5326,6 +5418,7 @@ fn environment_lighting(
     let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
     let non_negative = |value: f32| value.is_finite() && value >= 0.0;
     let max_lod = (ibl::SPECULAR_LEVELS - 1) as f32;
+    let haze = validate_haze(&environment.haze)?;
     let size = environment.sun_disc_size;
     if !(size.is_finite() && (0.0..=MAX_SUN_DISC_SIZE).contains(&size)) {
         return invalid(format!(
@@ -5402,6 +5495,7 @@ fn environment_lighting(
                 source_b,
                 params_b,
                 ground_albedo: environment.ground_albedo,
+                haze,
             })
         }
         None => {
@@ -5430,9 +5524,130 @@ fn environment_lighting(
                 source_b,
                 params_b,
                 ground_albedo: None,
+                haze,
             })
         }
     }
+}
+
+/// Validates `[environment.haze]` (ADR-0071), and returns it when it's on.
+fn validate_haze(haze: &Haze) -> Result<Option<Haze>, RenderError> {
+    let invalid = |reason: String| Err(RenderError::InvalidEnvironment(reason));
+    let non_negative = |value: f32| value.is_finite() && value >= 0.0;
+    for (name, value) in [
+        ("density", haze.density),
+        ("height_falloff", haze.height_falloff),
+        ("start_distance", haze.start_distance),
+        ("sun_scatter", haze.sun_scatter),
+    ] {
+        if !non_negative(value) {
+            return invalid(format!(
+                "haze.{name} must be a finite, non-negative number (got {value})"
+            ));
+        }
+    }
+    if !haze.base_height.is_finite() {
+        return invalid(format!(
+            "haze.base_height must be a finite height in metres (got {})",
+            haze.base_height
+        ));
+    }
+    let g = haze.sun_anisotropy;
+    if !(g.is_finite() && g > -1.0 && g < 1.0) {
+        return invalid(format!(
+            "haze.sun_anisotropy must be a finite number strictly between -1 and 1 (got {g})"
+        ));
+    }
+    if let HazeColor::Linear(color) = haze.color {
+        if !color.iter().all(|&c| non_negative(c)) {
+            return invalid(format!(
+                "haze.color must be \"sky\" or three finite, non-negative radiances \
+                 (got {color:?})"
+            ));
+        }
+    }
+    Ok((haze.density > 0.0).then(|| haze.clone()))
+}
+
+/// The haze's part of the lighting uniform (ADR-0071), all but the sky's
+/// table: the extinction at the camera's height (the exponent clamped, so
+/// a camera far below `base_height` can't overflow it), and the sun's
+/// scattered light from the shadow-casting directional light, if any.
+fn haze_uniforms(
+    haze: &Haze,
+    camera: Vec3,
+    sun: Option<(Vec3, [f32; 3])>,
+) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
+    let exponent = (-haze.height_falloff * (camera.y - haze.base_height)).clamp(-80.0, 80.0);
+    let at_camera = haze.density * exponent.exp();
+    let (sun_light, toward) = match sun {
+        Some((direction, irradiance)) if direction.length_squared() > 0.0 => (
+            irradiance.map(|e| e * haze.sun_scatter),
+            -direction.normalize(),
+        ),
+        _ => ([0.0; 3], Vec3::ZERO),
+    };
+    (
+        [at_camera, haze.height_falloff, haze.start_distance, 1.0],
+        camera.extend(0.0).to_array(),
+        [
+            sun_light[0],
+            sun_light[1],
+            sun_light[2],
+            haze.sun_anisotropy,
+        ],
+        toward.extend(0.0).to_array(),
+    )
+}
+
+/// The haze's inscattered color by world direction this frame (ADR-0071):
+/// a fixed color everywhere, or the sky's, each map's own table turned by
+/// its rotation and weighted exactly as the shader weights the two maps'
+/// lighting (`sky_irradiance`'s weights).
+fn haze_sky_table(
+    color: &HazeColor,
+    uniforms: &LightingUniforms,
+    sky: &[[f32; 3]],
+    sky_b: &[[f32; 3]],
+) -> [[f32; 4]; HAZE_SKY_VEC4S] {
+    if let HazeColor::Linear([r, g, b]) = *color {
+        return [[r, g, b, 0.0]; HAZE_SKY_VEC4S];
+    }
+    let blend = uniforms.ibl_b[3];
+    let (weight, weight_b) = if blend > 0.0 {
+        (uniforms.ibl[0] * (1.0 - blend), uniforms.ibl_b[0] * blend)
+    } else {
+        (uniforms.ibl[0], 0.0)
+    };
+    // `environment_dir` in pbr_fragment.wgsl: the world direction in a
+    // map's own frame.
+    let turn = |d: [f32; 3], c: f32, s: f32| [c * d[0] - s * d[2], d[1], s * d[0] + c * d[2]];
+    let mut table = [[0.0; 4]; HAZE_SKY_VEC4S];
+    for (row, &elevation) in ibl::HAZE_ELEVATIONS.iter().enumerate() {
+        for k in 0..HAZE_AZIMUTHS {
+            let dir = ibl::haze_direction(ibl::haze_azimuth(k, HAZE_AZIMUTHS), elevation);
+            let a = ibl::haze_lookup(
+                sky,
+                ibl::HAZE_MAP_AZIMUTHS,
+                row,
+                turn(dir, uniforms.ibl[1], uniforms.ibl[2]),
+            );
+            let mut rgb = a.map(|c| c * weight);
+            if weight_b > 0.0 {
+                let b = ibl::haze_lookup(
+                    sky_b,
+                    ibl::HAZE_MAP_AZIMUTHS,
+                    row,
+                    turn(dir, uniforms.ibl_b[1], uniforms.ibl_b[2]),
+                );
+                for (c, v) in rgb.iter_mut().zip(b) {
+                    *c += v * weight_b;
+                }
+            }
+            table[row * HAZE_AZIMUTHS + k] = [rgb[0], rgb[1], rgb[2], 0.0];
+        }
+    }
+    table
 }
 
 /// Irradiance over π that the directional lights give an open, upward-
@@ -6024,7 +6239,21 @@ fn extract_scene(
         ground_lobe: [[0.0; 4]; GROUND_LOBE_VEC4S],
         probe_count: [0.0; 4],
         probe_bounce: [0.0; 4],
+        haze: [0.0; 4],
+        haze_origin: [0.0; 4],
+        haze_sun: [0.0; 4],
+        haze_sun_dir: [0.0; 4],
+        haze_sky: [[0.0; 4]; HAZE_SKY_VEC4S],
     };
+    let mut uniforms = uniforms;
+    if let Some(haze) = &environment_lighting.haze {
+        (
+            uniforms.haze,
+            uniforms.haze_origin,
+            uniforms.haze_sun,
+            uniforms.haze_sun_dir,
+        ) = haze_uniforms(haze, camera_transform.position, sun_light);
+    }
     let ground = environment_lighting
         .ground_albedo
         .map(|albedo| GroundLighting {
@@ -6037,6 +6266,7 @@ fn extract_scene(
         shadow_views,
         shadow_cones,
         ground,
+        haze: environment_lighting.haze.as_ref().map(|h| h.color),
     };
 
     let projection = glam::camera::rh::proj::directx::perspective(
@@ -7048,6 +7278,39 @@ mod tests {
     use crate::batch::{sphere_in_frustum, world_sphere};
     use crate::components::MeshRef;
     use glam::Vec2;
+
+    /// The frame's haze table (ADR-0071): a fixed color fills it; the sky
+    /// is each map's table turned by its rotation and weighted by its
+    /// intensity, and the crossfade mixes the two by `map_blend`.
+    #[test]
+    fn the_haze_table_turns_and_weights_each_maps_sky() {
+        // A map's table that is 1 at azimuth 0 in its own frame, 0
+        // elsewhere, and another that is 2 everywhere.
+        let n = ibl::HAZE_MAP_AZIMUTHS;
+        let rows = ibl::HAZE_ELEVATIONS.len();
+        let spike: Vec<[f32; 3]> = (0..rows * n)
+            .map(|i| if i % n == n / 2 { [1.0; 3] } else { [0.0; 3] })
+            .collect();
+        let flat = vec![[2.0; 3]; rows * n];
+        let mut uniforms: LightingUniforms = bytemuck::Zeroable::zeroed();
+        let fixed = haze_sky_table(&HazeColor::Linear([0.1, 0.2, 0.3]), &uniforms, &[], &[]);
+        assert!(fixed.iter().all(|e| *e == [0.1, 0.2, 0.3, 0.0]));
+
+        // Turned 90° (counter-clockwise from above): the map's +X is
+        // the world's −Z, azimuth −90°, entry 6 of 24.
+        let turn = 90f32.to_radians();
+        uniforms.ibl = [0.5, turn.cos(), turn.sin(), 5.0];
+        let table = haze_sky_table(&HazeColor::Sky, &uniforms, &spike, &flat);
+        let lit: Vec<usize> = (0..HAZE_AZIMUTHS).filter(|&k| table[k][0] > 0.25).collect();
+        assert_eq!(lit, vec![6], "{:?}", &table[..HAZE_AZIMUTHS]);
+        assert!((table[6][0] - 0.5).abs() < 1e-5);
+
+        // Halfway to the flat map at intensity 1.5.
+        uniforms.ibl_b = [1.5, 1.0, 0.0, 0.5];
+        let table = haze_sky_table(&HazeColor::Sky, &uniforms, &spike, &flat);
+        assert!((table[6][0] - (0.25 + 1.5)).abs() < 1e-5);
+        assert!((table[0][0] - 1.5).abs() < 1e-5);
+    }
 
     /// `extract_scene` into a cache of its own.
     fn extract_scene(

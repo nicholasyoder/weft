@@ -127,6 +127,7 @@ mod tests {
             [
                 "ground_albedo",
                 "ground_color",
+                "haze",
                 "intensity",
                 "map",
                 "map_b",
@@ -149,6 +150,27 @@ mod tests {
         assert!(environment["map"].is_null() && environment["map_b"].is_null());
         assert_eq!(environment["map_blend"], 0.0);
         assert_eq!(environment["intensity"], f64::from(0.35f32));
+        // The haze (ADR-0071) is a table of its own, off, in full.
+        let haze: Vec<&str> = environment["haze"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        assert_eq!(
+            haze,
+            [
+                "base_height",
+                "color",
+                "density",
+                "height_falloff",
+                "start_distance",
+                "sun_anisotropy",
+                "sun_scatter",
+            ]
+        );
+        assert_eq!(environment["haze"]["density"], 0.0);
+        assert_eq!(environment["haze"]["color"], "sky");
         assert_eq!(
             dumped["audio"],
             serde_json::json!({ "master": 1.0, "music": 1.0, "sfx": 1.0 })
@@ -158,9 +180,14 @@ mod tests {
         sim.resources
             .required_mut::<EnvironmentSettings>()
             .map_blend = 0.25;
+        sim.resources
+            .required_mut::<EnvironmentSettings>()
+            .haze
+            .density = 0.5;
         sim.resources.required_mut::<AudioSettings>().music = 0.5;
         let dumped = sim_to_json(&sim, 0, DUMPERS);
         assert_eq!(dumped["environment"]["map_blend"], 0.25);
+        assert_eq!(dumped["environment"]["haze"]["density"], 0.5);
         assert_eq!(dumped["audio"]["music"], 0.5);
     }
 }

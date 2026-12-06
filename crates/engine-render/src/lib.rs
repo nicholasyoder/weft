@@ -20,7 +20,7 @@ pub use components::{
     MeshLod, MeshRef, Text, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE,
     LOD_MIN_RATIO, MAX_IMPOSTOR_VIEWS, MAX_LOD_LEVELS,
 };
-pub use engine_core::EnvironmentSettings;
+pub use engine_core::{EnvironmentSettings, Haze, HazeColor};
 pub use error::RenderError;
 pub use gpu::{
     render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE, MAX_LIGHT_PROBES,

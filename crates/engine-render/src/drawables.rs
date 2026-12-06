@@ -841,17 +841,17 @@ impl DrawableCache {
     /// drawables of one mesh could hold different buffers and batch apart.
     pub fn forget_prepared(&mut self) {
         self.prepared.iter_mut().for_each(|p| *p = None);
-        self.forget_ids(0);
+        self.forget_ids((0, false));
         self.list = fresh_generation();
     }
 
     /// Forgets every drawable's interned numbers and what they number,
-    /// which holds GPU handles; `msaa` is the sample count the new ones
-    /// are for.
-    pub fn forget_ids(&mut self, msaa: u32) {
+    /// which holds GPU handles; `pipelines` is the sample count and haze
+    /// (ADR-0071) of the main pipelines the new ones are for.
+    pub fn forget_ids(&mut self, pipelines: (u32, bool)) {
         self.ids.iter_mut().for_each(|i| *i = None);
         self.interned = Interned {
-            msaa,
+            pipelines,
             ..Interned::default()
         };
     }
@@ -909,13 +909,15 @@ impl<K: std::hash::Hash + Eq + Clone> Interner<K> {
 /// The materials (by bits) and draw keys the drawables' `DrawIds` number.
 /// A key's `material` is an interned material, not an offset; in a shadow
 /// key, `NO_MATERIAL` for a depth-only draw. Never shrunk, only dropped
-/// whole (`DrawableCache::forget_ids`), when the sample count changes or
+/// whole (`DrawableCache::forget_ids`), when the sample count or the
+/// haze (which pick the main pipelines) changes, or
 /// it grows well past what the drawables use (materials that animate add
 /// one a frame).
 #[derive(Default)]
 pub(crate) struct Interned {
-    /// The sample count the main keys' pipelines are for.
-    pub msaa: u32,
+    /// The sample count, and whether there's haze (ADR-0071), that the
+    /// main keys' pipelines are for.
+    pub pipelines: (u32, bool),
     pub materials: Interner<[u32; MATERIAL_WORDS]>,
     pub main: Interner<DrawKey>,
     pub shadow: Interner<DrawKey>,
@@ -935,13 +937,13 @@ impl Interned {
 }
 
 /// What a frame's mesh passes share, derived from the drawables alone
-/// (and the sample count, which picks the main pipelines): the model
+/// (and the sample count and haze, which pick the main pipelines): the model
 /// matrices and material table, each drawable's class in the main pass
 /// and in the shadow views, and its bounds. Rebuilt only when the list
 /// changes (ADR-0058).
 pub(crate) struct FrameTables {
-    /// `(DrawableCache::list, msaa)` it was built for.
-    pub key: (u64, u32),
+    /// `(DrawableCache::list, (msaa, haze))` it was built for.
+    pub key: (u64, (u32, bool)),
     /// A generation of its own, which batches key on. Kept by a rebuild
     /// that leaves every class as it was (ADR-0065).
     pub id: u64,

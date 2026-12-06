@@ -36,6 +36,9 @@
 /// environment above the horizon, re-derived every frame so it follows a
 /// day cycle. The visible sky is unchanged.
 ///
+/// `haze` is aerial perspective (ADR-0071): exponential height fog that
+/// fades what's far toward the sky's color, off by default.
+///
 /// `engine inspect` dumps it whole, as the world's `environment` key
 /// (ADR-0041), field names as in `[environment]`, `null` for an absent
 /// map.
@@ -92,6 +95,115 @@ pub struct EnvironmentSettings {
     /// Only valid with a `map`, since the fallback environment already has
     /// its own `ground_color`.
     pub ground_albedo: Option<[f32; 3]>,
+    /// Distance haze (ADR-0071), `[environment.haze]`. Off at its default
+    /// (`density = 0`).
+    pub haze: Haze,
+}
+
+/// Aerial perspective (ADR-0071): exponential height fog between the
+/// camera and every surface, `[environment.haze]`.
+///
+/// The fog's extinction at height `y` is `density · exp(−height_falloff ·
+/// (y − base_height))` per metre. Along the view ray to a surface, past
+/// `start_distance`, it's integrated exactly, giving a transmittance `T`, and the surface is drawn
+/// as `T · surface + (1 − T) · inscatter`. The inscattered light is the
+/// sky's own color in the view direction (`color = "sky"`: the
+/// environment above the horizon, blurred, so a far ridge fades into the
+/// sky behind it) or a fixed linear radiance, plus, with `sun_scatter`,
+/// the shadow-casting sun's light scattered toward the eye (a
+/// Henyey-Greenstein lobe of `sun_anisotropy`). The sky itself is never
+/// hazed: it's already the view through the whole atmosphere.
+///
+/// Every field is optional in a scene. `density = 0` (the default) turns
+/// it off, and the frame is then byte-identical to one without haze.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Haze {
+    /// Extinction per metre at `base_height`. `T = exp(−density · d)`
+    /// over a level distance `d` (without falloff): 0.002 fades 50% at
+    /// 350 m. Finite and non-negative; 0 is off.
+    pub density: f32,
+    /// How fast the haze thins with height, per metre: it's `1/e` as
+    /// dense `1 / height_falloff` metres above `base_height`. 0 (the
+    /// default) is uniform. Finite and non-negative.
+    pub height_falloff: f32,
+    /// The height, in world metres, at which the extinction is `density`.
+    pub base_height: f32,
+    /// How far from the camera, in metres, the haze begins: the first
+    /// `start_distance` of every view ray is clear. 0 by default. A start
+    /// keeps an exaggerated haze, thick enough for a few hundred metres
+    /// to recede, from veiling the shadows at the player's feet. Finite
+    /// and non-negative.
+    pub start_distance: f32,
+    /// The inscattered light: `"sky"` (the default) or a linear radiance
+    /// `[r, g, b]`.
+    pub color: HazeColor,
+    /// How much of the shadow-casting directional `Light` the haze
+    /// scatters toward the eye, from 0 (none, the default) to 1 (all of
+    /// its extinction is scattering of that sun). Finite and non-negative.
+    pub sun_scatter: f32,
+    /// The sun's scattering lobe, Henyey-Greenstein's `g`: 0 scatters
+    /// evenly, toward 1 a tighter glow around the sun. 0.7 by default.
+    /// Strictly between −1 and 1.
+    pub sun_anisotropy: f32,
+}
+
+impl Haze {
+    /// No haze: what every scene has unless it sets a `density`.
+    pub const OFF: Haze = Haze {
+        density: 0.0,
+        height_falloff: 0.0,
+        base_height: 0.0,
+        start_distance: 0.0,
+        color: HazeColor::Sky,
+        sun_scatter: 0.0,
+        sun_anisotropy: 0.7,
+    };
+}
+
+impl Default for Haze {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
+/// What the haze scatters toward the eye, besides the sun (ADR-0071).
+/// Written `"sky"` or `[r, g, b]`, and dumped the same way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HazeColor {
+    /// The environment's radiance above the horizon in the view
+    /// direction (the horizon's, looking down), blurred over ~10°.
+    Sky,
+    /// A fixed linear radiance.
+    Linear([f32; 3]),
+}
+
+impl serde::Serialize for HazeColor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            HazeColor::Sky => serializer.serialize_str("sky"),
+            HazeColor::Linear(rgb) => rgb.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for HazeColor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Name(String),
+            Linear([f32; 3]),
+        }
+        let bad = || {
+            serde::de::Error::custom("haze `color` must be \"sky\" or a linear radiance [r, g, b]")
+        };
+        match Raw::deserialize(deserializer).map_err(|_: D::Error| bad())? {
+            Raw::Name(name) if name == "sky" => Ok(HazeColor::Sky),
+            Raw::Name(_) => Err(bad()),
+            Raw::Linear(rgb) => Ok(HazeColor::Linear(rgb)),
+        }
+    }
 }
 
 impl Default for EnvironmentSettings {
@@ -112,6 +224,7 @@ impl Default for EnvironmentSettings {
             sun_disc_size: 0.53,
             sun_disc_intensity: 1.0,
             ground_albedo: None,
+            haze: Haze::OFF,
         }
     }
 }
@@ -140,7 +253,36 @@ mod tests {
                 sun_disc_size: 0.53,
                 sun_disc_intensity: 1.0,
                 ground_albedo: None,
+                haze: Haze {
+                    density: 0.0,
+                    height_falloff: 0.0,
+                    base_height: 0.0,
+                    start_distance: 0.0,
+                    color: HazeColor::Sky,
+                    sun_scatter: 0.0,
+                    sun_anisotropy: 0.7,
+                },
             }
         );
+    }
+
+    #[test]
+    fn haze_color_is_sky_or_a_linear_radiance_both_ways() {
+        let sky: Haze = serde_json::from_str(r#"{"density": 0.002}"#).unwrap();
+        assert_eq!(sky.color, HazeColor::Sky);
+        assert_eq!(serde_json::to_value(sky.color).unwrap(), "sky");
+        let rgb: Haze = serde_json::from_str(r#"{"color": [0.5, 0.6, 0.7]}"#).unwrap();
+        assert_eq!(rgb.color, HazeColor::Linear([0.5, 0.6, 0.7]));
+        assert_eq!(
+            serde_json::to_value(rgb.color).unwrap(),
+            serde_json::json!([0.5f32, 0.6f32, 0.7f32])
+        );
+        for bad in [
+            r#"{"color": "fog"}"#,
+            r#"{"color": [1, 2]}"#,
+            r#"{"colour": "sky"}"#,
+        ] {
+            assert!(serde_json::from_str::<Haze>(bad).is_err(), "{bad}");
+        }
     }
 }

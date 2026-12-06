@@ -78,7 +78,16 @@ async fn weft_inspect_dumps_the_environment_and_audio() {
     )
     .await;
     assert!(world["environment"]["map"].is_null(), "{world}");
-    assert_eq!(world["environment"].as_object().unwrap().len(), 15);
+    assert_eq!(world["environment"].as_object().unwrap().len(), 16);
+    // Distance haze (ADR-0071), off, every field present.
+    assert_eq!(
+        world["environment"]["haze"],
+        json!({
+            "density": 0.0, "height_falloff": 0.0, "base_height": 0.0,
+            "start_distance": 0.0, "color": "sky", "sun_scatter": 0.0,
+            "sun_anisotropy": 0.699999988079071,
+        })
+    );
     assert_eq!(world["environment"]["sun_disc_intensity"], 1.0);
     assert!(world["environment"]["ground_albedo"].is_null(), "{world}");
     assert_eq!(world["environment"]["map_blend"], 0.0);

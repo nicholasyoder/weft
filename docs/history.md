@@ -1856,3 +1856,50 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - These look choices are logged as *trail P25*.
 - `step_height` stays 0.25 for roots and stones, though the seams that needed it are gone (*P4*).
 - Measured with a temporary bench (a game example on a reused context), deleted before the commit.
+
+## Phase 76 — Distance haze — **done** (2026-12-05)
+
+**Goal**: the trail's last M1 blocker, "Distance haze" (*trail P10*): aerial perspective, height and distance fog toward the sky's color, so the far slopes and the far wood recede. Off by default, so the campsite and the alley render byte-identically. See [ADR-0071](decisions/0071-distance-haze-as-analytic-height-fog-per-fragment.md).
+
+- **Settings.** `EnvironmentSettings::haze`, a `Haze` in `engine-types` (`density`, `height_falloff`, `base_height`, `start_distance`, `color`, `sun_scatter`, `sun_anisotropy`), read from `[environment.haze]`.
+  - `HazeColor` is `"sky"` or a linear `[r, g, b]`, both ways in serde. `Haze::OFF` (density 0) is the default.
+  - The world dump's `environment.haze` always has all seven keys, and a system's write shows there. — **done**
+- **Validation.** A malformed table (an unknown key, a bad `color`) is `SCENE_PARSE_ERROR` at load. A bad value is `RENDER_INVALID_ENVIRONMENT` at render, naming `haze.<field>`, since a system can write one too. — **done**
+- **The sky's color.** `ibl::haze_sky`: a 48 × 5 table per map (and per fallback gradient) of the upper hemisphere at 0°, 10°, 25°, 45° and 90°, vMF-blurred (κ = 64) over a 128-wide downsample, built with the IBL. Each frame `haze_sky_table` turns and weights the two maps' tables as the IBL does into a 24 × 5 world table in the lighting uniform. An explicit color fills it. — **done**
+- **Shading.** `apply_haze()` in `pbr_fragment.wgsl`: the height fog's optical depth integrated in closed form past `start_distance` (a series near level, exponents clamped to ±80), inscatter from the sky table plus the sun's irradiance × `sun_scatter` × a Henyey–Greenstein lobe.
+  - It ends every main-pass entry point (opaque, cutout, blend after its alpha multiply, faded twins, skinned), the terrain's two and the impostor's.
+  - Particles multiply their light by the transmittance at their centre, in the vertex shader, with no inscatter.
+  - The sky, the shadow views and the light-probe captures aren't hazed. — **done**
+- **Off is byte-identical.** The haze code sits behind `override HAZE: bool`. The main-pass pipelines, the frame tables and the interned pipeline ids are keyed by `(samples, haze)`. — **done**
+- **Trail.** `scenes/trail.toml` turns it on: `density = 0.0008`, `height_falloff = 0.015`, `base_height = 0`, `start_distance = 20`, `sun_scatter = 0.2`, `color = "sky"`. — **done**
+
+**Definition of done**:
+- Tests:
+  - New `crates/engine-render/tests/haze.rs` (9): density 0 is byte-identical to no table; a level ray's transmittance is `exp(−σ(d − start))`; a climbing ray's is the exact integral; every alpha mode fades to the haze color; `"sky"` haze takes the environment's color; the sky is unhazed and a far wall meets it; particles are dimmed with nothing added; bad values fail by code; a reused context follows the haze on and off like fresh ones.
+  - `engine-render/tests/terrain.rs`: haze fades a terrain like any surface. `impostor.rs`: thick haze hides a far impostor.
+  - New `crates/engine-cli/tests/haze.rs` (3): `render` hazes the far cube and leaves the near one exactly, with a map and without; `inspect` shows the haze in full; bad settings fail with stable codes. `environment_crossfade.rs`'s round trip writes the dumped haze back. `engine-mcp/tests/world_dump.rs` checks the 16 environment keys and the default haze.
+  - Unit tests: `Haze`'s color both ways (`engine-types`), the haze table and its lookup (`ibl`, 2), the turned and weighted frame table (`gpu`), and the dump's `haze` and a write of it (`engine-core::inspect`).
+- Measured on the trail (release, radv on an RX 9060 XT, 1280×720, medians of 15 frames on a reused context, two runs each):
+
+  | View | Haze off | Haze on |
+  |---|---|---|
+  | Start | 21.1 ms | 21.4 ms |
+  | Switchback | 26.6 ms | 27.6 ms |
+  | Down | 25.8 ms | 26.2 ms |
+  | Top | 24.5 ms | 25.1 ms |
+  | Tread | 15.6 ms | 15.5 ms |
+  | Walking | 44.6 ms | 45.0 ms |
+
+  At Phase 75's bench framings (start, switchback, down, top, tread) it's +0.5, +0.9, +0.6, +0.7 and 0.0 ms, walking +0.6 ms. The first frame with haze builds a second set of main pipelines, lost in the first frame's load.
+- Screenshots, reviewed: `games/trail/screenshots/2026-12-05-haze.jpg` (`trail render`), `-switchback`, `-down`, `-top` and `-tread`. The earlier sets are kept.
+  - The far wood and the far slopes lift toward the sky's pale blue, most where the ground falls away (`-down`, `-top`). The near ground, the path and the shade at the player's feet are unchanged, and the tread view, all within 20 m, has none.
+  - The `-down`, `-top` and `-tread` views are the impostor set's framings; the terrain set's three were framed differently, so those compare against the impostor set and against haze-off renders of the same views.
+- The campsite and the alley at ticks 60 and 400 render byte-identically to Phase 75.
+- Gate: `cargo nextest run` for the touched crates and the three games (698 tests), doc-tests, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- With haze behind a uniform branch only, campsite and alley frames differed from Phase 75's by one LSB in 1–3 pixels: radv's code generation moved around the never-taken code (`if (true)` showed the same thing). The pipeline-overridable constant fixed it. Then a reused context kept drawing with cached haze-less pipelines after haze came on, until the frame tables and interned ids were keyed by haze too.
+- The specular cube's blurriest mip was the obvious source for the inscatter, but its lower half is the ground (`ground_albedo` zeroes the map below the horizon) and its blur reaches across the horizon, so the horizon would come out darker than the sky just above it. The table blurs the upper hemisphere only.
+- Without `start_distance`, a haze thick enough to show at 200 m veiled the shadows at the player's feet. The trail keeps the first 20 m clear.
+- Density was tried at 0.0015, 0.0012, 0.001 and 0.0008. 0.0015 read as fog in the wood 100–200 m off; 0.0008 is the subtle one. Logged as *trail P26*, with the unshaded haze as *P27*.
+- Measured with a temporary bench (a game example on a reused context, `HAZE=0` turning it off), deleted before the commit.

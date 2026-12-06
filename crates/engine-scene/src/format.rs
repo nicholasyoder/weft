@@ -94,6 +94,9 @@ pub(crate) struct EnvironmentMeta {
     /// A lit ground standing in for the map below its horizon, in the
     /// lighting only (ADR-0045).
     pub ground_albedo: Option<[f32; 3]>,
+    /// Distance haze (ADR-0071), `[environment.haze]`: valid with or
+    /// without a map, every key optional, off unless `density > 0`.
+    pub haze: engine_core::Haze,
 }
 
 /// `[environment]` exactly as written, before defaults.
@@ -115,6 +118,7 @@ pub(crate) struct RawEnvironmentMeta {
     sun_disc_size: Option<f32>,
     sun_disc_intensity: Option<f32>,
     ground_albedo: Option<[f32; 3]>,
+    haze: Option<engine_core::Haze>,
 }
 
 impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
@@ -183,6 +187,7 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
             sun_disc_size: raw.sun_disc_size.unwrap_or_else(default_sun_disc_size),
             sun_disc_intensity: raw.sun_disc_intensity.unwrap_or(1.0),
             ground_albedo: raw.ground_albedo,
+            haze: raw.haze.unwrap_or_default(),
         })
     }
 }
@@ -214,6 +219,7 @@ impl Default for EnvironmentMeta {
             sun_disc_size: default_sun_disc_size(),
             sun_disc_intensity: 1.0,
             ground_albedo: None,
+            haze: engine_core::Haze::OFF,
         }
     }
 }

@@ -95,6 +95,20 @@ struct Lighting {
     // rgb: how bright the sky is this frame for the probes' bounce layer
     // (the environment's upward irradiance over pi). w: unused.
     probe_bounce: vec4<f32>,
+    // Distance haze (ADR-0071). x: extinction per metre at the camera's
+    // height. y: its height falloff per metre. z: the distance it starts
+    // at. w: 1 with haze. Only pipelines built with the `HAZE` override
+    // read any of this; see `apply_haze` in pbr_fragment.wgsl.
+    haze: vec4<f32>,
+    // xyz: the camera's position.
+    haze_origin: vec4<f32>,
+    // rgb: the sun's irradiance times its scatter. w: its lobe's g.
+    haze_sun: vec4<f32>,
+    // xyz: the unit direction toward the sun.
+    haze_sun_dir: vec4<f32>,
+    // The inscattered color by world direction: HAZE_AZIMUTHS entries per
+    // row, one row per HAZE_ELEVATIONS (gpu.rs, ibl.rs).
+    haze_sky: array<vec4<f32>, 120>,
 };
 
 // One light probe (ADR-0054): its box (`box_min`/`box_max`; `box_min.w`
