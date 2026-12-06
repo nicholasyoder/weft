@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use engine_assets::animation::AnimationClip;
 use engine_assets::skeleton::Skeleton;
@@ -13,11 +14,12 @@ use crate::sampling;
 /// the same "cache keyed by content hash, decoded once, reused every tick"
 /// shape `engine-render`'s `mesh_cache`/`texture_cache`/`font_cache`
 /// already use, applied here to a cross-tick simulation resource instead
-/// of a render-only one (see ADR-0015).
+/// of a render-only one (see ADR-0015). Entries are `Arc`s so a tick can
+/// hold a skeleton and two clips at once without re-borrowing the cache.
 #[derive(Default)]
 pub struct AnimCache {
-    skeletons: HashMap<String, Skeleton>,
-    clips: HashMap<String, AnimationClip>,
+    skeletons: HashMap<String, Arc<Skeleton>>,
+    clips: HashMap<String, Arc<AnimationClip>>,
 }
 
 /// Converts an `AssetError` (unresolvable hash, corrupt asset bytes) into
@@ -29,43 +31,106 @@ fn to_system_error(e: AssetError) -> SystemError {
 }
 
 impl AnimCache {
-    /// Decodes and caches the skeleton at `hash` if not already cached.
-    /// Compare to a missing `AssetsDir` (see `animation_step`), which *is*
-    /// a legitimate silent no-op — "no asset store configured at all" is a
-    /// valid engine-wide state; "this specific hash doesn't resolve" is a
-    /// content bug, reported as a structured `SystemError` rather than
-    /// silently ignored or panicking the process.
-    fn ensure_skeleton(&mut self, store: &AssetStore, hash: &str) -> Result<(), SystemError> {
-        if self.skeletons.contains_key(hash) {
-            return Ok(());
+    /// Decodes, checks and caches the skeleton at `hash` if not already
+    /// cached. Compare to a missing `AssetsDir` (see `animation_step`),
+    /// which *is* a legitimate silent no-op — "no asset store configured at
+    /// all" is a valid engine-wide state; "this specific hash doesn't
+    /// resolve" is a content bug, reported as a structured `SystemError`
+    /// rather than silently ignored or panicking the process.
+    fn skeleton(&mut self, store: &AssetStore, hash: &str) -> Result<Arc<Skeleton>, SystemError> {
+        if let Some(skeleton) = self.skeletons.get(hash) {
+            return Ok(skeleton.clone());
         }
         let bytes = store.get(hash).map_err(to_system_error)?;
-        let decoded = skeleton::decode(&bytes).map_err(to_system_error)?;
-        self.skeletons.insert(hash.to_string(), decoded);
-        Ok(())
+        let decoded = skeleton::decode(&bytes)
+            .and_then(|s| check_skeleton(&s).map(|()| s))
+            .map_err(to_system_error)?;
+        let decoded = Arc::new(decoded);
+        self.skeletons.insert(hash.to_string(), decoded.clone());
+        Ok(decoded)
     }
 
-    fn ensure_clip(&mut self, store: &AssetStore, hash: &str) -> Result<(), SystemError> {
-        if self.clips.contains_key(hash) {
-            return Ok(());
+    /// Like [`AnimCache::skeleton`], for a clip.
+    fn clip(&mut self, store: &AssetStore, hash: &str) -> Result<Arc<AnimationClip>, SystemError> {
+        if let Some(clip) = self.clips.get(hash) {
+            return Ok(clip.clone());
         }
         let bytes = store.get(hash).map_err(to_system_error)?;
-        let decoded = animation::decode(&bytes).map_err(to_system_error)?;
-        self.clips.insert(hash.to_string(), decoded);
-        Ok(())
+        let decoded = animation::decode(&bytes)
+            .and_then(|c| check_clip(&c).map(|()| c))
+            .map_err(to_system_error)?;
+        let decoded = Arc::new(decoded);
+        self.clips.insert(hash.to_string(), decoded.clone());
+        Ok(decoded)
     }
+}
 
-    fn skeleton(&self, hash: &str) -> &Skeleton {
-        self.skeletons
-            .get(hash)
-            .expect("ensure_skeleton must be called before skeleton")
+/// What sampling assumes of a skeleton: every joint's parent comes before
+/// it (root-first), so one forward pass composes them.
+pub(crate) fn check_skeleton(skeleton: &Skeleton) -> Result<(), AssetError> {
+    for (index, joint) in skeleton.joints.iter().enumerate() {
+        if let Some(parent) = joint.parent {
+            if parent as usize >= index {
+                return Err(AssetError::SkeletonDecodeFailed(format!(
+                    "joint {index}'s parent {parent} doesn't come before it"
+                )));
+            }
+        }
     }
+    Ok(())
+}
 
-    fn clip(&self, hash: &str) -> &AnimationClip {
-        self.clips
-            .get(hash)
-            .expect("ensure_clip must be called before clip")
+/// What sampling assumes of a clip: a finite, non-negative duration, and
+/// every track non-empty, with one value per time and finite,
+/// non-decreasing times.
+pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
+    let fail = |reason: String| Err(AssetError::AnimationDecodeFailed(reason));
+    if !(clip.duration.is_finite() && clip.duration >= 0.0) {
+        return fail(format!(
+            "duration {} is not finite and non-negative",
+            clip.duration
+        ));
     }
+    for track in &clip.tracks {
+        let channels = [
+            (
+                "translation",
+                track
+                    .translation
+                    .as_ref()
+                    .map(|k| (&k.times, k.values.len())),
+            ),
+            (
+                "rotation",
+                track.rotation.as_ref().map(|k| (&k.times, k.values.len())),
+            ),
+            (
+                "scale",
+                track.scale.as_ref().map(|k| (&k.times, k.values.len())),
+            ),
+        ];
+        for (name, channel) in channels {
+            let Some((times, values)) = channel else {
+                continue;
+            };
+            let joint = track.joint;
+            if times.is_empty() {
+                return fail(format!("joint {joint}'s {name} track has no keyframes"));
+            }
+            if values != times.len() {
+                return fail(format!(
+                    "joint {joint}'s {name} track has {} times but {values} values",
+                    times.len()
+                ));
+            }
+            if times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] < w[0]) {
+                return fail(format!(
+                    "joint {joint}'s {name} track's times aren't finite and non-decreasing"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Advances every `Animator`'s clock by `dt * speed`, samples its clip
@@ -78,7 +143,7 @@ impl AnimCache {
 /// e.g. `engine test`/`inspect`/`run` invoked with no asset store
 /// configured at all. Once an `AssetsDir` does exist, an unresolvable or
 /// corrupt hash is instead a structured `SystemError` (see
-/// `AnimCache::ensure_skeleton`/`ensure_clip`) — "no asset store at all" is
+/// `AnimCache::skeleton`/`clip`) — "no asset store at all" is
 /// a legitimate engine-wide state, "this specific hash doesn't resolve" is
 /// a content bug the caller should see, not a second silent case.
 pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
@@ -102,8 +167,8 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             );
             let animator = &mut *animator;
 
-            cache.ensure_clip(&store, &animator.clip)?;
-            cache.ensure_skeleton(&store, &animator.skeleton)?;
+            let clip = cache.clip(&store, &animator.clip)?;
+            let skeleton = cache.skeleton(&store, &animator.skeleton)?;
 
             // A changed `clip` (ADR-0061): with a fade, the clip it was
             // playing becomes the outgoing side of a crossfade, from where
@@ -124,17 +189,21 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             } else {
                 0.0
             };
-            let duration = cache.clip(&animator.clip).duration;
-            animator.time = advance(animator.time, step, duration, animator.looping);
+            animator.time = advance(animator.time, step, clip.duration, animator.looping);
 
+            let mut outgoing = None;
             if let Some(fading) = &mut animator.fading {
-                cache.ensure_clip(&store, &fading.clip)?;
-                let duration = cache.clip(&fading.clip).duration;
-                fading.time = advance(fading.time, step, duration, animator.looping);
+                let from = cache.clip(&store, &fading.clip)?;
+                fading.time = advance(fading.time, step, from.duration, animator.looping);
                 fading.elapsed += args.dt;
-                if fading.elapsed >= animator.fade {
-                    animator.fading = None;
-                }
+                outgoing = Some(from);
+            }
+            if animator
+                .fading
+                .as_ref()
+                .is_some_and(|f| f.elapsed >= animator.fade)
+            {
+                animator.fading = None;
             }
 
             animator.sampled = Some(ClipTime {
@@ -142,21 +211,19 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                 time: animator.time,
             });
 
-            let skeleton = cache.skeleton(&animator.skeleton);
-            let clip = cache.clip(&animator.clip);
-            match &animator.fading {
-                Some(fading) => {
+            match (&animator.fading, outgoing) {
+                (Some(fading), Some(from)) => {
                     let t = (fading.elapsed / animator.fade).clamp(0.0, 1.0);
                     // Smoothstep: the fade eases in and out of both poses.
                     let weight = t * t * (3.0 - 2.0 * t);
                     sampling::sample_blend(
-                        skeleton,
-                        (cache.clip(&fading.clip), fading.time),
-                        (clip, animator.time),
+                        &skeleton,
+                        (&from, fading.time),
+                        (&clip, animator.time),
                         weight,
                     )
                 }
-                None => sampling::sample(skeleton, clip, animator.time),
+                _ => sampling::sample(&skeleton, &clip, animator.time),
             }
         };
 
@@ -177,5 +244,62 @@ fn advance(time: f32, step: f32, duration: f32, looping: bool) -> f32 {
         time.rem_euclid(duration)
     } else {
         time.clamp(0.0, duration)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_assets::animation::{JointTrack, Keyframes};
+    use engine_assets::skeleton::{Joint, Trs};
+
+    fn clip(times: Vec<f32>, values: Vec<[f32; 4]>) -> AnimationClip {
+        AnimationClip {
+            duration: 1.0,
+            tracks: vec![JointTrack {
+                joint: 0,
+                translation: None,
+                rotation: Some(Keyframes { times, values }),
+                scale: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_clip_sampling_would_panic_on_is_rejected() {
+        let q = [0.0, 0.0, 0.0, 1.0];
+        assert!(check_clip(&clip(vec![0.0, 1.0], vec![q, q])).is_ok());
+        for bad in [
+            clip(vec![], vec![]),
+            clip(vec![0.0, 1.0], vec![q]),
+            clip(vec![1.0, 0.0], vec![q, q]),
+            clip(vec![0.0, f32::NAN], vec![q, q]),
+        ] {
+            let err = check_clip(&bad).unwrap_err();
+            assert!(matches!(err, AssetError::AnimationDecodeFailed(_)), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_skeleton_whose_parent_comes_after_its_child_is_rejected() {
+        let joint = |parent| Joint {
+            parent,
+            inverse_bind_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            local_rest_transform: Trs {
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            },
+        };
+        let ok = Skeleton {
+            joints: vec![joint(None), joint(Some(0))],
+        };
+        assert!(check_skeleton(&ok).is_ok());
+        for parents in [[None, Some(1)], [Some(0), None], [None, Some(5)]] {
+            let bad = Skeleton {
+                joints: parents.into_iter().map(joint).collect(),
+            };
+            assert!(check_skeleton(&bad).is_err(), "{parents:?}");
+        }
     }
 }
