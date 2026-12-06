@@ -373,15 +373,8 @@ impl Source {
                     && match (kept, palette) {
                         (None, None) => true,
                         (Some(a), Some(b)) => {
-                            let words = |p: &JointPalette| -> Vec<u32> {
-                                p.matrices
-                                    .iter()
-                                    .flatten()
-                                    .flatten()
-                                    .map(|v| v.to_bits())
-                                    .collect()
-                            };
-                            a.matrices.len() == b.matrices.len() && words(a) == words(b)
+                            a.matrices.len() == b.matrices.len()
+                                && palette_words(a).eq(palette_words(b))
                         }
                         _ => false,
                     }
@@ -390,6 +383,12 @@ impl Source {
             _ => false,
         }
     }
+}
+
+/// A palette's matrices as bits, so NaN equals itself and -0 doesn't equal
+/// 0; compared in place, with no copies.
+fn palette_words(p: &JointPalette) -> impl Iterator<Item = u32> + '_ {
+    p.matrices.iter().flatten().flatten().map(|v| v.to_bits())
 }
 
 fn same_terrain(a: &Terrain, b: &Terrain) -> bool {
