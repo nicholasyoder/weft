@@ -355,6 +355,47 @@ fn upload_mip_chain(
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Writes every mip level in `levels` (level 0 first) of a square array
+/// texture whose level 0 is `size` texels on a side: `layers` layers from
+/// `first_layer` on, each level tightly packed at `texel_bytes` a texel.
+/// The cubes (ADR-0054 and the IBL's) are six layers each.
+pub(super) fn write_square_mips<'a>(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    size: u32,
+    texel_bytes: u32,
+    first_layer: u32,
+    layers: u32,
+    levels: impl IntoIterator<Item = &'a [u8]>,
+) {
+    for (level, bytes) in levels.into_iter().enumerate() {
+        let size = size >> level;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: first_layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texel_bytes * size),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: layers,
+            },
+        );
+    }
+}
+
 /// Uploads a decoded environment map as an `Rgb9e5Ufloat` texture with a
 /// full mip chain — the stored texels are already in that packing, so
 /// level 0 goes up as-is. The format is filterable and sampleable in
@@ -686,6 +727,8 @@ pub(super) fn read_capture(bytes: &[u8], size: u32) -> ibl::CubeLevel<4> {
     ibl::CubeLevel { size, texels }
 }
 
+/// Copies `texture` (`width`x`height`, 4 bytes a texel) out through
+/// `encoder`, submits it, and returns the pixels.
 pub(super) fn read_back(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -729,30 +772,13 @@ pub(super) fn read_back(
 
     queue.submit(std::iter::once(encoder.finish()));
 
-    let slice = output_buffer.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = tx.send(result);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?;
-    rx.recv()
-        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?
-        .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?;
-
+    let padded = map_readback(device, &output_buffer)?;
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    {
-        let view = slice
-            .get_mapped_range()
-            .map_err(|e| RenderError::ReadbackFailed(e.to_string()))?;
-        for row in 0..height {
-            let start = (row * padded_bytes_per_row) as usize;
-            let end = start + unpadded_bytes_per_row as usize;
-            pixels.extend_from_slice(&view[start..end]);
-        }
+    for row in 0..height {
+        let start = (row * padded_bytes_per_row) as usize;
+        let end = start + unpadded_bytes_per_row as usize;
+        pixels.extend_from_slice(&padded[start..end]);
     }
-    output_buffer.unmap();
 
     image::RgbaImage::from_raw(width, height, pixels)
         .ok_or_else(|| RenderError::ReadbackFailed("pixel buffer size mismatch".to_string()))

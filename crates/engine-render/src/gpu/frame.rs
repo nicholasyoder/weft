@@ -8,7 +8,7 @@ use super::extract::{ExtractedParticles, ExtractedScene};
 use super::lighting::{
     ground_lobe_vec4s, ground_radiance, haze_sky_table, sky_irradiance, IblSource, Lights,
 };
-use super::pipelines::{main_pipeline, MainPipelines};
+use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines};
 use super::post::{tonemap_shader_index, TonemapSettings};
 use super::probes::ProbeVolume;
 use super::resources::material_bind_group;
@@ -21,7 +21,9 @@ use super::uniforms::{
     LightingUniforms, ScreenUniform, TonemapParams, GROUND_LOBE_VEC4S, HAZE_SKY_VEC4S,
 };
 use super::RenderContext;
-use crate::batch::{frustum_planes, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform};
+use crate::batch::{
+    frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform,
+};
 use crate::components::MeshKind;
 use crate::drawables::{
     count_view, fresh_generation, CullInput, DrawIds, Drawable, DrawableCache, FrameTables, LodEye,
@@ -174,18 +176,7 @@ impl RenderContext {
             // through the dithered pipeline.
             let fade = (d.visible && d.lod.is_some()).then(|| {
                 interned.main.id(DrawKey {
-                    pipeline: match (d.impostor, &d.terrain) {
-                        // An impostor's one pipeline crossfades too.
-                        (Some(_), _) => main_pipelines
-                            .impostor
-                            .clone()
-                            .expect("built for impostors"),
-                        (_, Some(_)) => main_pipelines
-                            .terrain_faded
-                            .clone()
-                            .expect("built for terrain"),
-                        _ => main_pipelines.faded[&(d.alpha_mode, d.double_sided)].clone(),
-                    },
+                    pipeline: faded_pipeline(main_pipelines, d).clone(),
                     vertex: p.vertex.clone(),
                     index: p.index.clone(),
                     count: p.count,
@@ -430,14 +421,6 @@ impl RenderContext {
         // local shadow maps. Every view draws only the casters whose bounds
         // reach its frustum.
         let sun_casts = lights.uniforms.shadow_caster_index >= 0;
-        self.ensure_local_shadow_capacity(lights.shadow_views.len());
-        if !lights.shadow_views.is_empty() {
-            self.core.queue.write_buffer(
-                &self.shadow_views_buffer,
-                0,
-                bytemuck::cast_slice(&lights.shadow_views),
-            );
-        }
         // The sun's cascades (ADR-0052), drawn only when there's a
         // directional caster (without one the shader never reads them),
         // then the local views (ADR-0051).
@@ -460,22 +443,7 @@ impl RenderContext {
                     }),
             );
         }
-        shadow_targets.extend(
-            lights
-                .shadow_views
-                .iter()
-                .zip(&lights.shadow_cones)
-                .zip(&self.local_shadow_layers)
-                .enumerate()
-                .map(|(i, ((view, cone), layer))| {
-                    (
-                        layer.clone(),
-                        Mat4::from_cols_array_2d(&view.view_proj),
-                        *cone,
-                        ShadowLayer::Local(i),
-                    )
-                }),
-        );
+        self.push_local_shadow_targets(lights, &mut shadow_targets);
         // Every mesh draw of the frame (ADR-0055), from what the cache kept
         // (ADR-0058): each new or changed drawable prepared, the tables
         // rebuilt only if the drawables changed, the main view's batches
@@ -648,15 +616,7 @@ impl RenderContext {
             haze_sky,
             ..lights.uniforms
         };
-        self.core
-            .queue
-            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(&uniforms));
-        // Only the live prefix; entries past `count` are never read.
-        self.core.queue.write_buffer(
-            &self.light_list_buffer,
-            0,
-            bytemuck::cast_slice(&lights.list),
-        );
+        self.write_lights(&uniforms, &lights.list);
 
         let particle_draws =
             self.prepare_particles(particles, view_proj, &uniforms, &asset_store)?;
@@ -673,54 +633,30 @@ impl RenderContext {
                 Some(msaa_view) => (msaa_view, Some(&hdr_view), wgpu::StoreOp::Discard),
                 None => (&hdr_view, None, wgpu::StoreOp::Store),
             };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("weft-render-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.05,
-                            g: 0.05,
-                            b: 0.08,
-                            a: 1.0,
-                        }),
-                        store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+            let mut pass = color_pass(
+                encoder,
+                "weft-render-pass",
+                &[(view, resolve_target)],
+                wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.05,
+                        g: 0.05,
+                        b: 0.08,
+                        a: 1.0,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+                    store,
+                },
+                Some((&depth_view, wgpu::StoreOp::Store)),
+            );
 
-            let mut state = PassState::default();
-            for batch in &main_batches {
-                let key = &tables.main_keys[batch.class as usize];
-                state.pipeline(&mut pass, &key.pipeline);
-                state.bind(&mut pass, 0, &draw_bind_group, &[main_view, key.material]);
-                state.bind(&mut pass, 1, key.textures.as_ref().unwrap(), &[]);
-                // A skinned draw's joints are group 2 and its lights group
-                // 3 (ADR-0015). A `skin` with no `JointPalette` yet draws
-                // static, in bind pose (`mesh_buffers_for`).
-                match &key.joints {
-                    Some(joints) => {
-                        state.bind(&mut pass, 2, joints, &[]);
-                        state.bind(&mut pass, 3, &self.lights_bind_group, &[]);
-                    }
-                    None => state.bind(&mut pass, 2, &self.lights_bind_group, &[]),
-                }
-                state.buffers(&mut pass, key);
-                pass.draw_indexed(0..key.count, 0, batch.instance_range());
-            }
+            draw_mesh_batches(
+                &mut pass,
+                &main_batches,
+                &tables.main_keys,
+                &draw_bind_group,
+                main_view,
+                &self.lights_bind_group,
+            );
 
             // Sky last, so the depth test rejects every pixel geometry
             // already covered (ADR-0025).
@@ -751,22 +687,11 @@ impl RenderContext {
         let (bloom_levels, bloom_down, bloom_up) = bloom_chain;
         if tonemap.bloom > 0.0 {
             let mut pass = |label, target: &wgpu::TextureView, load, pipeline, source| {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                let ops = wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                };
+                let mut pass = color_pass(encoder, label, &[(target, None)], ops, None);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, source, &[]);
                 pass.draw(0..3, 0..1);
@@ -812,22 +737,17 @@ impl RenderContext {
             .queue
             .write_buffer(&self.tonemap_params_buffer, 0, bytemuck::bytes_of(&params));
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("weft-tonemap-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let ops = wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            };
+            let mut pass = color_pass(
+                encoder,
+                "weft-tonemap-pass",
+                &[(color_view, None)],
+                ops,
+                None,
+            );
             pass.set_pipeline(&tonemap_pipeline);
             pass.set_bind_group(0, &tonemap_bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -836,22 +756,11 @@ impl RenderContext {
         // UI pass: drawn onto the tone-mapped output, so text colors land
         // exactly as authored (rendering design doc, step 7).
         if !texts.is_empty() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("weft-ui-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let ops = wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            };
+            let mut pass = color_pass(encoder, "weft-ui-pass", &[(color_view, None)], ops, None);
 
             {
                 let screen_uniform = ScreenUniform {
@@ -983,6 +892,102 @@ impl RenderContext {
         // The frame is encoded: the layers it draws hold its views' depth.
         self.shadow_layers.extend(drawn_layers);
         Ok(())
+    }
+}
+
+/// Begins a pass that draws into the color `targets`, each a view and an
+/// optional MSAA resolve target, all with the same `ops`. With `depth`,
+/// the depth attachment is cleared to 1.0 and stored or discarded as it
+/// says. No stencil, timestamps or queries.
+pub(super) fn color_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    targets: &[(&wgpu::TextureView, Option<&wgpu::TextureView>)],
+    ops: wgpu::Operations<wgpu::Color>,
+    depth: Option<(&wgpu::TextureView, wgpu::StoreOp)>,
+) -> wgpu::RenderPass<'e> {
+    let color_attachments: Vec<_> = targets
+        .iter()
+        .map(|&(view, resolve_target)| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target,
+                depth_slice: None,
+                ops,
+            })
+        })
+        .collect();
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &color_attachments,
+        depth_stencil_attachment: depth.map(|(view, store)| depth_attachment(view, store)),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// Begins a depth-only pass (the shadow views'): `target` cleared to 1.0
+/// and stored.
+pub(super) fn depth_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(depth_attachment(target, wgpu::StoreOp::Store)),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// A depth attachment cleared to 1.0, the far plane, with no stencil.
+fn depth_attachment(
+    view: &wgpu::TextureView,
+    store: wgpu::StoreOp,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store,
+        }),
+        stencil_ops: None,
+    }
+}
+
+/// Draws one view's mesh batches (ADR-0055) into a main or capture pass:
+/// each batch's class from `keys`, its view's dynamic offset `view` into
+/// the draw buffers `draws`, its material textures, and the lighting. A
+/// skinned draw's joints are group 2 and its lights group 3 (ADR-0015). A
+/// `skin` with no `JointPalette` yet draws static, in bind pose
+/// (`mesh_buffers_for`).
+pub(super) fn draw_mesh_batches(
+    pass: &mut wgpu::RenderPass,
+    batches: &[Batch],
+    keys: &[DrawKey],
+    draws: &wgpu::BindGroup,
+    view: u32,
+    lights: &wgpu::BindGroup,
+) {
+    let mut state = PassState::default();
+    for batch in batches {
+        let key = &keys[batch.class as usize];
+        state.pipeline(pass, &key.pipeline);
+        state.bind(pass, 0, draws, &[view, key.material]);
+        state.bind(pass, 1, key.textures.as_ref().unwrap(), &[]);
+        match &key.joints {
+            Some(joints) => {
+                state.bind(pass, 2, joints, &[]);
+                state.bind(pass, 3, lights, &[]);
+            }
+            None => state.bind(pass, 2, lights, &[]),
+        }
+        state.buffers(pass, key);
+        pass.draw_indexed(0..key.count, 0, batch.instance_range());
     }
 }
 

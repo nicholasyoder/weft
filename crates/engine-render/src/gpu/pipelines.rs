@@ -10,33 +10,70 @@ use crate::mesh::{SkinnedVertex, Vertex};
 /// sample count — a pipeline's sample count must match its attachments'.
 #[derive(Clone)]
 pub(super) struct MainPipelines {
-    static_mesh: wgpu::RenderPipeline,
-    skinned: wgpu::RenderPipeline,
-    /// The same two, for `alpha_mode = "mask"` and `"blend"` materials
-    /// (ADR-0048): only the fragment entry point differs.
-    static_mask: wgpu::RenderPipeline,
-    skinned_mask: wgpu::RenderPipeline,
-    static_blend: wgpu::RenderPipeline,
-    skinned_blend: wgpu::RenderPipeline,
-    /// Double-sided materials' pipelines (ADR-0049), keyed by alpha mode
-    /// and skinning: the same as the six above with no culling. Built on
-    /// first use, since most scenes have no double-sided material.
-    two_sided: HashMap<(AlphaMode, bool), wgpu::RenderPipeline>,
-    /// Levels of detail while they crossfade (ADR-0068), keyed by alpha
-    /// mode and double-sidedness: the same pipelines with a dithered
-    /// fragment entry point. Built on first use, for the scenes that have
-    /// levels. Never skinned.
-    pub(super) faded: HashMap<(AlphaMode, bool), wgpu::RenderPipeline>,
+    /// The mesh pipelines (`MeshPipelineKey`). The six one-sided, unfaded
+    /// ones are built with the rest; double-sided (ADR-0049) and
+    /// crossfading (ADR-0068) ones on first use, since most scenes have
+    /// neither.
+    meshes: HashMap<MeshPipelineKey, wgpu::RenderPipeline>,
     /// Impostors (ADR-0069): a card facing the camera, coverage and
     /// crossfade as sample masks. Built on first use.
-    pub(super) impostor: Option<wgpu::RenderPipeline>,
+    impostor: Option<wgpu::RenderPipeline>,
     /// Terrain chunks (ADR-0070), whole and crossfading. Built on first
     /// use.
     terrain: Option<wgpu::RenderPipeline>,
-    pub(super) terrain_faded: Option<wgpu::RenderPipeline>,
+    terrain_faded: Option<wgpu::RenderPipeline>,
     pub(super) sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     pub(super) particles: wgpu::RenderPipeline,
+}
+
+/// Which main-pass mesh pipeline a draw takes. The pipelines differ only
+/// in their fragment entry point, culling and, when skinned, their shader,
+/// vertex layout and joint bind group (`skinned_shader.wgsl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MeshPipelineKey {
+    /// Each alpha mode has its own fragment entry point (ADR-0048).
+    alpha_mode: AlphaMode,
+    skinned: bool,
+    /// A double-sided material's (ADR-0049): no culling.
+    two_sided: bool,
+    /// A level of detail while it crossfades (ADR-0068): a dithered
+    /// fragment entry point. Never skinned.
+    faded: bool,
+}
+
+impl MeshPipelineKey {
+    fn fragment_entry_point(self) -> &'static str {
+        match (self.alpha_mode, self.faded) {
+            (AlphaMode::Opaque, false) => "fs_main",
+            (AlphaMode::Mask, false) => "fs_main_mask",
+            (AlphaMode::Blend, false) => "fs_main_blend",
+            (AlphaMode::Opaque, true) => "fs_main_faded",
+            (AlphaMode::Mask, true) => "fs_main_mask_faded",
+            (AlphaMode::Blend, true) => "fs_main_blend_faded",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self { faded: true, .. } => "weft-faded-pipeline",
+            Self {
+                two_sided: true, ..
+            } => "weft-two-sided-pipeline",
+            Self {
+                alpha_mode,
+                skinned,
+                ..
+            } => match (alpha_mode, skinned) {
+                (AlphaMode::Opaque, false) => "weft-pipeline",
+                (AlphaMode::Opaque, true) => "weft-skinned-pipeline",
+                (AlphaMode::Mask, false) => "weft-mask-pipeline",
+                (AlphaMode::Mask, true) => "weft-skinned-mask-pipeline",
+                (AlphaMode::Blend, false) => "weft-blend-pipeline",
+                (AlphaMode::Blend, true) => "weft-skinned-blend-pipeline",
+            },
+        }
+    }
 }
 
 pub(super) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -126,23 +163,26 @@ pub(super) fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// Shared by the static, skinned, and UI pipelines — those three
-/// `RenderPipelineDescriptor`s are ~95% identical, differing only in the
-/// params below. `depth` is `Some((write_enabled, compare))` for a pass with
+/// Shared by the main pass's mesh, impostor, terrain and particle
+/// pipelines and the UI pipeline, whose `RenderPipelineDescriptor`s differ
+/// only in the params below. `depth` is `Some((write_enabled, compare))` for a pass with
 /// a depth attachment, `None` for one without (the UI pass, which runs
 /// after tone mapping against the output target alone). `sample_count` is
 /// the main pass's MSAA count for the 3D pipelines and 1 for the UI pass
-/// (ADR-0032). `fragment_entry_point` picks the alpha mode's entry point
-/// for the 3D pipelines (ADR-0048). Everything else (the vertex entry point, `compilation_options`,
-/// `write_mask`, `topology`/`front_face`, `depth_stencil.format`,
-/// `stencil`/`bias` defaults, `multiview_mask`/`cache`) is the same across
-/// all three call sites.
+/// (ADR-0032). The entry points are the shader's: `vs_main` for most,
+/// `vs_impostor` for an impostor's card (ADR-0069), `vs_terrain` for
+/// terrain (ADR-0070), and a fragment entry point per alpha mode for the
+/// 3D pipelines (ADR-0048). Everything else (`write_mask`,
+/// `topology`/`front_face`, `depth_stencil.format`, `stencil`/`bias`
+/// defaults, `multiview_mask`/`cache`) is the same across every call
+/// site, and `compilation_options` differ only by `haze`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_pipeline(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    vertex_entry_point: &str,
     fragment_entry_point: &str,
     vertex_buffer_layout: wgpu::VertexBufferLayout,
     format: wgpu::TextureFormat,
@@ -164,12 +204,7 @@ pub(super) fn build_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            // An impostor's card (ADR-0069) has its own vertex stage.
-            entry_point: Some(match fragment_entry_point {
-                "fs_impostor" => "vs_impostor",
-                "fs_terrain" | "fs_terrain_faded" | "fs_capture_terrain" => "vs_terrain",
-                _ => "vs_main",
-            }),
+            entry_point: Some(vertex_entry_point),
             buffers: &[Some(vertex_buffer_layout)],
             compilation_options: options(),
         },
@@ -192,6 +227,60 @@ pub(super) fn build_pipeline(
         depth_stencil: depth.map(|(write_enabled, compare)| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(write_enabled),
+            depth_compare: Some(compare),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A fullscreen pass's pipeline (the sky, tone map and bloom): one
+/// triangle from `vertex_index` (the shader's `vs_main`, no vertex
+/// buffer), the fragment entry point writing one `format` target with
+/// `blend`. `depth` is the depth test for a pass with a depth attachment,
+/// which it never writes, and `None` for one without. `sample_count` is
+/// the pass's MSAA count (ADR-0032).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    fragment_entry_point: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    depth: Option<wgpu::CompareFunction>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry_point),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: depth.map(|compare| wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
             depth_compare: Some(compare),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
@@ -261,13 +350,15 @@ pub(super) fn build_shadow_pipeline(
 }
 
 impl RenderContext {
-    /// One main-pass mesh pipeline (ADR-0048): static or skinned, with the
-    /// alpha mode's fragment entry point and the material's culling.
+    /// One main-pass pipeline drawing meshes (ADR-0048): static or skinned,
+    /// with the given entry points and culling.
+    #[allow(clippy::too_many_arguments)]
     fn build_mesh_pipeline(
         &self,
         label: &str,
         skinned: bool,
-        entry_point: &str,
+        vertex_entry_point: &str,
+        fragment_entry_point: &str,
         cull_mode: Option<wgpu::Face>,
         samples: u32,
         haze: bool,
@@ -286,7 +377,8 @@ impl RenderContext {
             label,
             layout,
             shader,
-            entry_point,
+            vertex_entry_point,
+            fragment_entry_point,
             vertex_layout,
             HDR_FORMAT,
             None,
@@ -297,9 +389,45 @@ impl RenderContext {
         )
     }
 
-    /// The main pass's pipelines for `samples` samples per pixel, with a
-    /// double-sided pipeline (ADR-0049) for every alpha mode and skinning
-    /// `drawables` need. Each is built on first use and kept.
+    /// The mesh pipeline for `key` (`MeshPipelineKey`).
+    fn mesh_pipeline(
+        &self,
+        key: MeshPipelineKey,
+        samples: u32,
+        haze: bool,
+    ) -> wgpu::RenderPipeline {
+        self.build_mesh_pipeline(
+            key.label(),
+            key.skinned,
+            "vs_main",
+            key.fragment_entry_point(),
+            (!key.two_sided).then_some(wgpu::Face::Back),
+            samples,
+            haze,
+        )
+    }
+
+    /// Builds the mesh pipeline for `key` into `pipelines` unless it's
+    /// there already. Returns whether it built one.
+    fn ensure_mesh_pipeline(
+        &self,
+        pipelines: &mut MainPipelines,
+        key: MeshPipelineKey,
+        samples: u32,
+        haze: bool,
+    ) -> bool {
+        if pipelines.meshes.contains_key(&key) {
+            return false;
+        }
+        let pipeline = self.mesh_pipeline(key, samples, haze);
+        pipelines.meshes.insert(key, pipeline);
+        true
+    }
+
+    /// The main pass's pipelines for `samples` samples per pixel, with
+    /// every double-sided (ADR-0049), crossfading (ADR-0068), impostor
+    /// (ADR-0069) and terrain (ADR-0070) pipeline `drawables` need. Each
+    /// is built on first use and kept.
     pub(super) fn main_pipelines_for_drawables(
         &mut self,
         samples: u32,
@@ -314,25 +442,13 @@ impl RenderContext {
                 (&drawable.mesh, &drawable.skin, &drawable.joint_matrices),
                 (MeshKind::Asset(_), Some(_), Some(_))
             );
-            let key = (drawable.alpha_mode, skinned);
-            if pipelines.two_sided.contains_key(&key) {
-                continue;
-            }
-            let entry_point = match drawable.alpha_mode {
-                AlphaMode::Opaque => "fs_main",
-                AlphaMode::Mask => "fs_main_mask",
-                AlphaMode::Blend => "fs_main_blend",
-            };
-            let pipeline = self.build_mesh_pipeline(
-                "weft-two-sided-pipeline",
+            let key = MeshPipelineKey {
+                alpha_mode: drawable.alpha_mode,
                 skinned,
-                entry_point,
-                None,
-                samples,
-                haze,
-            );
-            pipelines.two_sided.insert(key, pipeline);
-            built = true;
+                two_sided: true,
+                faded: false,
+            };
+            built |= self.ensure_mesh_pipeline(&mut pipelines, key, samples, haze);
         }
         // The crossfade's dithered pipelines (ADR-0068), for every alpha
         // mode and sidedness a level of detail needs.
@@ -340,31 +456,20 @@ impl RenderContext {
             .iter()
             .filter(|d| d.lod.is_some() && d.impostor.is_none() && d.terrain.is_none())
         {
-            let key = (drawable.alpha_mode, drawable.double_sided);
-            if pipelines.faded.contains_key(&key) {
-                continue;
-            }
-            let entry_point = match drawable.alpha_mode {
-                AlphaMode::Opaque => "fs_main_faded",
-                AlphaMode::Mask => "fs_main_mask_faded",
-                AlphaMode::Blend => "fs_main_blend_faded",
+            let key = MeshPipelineKey {
+                alpha_mode: drawable.alpha_mode,
+                skinned: false,
+                two_sided: drawable.double_sided,
+                faded: true,
             };
-            let cull = (!drawable.double_sided).then_some(wgpu::Face::Back);
-            let pipeline = self.build_mesh_pipeline(
-                "weft-faded-pipeline",
-                false,
-                entry_point,
-                cull,
-                samples,
-                haze,
-            );
-            pipelines.faded.insert(key, pipeline);
-            built = true;
+            built |= self.ensure_mesh_pipeline(&mut pipelines, key, samples, haze);
         }
         if pipelines.impostor.is_none() && drawables.iter().any(|d| d.impostor.is_some()) {
             pipelines.impostor = Some(self.build_mesh_pipeline(
                 "weft-impostor-pipeline",
                 false,
+                // An impostor's card (ADR-0069) has its own vertex stage.
+                "vs_impostor",
                 "fs_impostor",
                 None,
                 samples,
@@ -382,6 +487,7 @@ impl RenderContext {
                     label,
                     layout,
                     &shader,
+                    "vs_terrain",
                     entry_point,
                     vertex_layout(),
                     HDR_FORMAT,
@@ -404,7 +510,7 @@ impl RenderContext {
         pipelines
     }
 
-    /// The static, skinned, and sky pipelines for a main pass with
+    /// The mesh, sky, and particle pipelines for a main pass with
     /// `samples` samples per pixel, built on first use (ADR-0032), with or
     /// without haze (ADR-0071).
     fn main_pipelines_for(&mut self, samples: u32, haze: bool) -> MainPipelines {
@@ -419,59 +525,32 @@ impl RenderContext {
         // `skinned_shader.wgsl`. A mask's uncovered samples write nothing
         // (its sample mask), and the blend stand-in is opaque, so none of
         // them blends.
-        let mesh_pipeline = |label, skinned: bool, entry_point| {
-            self.build_mesh_pipeline(
-                label,
-                skinned,
-                entry_point,
-                Some(wgpu::Face::Back),
-                samples,
-                haze,
-            )
-        };
-        let static_mesh = mesh_pipeline("weft-pipeline", false, "fs_main");
-        let skinned = mesh_pipeline("weft-skinned-pipeline", true, "fs_main");
-        let static_mask = mesh_pipeline("weft-mask-pipeline", false, "fs_main_mask");
-        let skinned_mask = mesh_pipeline("weft-skinned-mask-pipeline", true, "fs_main_mask");
-        let static_blend = mesh_pipeline("weft-blend-pipeline", false, "fs_main_blend");
-        let skinned_blend = mesh_pipeline("weft-skinned-blend-pipeline", true, "fs_main_blend");
-        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("weft-sky-pipeline"),
-            layout: Some(&self.sky_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &self.sky_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &self.sky_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Far-plane triangle: passes only where the cleared depth (1.0)
-            // was never overwritten by geometry — per sample, so the sky
-            // fills exactly the samples a silhouette edge left uncovered.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        let mut meshes = HashMap::new();
+        for alpha_mode in [AlphaMode::Opaque, AlphaMode::Mask, AlphaMode::Blend] {
+            for skinned in [false, true] {
+                let key = MeshPipelineKey {
+                    alpha_mode,
+                    skinned,
+                    two_sided: false,
+                    faded: false,
+                };
+                meshes.insert(key, self.mesh_pipeline(key, samples, haze));
+            }
+        }
+        // Far-plane triangle: passes only where the cleared depth (1.0)
+        // was never overwritten by geometry — per sample, so the sky
+        // fills exactly the samples a silhouette edge left uncovered.
+        let sky = fullscreen_pipeline(
+            device,
+            "weft-sky-pipeline",
+            &self.sky_pipeline_layout,
+            &self.sky_shader,
+            "fs_main",
+            HDR_FORMAT,
+            None,
+            Some(wgpu::CompareFunction::LessEqual),
+            samples,
+        );
         // Additive billboards (ADR-0039): one instance per particle, no
         // culling (a quad faces the camera anyway), depth-tested against
         // the scene but never writing depth, so particles don't hide each
@@ -492,6 +571,7 @@ impl RenderContext {
             "weft-particle-pipeline",
             &self.particle_pipeline_layout,
             &self.particle_shader,
+            "vs_main",
             "fs_main",
             particle_instance_layout(),
             HDR_FORMAT,
@@ -505,14 +585,7 @@ impl RenderContext {
             haze,
         );
         let pipelines = MainPipelines {
-            static_mesh,
-            skinned,
-            static_mask,
-            skinned_mask,
-            static_blend,
-            skinned_blend,
-            two_sided: HashMap::new(),
-            faded: HashMap::new(),
+            meshes,
             impostor: None,
             terrain: None,
             terrain_faded: None,
@@ -536,31 +609,17 @@ impl RenderContext {
         self.tonemap_pipelines
             .entry(format)
             .or_insert_with(|| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("weft-tonemap-pipeline"),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
+                fullscreen_pipeline(
+                    device,
+                    "weft-tonemap-pipeline",
+                    layout,
+                    shader,
+                    "fs_main",
+                    format,
+                    None,
+                    None,
+                    1,
+                )
             })
             .clone()
     }
@@ -580,21 +639,40 @@ pub(super) fn main_pipeline<'p>(
     if drawable.terrain.is_some() {
         return pipelines.terrain.as_ref().expect("built for terrain");
     }
-    let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
-        AlphaMode::Opaque => (&pipelines.static_mesh, &pipelines.skinned),
-        AlphaMode::Mask => (&pipelines.static_mask, &pipelines.skinned_mask),
-        AlphaMode::Blend => (&pipelines.static_blend, &pipelines.skinned_blend),
+    let key = MeshPipelineKey {
+        alpha_mode: drawable.alpha_mode,
+        skinned,
+        two_sided: false,
+        faded: false,
     };
-    let pipeline = if skinned {
-        skinned_pipeline
-    } else {
-        static_pipeline
+    let two_sided = MeshPipelineKey {
+        two_sided: true,
+        ..key
     };
     match drawable.double_sided {
-        false => pipeline,
-        true => pipelines
-            .two_sided
-            .get(&(drawable.alpha_mode, skinned))
-            .unwrap_or(pipeline),
+        true if pipelines.meshes.contains_key(&two_sided) => &pipelines.meshes[&two_sided],
+        _ => &pipelines.meshes[&key],
     }
+}
+
+/// A drawable's pipeline while its level of detail crossfades (ADR-0068),
+/// which `main_pipelines_for_drawables` built: an impostor's one pipeline
+/// (it crossfades too), terrain's faded one, else the dithered mesh
+/// pipeline for its alpha mode and sidedness.
+pub(super) fn faded_pipeline<'p>(
+    pipelines: &'p MainPipelines,
+    drawable: &Drawable,
+) -> &'p wgpu::RenderPipeline {
+    if drawable.impostor.is_some() {
+        return pipelines.impostor.as_ref().expect("built for impostors");
+    }
+    if drawable.terrain.is_some() {
+        return pipelines.terrain_faded.as_ref().expect("built for terrain");
+    }
+    &pipelines.meshes[&MeshPipelineKey {
+        alpha_mode: drawable.alpha_mode,
+        skinned: false,
+        two_sided: drawable.double_sided,
+        faded: true,
+    }]
 }

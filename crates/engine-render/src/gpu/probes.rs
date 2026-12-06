@@ -1,9 +1,9 @@
 use glam::{Mat4, Vec3};
 
-use super::frame::{lod_select, PassState};
+use super::frame::{color_pass, draw_mesh_batches, lod_select};
 use super::lighting::Lights;
 use super::pipelines::{skinned_vertex_layout, vertex_layout};
-use super::resources::{map_readback, read_capture};
+use super::resources::{map_readback, read_capture, write_square_mips};
 use super::shadows::{
     shadow_view_batches, ShadowCasters, ShadowLayer, ShadowTarget, ShadowViewDraws,
     SHADOW_CASCADES, SHADOW_CASCADE_GUARD_TEXELS, SHADOW_CASTER_REACH, SHADOW_DEPTH_BIAS_TEXELS,
@@ -123,43 +123,15 @@ impl RenderContext {
         }
         let device = &self.core.device;
         let shader = self.terrain.shader(device).clone();
-        let target = Some(wgpu::ColorTargetState {
-            format: PROBE_FORMAT,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("weft-terrain-capture-pipeline"),
-            layout: Some(&self.terrain.pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_terrain"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_capture_terrain"),
-                targets: &[target.clone(), target],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = build_capture_pipeline(
+            device,
+            "weft-terrain-capture-pipeline",
+            &self.terrain.pipeline_layout,
+            &shader,
+            vertex_layout(),
+            ("vs_terrain", "fs_capture_terrain"),
+            Some(wgpu::Face::Back),
+        );
         self.terrain.capture = Some(pipeline.clone());
         pipeline
     }
@@ -185,46 +157,15 @@ impl RenderContext {
         } else {
             (&self.capture_pipeline_layout, &self.shader, vertex_layout())
         };
-        let target = Some(wgpu::ColorTargetState {
-            format: PROBE_FORMAT,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let pipeline = self
-            .core
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("weft-capture-pipeline"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[Some(vertex_layout)],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some(entry_point),
-                    targets: &[target.clone(), target],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: (!two_sided).then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
+        let pipeline = build_capture_pipeline(
+            &self.core.device,
+            "weft-capture-pipeline",
+            layout,
+            shader,
+            vertex_layout,
+            ("vs_main", entry_point),
+            (!two_sided).then_some(wgpu::Face::Back),
+        );
         self.capture_pipelines.insert(key, pipeline.clone());
         pipeline
     }
@@ -263,29 +204,20 @@ impl RenderContext {
         self.core
             .queue
             .write_buffer(&self.probe_buffer, 0, bytemuck::cast_slice(&gpu_probes));
-        for level in 0..ibl::SPECULAR_LEVELS {
-            let size = ibl::PROBE_SIZE >> level;
-            let zeros = vec![0u8; (size * size * 8 * 12) as usize * probes.len()];
-            self.core.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.probe_cubes,
-                    mip_level: level,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &zeros,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(8 * size),
-                    rows_per_image: Some(size),
-                },
-                wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 12 * probes.len() as u32,
-                },
-            );
-        }
+        let layers = 12 * probes.len() as u32;
+        let zeros = vec![0u8; (ibl::PROBE_SIZE * ibl::PROBE_SIZE * 8 * layers) as usize];
+        write_square_mips(
+            &self.core.queue,
+            &self.probe_cubes,
+            ibl::PROBE_SIZE,
+            8,
+            0,
+            layers,
+            (0..ibl::SPECULAR_LEVELS).map(|level| {
+                let size = ibl::PROBE_SIZE >> level;
+                &zeros[..(size * size * 8 * layers) as usize]
+            }),
+        );
 
         // The lights as the capture sees them: the sun's one view (no
         // cascades: with `shadow_forward` zero every receiver's depth is 0,
@@ -310,38 +242,8 @@ impl RenderContext {
                 ShadowLayer::Cascade(0),
             ));
         }
-        self.ensure_local_shadow_capacity(lights.shadow_views.len());
-        shadow_targets.extend(
-            lights
-                .shadow_views
-                .iter()
-                .zip(&lights.shadow_cones)
-                .zip(&self.local_shadow_layers)
-                .enumerate()
-                .map(|(i, ((view, cone), layer))| {
-                    (
-                        layer.clone(),
-                        Mat4::from_cols_array_2d(&view.view_proj),
-                        *cone,
-                        ShadowLayer::Local(i),
-                    )
-                }),
-        );
-        self.core
-            .queue
-            .write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(&uniforms));
-        self.core.queue.write_buffer(
-            &self.light_list_buffer,
-            0,
-            bytemuck::cast_slice(&lights.list),
-        );
-        if !lights.shadow_views.is_empty() {
-            self.core.queue.write_buffer(
-                &self.shadow_views_buffer,
-                0,
-                bytemuck::cast_slice(&lights.shadow_views),
-            );
-        }
+        self.push_local_shadow_targets(lights, &mut shadow_targets);
+        self.write_lights(&uniforms, &lights.list);
         // Everything the capture draws (ADR-0055), in its own draw
         // buffers: the shadow views' casters and each face's meshes, each
         // view culled to its own frustum. The same for every pass.
@@ -527,50 +429,21 @@ impl RenderContext {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     };
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("weft-capture-pass"),
-                        color_attachments: &[
-                            Some(wgpu::RenderPassColorAttachment {
-                                view: &local_faces[face],
-                                resolve_target: None,
-                                depth_slice: None,
-                                ops: clear,
-                            }),
-                            Some(wgpu::RenderPassColorAttachment {
-                                view: &bounce_faces[face],
-                                resolve_target: None,
-                                depth_slice: None,
-                                ops: clear,
-                            }),
-                        ],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    let mut state = PassState::default();
-                    for batch in batches {
-                        let key = &classes.keys[batch.class as usize];
-                        state.pipeline(&mut pass, &key.pipeline);
-                        state.bind(&mut pass, 0, &draw_bind_group, &[*view, key.material]);
-                        state.bind(&mut pass, 1, key.textures.as_ref().unwrap(), &[]);
-                        match &key.joints {
-                            Some(joints) => {
-                                state.bind(&mut pass, 2, joints, &[]);
-                                state.bind(&mut pass, 3, &self.lights_bind_group, &[]);
-                            }
-                            None => state.bind(&mut pass, 2, &self.lights_bind_group, &[]),
-                        }
-                        state.buffers(&mut pass, key);
-                        pass.draw_indexed(0..key.count, 0, batch.instance_range());
-                    }
+                    let mut pass = color_pass(
+                        &mut encoder,
+                        "weft-capture-pass",
+                        &[(&local_faces[face], None), (&bounce_faces[face], None)],
+                        clear,
+                        Some((&depth_view, wgpu::StoreOp::Discard)),
+                    );
+                    draw_mesh_batches(
+                        &mut pass,
+                        batches,
+                        &classes.keys,
+                        &draw_bind_group,
+                        *view,
+                        &self.lights_bind_group,
+                    );
                 }
                 for (layer, target) in [&local_target, &bounce_target].into_iter().enumerate() {
                     encoder.copy_texture_to_buffer(
@@ -617,32 +490,15 @@ impl RenderContext {
                 gpu_probes[i].sh_local = probe.sh_local;
                 gpu_probes[i].sh_bounce = probe.sh_bounce;
                 for (cube, levels) in [&probe.local, &probe.bounce].into_iter().enumerate() {
-                    for (level, texels) in levels.iter().enumerate() {
-                        let size = ibl::PROBE_SIZE >> level;
-                        self.core.queue.write_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &self.probe_cubes,
-                                mip_level: level as u32,
-                                origin: wgpu::Origin3d {
-                                    x: 0,
-                                    y: 0,
-                                    z: 6 * (2 * i + cube) as u32,
-                                },
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            bytemuck::cast_slice(texels),
-                            wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(8 * size),
-                                rows_per_image: Some(size),
-                            },
-                            wgpu::Extent3d {
-                                width: size,
-                                height: size,
-                                depth_or_array_layers: 6,
-                            },
-                        );
-                    }
+                    write_square_mips(
+                        &self.core.queue,
+                        &self.probe_cubes,
+                        ibl::PROBE_SIZE,
+                        8,
+                        6 * (2 * i + cube) as u32,
+                        6,
+                        levels.iter().map(|texels| bytemuck::cast_slice(texels)),
+                    );
                 }
             }
             self.core
@@ -652,6 +508,58 @@ impl RenderContext {
         self.probe_key = Some(key);
         Ok(())
     }
+}
+
+/// A light probe capture's pipeline (ADR-0054): `entry_points` (vertex,
+/// fragment) of `shader` drawing into the two capture layers' targets
+/// (`PROBE_FORMAT`, unblended), depth-tested and written, one sample per
+/// pixel.
+fn build_capture_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    vertex_layout: wgpu::VertexBufferLayout,
+    (vertex_entry_point, fragment_entry_point): (&str, &str),
+    cull_mode: Option<wgpu::Face>,
+) -> wgpu::RenderPipeline {
+    let target = Some(wgpu::ColorTargetState {
+        format: PROBE_FORMAT,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex_entry_point),
+            buffers: &[Some(vertex_layout)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry_point),
+            targets: &[target.clone(), target],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// Everything a light probe capture depends on (ADR-0054), byte for byte:

@@ -29,6 +29,7 @@ impl RenderContext {
                     "weft-ui-pipeline",
                     pipeline_layout,
                     shader,
+                    "vs_main",
                     "fs_main",
                     text::ui_vertex_layout(),
                     format,

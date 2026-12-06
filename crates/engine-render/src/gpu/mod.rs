@@ -23,7 +23,9 @@ use lru::LruCache;
 use self::core::supported_msaa_counts;
 use self::extract::extract_scene;
 use self::lighting::{build_lights_bind_group, IblSource, LightsBindings};
-use self::pipelines::{build_shadow_pipeline, skinned_vertex_layout, vertex_layout, MainPipelines};
+use self::pipelines::{
+    build_shadow_pipeline, fullscreen_pipeline, skinned_vertex_layout, vertex_layout, MainPipelines,
+};
 use self::post::FrameTargets;
 use self::probes::probe_cube_array;
 use self::resources::{
@@ -1045,31 +1047,17 @@ impl RenderContext {
             ..Default::default()
         });
         let bloom_pipeline = |label, entry_point, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&bloom_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &bloom_shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &bloom_shader,
-                    entry_point: Some(entry_point),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            fullscreen_pipeline(
+                device,
+                label,
+                &bloom_pipeline_layout,
+                &bloom_shader,
+                entry_point,
+                HDR_FORMAT,
+                blend,
+                None,
+                1,
+            )
         };
         let bloom_downsample_karis = bloom_pipeline(
             "weft-bloom-downsample-karis-pipeline",

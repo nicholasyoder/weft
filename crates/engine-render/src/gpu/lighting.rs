@@ -1,5 +1,6 @@
 use glam::Vec3;
 
+use super::resources::write_square_mips;
 use super::uniforms::{
     GpuLight, GpuShadowView, LightingUniforms, GROUND_LOBE_VEC4S, HAZE_AZIMUTHS, HAZE_SKY_VEC4S,
 };
@@ -168,6 +169,14 @@ pub(super) fn build_lights_bind_group(
 }
 
 impl RenderContext {
+    /// Writes the lighting uniforms and the live prefix of the light list
+    /// (entries past `uniforms.count` are never read).
+    pub(super) fn write_lights(&self, uniforms: &LightingUniforms, list: &[GpuLight]) {
+        let queue = &self.core.queue;
+        queue.write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(uniforms));
+        queue.write_buffer(&self.light_list_buffer, 0, bytemuck::cast_slice(list));
+    }
+
     /// Makes the IBL resources match `source`: on a change, computes the
     /// irradiance SH and prefiltered specular cube on the CPU (`ibl.rs`)
     /// and rewrites the cube's texels in place. A no-op when the scene's
@@ -200,32 +209,21 @@ impl RenderContext {
             }
             IblSource::Gradient { sky, ground } => ibl::from_gradient(*sky, *ground),
         };
-        for (level, texels) in ibl.specular.iter().enumerate() {
-            let size = ibl::SPECULAR_SIZE >> level;
-            self.core.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: if slot_b {
-                        &self.ibl_specular_b
-                    } else {
-                        &self.ibl_specular
-                    },
-                    mip_level: level as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                bytemuck::cast_slice(texels),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * size),
-                    rows_per_image: Some(size),
-                },
-                wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 6,
-                },
-            );
-        }
+        write_square_mips(
+            &self.core.queue,
+            if slot_b {
+                &self.ibl_specular_b
+            } else {
+                &self.ibl_specular
+            },
+            ibl::SPECULAR_SIZE,
+            4,
+            0,
+            6,
+            ibl.specular
+                .iter()
+                .map(|texels| bytemuck::cast_slice(texels)),
+        );
         if slot_b {
             self.ibl_irradiance_sh_b = ibl.irradiance_sh;
             self.ibl_sky_up_b = ibl.sky_up;

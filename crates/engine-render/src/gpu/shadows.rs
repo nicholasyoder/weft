@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 
-use super::frame::{candidates, lod_select, PassState};
-use super::lighting::{light_direction, SpotCone};
+use super::frame::{candidates, depth_pass, lod_select, PassState};
+use super::lighting::{light_direction, Lights, SpotCone};
 use super::uniforms::GpuShadowView;
 use super::{RenderContext, DEPTH_FORMAT};
 use crate::batch::{
@@ -171,6 +171,40 @@ impl RenderContext {
         self.rebuild_lights_bind_group();
     }
 
+    /// Readies the local lights' shadow views (ADR-0051) for drawing: grows
+    /// the local shadow maps to hold them, writes them to the shader, and
+    /// appends a target per view to `targets`, after any of the sun's.
+    pub(super) fn push_local_shadow_targets(
+        &mut self,
+        lights: &Lights,
+        targets: &mut Vec<ShadowTarget>,
+    ) {
+        self.ensure_local_shadow_capacity(lights.shadow_views.len());
+        if !lights.shadow_views.is_empty() {
+            self.core.queue.write_buffer(
+                &self.shadow_views_buffer,
+                0,
+                bytemuck::cast_slice(&lights.shadow_views),
+            );
+        }
+        targets.extend(
+            lights
+                .shadow_views
+                .iter()
+                .zip(&lights.shadow_cones)
+                .zip(&self.local_shadow_layers)
+                .enumerate()
+                .map(|(i, ((view, cone), layer))| {
+                    (
+                        layer.clone(),
+                        Mat4::from_cols_array_2d(&view.view_proj),
+                        *cone,
+                        ShadowLayer::Local(i),
+                    )
+                }),
+        );
+    }
+
     /// Each prepared drawable's class in the shadow views (ADR-0051,
     /// ADR-0055), `None` for one that casts no shadow (`shadow_key`).
     pub(super) fn shadow_classes<'p>(
@@ -230,21 +264,7 @@ impl RenderContext {
         views: &[ShadowViewDraws],
     ) {
         for (target, view, batches) in views {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("weft-shadow-pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: target,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = depth_pass(encoder, "weft-shadow-pass", target);
             let mut state = PassState::default();
             for batch in batches {
                 let key = &classes[batch.class as usize];
