@@ -51,7 +51,7 @@ The step numbers match the anchors [`ROADMAP.md`](../../ROADMAP.md) links to.
 
 ### 1. HDR pipeline — done
 
-Done in [Phase 20](../history.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01) ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). Exposure ended up on `Camera` rather than `[environment]`, since it belongs to the view, not the lighting. Later passes (bloom, color grading) go between the main pass's MSAA resolve and the tone-map pass.
+Done in [Phase 20](../history/phases-20-41.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01) ([ADR-0024](../decisions/0024-hdr-target-and-tone-mapping.md)). Exposure ended up on `Camera` rather than `[environment]`, since it belongs to the view, not the lighting. Later passes (bloom, color grading) go between the main pass's MSAA resolve and the tone-map pass.
 
 ### 2. Texture quality
 

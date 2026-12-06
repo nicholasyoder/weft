@@ -1,7 +1,7 @@
 //! The first game-specific (not engine-native) component/system in Weft —
 //! the literal point of Phase 8: an external consumer defining its own
 //! gameplay code on top of the engine's registry extension point, with zero
-//! new engine mechanism (see docs/history.md Phase 8 / docs/decisions/0010).
+//! new engine mechanism (see docs/history/ Phase 8 / docs/decisions/0010).
 //!
 //! physics-substrate-plan.md Phase 7 rewrote the player from a force-driven
 //! rolling sphere to a real kinematic character controller

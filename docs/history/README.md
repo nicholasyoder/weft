@@ -1,0 +1,104 @@
+# History
+
+The build log for Weft: what was built, in what order, and what was learned along the way. It's a record, like `docs/decisions/`, not a place to plan work, so don't edit past entries to "fix" them in hindsight. The plan going forward is [`ROADMAP.md`](../../ROADMAP.md).
+
+When a roadmap item is finished, record it as the next numbered phase at the end of the newest file below (start a new file when that one passes ~20 phases, and add it to this index), in the same shape as the entries below. Older entries refer to the "tiers" and `known-issues.md` of the previous roadmap structure (retired 2026-12-01). Those links point at the files' last versions in git history.
+
+## Index
+
+### [Phases 0–19: Foundations](phases-00-19.md)
+
+The deterministic core, text scenes, headless rendering, assets, scripting, the agent tool surface, physics, the sandbox game, text/UI, animation, audio and PBR (2026-08-28 to 2026-09-10).
+
+- [Phase 0 — Deterministic core loop (no rendering yet) — done (2026-08-28)](phases-00-19.md#phase-0--deterministic-core-loop-no-rendering-yet--done-2026-08-28)
+- [Phase 1 — Text scene format — done (2026-08-28)](phases-00-19.md#phase-1--text-scene-format--done-2026-08-28)
+- [Phase 2 — Headless-first 3D rendering — done (2026-08-28)](phases-00-19.md#phase-2--headless-first-3d-rendering--done-2026-08-28)
+- [Phase 3 — Asset pipeline](phases-00-19.md#phase-3--asset-pipeline)
+- [Phase 4 — Scripting & hot-reload](phases-00-19.md#phase-4--scripting--hot-reload)
+- [Phase 5 — Agent tool interface (CLI polish + MCP) — done (2026-08-31)](phases-00-19.md#phase-5--agent-tool-interface-cli-polish--mcp--done-2026-08-31)
+- [Phase 6 — Physics & fuller gameplay substrate — partially done (2026-08-31)](phases-00-19.md#phase-6--physics--fuller-gameplay-substrate--partially-done-2026-08-31)
+- [Phase 7 — Generative content integrations — revised (2026-09-01)](phases-00-19.md#phase-7--generative-content-integrations--revised-2026-09-01)
+- [Phase 8 — First test game (`games/sandbox`) — partially done (2026-09-01)](phases-00-19.md#phase-8--first-test-game-gamessandbox--partially-done-2026-09-01)
+- [Phase 9 — Entity despawn — done (2026-09-01)](phases-00-19.md#phase-9--entity-despawn--done-2026-09-01)
+- [Phase 10 — Expanded scripting API (RNG, despawn, entity queries) — partially done (2026-09-01)](phases-00-19.md#phase-10--expanded-scripting-api-rng-despawn-entity-queries--partially-done-2026-09-01)
+- [Phase 11 — Live script input access, and a generalized `KeyCode` — done (2026-09-01)](phases-00-19.md#phase-11--live-script-input-access-and-a-generalized-keycode--done-2026-09-01)
+- [Phase 12 — Text rendering and a minimal UI layer — done (2026-09-01)](phases-00-19.md#phase-12--text-rendering-and-a-minimal-ui-layer--done-2026-09-01)
+- [Phase 13 — Animation data pipeline — done (2026-09-01)](phases-00-19.md#phase-13--animation-data-pipeline--done-2026-09-01)
+- [Phase 14 — Audio playback baseline — done (2026-09-01)](phases-00-19.md#phase-14--audio-playback-baseline--done-2026-09-01)
+- [Phase 15 — Physics gameplay substrate — done (2026-09-03)](phases-00-19.md#phase-15--physics-gameplay-substrate--done-2026-09-03)
+- [Phase 16 — PBR materials, multi-light, shadow mapping, and per-frame pooling — done (2026-09-04)](phases-00-19.md#phase-16--pbr-materials-multi-light-shadow-mapping-and-per-frame-pooling--done-2026-09-04)
+- [Phase 17 — `games/sandbox` expansion: bigger arena, multi-light, PBR variation, raycast-gated lever, normal-mapped obstacles — done (2026-09-04)](phases-00-19.md#phase-17--gamessandbox-expansion-bigger-arena-multi-light-pbr-variation-raycast-gated-lever-normal-mapped-obstacles--done-2026-09-04)
+- [Phase 18 — Multi-mesh / multi-primitive glTF import — done (2026-09-04)](phases-00-19.md#phase-18--multi-mesh--multi-primitive-gltf-import--done-2026-09-04)
+- [Phase 19 — Hemisphere ambient lighting — done, hemisphere-only (2026-09-10)](phases-00-19.md#phase-19--hemisphere-ambient-lighting--done-hemisphere-only-2026-09-10)
+
+### [Phases 20–41: Realism and the campsite](phases-20-41.md)
+
+HDR, IBL, mipmaps, MSAA, PCF, the campsite vertical slice and its M1-M4 blockers: prefabs, emissive, bloom, particles, packaging (2026-12-01 to 2026-12-02).
+
+- [Phase 20 — HDR render target + tone mapping — done (2026-12-01)](phases-20-41.md#phase-20--hdr-render-target--tone-mapping--done-2026-12-01)
+- [Phase 21 — HDR environment maps + skybox — done (2026-12-01)](phases-20-41.md#phase-21--hdr-environment-maps--skybox--done-2026-12-01)
+- [Phase 22 — Mipmaps — done (2026-12-01)](phases-20-41.md#phase-22--mipmaps--done-2026-12-01)
+- [Phase 23 — Vertical slice scaffold — done (2026-12-01)](phases-20-41.md#phase-23--vertical-slice-scaffold--done-2026-12-01)
+- [Phase 24 — Material UV transform — done (2026-12-01)](phases-20-41.md#phase-24--material-uv-transform--done-2026-12-01)
+- [Phase 25 — Game-registry-aware CLI/MCP — done (2026-12-01)](phases-20-41.md#phase-25--game-registry-aware-climcp--done-2026-12-01)
+- [Phase 26 — Storage-buffer light list — done (2026-12-01)](phases-20-41.md#phase-26--storage-buffer-light-list--done-2026-12-01)
+- [Phase 27 — Image-based lighting — done (2026-12-01)](phases-20-41.md#phase-27--image-based-lighting--done-2026-12-01)
+- [Phase 28 — Anti-aliasing: MSAA — done (2026-12-01)](phases-20-41.md#phase-28--anti-aliasing-msaa--done-2026-12-01)
+- [Phase 29 — Soft shadows (PCF) — done (2026-12-01)](phases-20-41.md#phase-29--soft-shadows-pcf--done-2026-12-01)
+- [Phase 30 — Collider offsets and a cylinder shape — done (2026-12-01)](phases-20-41.md#phase-30--collider-offsets-and-a-cylinder-shape--done-2026-12-01)
+- [Phase 31 — Prefabs — done (2026-12-01)](phases-20-41.md#phase-31--prefabs--done-2026-12-01)
+- [Phase 32 — Campsite M2: walk tuning, a half-space ground, and ambience — done (2026-12-02)](phases-20-41.md#phase-32--campsite-m2-walk-tuning-a-half-space-ground-and-ambience--done-2026-12-02)
+- [Phase 33 — Emissive materials — done (2026-12-02)](phases-20-41.md#phase-33--emissive-materials--done-2026-12-02)
+- [Phase 34 — Bloom — done (2026-12-02)](phases-20-41.md#phase-34--bloom--done-2026-12-02)
+- [Phase 35 — Additive particles — done (2026-12-02)](phases-20-41.md#phase-35--additive-particles--done-2026-12-02)
+- [Phase 36 — Environment-map crossfade — done (2026-12-02)](phases-20-41.md#phase-36--environment-map-crossfade--done-2026-12-02)
+- [Phase 37 — Scene settings in the world dump — done (2026-12-02)](phases-20-41.md#phase-37--scene-settings-in-the-world-dump--done-2026-12-02)
+- [Phase 38 — Sun disc at the directional light — done (2026-12-02)](phases-20-41.md#phase-38--sun-disc-at-the-directional-light--done-2026-12-02)
+- [Phase 39 — Occlusion maps + specular occlusion — done (2026-12-02)](phases-20-41.md#phase-39--occlusion-maps--specular-occlusion--done-2026-12-02)
+- [Phase 40 — Packaging — done (2026-12-02)](phases-20-41.md#phase-40--packaging--done-2026-12-02)
+- [Phase 41 — Ground-occluded lower hemisphere — done (2026-12-02)](phases-20-41.md#phase-41--ground-occluded-lower-hemisphere--done-2026-12-02)
+
+### [Phases 42–58: The alley: looks and scale](phases-42-58.md)
+
+The alley vertical slice, alpha cutout, spot/point shadows, cascades, light probes, culling and instancing, nested prefabs and kits (2026-12-02 to 2026-12-04).
+
+- [Phase 42 — Second vertical slice scaffold: the alley — done (2026-12-02)](phases-42-58.md#phase-42--second-vertical-slice-scaffold-the-alley--done-2026-12-02)
+- [Phase 43 — Alpha modes on import + alpha cutout — done (2026-12-03)](phases-42-58.md#phase-43--alpha-modes-on-import--alpha-cutout--done-2026-12-03)
+- [Phase 44 — KHR_texture_transform on import, and double-sided materials — done (2026-12-03)](phases-42-58.md#phase-44--khr_texture_transform-on-import-and-double-sided-materials--done-2026-12-03)
+- [Phase 45 — Spot lights — done (2026-12-03)](phases-42-58.md#phase-45--spot-lights--done-2026-12-03)
+- [Phase 46 — Shadows from spot and point lights — done (2026-12-03)](phases-42-58.md#phase-46--shadows-from-spot-and-point-lights--done-2026-12-03)
+- [Phase 47 — Cascaded shadow maps — done (2026-12-03)](phases-42-58.md#phase-47--cascaded-shadow-maps--done-2026-12-03)
+- [Phase 48 — Two-sided shadows from one-sided meshes — done (2026-12-03)](phases-42-58.md#phase-48--two-sided-shadows-from-one-sided-meshes--done-2026-12-03)
+- [Phase 49 — Local light probes — done (2026-12-03)](phases-42-58.md#phase-49--local-light-probes--done-2026-12-03)
+- [Phase 50 — Alley night sky and the dusk-to-night fade — done (2026-12-03)](phases-42-58.md#phase-50--alley-night-sky-and-the-dusk-to-night-fade--done-2026-12-03)
+- [Phase 51 — Frustum culling + instanced drawing — done (2026-12-04)](phases-42-58.md#phase-51--frustum-culling--instanced-drawing--done-2026-12-04)
+- [Phase 52 — Nested prefabs (kits) and library includes — done (2026-12-04)](phases-42-58.md#phase-52--nested-prefabs-kits-and-library-includes--done-2026-12-04)
+- [Phase 53 — Import names parts after their glTF nodes (kits as prefab libraries) — done (2026-12-04)](phases-42-58.md#phase-53--import-names-parts-after-their-gltf-nodes-kits-as-prefab-libraries--done-2026-12-04)
+- [Phase 54 — Alley walls as a kit: module libraries, hand-written walls, gate piers and end caps — done (2026-12-04)](phases-42-58.md#phase-54--alley-walls-as-a-kit-module-libraries-hand-written-walls-gate-piers-and-end-caps--done-2026-12-04)
+- [Phase 55 — Alley colliders that fit: per-module solids by composition — done (2026-12-04)](phases-42-58.md#phase-55--alley-colliders-that-fit-per-module-solids-by-composition--done-2026-12-04)
+- [Phase 56 — Alley: the fire escape, gutters, downpipes and poles from their kits — done (2026-12-04)](phases-42-58.md#phase-56--alley-the-fire-escape-gutters-downpipes-and-poles-from-their-kits--done-2026-12-04)
+- [Phase 57 — Alley: the mouth onto a cross street, solid corners and a yard past the gate — done (2026-12-04)](phases-42-58.md#phase-57--alley-the-mouth-onto-a-cross-street-solid-corners-and-a-yard-past-the-gate--done-2026-12-04)
+- [Phase 58 — Cheaper static drawables: kept across frames — done (2026-12-04)](phases-42-58.md#phase-58--cheaper-static-drawables-kept-across-frames--done-2026-12-04)
+
+### [Phases 59–76: The alley ships; the trail](phases-59-76.md)
+
+Moving doors, skinned animation, spatial audio, required components, JPEG storage, the trail slice, LOD and impostors, terrain, haze (2026-12-04 to 2026-12-05).
+
+- [Phase 59 — Moving doors: kinematic bodies follow their Transform — done (2026-12-04)](phases-59-76.md#phase-59--moving-doors-kinematic-bodies-follow-their-transform--done-2026-12-04)
+- [Phase 60 — A visibility switch for drawables — done (2026-12-04)](phases-59-76.md#phase-60--a-visibility-switch-for-drawables--done-2026-12-04)
+- [Phase 61 — An animated rat — done (2026-12-04)](phases-59-76.md#phase-61--an-animated-rat--done-2026-12-04)
+- [Phase 62 — Spatial audio — done (2026-12-04)](phases-59-76.md#phase-62--spatial-audio--done-2026-12-04)
+- [Phase 63 — Mouse buttons — done (2026-12-04)](phases-59-76.md#phase-63--mouse-buttons--done-2026-12-04)
+- [Phase 64 — Alley: the errand, a key, the shutter and the gate — done (2026-12-04)](phases-59-76.md#phase-64--alley-the-errand-a-key-the-shutter-and-the-gate--done-2026-12-04)
+- [Phase 65 — Alley: the rat along the west wall — done (2026-12-04)](phases-59-76.md#phase-65--alley-the-rat-along-the-west-wall--done-2026-12-04)
+- [Phase 66 — Alley: the sounds placed in the space — done (2026-12-04)](phases-59-76.md#phase-66--alley-the-sounds-placed-in-the-space--done-2026-12-04)
+- [Phase 67 — Components declare what they need — done (2026-12-05)](phases-59-76.md#phase-67--components-declare-what-they-need--done-2026-12-05)
+- [Phase 68 — Skinned meshes that cull — done (2026-12-05)](phases-59-76.md#phase-68--skinned-meshes-that-cull--done-2026-12-05)
+- [Phase 69 — Alley: the rat's shadow back on — done (2026-12-05)](phases-59-76.md#phase-69--alley-the-rats-shadow-back-on--done-2026-12-05)
+- [Phase 70 — Alley: the package and its notes — done (2026-12-05)](phases-59-76.md#phase-70--alley-the-package-and-its-notes--done-2026-12-05)
+- [Phase 71 — Store JPEG sources as JPEG — done (2026-12-05)](phases-59-76.md#phase-71--store-jpeg-sources-as-jpeg--done-2026-12-05)
+- [Phase 72 — Third vertical slice scaffold: the trail — done (2026-12-05)](phases-59-76.md#phase-72--third-vertical-slice-scaffold-the-trail--done-2026-12-05)
+- [Phase 73 — Mesh levels of detail — done (2026-12-05)](phases-59-76.md#phase-73--mesh-levels-of-detail--done-2026-12-05)
+- [Phase 74 — Impostors, and the trail's full wood — done (2026-12-05)](phases-59-76.md#phase-74--impostors-and-the-trails-full-wood--done-2026-12-05)
+- [Phase 75 — Heightmap terrain with blended ground layers — done (2026-12-05)](phases-59-76.md#phase-75--heightmap-terrain-with-blended-ground-layers--done-2026-12-05)
+- [Phase 76 — Distance haze — done (2026-12-05)](phases-59-76.md#phase-76--distance-haze--done-2026-12-05)

@@ -7,7 +7,7 @@
 
 Tier 2's ["Visual & gameplay realism"](https://github.com/nicholasyoder/weft/blob/80481bc/docs/roadmap/tier-2-visual-and-gameplay-realism.md) named four open items: `Material` was a flat base color plus one optional texture ("Full PBR is not a goal," per its own doc comment), `shader.wgsl`/`skinned_shader.wgsl` both hardcoded identical Lambertian-plus-flat-ambient math against a single `const LIGHT_DIR` baked into `gpu.rs` — not a component, not scene-authorable, no second light or point/spot light possible — `Vertex`/`SkinnedVertex` carried no tangent (normal mapping structurally blocked), and no shadow pass existed at all.
 
-[`docs/roadmap/visual-realism-plan.md`](https://github.com/nicholasyoder/weft/blob/07628d3/docs/roadmap/visual-realism-plan.md) (now retired — this ADR and `docs/history.md`'s entry are its permanent record, the same pattern `physics-substrate-plan.md`/`debt-cleanup-plan.md` established) split the work into 7 phases: PBR material model, metallic-roughness texture import, normal mapping, a scene-authorable `Light` component with a multi-light shader loop, a shadow-map pass, per-frame uniform-buffer/bind-group pooling, and this docs closeout.
+[`docs/roadmap/visual-realism-plan.md`](https://github.com/nicholasyoder/weft/blob/07628d3/docs/roadmap/visual-realism-plan.md) (now retired — this ADR and `docs/history/`'s entry are its permanent record, the same pattern `physics-substrate-plan.md`/`debt-cleanup-plan.md` established) split the work into 7 phases: PBR material model, metallic-roughness texture import, normal mapping, a scene-authorable `Light` component with a multi-light shader loop, a shadow-map pass, per-frame uniform-buffer/bind-group pooling, and this docs closeout.
 
 ## Decisions
 

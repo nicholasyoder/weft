@@ -7,7 +7,7 @@
 
 Tier 2's ["Physics gameplay substrate"](https://github.com/nicholasyoder/weft/blob/80481bc/docs/roadmap/tier-2-visual-and-gameplay-realism.md#physics-gameplay-substrate) item called out a real gap: `PhysicsState` exposed only `apply_force`, `BodyType` was `Dynamic`/`Fixed` only, `ColliderShape` was `Box`/`Sphere` only, and `games/sandbox`'s player drove a rolling sphere with raw per-tick forces — "not anything resembling a controller," in the tier doc's own words. No raycasts, no sensors/triggers, no collision-layer filtering, no kinematic bodies, no capsule collider.
 
-[`docs/roadmap/physics-substrate-plan.md`](https://github.com/nicholasyoder/weft/blob/4fcb7a9/docs/roadmap/physics-substrate-plan.md) (now retired — this ADR and `docs/history.md`'s Phase 15 entry are its permanent record, the same pattern `debt-cleanup-plan.md` used) split the work into 8 phases: four engine-native mechanisms (capsule collider + kinematic bodies; collision groups + sensor overlap queries; raycasts; the character-controller mechanism), three sandbox proofs (a moving platform; sensor-based pickups; a real character-controlled player), and this docs closeout.
+[`docs/roadmap/physics-substrate-plan.md`](https://github.com/nicholasyoder/weft/blob/4fcb7a9/docs/roadmap/physics-substrate-plan.md) (now retired — this ADR and `docs/history/`'s Phase 15 entry are its permanent record, the same pattern `debt-cleanup-plan.md` used) split the work into 8 phases: four engine-native mechanisms (capsule collider + kinematic bodies; collision groups + sensor overlap queries; raycasts; the character-controller mechanism), three sandbox proofs (a moving platform; sensor-based pickups; a real character-controlled player), and this docs closeout.
 
 ## Decisions
 

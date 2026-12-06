@@ -63,7 +63,7 @@ The constraints:
 
 ## Consequences
 
-- P1 is fixed. The campsite ground is matte and the boulders lose their white streaks. Shading changes everywhere, so 12 goldens were regenerated and reviewed (see [history](../history.md)). `render_imported` moved to 128², because its logo edges were within one pixel of the lavapipe outlier budget at 64².
+- P1 is fixed. The campsite ground is matte and the boulders lose their white streaks. Shading changes everywhere, so 12 goldens were regenerated and reviewed (see [history](../history/README.md)). `render_imported` moved to 128², because its logo edges were within one pixel of the lavapipe outlier budget at 64².
 - The HDR sky now lights the scene. A scene's sun `Light` should match the map's sun direction (the campsite's does, P12), and its intensity should be in proportion to the sky.
 - Glossy scanned materials (the campsite rocks, at roughness 0.3–0.5) now reflect the sky everywhere, crevices included, because there's no ambient occlusion yet. Specular occlusion from an AO map would fix that.
 - `sky_color`/`ground_color`/`intensity` alongside a map is now a load error. The campsite was the only scene doing it.

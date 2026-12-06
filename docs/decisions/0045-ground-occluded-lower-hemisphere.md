@@ -66,7 +66,7 @@ The cut is at the geometric horizon, `y = 0`, and it's hard: an infinite ground 
 
 ## Consequences
 
-- On the campsite, the boulder's shadowed side goes from pale blue to its own warm rock colour: blue/red 1.29 → 0.97 over the face, about 30% darker, and not flat. At dusk the props lose the orange glow the dusk map's bright horizon band gave them from below, and a backlit rock facing the sunset reads as backlit. Screenshots are in [history](../history.md), Phase 41.
+- On the campsite, the boulder's shadowed side goes from pale blue to its own warm rock colour: blue/red 1.29 → 0.97 over the face, about 30% darker, and not flat. At dusk the props lose the orange glow the dusk map's bright horizon band gave them from below, and a backlit rock facing the sunset reads as backlit. Screenshots are in [history](../history/README.md), Phase 41.
 - A new golden, `render_ground`. Every existing golden and the campsite without the key render byte-identically.
 - The lighting uniform grows by 1552 bytes (the ground vec4 plus the 96-vec4 lobe table). That's one write per frame, and it doesn't change the bind-group layout.
 - Turning a ground on or off re-prefilters both slots, a one-time CPU cost like changing a clamp. The lobe table is built once per process on first use, through the same pipeline (one 512 × 256 step map), and only by scenes with a ground.

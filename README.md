@@ -97,7 +97,7 @@ See [AGENTS.md](AGENTS.md) for the full CLI/MCP contract.
 - [ROADMAP.md](ROADMAP.md): the plan, as a checklist of what to build next.
 - [`docs/design/`](docs/design/): the current approach for specific areas ([rendering](docs/design/rendering.md), [assets](docs/design/assets.md), [large worlds](docs/design/large-worlds.md)).
 - [`docs/decisions/`](docs/decisions/): ADRs recording why each decision was made and what would change it.
-- [`docs/history.md`](docs/history.md): the build log of every completed phase.
+- [`docs/history/`](docs/history/README.md): the build log of every completed phase.
 - [AGENTS.md](AGENTS.md): the CLI/MCP contract for driving the engine.
 - [`research/`](research/): the original research the architecture was built on.
 
@@ -128,7 +128,7 @@ tools/
 docs/
   design/          living approach docs per area
   decisions/       ADRs
-  history.md       completed-phase build log
+  history/       completed-phase build log
 research/          original research and synthesis docs
 ```
 

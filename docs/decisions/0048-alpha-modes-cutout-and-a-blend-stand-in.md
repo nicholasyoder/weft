@@ -39,7 +39,7 @@ Constraints, as for every `Material` field: authorable in the scene format and v
 
 ## Consequences
 
-- Cutouts work end to end: import, scene format, both passes, MSAA, mips. The alley's grille shows its holes once its prefab says `alpha_mode = "mask"`. The glass, re-imported through the repaired glTFs, reads as dark glass. See [history](../history.md), Phase 43, and `games/alley/screenshots/2026-12-03-m1-alpha-*`.
+- Cutouts work end to end: import, scene format, both passes, MSAA, mips. The alley's grille shows its holes once its prefab says `alpha_mode = "mask"`. The glass, re-imported through the repaired glTFs, reads as dark glass. See [history](../history/README.md), Phase 43, and `games/alley/screenshots/2026-12-03-m1-alpha-*`.
 - Blend-stand-in glass hides what's behind it, so a lamp's bulb behind its glass, or a lit room behind a window, can't show through. The alley keeps its glowing lamp glass and lit windows opaque and emissive, as tuned at M0.
 - Single-sided geometry stays single-sided: back faces are culled in both passes, as before, and glTF's `doubleSided` is still ignored. A cutout card seen from behind, or lit from behind, is invisible and casts no shadow. The fence (alley M1) is seen from one side.
 - `MainPipelines` has six mesh pipelines per sample count instead of two, and the shadow pass two more. They're all built up front for the count in use.

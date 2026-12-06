@@ -61,7 +61,7 @@ Measured on the campsite maps (2048 × 1024):
 
 ## Consequences
 
-- The campsite shows one sun through its whole day cycle, always where the light comes from (renders in [history](../history.md), Phase 38). P36 is closed pending the play-test.
+- The campsite shows one sun through its whole day cycle, always where the light comes from (renders in [history](../history/README.md), Phase 38). P36 is closed pending the play-test.
 - Every map whose sun is above its clamp loses it from the sky. Two goldens moved on purpose: `render_skybox` (its sun is now the 0.53° disc at its matching `Light`) and `render_environment_crossfade` (no caster, so no sun at all). The other 15 render byte-identically at 64² and 256². Tests that used a fixture map's sun as an orientation marker now raise the clamp to keep it, which also tests that path.
 - Uploading a map costs one more pass over the equirect (decode, clamp, re-encode), plus two passes over the rows within 40° of the sun (about 0.9 M texels for a 2K map). That happens once per map and clamp, next to the mip chain the upload already builds.
 - Mirror-like reflections still see the clamped map sun at 16, not the disc. A glossy floor shows a highlight from the directional light's specular term, not a reflected disc.

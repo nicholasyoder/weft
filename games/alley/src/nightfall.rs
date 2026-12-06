@@ -29,7 +29,7 @@
 //! moves its sun every tick and drives its fire's glow, where the alley
 //! holds its light still for the probes and steps it, and switches lamps.
 //! What the two share (progress from the tick, a crossfade and an
-//! exposure ramp) is a few lines; see docs/history.md, Phase 50.
+//! exposure ramp) is a few lines; see docs/history/, Phase 50.
 
 use engine_audio::AudioSource;
 use engine_core::scheduler::{SystemArgs, SystemError};

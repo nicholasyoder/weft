@@ -49,7 +49,7 @@ Constraints, as for every `Material` field: authorable in the scene format, visi
 
 ## Consequences
 
-- The fence imports and stands at the alley's mouth, a cutout from both sides, its shadow included. See [history](../history.md), Phase 44, and `games/alley/screenshots/2026-12-03-m1-fence-*`.
+- The fence imports and stands at the alley's mouth, a cutout from both sides, its shadow included. See [history](../history/README.md), Phase 44, and `games/alley/screenshots/2026-12-03-m1-fence-*`.
 - All 21 existing golden scenes render byte-identically to the previous binary at 64² and 256², and so do the campsite's and the alley's start view. New golden: `render_two_sided` (a rotated UV transform, and double-sided cutouts from both sides with their shadows).
 - Re-importing most Poly Haven assets now adds `double_sided = true`, which turns off culling for closed meshes. They look the same, but cost more rasterization. Pasted fragments and the existing scenes don't change. `facades.py` drops the flag for the wall kits.
 - Each draw's uniform buffer grows by 16 bytes. A frame with double-sided materials builds up to six more main-pass pipelines per MSAA count, once, and the shadow pass has eight pipelines instead of four.

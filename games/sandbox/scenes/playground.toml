@@ -6,7 +6,7 @@
 # games/sandbox/src/player_control.rs, physics-substrate-plan.md Phase 7 —
 # Space jumps), camera-relative to a mouse-look third-person orbit camera
 # (games/sandbox/src/camera_look.rs + camera_follow.rs). See ADR-0010 and
-# docs/history.md Phase 8.
+# docs/history/ Phase 8.
 #
 # Five gold pickups are scripted (games/sandbox/scripts/pickup.lua, see
 # ADR-0013 and Phase 6): walk up to one (a real rapier sensor overlap) and
