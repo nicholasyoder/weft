@@ -144,12 +144,6 @@ impl Game {
         }
     }
 
-    /// The `assets_dir` to use when a caller (an MCP tool call) didn't
-    /// give one.
-    pub fn assets_dir_or<'a>(&'a self, given: Option<&'a Path>) -> &'a Path {
-        given.unwrap_or(&self.assets_dir)
-    }
-
     pub fn render_size(&self) -> (u32, u32) {
         self.resolution.unwrap_or(DEFAULT_RENDER_SIZE)
     }

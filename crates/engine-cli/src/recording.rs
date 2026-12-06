@@ -15,9 +15,9 @@ pub struct Recording {
     pub ticks: u64,
     #[serde(default)]
     pub dump_every: Option<u64>,
-    /// Reserved for a future real input stream. Unused in Phase 0/1 — there
-    /// is no input system yet, so building a recorder for it would be
-    /// speculative work ahead of need.
+    /// Reserved for a future real input stream, which isn't recorded or
+    /// replayed yet: `load` rejects a recording that has any
+    /// (`RECORDING_INVALID`) rather than replaying it without them.
     #[serde(default)]
     pub inputs: Vec<serde_json::Value>,
 }
@@ -33,6 +33,29 @@ impl Recording {
             return Err(crate::diagnostics::CliError::recording_invalid_source(
                 &path_str,
             ));
+        }
+        let invalid = |field, why: String| {
+            Err(crate::diagnostics::CliError::recording_invalid(
+                &path_str, field, &why,
+            ))
+        };
+        if recording.version != 1 {
+            return invalid(
+                "version",
+                format!("version {} isn't supported (only 1)", recording.version),
+            );
+        }
+        if !recording.inputs.is_empty() {
+            return invalid(
+                "inputs",
+                format!(
+                    "it has {} recorded inputs, and inputs aren't replayed yet",
+                    recording.inputs.len()
+                ),
+            );
+        }
+        if recording.dump_every == Some(0) {
+            return invalid("dump_every", "dump_every must be greater than 0".into());
         }
         Ok(recording)
     }

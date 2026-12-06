@@ -166,6 +166,7 @@ fn build_run_and_print(
                         "status": "error",
                         "code": e.code,
                         "message": e.message,
+                        "context": e.context,
                     })
                 );
             } else {

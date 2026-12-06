@@ -105,7 +105,7 @@ pub struct RunParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TestParams {
-    /// Name of a built-in scenario (e.g. "basic"). Ignored if `scene` is set;
+    /// Name of a built-in scenario (e.g. "basic"). Conflicts with `scene`;
     /// defaults to "basic" if neither is given.
     pub scenario: Option<String>,
     /// Path to a scene file. Conflicts with `scenario`.
@@ -345,6 +345,12 @@ impl WeftServer {
         description = "Dump a scenario's, scene's, or recording's final world state as JSON."
     )]
     async fn inspect(&self, Parameters(p): Parameters<InspectParams>) -> CallToolResult {
+        if p.recording.is_some() && (p.scenario.is_some() || p.scene.is_some()) {
+            return err(CliError::new(
+                "SIM_SOURCE_CONFLICT",
+                "specify at most one of `scenario`, `scene` or `recording`",
+            ));
+        }
         let (source, seed, ticks) = if let Some(path) = p.recording {
             match Recording::load(path.as_ref()) {
                 Ok(r) => {

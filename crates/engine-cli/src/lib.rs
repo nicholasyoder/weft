@@ -298,6 +298,9 @@ impl Game {
         dump_every: u64,
         assets_dir: &Path,
     ) -> Result<Vec<serde_json::Value>, CliError> {
+        if dump_every == 0 {
+            return Err(CliError::invalid_dump_every());
+        }
         let Built {
             mut sim,
             dumpers,
@@ -360,7 +363,8 @@ impl Game {
     /// seconds of samples every tick, interleaved with `step_and_dispatch`,
     /// rather than deferring to a single snapshot at the end the way
     /// `render_scene` does (see ADR-0016). Shared by every `mix` CLI
-    /// command and `weft_mix` (see ADR-0007).
+    /// command and `weft_mix` (see ADR-0007). A sample rate outside
+    /// [`diagnostics::SAMPLE_RATES`] fails with `INVALID_SAMPLE_RATE`.
     pub fn mix_scene(
         &self,
         scene: &Path,
@@ -370,6 +374,9 @@ impl Game {
         assets_dir: &Path,
         to: &Path,
     ) -> Result<(), CliError> {
+        if !diagnostics::SAMPLE_RATES.contains(&sample_rate) {
+            return Err(CliError::invalid_sample_rate(sample_rate));
+        }
         let Built {
             mut sim,
             dumpers,
@@ -456,20 +463,6 @@ impl Game {
 // a one-line delegation to the `Game` method above with `Game::engine()`,
 // kept so existing callers (tests, `games/sandbox`) don't churn.
 
-/// `Game::engine().build_sim(...)` with the `"assets"` store.
-pub fn build_sim(source: impl Into<SimSource>, seed: u64) -> Result<Sim, CliError> {
-    build_sim_with_assets_dir(source, seed, Path::new(DEFAULT_ASSETS_DIR))
-}
-
-/// `Game::engine().build_sim(...)`.
-pub fn build_sim_with_assets_dir(
-    source: impl Into<SimSource>,
-    seed: u64,
-    assets_dir: &Path,
-) -> Result<Sim, CliError> {
-    Game::engine().build_sim(source, seed, assets_dir)
-}
-
 /// `Game::engine().run_and_dump(...)` with the `"assets"` store.
 pub fn run_and_dump(
     source: impl Into<SimSource>,
@@ -514,32 +507,6 @@ pub fn run_and_dump_snapshots_with_assets_dir(
     assets_dir: &Path,
 ) -> Result<Vec<serde_json::Value>, CliError> {
     Game::engine().run_and_dump_snapshots(source, seed, ticks, dump_every, assets_dir)
-}
-
-/// `Game::engine().render_scene(...)`.
-#[allow(clippy::too_many_arguments)]
-pub fn render_scene(
-    scene: &Path,
-    seed: u64,
-    ticks: u64,
-    width: u32,
-    height: u32,
-    assets_dir: &Path,
-    to: &Path,
-) -> Result<engine_render::RenderStats, CliError> {
-    Game::engine().render_scene(scene, seed, ticks, width, height, assets_dir, to)
-}
-
-/// `Game::engine().mix_scene(...)`.
-pub fn mix_scene(
-    scene: &Path,
-    seed: u64,
-    ticks: u64,
-    sample_rate: u32,
-    assets_dir: &Path,
-    to: &Path,
-) -> Result<(), CliError> {
-    Game::engine().mix_scene(scene, seed, ticks, sample_rate, assets_dir, to)
 }
 
 /// The result of importing one file into the content-addressed asset
@@ -744,11 +711,6 @@ impl ImportOptions {
         }
         Ok(())
     }
-}
-
-/// [`import_asset_with`] with the default options.
-pub fn import_asset(input: &Path, assets_dir: &Path) -> Result<ImportResult, CliError> {
-    import_asset_with(input, assets_dir, &ImportOptions::default())
 }
 
 /// Converts `input` (a glTF file, a loose image file, an HDR environment
@@ -998,4 +960,23 @@ pub fn verify_scenario_determinism_with_assets_dir(
 pub enum DeterminismResult {
     Error(CliError),
     Mismatch(DeterminismFailure),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_every_zero_ticks_is_a_structured_error() {
+        let err = Game::engine()
+            .run_and_dump_snapshots(
+                SimSource::Scenario("basic".into()),
+                1,
+                3,
+                0,
+                Path::new(DEFAULT_ASSETS_DIR),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "INVALID_DUMP_EVERY");
+    }
 }

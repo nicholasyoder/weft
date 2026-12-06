@@ -151,3 +151,68 @@ fn unsupported_import_extension_json_envelope() {
         "IMPORT_UNSUPPORTED_EXTENSION",
     );
 }
+
+/// A usage error clap rejects is the same structured envelope as any other
+/// failure, not clap's plain text, and still exits with status 2.
+#[test]
+fn a_usage_error_is_a_structured_invalid_args_error() {
+    let value = json_error(&["run", "tests/fixtures/scenes/basic.toml", "--bogus"]);
+    assert_eq!(value["error"]["code"], "INVALID_ARGS", "{value}");
+    assert_eq!(value["error"]["context"]["kind"], "unknown_argument");
+    assert_eq!(value["error"]["context"]["argument"], "--bogus");
+    Command::cargo_bin("engine")
+        .unwrap()
+        .args(["run", "--bogus"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::starts_with("error[INVALID_ARGS]:"));
+}
+
+#[test]
+fn a_sample_rate_outside_the_supported_range_is_a_structured_error() {
+    let out = std::env::temp_dir().join(format!(
+        "engine-cli-diagnostics-rate-{}.wav",
+        std::process::id()
+    ));
+    for rate in ["0", "1000000"] {
+        assert_error_code(
+            &[
+                "mix",
+                "tests/fixtures/scenes/mix_no_script.toml",
+                "--to",
+                out.to_str().unwrap(),
+                "--sample-rate",
+                rate,
+            ],
+            "INVALID_SAMPLE_RATE",
+        );
+    }
+    assert!(!out.exists());
+}
+
+/// A recording this engine would replay wrongly (another version, inputs it
+/// doesn't replay, a zero `dump_every`) fails naming the field.
+#[test]
+fn a_recording_that_cant_be_replayed_as_written_is_a_structured_error() {
+    let dir = std::env::temp_dir().join(format!("engine-cli-recording-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (field, edit) in [
+        ("version", r#""version": 2"#),
+        ("inputs", r#""inputs": [{"key": "Space"}]"#),
+        ("dump_every", r#""dump_every": 0"#),
+    ] {
+        let mut recording = serde_json::json!({
+            "version": 1, "scenario": "basic", "seed": 1, "ticks": 3, "inputs": []
+        });
+        let patch: serde_json::Value = serde_json::from_str(&format!("{{{edit}}}")).unwrap();
+        for (k, v) in patch.as_object().unwrap() {
+            recording[k] = v.clone();
+        }
+        let path = dir.join(format!("{field}.json"));
+        std::fs::write(&path, recording.to_string()).unwrap();
+        let value = json_error(&["replay", path.to_str().unwrap()]);
+        assert_eq!(value["error"]["code"], "RECORDING_INVALID", "{value}");
+        assert_eq!(value["error"]["context"]["field"], field, "{value}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

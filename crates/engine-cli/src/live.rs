@@ -3,10 +3,9 @@
 //! tick budget — it opens a window and drives a fixed-timestep accumulator
 //! against wall-clock time, reading live keyboard state into
 //! `engine_core::Input` (see ADR-0010) each frame. `play` takes
-//! caller-supplied registries (like `engine_scene::load` already does)
-//! rather than hardcoding `registry::components()`/`registry::systems()`
-//! the way `SimSource::build` does, so an external consumer (`games/sandbox`)
-//! can inject its own extra registrations.
+//! caller-supplied registries (like `engine_scene::load` already does),
+//! the same `Game` registries `SimSource::build` loads scenes against, so a
+//! game binary plays its own components and systems (ADR-0029).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -269,6 +268,9 @@ enum DueTicks {
     ReachedMaxTicks,
 }
 
+/// The most sim ticks one frame runs; see [`run_due_ticks`].
+const MAX_TICKS_PER_FRAME: u32 = 5;
+
 /// Runs every whole `sim.dt` the accumulator has banked, through `step`.
 ///
 /// Each tick gets its own `Input` and `MouseDelta` from `LiveInput::
@@ -283,6 +285,11 @@ enum DueTicks {
 /// of every frame that ran no tick (most frames, on a display faster than
 /// the 60 Hz sim) and applied it twice on a frame that ran two, so mouse
 /// look was both too slow and uneven (campsite P22).
+///
+/// At most [`MAX_TICKS_PER_FRAME`] run per call. A sim slower than real
+/// time would otherwise bank more each frame than it could run, spending
+/// ever longer catching up (the "spiral of death"); past the cap the
+/// leftover time is dropped, and the game visibly slows down instead.
 fn run_due_ticks(
     sim: &mut Sim,
     accumulator: &mut f32,
@@ -290,7 +297,14 @@ fn run_due_ticks(
     max_ticks: Option<u64>,
     mut step: impl FnMut(&mut Sim, &Input) -> Result<(), CliError>,
 ) -> Result<DueTicks, CliError> {
-    while *accumulator >= sim.dt {
+    for ran in 0.. {
+        if *accumulator < sim.dt {
+            break;
+        }
+        if ran == MAX_TICKS_PER_FRAME {
+            *accumulator = 0.0;
+            break;
+        }
         let (input, mouse_delta) = live.take_tick();
         sim.resources.insert(input.clone());
         sim.resources.insert(mouse_delta);
@@ -608,5 +622,19 @@ mod tests {
         );
         assert_eq!(ran.unwrap(), DueTicks::ReachedMaxTicks);
         assert_eq!(sim.tick, 2);
+    }
+
+    #[test]
+    fn a_frame_runs_at_most_its_cap_and_drops_the_rest() {
+        let mut sim = basic_sim();
+        let mut accumulator = sim.dt * 12.5;
+        let mut pending = LiveInput::default();
+        let ran = run_due_ticks(&mut sim, &mut accumulator, &mut pending, None, |sim, _| {
+            sim.step()
+                .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
+        });
+        assert_eq!(ran.unwrap(), DueTicks::Ran);
+        assert_eq!(sim.tick, u64::from(MAX_TICKS_PER_FRAME));
+        assert_eq!(accumulator, 0.0);
     }
 }

@@ -1,5 +1,8 @@
 use serde::Serialize;
 
+/// The sample rates `mix` accepts, in Hz.
+pub const SAMPLE_RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
+
 #[derive(Debug, Serialize)]
 pub struct CliError {
     pub code: &'static str,
@@ -40,6 +43,41 @@ impl CliError {
             "INVALID_TICKS",
             format!("ticks must be greater than 0, got {ticks}"),
         )
+    }
+
+    /// `run_and_dump_snapshots` asked to dump every 0 ticks.
+    pub fn invalid_dump_every() -> Self {
+        Self::new(
+            "INVALID_DUMP_EVERY",
+            "dump_every must be greater than 0, got 0",
+        )
+    }
+
+    /// A `mix` sample rate outside 8,000–192,000 Hz: 0 would write an
+    /// empty WAV, and a huge one an enormous buffer.
+    pub fn invalid_sample_rate(sample_rate: u32) -> Self {
+        Self::new(
+            "INVALID_SAMPLE_RATE",
+            format!(
+                "sample rate must be between {} and {} Hz, got {sample_rate}",
+                SAMPLE_RATES.start(),
+                SAMPLE_RATES.end()
+            ),
+        )
+        .with_context(serde_json::json!({
+            "sample_rate": sample_rate,
+            "min": SAMPLE_RATES.start(),
+            "max": SAMPLE_RATES.end(),
+        }))
+    }
+
+    /// Command-line arguments clap rejected (an unknown flag, a missing
+    /// value, a value that doesn't parse). `kind` is clap's error kind in
+    /// snake case; `argument` is the offending argument, when clap names
+    /// one.
+    pub fn invalid_args(kind: &str, argument: Option<&str>, message: impl Into<String>) -> Self {
+        Self::new("INVALID_ARGS", message)
+            .with_context(serde_json::json!({ "kind": kind, "argument": argument }))
     }
 
     /// For a request that never reached command-specific validation at all —
@@ -202,6 +240,17 @@ impl CliError {
             format!("recording file '{path}' must specify exactly one of 'scenario' or 'scene'"),
         )
         .with_context(serde_json::json!({ "path": path }))
+    }
+
+    /// A recording this engine can't replay as written: a `version` other
+    /// than 1, recorded `inputs` (not replayed yet), or a `dump_every` of
+    /// 0. `context.field` names which.
+    pub fn recording_invalid(path: &str, field: &str, why: &str) -> Self {
+        Self::new(
+            "RECORDING_INVALID",
+            format!("recording file '{path}' can't be replayed: {why}"),
+        )
+        .with_context(serde_json::json!({ "path": path, "field": field }))
     }
 
     /// `context` always has `path`; an unknown component or system also

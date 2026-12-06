@@ -266,6 +266,23 @@ async fn structured_errors_survive_the_mcp_boundary() {
     )
     .await;
 
+    // A recording given with a scenario or scene conflicts too, rather
+    // than silently winning.
+    assert_tool_error(
+        &client,
+        "weft_inspect",
+        json!({ "recording": "../engine-cli/tests/fixtures/basic.json", "scenario": "basic" }),
+        "SIM_SOURCE_CONFLICT",
+    )
+    .await;
+    assert_tool_error(
+        &client,
+        "weft_mix",
+        json!({ "scene": MIX_SCENE, "to": scratch_path("rate-0.wav").to_str().unwrap(), "sample_rate": 0 }),
+        "INVALID_SAMPLE_RATE",
+    )
+    .await;
+
     // `ticks: 0` is rejected identically by every tool that accepts ticks —
     // cheap enough to check all five rather than just one representative.
     assert_tool_error(

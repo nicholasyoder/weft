@@ -210,9 +210,9 @@ pub fn main(game: &Game) -> ExitCode {
 }
 
 /// Like [`main`], but with explicit arguments (the first is the binary
-/// name, as with `std::env::args_os`). Malformed arguments are reported by
-/// clap and exit the process with status 2, as they always have for
-/// `engine`.
+/// name, as with `std::env::args_os`). Malformed arguments are an
+/// `INVALID_ARGS` error (JSON under `--format json`) with status 2;
+/// `--help` and `--version` print as clap prints them.
 pub fn run_from<I, T>(game: &Game, args: I) -> ExitCode
 where
     I: IntoIterator<Item = T>,
@@ -232,9 +232,62 @@ where
     if game.default_scene.is_some() {
         default_to_play(&command, &mut args);
     }
-    let matches = command.get_matches_from(args);
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    dispatch(game, cli.command)
+    let json = wants_json(&args);
+    let cli = command
+        .try_get_matches_from(args)
+        .and_then(|matches| Cli::from_arg_matches(&matches));
+    match cli {
+        Ok(cli) => dispatch(game, cli.command),
+        Err(e) => usage_error(&e, json),
+    }
+}
+
+/// Reports arguments clap rejected. `--help`/`--version` (and a bare
+/// invocation that shows help) print as clap prints them; anything else is
+/// an `INVALID_ARGS` error on the usual path: JSON on stderr under
+/// `--format json`, else the `error[INVALID_ARGS]:` line followed by clap's
+/// tips and usage. Exits with clap's status (2 for a usage error).
+fn usage_error(e: &clap::Error, json: bool) -> ExitCode {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if matches!(
+        e.kind(),
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        e.exit();
+    }
+    let rendered = e.render().to_string();
+    let mut lines = rendered.lines();
+    let first = lines.next().unwrap_or_default();
+    let message = first.strip_prefix("error: ").unwrap_or(first).to_string();
+    let argument = match e.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(arg)) => Some(arg.as_str()),
+        Some(ContextValue::Strings(args)) => args.first().map(String::as_str),
+        _ => None,
+    };
+    CliError::invalid_args(&snake_case(&format!("{:?}", e.kind())), argument, message).print(json);
+    if !json {
+        let rest: Vec<&str> = lines.collect();
+        eprintln!("{}", rest.join("\n"));
+    }
+    ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2))
+}
+
+/// `UnknownArgument` -> `unknown_argument`.
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether the arguments ask for `--format json`, for an error raised
