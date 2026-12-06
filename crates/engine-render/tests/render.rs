@@ -2024,3 +2024,64 @@ fn a_reused_context_follows_the_sun_cascades_between_frames() {
     );
     assert!(differing_pixels(&frames[3], &frames[4]) > 20);
 }
+
+/// A camera looking straight down (or up) has a view parallel to `Y`: its
+/// up falls back to `X` instead of making a NaN view and a blank frame.
+#[test]
+fn a_top_down_camera_sees_what_is_below_it() {
+    for (eye, target) in [
+        (Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO),
+        (Vec3::new(0.0, -5.0, 0.0), Vec3::ZERO),
+    ] {
+        let mut world = overexposed_cube_world(0.0, Tonemap::Agx);
+        for (_, camera) in world.query_mut::<&mut Camera>() {
+            camera.target = target;
+        }
+        for (_, (t, _)) in world.query_mut::<(&mut Transform, &Camera)>() {
+            t.position = eye;
+        }
+        let image = render_rgba(&world);
+        let blank = render_rgba(&{
+            let mut w = hecs::World::new();
+            w.spawn((
+                Transform::from_position(eye),
+                Camera {
+                    target,
+                    ..camera_at(eye).1
+                },
+            ));
+            w
+        });
+        assert!(image != blank, "the cube from {eye} isn't drawn");
+    }
+}
+
+/// A camera that can't make a view is a structured error naming it.
+#[test]
+fn an_invalid_camera_is_a_structured_error() {
+    let cases: [(&str, fn(&mut Transform, &mut Camera)); 8] = [
+        ("target at position", |t, c| c.target = t.position),
+        ("NaN target", |_, c| c.target.x = f32::NAN),
+        ("infinite position", |t, _| t.position.y = f32::INFINITY),
+        ("zero near", |_, c| c.near = 0.0),
+        ("far at near", |_, c| c.far = c.near),
+        ("infinite far", |_, c| c.far = f32::INFINITY),
+        ("zero fov", |_, c| c.fov_y_degrees = 0.0),
+        ("180 fov", |_, c| c.fov_y_degrees = 180.0),
+    ];
+    for (case, change) in cases {
+        let mut world = hecs::World::new();
+        let (mut transform, mut camera) = camera_at(Vec3::new(2.0, 2.0, 4.0));
+        change(&mut transform, &mut camera);
+        let entity = world.spawn((transform, camera));
+        world.spawn(cube_at(Vec3::ZERO));
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_CAMERA", "{case}: {err}");
+        assert!(
+            err.to_string().contains(&format!("{entity:?}")),
+            "{case}: {err}"
+        );
+    }
+}

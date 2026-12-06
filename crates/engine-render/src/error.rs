@@ -23,6 +23,8 @@ pub enum RenderError {
         /// Every local caster: its entity, its `type`, and its views.
         casters: Vec<(String, &'static str, usize)>,
     },
+    #[error("entity {entity} has an invalid Camera: {reason}")]
+    InvalidCamera { entity: String, reason: String },
     #[error("the scene's Camera has a non-finite exposure ({0}) — exposure must be a finite number of stops")]
     InvalidExposure(f32),
     #[error(
@@ -106,6 +108,7 @@ impl RenderError {
             Self::TooManyLights(_) => "RENDER_TOO_MANY_LIGHTS",
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
             Self::ShadowBudgetExceeded { .. } => "RENDER_SHADOW_BUDGET_EXCEEDED",
+            Self::InvalidCamera { .. } => "RENDER_INVALID_CAMERA",
             Self::InvalidExposure(_) => "RENDER_INVALID_EXPOSURE",
             Self::InvalidBloom(_) => "RENDER_INVALID_BLOOM",
             Self::InvalidShadowDistance { .. } => "RENDER_INVALID_SHADOW_DISTANCE",

@@ -5952,6 +5952,60 @@ fn tonemap_shader_index(tonemap: Tonemap) -> u32 {
     }
 }
 
+/// `RENDER_INVALID_CAMERA` for a camera that can't make a view: a
+/// non-finite position or target, a target at its position, a `near` that
+/// isn't positive, a `far` not beyond it, or a `fov_y_degrees` outside
+/// (0, 180).
+fn validate_camera(
+    entity: hecs::Entity,
+    t: &Transform,
+    camera: &Camera,
+) -> Result<(), RenderError> {
+    let reason = if !(t.position.is_finite() && camera.target.is_finite()) {
+        "its Transform.position and target must be finite".to_string()
+    } else if camera.target == t.position {
+        format!(
+            "its target {} is its position: it must look somewhere",
+            camera.target
+        )
+    } else if !(camera.near.is_finite() && camera.near > 0.0) {
+        format!(
+            "near = {} — it must be a finite distance above 0",
+            camera.near
+        )
+    } else if !(camera.far.is_finite() && camera.far > camera.near) {
+        format!(
+            "far = {} — it must be finite and beyond near ({})",
+            camera.far, camera.near
+        )
+    } else if !(camera.fov_y_degrees > 0.0 && camera.fov_y_degrees < 180.0) {
+        format!(
+            "fov_y_degrees = {} — it must be above 0 and below 180",
+            camera.fov_y_degrees
+        )
+    } else {
+        return Ok(());
+    };
+    Err(RenderError::InvalidCamera {
+        entity: format!("{entity:?}"),
+        reason,
+    })
+}
+
+/// The camera's view matrix, looking from `position` at `target`. Its up is
+/// `Y`, or `X` when the view is exactly parallel to `Y` (a top-down
+/// camera), where `Y` gives no right vector — the fallback the shadow
+/// views use (`cascades_for`).
+fn camera_view(position: Vec3, target: Vec3) -> Mat4 {
+    let forward = (target - position).normalize();
+    let up = if forward.cross(Vec3::Y).try_normalize().is_some() {
+        Vec3::Y
+    } else {
+        Vec3::X
+    };
+    glam::camera::rh::view::look_at_mat4(position, target, up)
+}
+
 /// `terrains` and `assets_dir` are where a `Terrain`'s heights are loaded
 /// from (ADR-0070); without an assets dir a terrain fails to draw.
 fn extract_scene(
@@ -5969,11 +6023,12 @@ fn extract_scene(
         .map(|(e, (t, c))| (e, *t, *c))
         .collect();
     cameras.sort_by_key(|(e, _, _)| e.to_bits());
-    let (_, camera_transform, camera) = match cameras.len() {
+    let (camera_entity, camera_transform, camera) = match cameras.len() {
         0 => return Err(RenderError::NoCamera),
         1 => cameras[0],
         n => return Err(RenderError::MultipleCameras(n)),
     };
+    validate_camera(camera_entity, &camera_transform, &camera)?;
     if !camera.exposure.is_finite() {
         return Err(RenderError::InvalidExposure(camera.exposure));
     }
@@ -6278,8 +6333,7 @@ fn extract_scene(
         camera.near,
         camera.far,
     );
-    let view =
-        glam::camera::rh::view::look_at_mat4(camera_transform.position, camera.target, Vec3::Y);
+    let view = camera_view(camera_transform.position, camera.target);
     let view_proj = projection * view;
 
     let sky = match &environment.map {
