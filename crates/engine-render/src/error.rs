@@ -64,6 +64,10 @@ pub enum RenderError {
     InvalidParticleEmitter { entity: String, reason: String },
     #[error("the scene's ParticleEmitters can have up to {0} particles alive at once — at most {MAX_PARTICLES} are supported per scene (each emitter counts floor(rate * lifetime) + 1)")]
     TooManyParticles(usize),
+    #[error(
+        "can't render at {width}x{height} — each side must be from 1 to {max} pixels on this GPU"
+    )]
+    InvalidSize { width: u32, height: u32, max: u32 },
     #[error("failed to find a compatible GPU adapter: {0}")]
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
@@ -116,6 +120,7 @@ impl RenderError {
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
             Self::TooManyParticles(_) => "RENDER_TOO_MANY_PARTICLES",
+            Self::InvalidSize { .. } => "RENDER_INVALID_SIZE",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
             Self::ReadbackFailed(_) => "RENDER_READBACK_ERROR",

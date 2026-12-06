@@ -992,6 +992,43 @@ fn rendering_a_scene_with_more_than_max_lights_is_a_structured_error() {
         ));
 }
 
+/// A zero side, or one past the GPU's largest texture, is a structured
+/// error naming the size and the limit, not a wgpu panic or an infinite
+/// aspect ratio.
+#[test]
+fn rendering_at_an_invalid_size_is_a_structured_error() {
+    for (width, height) in [("0", "64"), ("64", "0"), ("100000", "64")] {
+        let out = scratch_png();
+        let output = Command::cargo_bin("engine")
+            .unwrap()
+            .env_remove("DISPLAY")
+            .args([
+                "render",
+                RENDER_SCENE,
+                "--to",
+                out.to_str().unwrap(),
+                "--width",
+                width,
+                "--height",
+                height,
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        // The last line: a Vulkan driver may print a warning before it.
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let err: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        let err = &err["error"];
+        assert_eq!(err["code"], "RENDER_INVALID_SIZE", "{err}");
+        assert_eq!(err["context"]["width"], width.parse::<u32>().unwrap());
+        assert_eq!(err["context"]["height"], height.parse::<u32>().unwrap());
+        assert!(err["context"]["max"].as_u64().unwrap() >= 2048);
+        assert!(!out.exists());
+    }
+}
+
 #[test]
 fn rendering_a_scene_with_an_unknown_asset_hash_is_a_structured_error() {
     let out = scratch_png();

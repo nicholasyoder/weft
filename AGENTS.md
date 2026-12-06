@@ -51,7 +51,7 @@ Using both `--prefab` and `--kit` together, using any of the three on a file tha
 
 `run`/`render`/`mix` only ever take a scene file (no `--scenario`); `test`/`inspect` accept either a built-in scenario name or a scene file, defaulting to the `basic` scenario if neither is given (a game binary with a default scene uses that scene instead — see below).
 
-A `mix` sample rate outside 8,000–192,000 Hz is `INVALID_SAMPLE_RATE`. `engine mix`/`weft_mix` never open a real audio device — the same offline/deterministic posture `render`/`weft_render` already has for graphics (see ADR-0016). Only `engine play` (CLI-only, no MCP tool — see below) touches a live device, and does so gracefully: no device available just means no sound, not a crash.
+A `mix` sample rate outside 8,000–192,000 Hz is `INVALID_SAMPLE_RATE`. A `render`/`play` side of 0 or past the GPU's largest texture is `RENDER_INVALID_SIZE` (`context.width`, `height`, `max`). `engine mix`/`weft_mix` never open a real audio device — the same offline/deterministic posture `render`/`weft_render` already has for graphics (see ADR-0016). Only `engine play` (CLI-only, no MCP tool — see below) touches a live device, and does so gracefully: no device available just means no sound, not a crash.
 
 ## Driving a game, not just the engine
 

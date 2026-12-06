@@ -39,6 +39,7 @@ impl WindowRenderer {
                     "the window surface supports no texture formats on this GPU adapter".into(),
                 )
             })?;
+        gpu::check_size(&core.device, width, height)?;
         let ctx = RenderContext::from_core(core)?;
 
         let mut renderer = Self {

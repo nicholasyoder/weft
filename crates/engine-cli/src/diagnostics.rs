@@ -391,6 +391,8 @@ impl CliError {
             } => error.with_context(
                 serde_json::json!({ "shadow_distance": shadow_distance, "near": near }),
             ),
+            engine_render::RenderError::InvalidSize { width, height, max } => error
+                .with_context(serde_json::json!({ "width": width, "height": height, "max": max })),
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

@@ -3374,8 +3374,8 @@ impl RenderContext {
     }
 
     /// Fills in the GPU state of every drawable in `cache` that has none
-    /// (ADR-0058): those new or changed since the last frame. If that
-    /// evicted a mesh or textures from the context's caches, which a kept
+    /// (ADR-0058): those new or changed since the last frame. If that (or
+    /// this frame's probe capture, `draw_with`) evicted a mesh or textures from the context's caches, which a kept
     /// drawable may still hold, every drawable is prepared again, in
     /// order, as every frame did before the cache.
     fn prepare_cached(
@@ -3383,7 +3383,6 @@ impl RenderContext {
         cache: &mut DrawableCache,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<(), RenderError> {
-        self.assets_evicted = false;
         for i in 0..cache.drawables.len() {
             if cache.prepared[i].is_none() {
                 cache.prepared[i] = Some(self.prepare_one(&cache.drawables[i], asset_store)?);
@@ -4283,6 +4282,10 @@ impl RenderContext {
             terrain_chunks,
             ..RenderStats::default()
         };
+        // Reset here, not in `prepare_cached`: a probe capture below
+        // prepares drawables too, and an eviction it causes must reach
+        // `prepare_cached`.
+        self.assets_evicted = false;
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
         // below then rewrites.
@@ -6597,6 +6600,7 @@ pub fn render_scene_with_context(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<image::RgbaImage, RenderError> {
+    check_size(&ctx.core.device, width, height)?;
     let scene = extract_scene(
         world,
         width,
@@ -6646,6 +6650,22 @@ pub fn render_scene_with_context(
         width,
         height,
     )
+}
+
+/// `RENDER_INVALID_SIZE` unless each side is from 1 to the device's
+/// largest 2D texture: a zero side has no aspect ratio, and a target past
+/// the limit can't be created.
+pub(crate) fn check_size(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> Result<(), RenderError> {
+    let max = device.limits().max_texture_dimension_2d;
+    if (1..=max).contains(&width) && (1..=max).contains(&height) {
+        Ok(())
+    } else {
+        Err(RenderError::InvalidSize { width, height, max })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
