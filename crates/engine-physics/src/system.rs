@@ -1675,10 +1675,17 @@ mod tests {
         let mut sim = Sim::new(0, 1.0 / 60.0);
         sim.scheduler_mut().add_system("physics", physics_step);
         let ball = spawn_ball(&mut sim, 1.0);
-        sim.world.get::<&mut RigidBody>(ball).unwrap().linear_damping = f32::NAN;
+        sim.world
+            .get::<&mut RigidBody>(ball)
+            .unwrap()
+            .linear_damping = f32::NAN;
         let (_, error) = sim.step().unwrap_err();
         assert_eq!(error.code, "PHYSICS_INVALID_BODY");
-        assert!(error.message.contains("linear_damping"), "{}", error.message);
+        assert!(
+            error.message.contains("linear_damping"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
