@@ -45,6 +45,10 @@ pub enum RenderError {
     InvalidEnvironment(String),
     #[error("entity {entity} has an invalid Material: {reason}")]
     InvalidMaterial { entity: String, reason: String },
+    /// A drawn mesh's `Transform` with a non-finite position, rotation or
+    /// scale, whose bounds would be NaN and silently culled.
+    #[error("entity {entity} has an invalid Transform: {reason}")]
+    InvalidTransform { entity: String, reason: String },
     #[error("entity {entity} has an invalid Light: {reason}")]
     InvalidLight { entity: String, reason: String },
     /// A `MeshRef.lod` that can't be drawn (ADR-0068): one a scene file
@@ -116,6 +120,7 @@ impl RenderError {
             Self::MsaaUnsupported { .. } => "RENDER_MSAA_UNSUPPORTED",
             Self::InvalidEnvironment(_) => "RENDER_INVALID_ENVIRONMENT",
             Self::InvalidMaterial { .. } => "RENDER_INVALID_MATERIAL",
+            Self::InvalidTransform { .. } => "RENDER_INVALID_TRANSFORM",
             Self::InvalidLight { .. } => "RENDER_INVALID_LIGHT",
             Self::InvalidMeshLod { .. } => "RENDER_INVALID_MESH_LOD",
             Self::InvalidTerrain { .. } => "RENDER_INVALID_TERRAIN",

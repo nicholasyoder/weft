@@ -2085,3 +2085,54 @@ fn an_invalid_camera_is_a_structured_error() {
         );
     }
 }
+
+/// A material factor that isn't finite would poison shading: a structured
+/// error, not NaN pixels. No range is imposed beyond finiteness.
+#[test]
+fn a_non_finite_material_factor_is_a_structured_error() {
+    let cases: [(&str, fn(&mut Material)); 4] = [
+        ("color", |m| m.color[1] = f32::NAN),
+        ("roughness", |m| m.roughness = f32::INFINITY),
+        ("metallic", |m| m.metallic = f32::NAN),
+        ("normal_scale", |m| m.normal_scale = f32::NEG_INFINITY),
+    ];
+    for (field, change) in cases {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (transform, mesh, mut material) = cube_at(Vec3::ZERO);
+        change(&mut material);
+        world.spawn((transform, mesh, material));
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_MATERIAL", "{field}: {err}");
+        assert!(err.to_string().contains(field), "{field}: {err}");
+    }
+}
+
+/// A drawn mesh with a non-finite `Transform` has NaN bounds, which every
+/// view would cull without a word: a structured error naming it instead.
+#[test]
+fn a_non_finite_mesh_transform_is_a_structured_error() {
+    let cases: [fn(&mut Transform); 3] = [
+        |t| t.position.x = f32::NAN,
+        |t| t.rotation.w = f32::INFINITY,
+        |t| t.scale.z = f32::NAN,
+    ];
+    for change in cases {
+        let mut world = hecs::World::new();
+        world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+        let (mut transform, mesh, material) = cube_at(Vec3::ZERO);
+        change(&mut transform);
+        let entity = world.spawn((transform, mesh, material));
+        let assets_dir = scratch_assets_dir();
+        let err =
+            render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            "RENDER_INVALID_TRANSFORM",
+            "{transform:?}: {err}"
+        );
+        assert!(err.to_string().contains(&format!("{entity:?}")), "{err}");
+    }
+}

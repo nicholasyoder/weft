@@ -5281,6 +5281,51 @@ fn validate_uv_rotation(
     Ok([cos as f32, sin as f32])
 }
 
+/// Checks a `Material`'s `color`, `roughness`, `metallic` and
+/// `normal_scale` are finite: NaN or infinity would poison shading and tone
+/// mapping. No range is imposed beyond that.
+fn validate_material_factors(entity: hecs::Entity, material: &Material) -> Result<(), RenderError> {
+    let reason = if !material.color.iter().all(|c| c.is_finite()) {
+        format!(
+            "color must be three finite numbers (got {:?})",
+            material.color
+        )
+    } else if !material.roughness.is_finite() {
+        format!("roughness must be finite (got {:?})", material.roughness)
+    } else if !material.metallic.is_finite() {
+        format!("metallic must be finite (got {:?})", material.metallic)
+    } else if !material.normal_scale.is_finite() {
+        format!(
+            "normal_scale must be finite (got {:?})",
+            material.normal_scale
+        )
+    } else {
+        return Ok(());
+    };
+    Err(RenderError::InvalidMaterial {
+        entity: format!("{entity:?}"),
+        reason,
+    })
+}
+
+/// `RENDER_INVALID_TRANSFORM` for a drawn mesh whose `Transform` isn't
+/// finite: its bounds would be NaN, and it would be culled from every view
+/// without a word.
+fn validate_drawable_transform(entity: hecs::Entity, t: &Transform) -> Result<(), RenderError> {
+    if t.position.is_finite() && t.rotation.is_finite() && t.scale.is_finite() {
+        return Ok(());
+    }
+    Err(RenderError::InvalidTransform {
+        entity: format!("{entity:?}"),
+        reason: format!(
+            "position {:?}, rotation {:?} and scale {:?} must all be finite",
+            t.position.to_array(),
+            t.rotation.to_array(),
+            t.scale.to_array()
+        ),
+    })
+}
+
 /// Checks a `Material`'s emissive radiance (ADR-0037): each component
 /// finite and non-negative. Above 1 is fine — emissive is HDR radiance,
 /// not a reflectance — but negative light would subtract from the lit
@@ -6069,6 +6114,8 @@ fn extract_scene(
                 return Ok(terrain_drawables(e, t, terrain, geometry));
             }
         };
+        validate_drawable_transform(e, t)?;
+        validate_material_factors(e, mat)?;
         let base = Drawable {
             entity: e,
             transform: *t,

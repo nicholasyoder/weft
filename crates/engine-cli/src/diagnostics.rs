@@ -396,6 +396,10 @@ impl CliError {
             engine_render::RenderError::InvalidCamera { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::InvalidMaterial { entity, .. }
+            | engine_render::RenderError::InvalidTransform { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
