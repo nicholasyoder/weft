@@ -21,13 +21,26 @@ id = "kloofendal_48d_partly_cloudy_puresky"
 kind = "hdri"
 res = "2k"
 
-# The woodland floor: leaf and needle litter, twigs and dry grass (a
-# 1.5 m scan).
+# The ground: the terrain's layers (ADR-0070), laid by masks that
+# assets-src/hillside.py generates. The woodland floor: leaf and needle
+# litter, twigs and dry grass (a 1.5 m scan), everywhere beneath the rest.
 [[asset]]
 id = "forest_leaves_04"
 kind = "texture"
 
-# The trail's tread: dark packed earth and small stones (a 3.15 m scan).
+# Fallen pine needles, under and around the firs (a 2 m scan).
+[[asset]]
+id = "forrest_ground_03"
+kind = "texture"
+
+# Bare stones and gravel, on the steep slopes and around the boulders
+# (a 2 m scan, from the pine_forest collection).
+[[asset]]
+id = "rocky_trail"
+kind = "texture"
+
+# The trail's worn tread: dark packed earth and small stones (a 3.15 m
+# scan).
 [[asset]]
 id = "forest_ground_04"
 kind = "texture"

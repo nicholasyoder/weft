@@ -1,7 +1,10 @@
 //! The trail binary is the engine's shared CLI and MCP server over the
 //! game's registry (ADR-0029): the documented subcommands and tools load
 //! the real trail scene and fail with the same structured errors as
-//! `engine`. No window, GPU, or asset store needed: nothing here renders.
+//! `engine`. No window or GPU needed: nothing here renders. The ground's
+//! collider reads its heightmap from a store (ADR-0070), so each run gets
+//! one holding only that, imported from `assets-src/hillside-height.png`
+//! as the generator imports it.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +15,21 @@ use rmcp::ServiceExt;
 use serde_json::{json, Map, Value};
 
 const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/trail.toml");
+
+/// A store holding the ground's heightmap, made once per test binary.
+fn store() -> &'static str {
+    static STORE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("trail-cli-store-{}", std::process::id()));
+        let store = engine_assets::AssetStore::new(&dir);
+        let png = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets-src/hillside-height.png"
+        );
+        engine_assets::import_heightmap(std::path::Path::new(png), &store).unwrap();
+        dir.to_str().unwrap().to_string()
+    })
+}
 
 fn trail(args: &[&str]) -> std::process::Output {
     Command::cargo_bin("trail")
@@ -45,7 +63,15 @@ fn named<'a>(world: &'a Value, name: &str) -> &'a Value {
 
 #[test]
 fn inspect_defaults_to_the_trail_and_uses_the_shared_controller() {
-    let world = stdout_json(&["inspect", "--ticks", "5", "--format", "json"]);
+    let world = stdout_json(&[
+        "inspect",
+        "--ticks",
+        "5",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
     assert_eq!(world["tick"], 5);
     let player = &named(&world, "player")["components"];
     assert!(player.get("FirstPerson").is_some(), "{player}");
@@ -66,12 +92,20 @@ fn inspect_defaults_to_the_trail_and_uses_the_shared_controller() {
 }
 
 /// The hillside is generated (assets-src/hillside.py) into one prefab
-/// library, each prefab placed once: a terrain mesh and the tread with no
-/// collision, thousands of collider-only boxes for the ground, and the
-/// woodland, whose every mesh is a Poly Haven kit prefab.
+/// library, each prefab placed once: the terrain (ADR-0070), drawn and
+/// solid, its layers laid by masks; the walls; and the woodland, whose
+/// every mesh is a Poly Haven kit prefab.
 #[test]
 fn the_hillside_is_generated_prefabs_over_the_kits() {
-    let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
+    let world = stdout_json(&[
+        "inspect",
+        "--ticks",
+        "1",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
     let mut meshes = BTreeMap::<String, usize>::new();
     let mut colliders = BTreeMap::<String, usize>::new();
     for entity in entities(&world) {
@@ -81,6 +115,9 @@ fn the_hillside_is_generated_prefabs_over_the_kits() {
             continue;
         }
         let group = name.split('/').next().unwrap().to_string();
+        if c.get("Terrain").is_some() {
+            *meshes.entry(name.to_string()).or_default() += 1;
+        }
         if c.get("MeshRef").is_some() {
             assert!(
                 c.get("Collider").is_none(),
@@ -98,7 +135,6 @@ fn the_hillside_is_generated_prefabs_over_the_kits() {
     }
     for prefab in [
         "terrain",
-        "tread",
         "fir_tree_01_a_LOD0",
         "fir_tree_01_b_LOD0",
         "fir_tree_01_c_LOD0",
@@ -119,16 +155,38 @@ fn the_hillside_is_generated_prefabs_over_the_kits() {
         .sum();
     assert_eq!(firs, colliders["firs"] * 4);
     assert!(colliders["firs"] > 500, "{colliders:?}");
-    // The ground: thousands of boxes, and the four walls around it.
-    assert!(colliders["ground"] > 5000, "{colliders:?}");
+    // The ground: one terrain collider; and the four walls around it.
+    assert_eq!(colliders["terrain"], 1, "{colliders:?}");
+    let terrain = &named(&world, "terrain")["components"];
+    assert_eq!(terrain["Collider"]["shape"]["kind"], "terrain");
+    let layers = terrain["Terrain"]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 4);
+    assert!(layers[1..].iter().all(|l| l["mask"].is_string()));
     assert_eq!(colliders["bounds"], 4);
 }
 
 #[test]
 fn run_and_test_use_the_game_registry() {
-    let run = stdout_json(&["run", SCENE, "--ticks", "5", "--format", "json"]);
+    let run = stdout_json(&[
+        "run",
+        SCENE,
+        "--ticks",
+        "5",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
     assert_eq!(run["status"], "ok");
-    let test = stdout_json(&["test", "--ticks", "30", "--format", "json"]);
+    let test = stdout_json(&[
+        "test",
+        "--ticks",
+        "30",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
     assert_eq!(test["status"], "pass");
     assert_eq!(test["source"], SCENE);
 }
@@ -162,7 +220,8 @@ async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
 
     let inspect = client
         .call_tool(
-            CallToolRequestParams::new("weft_inspect").with_arguments(args(json!({ "ticks": 2 }))),
+            CallToolRequestParams::new("weft_inspect")
+                .with_arguments(args(json!({ "ticks": 2, "assets_dir": store() }))),
         )
         .await
         .unwrap();

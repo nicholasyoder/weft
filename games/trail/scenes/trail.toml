@@ -5,10 +5,10 @@
 # keys) looks, WASD walks, Shift jogs, Space jumps, Esc quits.
 #
 # Nearly everything is generated: assets-src/hillside.py writes the hill
-# (a terrain mesh, the trail's tread, ~10,000 tilted boxes standing in
-# for the ground's collider, the walls around it) and the woodland
-# scattered over it into scenes/hillside.toml, a prefab library this file
-# places, once per prefab. Edit the generator's constants, not that file.
+# (a heightmap terrain painted by masks, ADR-0070, and the walls around
+# it) and the woodland scattered over it into scenes/hillside.toml, a
+# prefab library this file places, once per prefab. Edit the generator's
+# constants, not that file.
 #
 # System order: "first_person" stages the character move that "physics"
 # consumes; "first_person_camera" reads the post-physics position.
@@ -41,10 +41,9 @@ color = [1.0, 0.96, 0.9]
 intensity = 5.0
 casts_shadow = true
 
-# The player starts at the bottom of the trail, facing up it. The ground
-# there is at y ~ 0.78 (hillside.toml's header gives the trail's ends).
-# step_height: the ground's boxes meet in seams a few centimetres high,
-# which stop the capsule on a steep slope without it (P4).
+# The player starts at the bottom of the trail, facing up it.
+# hillside.toml's header gives the trail's ends. step_height: what the
+# capsule climbs over without a jump, the roots and stones of a path.
 [[entity]]
 name = "player"
 [entity.components.Transform]
@@ -75,16 +74,6 @@ exposure = -0.5
 [[entity]]
 name = "terrain"
 prefab = "terrain"
-components.Transform = {}
-
-[[entity]]
-name = "tread"
-prefab = "tread"
-components.Transform = {}
-
-[[entity]]
-name = "ground"
-prefab = "ground"
 components.Transform = {}
 
 [[entity]]

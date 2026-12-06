@@ -24,6 +24,8 @@ Most are from Poly Haven's "Pine Forest" collection.
 
 - Sky: [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) by Greg Zaal and Jarod Guest
 - Forest floor: [Forest Leaves 04](https://polyhaven.com/a/forest_leaves_04) by Rob Tuytel
+- Needle litter: [Forest Ground 03](https://polyhaven.com/a/forrest_ground_03) by Rob Tuytel
+- Stony ground: [Rocky Trail](https://polyhaven.com/a/rocky_trail) by Amal Kumar
 - The path: [Forest Ground 04](https://polyhaven.com/a/forest_ground_04) by Rob Tuytel and Rico Cilliers
 - [Fir Tree 01](https://polyhaven.com/a/fir_tree_01) and [Fir Sapling](https://polyhaven.com/a/fir_sapling) by Rob Tuytel and Rico Cilliers
 - [Fern 02](https://polyhaven.com/a/fern_02) by Rob Tuytel and Rico Cilliers

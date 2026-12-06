@@ -1777,3 +1777,82 @@ Real friction hit, worth recording since it'll recur for the next asset too: thi
 - An impostor at first cast a flat card's shadow and wasn't shaded on its far side. `frag_depth` from the baked depth fixed both.
 - The four-view blend is soft near the switch, and crowns read a little fuller and greener than a native-resolution mesh render. That's closer to a supersampled one, where thin needle cards don't drop out. A look to confirm in play (trail P20).
 - Measured with a temporary bench (a game example on a reused context), deleted before the commit.
+
+## Phase 75 — Heightmap terrain with blended ground layers — **done** (2026-12-05)
+
+**Goal**: the trail's second M1 blocker, "Heightmap terrain with blended ground materials" (*trail P1, P3, P11; campsite P11*): the hill drawn from a heightmap, painted with several ground materials blended by masks, with a macro variation to break the tiling, so the path is worn into the floor instead of laid on it. The heightfield collider was planned for M2 (*P2, P4, P7*), but it was pulled forward. The terrain made the box fit obsolete, and keeping 10,000 boxes in step with the new surface would have meant porting the box fit only to delete it a milestone later. See [ADR-0070](decisions/0070-heightmap-terrain-with-blended-ground-layers.md).
+
+- **The heightmap.** `engine_assets::heightmap` stores heightmaps and holds `TerrainGrid`, the one triangulation (rapier's cell diagonal) with `height_at`/`normal_at`.
+  - `engine import --heightmap` (`weft_import`'s `heightmap`) stores a 16-bit grayscale PNG byte for byte and widens 8-bit gray to 16 bits. The fragment is a ready entity, and the response adds `heightmap_hash` and `heightmap_samples`.
+  - Errors: `ASSET_HEIGHTMAP_ERROR`, and `IMPORT_INVALID_OPTIONS` with another layout option. — **done**
+- **`Terrain`** (`engine-types`, registered, requires a `Transform`). Its fields are `heightmap`, `size`, `height_range`, 1–8 `layers` and `macro_variation`, plus `casts_shadow`, `in_light_probes` and `visible`.
+  - A layer has a `color`, texture, normal, ARM and height textures, `roughness`, `normal_scale`, `tile`, `mask` and `height_blend`.
+  - Load checks give `SCENE_COMPONENT_ERROR`. — **done**
+- **Collider.** `ColliderShape::Terrain` is a rapier heightfield from the same grid, with `FIX_INTERNAL_EDGES`. It reads the heightmap through the `AssetsDir` resource.
+  - It needs a `Terrain`, a fixed body, scale 1 and no offset (`PHYSICS_INVALID_COLLIDER`).
+  - Without a store it fails with `PHYSICS_NO_ASSET_STORE`, and a bad heightmap fails with its asset code. — **done**
+- **Renderer, geometry.** `terrain.rs` cuts the grid into 64-cell chunks, each with up to five levels as `LodBand`s chosen by a one-pixel screen-space error. Skirts run along interior edges.
+  - Geometry is shared per heightmap and extent, and dropped when unused.
+  - `DrawableCache` walks a second `(Transform, Terrain)` query, its spans keyed by entity and kind.
+  - Scaled or non-finite transforms fail with `RENDER_INVALID_TERRAIN`. — **done**
+- **Renderer, shading.** `terrain.wgsl` is its own shader module: main, faded and probe-capture entry points.
+  - Shadows go through the shared depth-only pipeline.
+  - The layer texture arrays plus a mask array and a smooth-normal `Rgba16Float` texture.
+  - Layers are laid over one another by mask with height blending, sampled with explicit gradients.
+  - A turned 0.29× anti-tiling sample, and integer-hashed value noise at 23 m and 61 m for the macro variation.
+  - Lit by the meshes' `direct_light` and `image_based_lighting`. — **done**
+- **Stats:** `terrain_chunks`. Chunks count in `drawables` and in each pass like entities. — **done**
+- **Trail.** `assets-src/hillside.py` now writes the following instead of the terrain mesh, the tread and the 10,497 boxes:
+  - a 641 × 801 heightmap (0.5 m, `assets-src/hillside-height.png`, committed)
+  - three masks at 0.25 m: needles under the firs and in drifts, rocky ground on slopes of 18–25° and around boulders, and the path with a noisy edge
+  - two more Poly Haven ground scans (`forrest_ground_03`, `rocky_trail`)
+  
+  Props are placed on `Hill.height`, the engine's triangulation of the 16-bit heights. — **done**
+
+**Definition of done**:
+- Tests:
+  - New `crates/engine-render/tests/terrain.rs`:
+    - layers paint where their masks lay them, the same twice;
+    - a hidden terrain draws nothing and casts nothing, and `casts_shadow = false` casts nothing;
+    - far chunks draw coarser levels, and a reused context matches fresh ones over three views;
+    - a scaled terrain, a missing heightmap and no layers fail by code.
+  - Unit tests:
+    - `engine_render::terrain` (3): chunks and neighbours, exact plane levels, level 0 equal to the grid with skirts on interior sides;
+    - `engine_assets::heightmap` (3);
+    - `engine_types::terrain` (2);
+    - `engine_physics` (2): a ball rests at the grid's height on a slope, and a terrain collider missing what it needs fails.
+  - `engine-cli/tests/import.rs`: a heightmap imports, draws as 4 chunks and a ball rests on it. Bad imports are structured errors. `engine-mcp/tests/tools.rs`: `weft_import` takes `heightmap`.
+  - The trail's tests run against a temporary store holding the heightmap. The whole-trail walk passes in ~5 s in release and ~35 s in debug, down from ~25 s and minutes.
+- Measured on the trail, before → after (release, radv on an RX 9060 XT, 1280×720, medians on a reused context):
+
+  | | Mesh ground and boxes | Terrain |
+  |---|---|---|
+  | Load | 0.438 s | 0.219 s |
+  | Entities | 24,535 | 14,037 |
+  | Colliders | 12,626 | 2,130 |
+  | Tick (median) | 2.42 ms | 0.335 ms |
+  | Start view | 20.5 ms | 21.1 ms |
+  | Switchback | 26.4 ms | 26.9 ms |
+  | Down | 24.0 ms | 24.4 ms |
+  | Top | 24.8 ms | 25.2 ms |
+  | Tread | 24.5 ms | 25.3 ms |
+  | Walking | 48.3 ms | 49.4 ms |
+  | Drawables | 11,907 | 12,035 (130 chunks) |
+  | `hillside.toml` | 4.65 MB, 19,310 lines | 1.80 MB, 8,816 lines |
+  | Referenced store | 811.0 MB | 811.8 MB |
+
+  `trail inspect --ticks 1` takes 1.19 → 0.76 s. The terrain holds ~105 MB of GPU textures (*trail P23*).
+- Screenshots, reviewed: `games/trail/screenshots/2026-12-05-terrain.jpg`, `-switchback`, `-down`, `-top` and `-tread`, from the same views as the earlier sets, which are kept.
+  - The path reads as trodden earth and gravel worn into the floor, with a broken edge.
+  - Needles gather under the firs, and rocky ground shows on the steepest slopes and around boulders.
+  - The far slopes no longer band.
+- The campsite and the alley render byte-identically to Phase 74.
+- Gate: `cargo nextest run` for the touched crates and the three games, doc-tests, clippy `-D warnings` and fmt are clean.
+
+**Implementation notes**:
+- `forest_ground_05` was tried for the path and read as smooth mud, so the path keeps `forest_ground_04`.
+- The first needle mask covered 68% of the hill in pale patches. It was tinted darker and its drifts cut to ~30%.
+- The first rocky mask was too large and grey. Its slope threshold was raised and the ring around boulders shrunk.
+- These look choices are logged as *trail P25*.
+- `step_height` stays 0.25 for roots and stones, though the seams that needed it are gone (*P4*).
+- Measured with a temporary bench (a game example on a reused context), deleted before the commit.

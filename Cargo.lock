@@ -3912,6 +3912,7 @@ name = "trail"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "engine-assets",
  "engine-cli",
  "engine-controller",
  "engine-core",

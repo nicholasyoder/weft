@@ -1,18 +1,21 @@
-"""Generates the trail's hillside: the terrain and the trail's tread as
-meshes, the colliders that stand in for the ground, and the woodland
-scattered over it. Dev-side tooling, like the alley's generators; the
-engine has no terrain yet (trail P1, P2).
+"""Generates the trail's hillside: the ground as a heightmap and the
+masks that paint it, and the woodland scattered over it. Dev-side
+tooling, like the alley's generators.
 
     python3 games/trail/assets-src/hillside.py [--engine target/release/engine]
 
-Run it after the Poly Haven fetch (assets-src/polyhaven.toml): the meshes
-reference the fetched ground textures. It writes
+Run it after the Poly Haven fetch (assets-src/polyhaven.toml): the
+terrain's layers are the fetched ground textures. It writes
 
-- `.cache/hillside/{terrain,tread}.gltf` (+ .bin), imported into the
-  store with `engine import`, so the store holds them like any asset;
-- `scenes/hillside.toml`, a generated prefab library: `terrain`, `tread`,
-  `ground` (the colliders), `bounds`, `firs`, `understorey`, `rocks` and
-  `deadwood`, which `scenes/trail.toml` places, each once;
+- `hillside-height.png`, the ground's heights, a 16-bit grayscale PNG
+  every 0.5 m, imported with `engine import --heightmap` (ADR-0070). It's
+  committed, so the tests can collide with the ground without the store;
+- `.cache/hillside/{needles,rocky,path}.png`, the masks that lay the
+  terrain's layers over the forest floor, every 0.25 m, imported as
+  textures;
+- `scenes/hillside.toml`, a generated prefab library: `terrain` (drawn
+  and solid), `bounds`, `firs`, `understorey`, `rocks` and `deadwood`,
+  which `scenes/trail.toml` places, each once;
 - `trail.json`, the trail's centre line every 5 m (x, y, z) from the
   bottom to the top, which the walk tests follow.
 
@@ -26,8 +29,8 @@ The layout: a hill 320 m (x) by 400 m (z), rising ~50 m toward -Z, gentle
 at both ends and steepest (~28%) in the middle. The trail starts at the
 bottom (z ~ +185) and climbs ~560 m to the top (z ~ -185), straight-ish
 where the hill is gentle and in four switchbacks across the steep middle.
-The ground along the trail is cut flat across its width (a bench), and the
-tread is a separate mesh 3 cm above it.
+The ground along the trail is cut flat across its width (a bench), the
+tread worn a few centimetres into it, and the path layer laid over it.
 """
 
 import argparse
@@ -39,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tomllib
+import zlib
 
 import numpy as np
 
@@ -48,13 +52,18 @@ CACHE = os.path.join(HERE, ".cache")
 OUT_DIR = os.path.join(CACHE, "hillside")
 LIBRARY = os.path.join(GAME, "scenes", "hillside.toml")
 PATH_JSON = os.path.join(HERE, "trail.json")
+HEIGHTMAP = os.path.join(HERE, "hillside-height.png")
 
 SEED = 72
 
-# The terrain mesh: a 1 m grid over x in [X0, X1], z in [Z0, Z1].
+# The heightmap: a sample every STEP m over x in [X0, X1], z in [Z0, Z1],
+# the terrain centred on the origin. The masks: a pixel every MASK_STEP m.
 X0, X1, Z0, Z1 = -160, 160, -200, 200
-STEP = 1.0
-# The walkable area, inside the walls (`bounds`): colliders cover it.
+STEP = 0.5
+MASK_STEP = 0.25
+COLUMNS = int((X1 - X0) / STEP) + 1
+ROWS = int((Z1 - Z0) / STEP) + 1
+# The walkable area, inside the walls (`bounds`).
 WX0, WX1, WZ0, WZ1 = -150, 150, -190, 190
 
 # The trail's centre line, bottom to top, as control points of a
@@ -65,15 +74,10 @@ TRAIL = [
     (-24, -10), (-36, -20), (-30, -32), (8, -48), (12, -66),
     (-4, -92), (2, -122), (16, -150), (8, -176), (6, -186),
 ]
-TREAD_HALF = 0.8     # the tread mesh's half width (m)
+TREAD_HALF = 0.8     # the worn tread's half width (m)
+TREAD_DEPTH = 0.04   # how far it's worn into the bench at its centre
 BENCH_HALF = 1.4     # the ground is flat across the trail out to here
 BENCH_BLEND = 5.0    # and back to the natural slope by here
-
-# Colliders: tilted boxes fitted to the ground, 4 m cells split down to
-# 2 m and 1 m where a plane misses the ground by more than this: the
-# capsule rides over a step under ~9 cm (campsite P24).
-FIT_TOLERANCE = 0.08
-BOX_DEPTH = 0.5      # half thickness
 
 # Firs: at most one per FIR_SPACING, all of them within FIR_NEAR of the
 # trail and FIR_FAR_KEEP of them further out. With levels of detail and
@@ -107,16 +111,30 @@ ROCKS = [
 LOG = ("dead_tree_trunk", (-1.5391, -0.0277, -0.1708), (1.5119, 0.2627, 0.1067))
 STUMP = ("tree_stump_01", 0.45, 0.38)  # radius, height (m)
 
-# (texture set, the size of its scan in metres)
-GROUND_TEXTURES = ("forest_leaves_04", 1.5)
-TREAD_TEXTURES = ("forest_ground_04", 3.15)
+# The terrain's layers, bottom first (ADR-0070): (texture set, the size
+# of its scan in metres, its mask, height_blend, tint). The forest floor
+# covers everything; needle litter lies under and around the firs and in
+# drifts, darker than its scan, which is far paler than the leaves;
+# stony ground breaks through where the slope is steepest and beside the
+# boulders; the trail is worn to packed earth and small stones down its
+# middle.
+LAYERS = [
+    ("forest_leaves_04", 1.5, None, 0.5, None),
+    ("forrest_ground_03", 2.0, "needles", 0.3, [0.72, 0.64, 0.56]),
+    ("rocky_trail", 2.0, "rocky", 0.7, [0.85, 0.82, 0.78]),
+    ("forest_ground_04", 3.15, "path", 0.5, None),
+]
+# How much the terrain's slow brightness and warmth drift breaks up the
+# layers' tiling (Terrain.macro_variation).
+MACRO_VARIATION = 0.35
 
 
 # ---------------------------------------------------------------- terrain
 
 
 def hash01(ix, iz, octave):
-    """A fixed integer hash of a lattice point to [0, 1)."""
+    """A fixed integer hash of lattice points (int64 arrays) to [0, 1):
+    exact integer arithmetic, two's complement as Python's own ints."""
     h = (ix * 374761393 + iz * 668265263 + octave * 2147483647 + SEED * 1274126177) & 0xFFFFFFFF
     h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
     h = (h ^ (h >> 16)) & 0xFFFFFFFF
@@ -129,9 +147,8 @@ def value_noise(x, z, wavelength, octave):
     ix, iz = np.floor(gx).astype(np.int64), np.floor(gz).astype(np.int64)
     fx, fz = gx - ix, gz - iz
     ux, uz = fx * fx * (3 - 2 * fx), fz * fz * (3 - 2 * fz)
-    vhash = np.vectorize(lambda a, b: hash01(int(a), int(b), octave), otypes=[np.float64])
-    c00, c10 = vhash(ix, iz), vhash(ix + 1, iz)
-    c01, c11 = vhash(ix, iz + 1), vhash(ix + 1, iz + 1)
+    c00, c10 = hash01(ix, iz, octave), hash01(ix + 1, iz, octave)
+    c01, c11 = hash01(ix, iz + 1, octave), hash01(ix + 1, iz + 1, octave)
     v = (c00 * (1 - ux) + c10 * ux) * (1 - uz) + (c01 * (1 - ux) + c11 * ux) * uz
     return v * 2 - 1
 
@@ -194,17 +211,28 @@ def smooth(values, sigma_samples):
     return np.convolve(padded, k, mode="valid")
 
 
-def nearest_on_trail(px, pz, trail):
-    """Distance from each point to the trail's 1 m samples and the index
-    of the nearest one (exact enough at 1 m spacing for a 1.4 m bench)."""
-    best_d = np.full(px.shape, np.inf)
-    best_i = np.zeros(px.shape, np.int64)
-    for i, (tx, tz) in enumerate(trail):
-        d = (px - tx) ** 2 + (pz - tz) ** 2
-        closer = d < best_d
-        best_d = np.where(closer, d, best_d)
-        best_i = np.where(closer, i, best_i)
-    return np.sqrt(best_d), best_i
+def near_points(x0, z0, step, shape, points, reach):
+    """Over a grid of `shape` (rows along z, columns along x) whose first
+    point is (x0, z0), `step` apart: the distance from each grid point to
+    the nearest of `points` within `reach` (inf beyond), and its index."""
+    rows, cols = shape
+    best = np.full(shape, np.inf)
+    index = np.zeros(shape, np.int64)
+    for k, (px, pz) in enumerate(points):
+        c0 = max(0, int(math.floor((px - reach - x0) / step)))
+        c1 = min(cols, int(math.ceil((px + reach - x0) / step)) + 1)
+        r0 = max(0, int(math.floor((pz - reach - z0) / step)))
+        r1 = min(rows, int(math.ceil((pz + reach - z0) / step)) + 1)
+        if c0 >= c1 or r0 >= r1:
+            continue
+        xs = x0 + step * np.arange(c0, c1)
+        zs = z0 + step * np.arange(r0, r1)
+        d2 = (xs[None, :] - px) ** 2 + (zs[:, None] - pz) ** 2
+        sub, sub_i = best[r0:r1, c0:c1], index[r0:r1, c0:c1]
+        closer = d2 < sub
+        sub[closer] = d2[closer]
+        sub_i[closer] = k
+    return np.sqrt(best), index
 
 
 def smoothstep(e0, e1, x):
@@ -213,219 +241,111 @@ def smoothstep(e0, e1, x):
 
 
 class Hill:
-    """The final heightfield on the 1 m grid, and bilinear lookups of it
-    (what the terrain mesh's triangles show, to within a centimetre)."""
+    """The ground on the heightmap's grid, quantized to its 16 bits, and
+    lookups of it on the same two triangles a cell the engine draws and
+    collides with (`TerrainGrid`: split from the cell's (x0, z1) corner to
+    its (x1, z0) corner), so a height here is the ground's, exactly."""
 
     def __init__(self):
-        self.xs = np.arange(X0, X1 + STEP / 2, STEP)
-        self.zs = np.arange(Z0, Z1 + STEP / 2, STEP)
+        self.xs = X0 + STEP * np.arange(COLUMNS)
+        self.zs = Z0 + STEP * np.arange(ROWS)
         gx, gz = np.meshgrid(self.xs, self.zs)
         natural = natural_height(gx, gz)
         self.trail = resample(catmull_rom(TRAIL), 1.0)
         tx, tz = self.trail[:, 0], self.trail[:, 1]
         raw = natural_height(tx, tz)
         self.trail_y = smooth(raw, 6.0)
-        d, i = nearest_on_trail(gx, gz, self.trail)
-        w = 1 - smoothstep(BENCH_HALF, BENCH_BLEND, d)
-        self.h = natural * (1 - w) + self.trail_y[i] * w
-        self.trail_d = d
+        d, i = near_points(X0, Z0, STEP, gx.shape, self.trail, BENCH_BLEND + 1.0)
+        bench = 1 - smoothstep(BENCH_HALF, BENCH_BLEND, d)
+        worn = TREAD_DEPTH * (1 - smoothstep(0.0, TREAD_HALF, d))
+        h = natural * (1 - bench) + self.trail_y[i] * bench - worn
+        self.lo = math.floor(h.min()) - 1.0
+        self.hi = math.ceil(h.max()) + 1.0
+        self.samples = np.round((h - self.lo) / (self.hi - self.lo) * 65535).astype(np.uint16)
+        self.h = self.lo + (self.hi - self.lo) * (self.samples / 65535.0)
 
     def height(self, x, z):
-        fx = (np.asarray(x, float) - X0) / STEP
-        fz = (np.asarray(z, float) - Z0) / STEP
-        ix = np.clip(np.floor(fx).astype(int), 0, len(self.xs) - 2)
-        iz = np.clip(np.floor(fz).astype(int), 0, len(self.zs) - 2)
-        ux, uz = fx - ix, fz - iz
+        gx = np.clip((np.asarray(x, float) - X0) / STEP, 0, COLUMNS - 1)
+        gz = np.clip((np.asarray(z, float) - Z0) / STEP, 0, ROWS - 1)
+        c = np.minimum(np.floor(gx).astype(int), COLUMNS - 2)
+        r = np.minimum(np.floor(gz).astype(int), ROWS - 2)
+        fx, fz = gx - c, gz - r
         h = self.h
-        return (h[iz, ix] * (1 - ux) + h[iz, ix + 1] * ux) * (1 - uz) + (
-            h[iz + 1, ix] * (1 - ux) + h[iz + 1, ix + 1] * ux
-        ) * uz
+        h00, h01 = h[r, c], h[r, c + 1]
+        h10, h11 = h[r + 1, c], h[r + 1, c + 1]
+        return np.where(
+            fx + fz <= 1,
+            h00 + fx * (h01 - h00) + fz * (h10 - h00),
+            h11 + (1 - fx) * (h10 - h11) + (1 - fz) * (h01 - h11),
+        )
 
     def normal(self, x, z):
         e = 0.5
         dx = (self.height(x + e, z) - self.height(x - e, z)) / (2 * e)
         dz = (self.height(x, z + e) - self.height(x, z - e)) / (2 * e)
-        n = np.array([-dx, 1.0, -dz])
-        return n / np.linalg.norm(n)
+        n = np.array([-dx, np.ones_like(dx), -dz])
+        return n / np.linalg.norm(n, axis=0)
+
+    def slope_degrees(self, x, z):
+        return np.degrees(np.arccos(np.clip(self.normal(x, z)[1], -1, 1)))
 
     def distance_to_trail(self, x, z):
         return float(np.sqrt(((self.trail - (x, z)) ** 2).sum(axis=1).min()))
 
 
-# ---------------------------------------------------------------- glTF
+# ---------------------------------------------------------------- images
 
 
-def write_gltf(name, positions, normals, uvs, indices, textures):
-    """A one-mesh glTF with the fetched texture set as its material, so
-    `engine import` stores the textures under their usual hashes and
-    generates tangents for the normal map."""
-    os.makedirs(OUT_DIR, exist_ok=True)
-    positions = np.asarray(positions, np.float32)
-    normals = np.asarray(normals, np.float32)
-    uvs = np.asarray(uvs, np.float32)
-    indices = np.asarray(indices, np.uint32).reshape(-1)
-    blobs = [positions.tobytes(), normals.tobytes(), uvs.tobytes(), indices.tobytes()]
-    views, offset = [], 0
-    for blob in blobs:
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(blob)})
-        offset += len(blob)
-    with open(os.path.join(OUT_DIR, f"{name}.bin"), "wb") as f:
-        f.write(b"".join(blobs))
-    folder = f"../{textures[0]}/1k/{textures[0]}"
-    gltf = {
-        "asset": {"version": "2.0", "generator": "games/trail/assets-src/hillside.py"},
-        "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"name": name, "mesh": 0}],
-        "meshes": [{"name": name, "primitives": [{
-            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
-            "indices": 3, "material": 0}]}],
-        "materials": [{
-            "name": name,
-            "pbrMetallicRoughness": {
-                "baseColorTexture": {"index": 0},
-                "metallicFactor": 0.0,
-                "metallicRoughnessTexture": {"index": 1},
-            },
-            "normalTexture": {"index": 2},
-            "occlusionTexture": {"index": 1},
-        }],
-        "textures": [{"source": 0}, {"source": 1}, {"source": 2}],
-        "images": [
-            {"uri": f"{folder}_Diffuse_1k.jpg"},
-            {"uri": f"{folder}_arm_1k.jpg"},
-            {"uri": f"{folder}_nor_gl_1k.jpg"},
-        ],
-        "buffers": [{"uri": f"{name}.bin", "byteLength": offset}],
-        "bufferViews": views,
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": len(positions), "type": "VEC3",
-             "min": positions.min(0).tolist(), "max": positions.max(0).tolist()},
-            {"bufferView": 1, "componentType": 5126, "count": len(normals), "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5126, "count": len(uvs), "type": "VEC2"},
-            {"bufferView": 3, "componentType": 5125, "count": len(indices), "type": "SCALAR"},
-        ],
-    }
-    path = os.path.join(OUT_DIR, f"{name}.gltf")
-    with open(path, "w") as f:
-        json.dump(gltf, f, indent=1)
-    return path
+def write_png(path, pixels, bits):
+    """A grayscale PNG of a 2D uint array (8 or 16 bits), first row first:
+    no timestamps or other chunks, compressed at a fixed level, so the
+    same pixels give the same bytes."""
+    rows, cols = pixels.shape
+    dtype = ">u2" if bits == 16 else "u1"
+    raw = b"".join(b"\0" + pixels[r].astype(dtype).tobytes() for r in range(rows))
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", cols, rows, bits, 0, 0, 0, 0)
+    with open(path, "wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                  + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
-def grid_indices(rows, cols):
-    """Two triangles per cell of a rows x cols vertex grid, wound
-    counter-clockwise seen from +Y when rows run along +Z... and cols
-    along +X."""
-    out = []
-    for r in range(rows - 1):
-        for c in range(cols - 1):
-            a = r * cols + c
-            b, d, e = a + 1, a + cols, a + cols + 1
-            out += [a, d, b, b, d, e]
+def masks(hill, firs, rocks):
+    """The masks that lay the terrain's layers on (0 to 1, a pixel every
+    MASK_STEP m, each covering its square): needle litter around the firs
+    and in drifts, stony ground on steep slopes and around the boulders,
+    and the worn path down the trail's middle, each edge broken up by
+    noise."""
+    cols, rows = int((X1 - X0) / MASK_STEP), int((Z1 - Z0) / MASK_STEP)
+    x0, z0 = X0 + MASK_STEP / 2, Z0 + MASK_STEP / 2
+    gx, gz = np.meshgrid(x0 + MASK_STEP * np.arange(cols), z0 + MASK_STEP * np.arange(rows))
+    shape = gx.shape
+
+    def noise(wavelength, octave):
+        return value_noise(gx, gz, wavelength, octave)
+
+    d_fir, _ = near_points(x0, z0, MASK_STEP, shape, firs.points, 6.0)
+    needles = np.maximum(
+        1 - smoothstep(0.8, 3.2, d_fir + 0.9 * noise(2.5, 11)),
+        smoothstep(0.68, 0.9, noise(28.0, 12) * 0.5 + 0.5 + 0.12 * noise(5.0, 13)),
+    )
+    slope = hill.slope_degrees(gx, gz)
+    d_rock, _ = near_points(x0, z0, MASK_STEP, shape, rocks.points, 4.0)
+    rocky = np.maximum(
+        smoothstep(18.0, 25.0, slope + 5.0 * noise(4.0, 14) + 3.0 * noise(1.0, 18)),
+        0.6 * (1 - smoothstep(0.9, 2.2, d_rock + 0.7 * noise(1.5, 15))),
+    )
+    fine_trail = resample(catmull_rom(TRAIL), 0.25)
+    d_trail, _ = near_points(x0, z0, MASK_STEP, shape, fine_trail, 3.0)
+    path = 1 - smoothstep(0.35, 1.05, d_trail + 0.18 * noise(1.2, 16) + 0.15 * noise(6.0, 17))
+    out = {}
+    for name, m in (("needles", needles), ("rocky", rocky), ("path", path)):
+        out[name] = np.round(np.clip(m, 0, 1) * 255).astype(np.uint8)
     return out
-
-
-def terrain_mesh(hill):
-    gx, gz = np.meshgrid(hill.xs, hill.zs)
-    pos = np.stack([gx, hill.h, gz], axis=-1).reshape(-1, 3)
-    hz, hx = np.gradient(hill.h, STEP)
-    n = np.stack([-hx, np.ones_like(hx), -hz], axis=-1)
-    n /= np.linalg.norm(n, axis=-1, keepdims=True)
-    size = GROUND_TEXTURES[1]
-    uv = np.stack([gx / size, gz / size], axis=-1).reshape(-1, 2)
-    idx = grid_indices(len(hill.zs), len(hill.xs))
-    return write_gltf("terrain", pos, n.reshape(-1, 3), uv, idx, GROUND_TEXTURES)
-
-
-def tread_mesh(hill):
-    t = hill.trail
-    tangent = np.gradient(t, axis=0)
-    tangent /= np.linalg.norm(tangent, axis=1, keepdims=True)
-    side = np.stack([-tangent[:, 1], tangent[:, 0]], axis=1)
-    offsets = np.linspace(-TREAD_HALF, TREAD_HALF, 5)
-    pos, uv = [], []
-    for i in range(len(t)):
-        for o in offsets:
-            x, z = t[i] + side[i] * o
-            pos.append((x, float(hill.height(x, z)) + 0.03, z))
-            uv.append(((o + TREAD_HALF) / TREAD_TEXTURES[1], i * 1.0 / TREAD_TEXTURES[1]))
-    pos = np.array(pos)
-    rows, cols = len(t), len(offsets)
-    tri = []
-    for r in range(rows - 1):
-        for c in range(cols - 1):
-            a = r * cols + c
-            tri += [(a, a + 1, a + cols), (a + 1, a + cols + 1, a + cols)]
-    tri = np.array(tri)
-    p = pos
-    # Wind every triangle counter-clockwise seen from above (+Y).
-    face = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])
-    down = face[:, 1] < 0
-    tri[down] = tri[down][:, [0, 2, 1]]
-    face[down] *= -1
-    # Normals: the sum of the faces around each vertex.
-    n = np.zeros_like(p)
-    for k in range(3):
-        np.add.at(n, tri[:, k], face)
-    n /= np.linalg.norm(n, axis=1, keepdims=True)
-    return write_gltf("tread", p, n, uv, tri.reshape(-1), TREAD_TEXTURES)
-
-
-# ---------------------------------------------------------------- colliders
-
-
-def fit_plane(xs, zs, hs):
-    a = np.stack([xs, zs, np.ones_like(xs)], axis=1)
-    coef, *_ = np.linalg.lstsq(a, hs, rcond=None)
-    miss = np.abs(a @ coef - hs).max()
-    return coef, miss
-
-
-def quat_from_up(n):
-    """The rotation taking +Y to the unit vector n, as [x, y, z, w]."""
-    axis = np.array([n[2], 0.0, -n[0]])
-    s = np.linalg.norm(axis)
-    if s < 1e-9:
-        return [0.0, 0.0, 0.0, 1.0]
-    axis /= s
-    angle = math.acos(max(-1.0, min(1.0, n[1])))
-    return [*(axis * math.sin(angle / 2)), math.cos(angle / 2)]
-
-
-def ground_boxes(hill):
-    """Tilted boxes whose tops fit the ground, 4 m cells split to 2 m and
-    1 m where one plane can't fit within FIT_TOLERANCE."""
-    boxes, worst = [], 0.0
-
-    def cell(x0, z0, size):
-        nonlocal worst
-        xs = np.arange(x0, x0 + size + STEP / 2, STEP)
-        zs = np.arange(z0, z0 + size + STEP / 2, STEP)
-        gx, gz = np.meshgrid(xs, zs)
-        hs = hill.height(gx, gz).reshape(-1)
-        coef, miss = fit_plane(gx.reshape(-1), gz.reshape(-1), hs)
-        if miss > FIT_TOLERANCE and size > STEP:
-            half = size / 2
-            for dx in (0, half):
-                for dz in (0, half):
-                    cell(x0 + dx, z0 + dz, half)
-            return
-        worst = max(worst, miss)
-        a, b, c = coef
-        n = np.array([-a, 1.0, -b])
-        n /= np.linalg.norm(n)
-        cx, cz = x0 + size / 2, z0 + size / 2
-        top = np.array([cx, a * cx + b * cz + c, cz])
-        centre = top - n * BOX_DEPTH
-        # The box's top is a square in its own tilted plane; widen it so
-        # its footprint still covers the cell, and overlap 5 cm.
-        half = size / 2 / max(n[1], 0.5) + 0.05
-        boxes.append((centre, quat_from_up(n), (half, BOX_DEPTH, half), size, miss))
-
-    for x0 in range(WX0, WX1, 4):
-        for z0 in range(WZ0, WZ1, 4):
-            cell(float(x0), float(z0), 4.0)
-    return boxes, worst
 
 
 # ---------------------------------------------------------------- scatter
@@ -523,15 +443,14 @@ def toml_value(value):
     raise TypeError(value)
 
 
-def import_mesh(engine, assets_dir, gltf, name):
+def engine_import(engine, assets_dir, path, *flags):
     r = subprocess.run(
-        [engine, "import", gltf, "--prefab", name, "--assets-dir", assets_dir, "--format", "json"],
+        [engine, "import", path, *flags, "--assets-dir", assets_dir, "--format", "json"],
         capture_output=True, text=True,
     )
     if r.returncode != 0:
-        sys.exit(f"error: importing {gltf}: {r.stderr.strip()}")
-    imported = json.loads(r.stdout)
-    return tomllib.loads(imported["fragment"])["prefab"][name]["components"]
+        sys.exit(f"error: importing {path}: {r.stderr.strip()}")
+    return json.loads(r.stdout)
 
 
 def main():
@@ -541,16 +460,15 @@ def main():
     args = p.parse_args()
 
     hill = Hill()
-    terrain = import_mesh(args.engine, args.assets_dir, terrain_mesh(hill), "terrain")
-    tread = import_mesh(args.engine, args.assets_dir, tread_mesh(hill), "tread")
-    boxes, worst = ground_boxes(hill)
+    write_png(HEIGHTMAP, hill.samples, 16)
+    heightmap = engine_import(args.engine, args.assets_dir, HEIGHTMAP, "--heightmap")
     scatter = Scatter(SEED)
 
     def off_trail(gap):
         return lambda x, z: hill.distance_to_trail(x, z) > gap
 
     def slope(x, z):
-        return math.degrees(math.acos(hill.normal(x, z)[1]))
+        return float(hill.slope_degrees(x, z))
 
     def fir_ok(x, z):
         d = hill.distance_to_trail(x, z)
@@ -579,62 +497,73 @@ def main():
         and not rocks.near(x, z, 1.8) and not firs.near(x, z, 0.5) and not logs.near(x, z, 1.0)
     ]
 
+    # The ground's height along the trail, its tread's centre.
+    ground = hill.height(hill.trail[:, 0], hill.trail[:, 1])
+
+    # The terrain's masks, then its layers' textures and masks as hashes.
+    os.makedirs(OUT_DIR, exist_ok=True)
+    mask_hashes = {}
+    for name, pixels in masks(hill, firs, rocks).items():
+        path = os.path.join(OUT_DIR, f"{name}.png")
+        write_png(path, pixels, 8)
+        mask_hashes[name] = engine_import(args.engine, args.assets_dir, path)["texture_hash"]
+    layers = []
+    for texture_set, tile, mask, height_blend, tint in LAYERS:
+        folder = os.path.join(CACHE, texture_set, "1k")
+        maps = {
+            key: engine_import(args.engine, args.assets_dir,
+                               os.path.join(folder, f"{texture_set}_{suffix}_1k.jpg"))["texture_hash"]
+            for key, suffix in (("texture", "Diffuse"), ("normal_texture", "nor_gl"), ("arm_texture", "arm"))
+        }
+        layer = dict(maps, tile=tile)
+        if tint:
+            layer.update(color=tint)
+        if mask:
+            layer.update(mask=mask_hashes[mask], height_blend=height_blend)
+        layers.append((texture_set, layer))
+
     L = [
         "# GENERATED by games/trail/assets-src/hillside.py from the constants at",
         "# its top; don't edit this file. Re-run it after changing them.",
         "#",
         "# The hillside as prefabs, each placed once by scenes/trail.toml: the",
-        "# terrain and the trail's tread (meshes imported from the generated",
-        "# glTFs in assets-src/.cache/hillside/), the ground's colliders, the",
-        "# walls around the walkable area, and the woodland. Everything here is",
-        "# in world coordinates (each instance's Transform is the origin).",
+        "# terrain (assets-src/hillside-height.png and the masks in",
+        "# assets-src/.cache/hillside/), the walls around the walkable area,",
+        "# and the woodland. Everything here is in world coordinates (each",
+        "# instance's Transform is the origin).",
         "#",
-        f"# Trail: {len(hill.trail)} m from ({f(hill.trail[0][0], 1)}, {f(hill.trail_y[0], 2)}, {f(hill.trail[0][1], 1)})"
-        f" to ({f(hill.trail[-1][0], 1)}, {f(hill.trail_y[-1], 2)}, {f(hill.trail[-1][1], 1)}),"
-        f" climbing {f(hill.trail_y[-1] - hill.trail_y[0], 1)} m.",
-        f"# Ground: {len(boxes)} boxes ({sum(1 for b in boxes if b[3] == 4.0)} of 4 m,"
-        f" {sum(1 for b in boxes if b[3] == 2.0)} of 2 m, {sum(1 for b in boxes if b[3] == 1.0)} of 1 m),"
-        f" fitting the mesh to {f(worst * 100, 1)} cm.",
+        f"# Trail: {len(hill.trail)} m from ({f(hill.trail[0][0], 1)}, {f(ground[0], 2)}, {f(hill.trail[0][1], 1)})"
+        f" to ({f(hill.trail[-1][0], 1)}, {f(ground[-1], 2)}, {f(hill.trail[-1][1], 1)}),"
+        f" climbing {f(ground[-1] - ground[0], 1)} m.",
+        f"# Ground: {COLUMNS} x {ROWS} samples, {f(STEP, 2)} m apart, from {f(hill.lo, 1)} to {f(hill.hi, 1)} m.",
         f"# Woodland: {len(firs.points)} firs, {len(saplings.points)} saplings, {len(ferns)} ferns,"
         f" {len(rocks.points)} rocks, {len(logs.points)} fallen trunks, {len(stumps.points)} stumps.",
         "",
         'prefab_files = ["kit/firs.toml", "kit/saplings.toml", "kit/ferns.toml", "kit/rocks_01.toml",',
         '                "kit/rocks_02.toml", "kit/deadwood.toml", "kit/stump.toml"]',
         "",
-        "# The terrain: a 1 m grid, 320 m by 400 m, one mesh, forest_leaves_04",
-        "# repeating every 1.5 m. No collider: `ground` stands in for it.",
-        "[prefab.terrain]",
+        "# The terrain (ADR-0070): the heightmap drawn and collided with, painted",
+        "# with the forest floor, then needle litter, stony ground and the worn",
+        "# path laid over it by their masks.",
+        "[prefab.terrain.components.Terrain]",
+        f'heightmap = "{heightmap["heightmap_hash"]}"',
+        f"size = {vec((X1 - X0, Z1 - Z0), 1)}",
+        f"height_range = {vec((hill.lo, hill.hi), 1)}",
+        f"macro_variation = {f(MACRO_VARIATION, 2)}",
+        "layers = [",
     ]
-    for c, fields in terrain.items():
-        L.append(f"components.{c} = {toml_value(fields)}")
+    for texture_set, layer in layers:
+        L.append(f"  # {texture_set}")
+        L.append(f"  {toml_value(layer)},")
     L += [
-        "",
-        "# The tread: a ribbon 1.6 m wide along the trail, 3 cm over the cut",
-        "# ground, forest_ground_04 repeating every 3.15 m. It ends at its edges, with no",
-        "# blend into the forest floor (P3).",
-        "[prefab.tread]",
+        "]",
+        "[prefab.terrain.components.RigidBody]",
+        'body_type = "fixed"',
+        "[prefab.terrain.components.Collider]",
+        'shape = { kind = "terrain" }',
     ]
-    for c, fields in tread.items():
-        if c == "MeshRef":
-            fields = dict(fields, casts_shadow=False)
-        L.append(f"components.{c} = {toml_value(fields)}")
 
     fixed = "components.RigidBody = { body_type = \"fixed\" }"
-    L += [
-        "",
-        "# The ground's collision: there's no heightfield or mesh collider (P2),",
-        "# so the ground is tilted boxes, each one's top the plane that best fits",
-        "# the ground over its cell.",
-        "[prefab.ground]",
-        "part = [",
-    ]
-    for i, (centre, q, half, size, miss) in enumerate(boxes):
-        L.append(
-            f'  {{ name = "g{i:05d}", components.Transform = {{ position = {vec(centre)}, rotation = {vec(q, 5)} }}, '
-            f"{fixed}, components.Collider = {{ shape = {{ kind = \"box\", half_extents = {vec(half)} }} }} }},"
-        )
-    L.append("]")
-
     mid_y = float(hill.h.mean())
     walls = [
         ("west", (WX0 - 0.5, mid_y, 0.0), (0.5, 120.0, (WZ1 - WZ0) / 2 + 1)),
@@ -781,23 +710,23 @@ def main():
         out.write("\n".join(L) + "\n")
 
     path = [
-        [round(float(x), 2), round(float(y), 2), round(float(z), 2)]
-        for (x, z), y in zip(hill.trail[::5], hill.trail_y[::5])
+        [round(float(x), 2), round(float(hill.height(x, z)), 2), round(float(z), 2)]
+        for (x, z) in hill.trail[::5]
     ]
     with open(PATH_JSON, "w") as out:
         json.dump({"spacing": 5.0, "length": len(hill.trail) - 1, "points": path}, out, indent=0)
         out.write("\n")
 
-    grades = np.abs(np.diff(hill.trail_y)) * 100
+    grades = np.abs(np.diff(ground)) * 100
     print(json.dumps({
         "trail_m": len(hill.trail) - 1,
-        "climb_m": round(float(hill.trail_y[-1] - hill.trail_y[0]), 2),
+        "climb_m": round(float(ground[-1] - ground[0]), 2),
         "max_grade_pct": round(float(grades.max()), 1),
-        "boxes": len(boxes),
-        "worst_fit_cm": round(worst * 100, 2),
+        "heightmap": heightmap["heightmap_hash"],
+        "height_range": [hill.lo, hill.hi],
         "firs": len(firs.points), "saplings": len(saplings.points), "ferns": len(ferns),
         "rocks": len(rocks.points), "logs": len(logs.points), "stumps": len(stumps.points),
-        "start": [round(float(v), 3) for v in (hill.trail[2][0], hill.trail_y[2], hill.trail[2][1])],
+        "start": [round(float(v), 3) for v in (hill.trail[2][0], hill.height(*hill.trail[2]), hill.trail[2][1])],
         "start_toward": [round(float(v), 3) for v in hill.trail[8]],
     }))
 
