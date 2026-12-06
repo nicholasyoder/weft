@@ -7,15 +7,54 @@ Sizes: **S** is an afternoon, **M** a phase, **L** several phases. Confidence is
 ## Summary
 
 - **Overall health is good.** The CLI/MCP core follows ADR-0007, as one implementation per operation and one error envelope. The Rust-side GPU structs match their WGSL. No `HashMap` iteration order reaches render output. Rapier runs single-threaded. LOD selection, frustum tests, mip chains and the terrain collider's orientation all checked out.
-- **The weakest point is the error contract at the edges.** Many values come in from a scene, a CLI flag, a glTF or a Lua call without being checked. They end up as a wgpu/rand/index panic, a NaN that silently blanks a frame, or a write that is ignored. The worst of these were fixed in this review; the rest are the items under [§1](#1-the-error-contract-panics-and-silent-no-ops).
+- **The weakest point was the error contract at the edges.** Many values came in from a scene, a CLI flag, a glTF or a Lua call without being checked. They ended up as a wgpu/rand/index panic, a NaN that silently blanked a frame, or a write that was ignored. About 40 of these were fixed in this review; the rest are under [§1](#1-the-error-contract-panics-and-silent-no-ops).
 - **Components can't change after their first tick.** Edits to a physics body, a playing sound or (through scripts) a whole component are ignored or replace the component outright. This is the largest gap between what a scene author would expect and what happens.
-- **The Lua sandbox isn't one yet.** Scripts have no CPU or memory budget, share globals, and see a `pairs` order that changes between processes. The most dangerous parts (file reads, bytecode loading, `print` to stdout) were closed in this review.
+- **The Lua sandbox isn't one yet.** Scripts have no CPU or memory budget, share globals, and see a `pairs` order that may change between processes. The most dangerous parts were closed in this review: file reads, bytecode loading, and `print` to stdout.
 - **Two files need splitting.** `gpu.rs` (8,758 lines, a ~75-field `RenderContext`) needs it most; `engine-cli/src/lib.rs` inverts its own layering. The CLI's 44 integration-test binaries carry a lot of copy-paste.
 - **The per-frame path still does whole-scene work** whenever anything changes. That matches what trail M2 already suspects, and gives that work concrete targets.
 
 ## Fixed during the review
 
-_Filled in once the fix commits land; see the commit log from `8b3399b` on._
+Commits `6271d01` to `fdca3d8`, all gate-clean (935 tests passed, 6 skipped; doc tests, clippy, fmt) and no golden image moved. New error codes are documented in AGENTS.md.
+
+- **Physics:** new bodies' poses are checked like written ones (`PHYSICS_INVALID_POSE`); `RigidBody` dampings must be finite and ≥ 0 (`SCENE_COMPONENT_ERROR`, or the new `PHYSICS_INVALID_BODY` from Rust).
+- **Anim:** decoded clips and skeletons are checked: non-empty tracks, one value per time, finite non-decreasing times, parents before children. Sampling used to panic on these. The cache returns `Arc`s, so its `.expect`s are gone.
+- **Controller:** `FirstPerson` values are validated at load (a negative `jump_height` or `gravity` made NaN). The crate no longer depends on `engine-render`.
+- **Assets:**
+  - Store paths accept only 64-hex hashes. A short hash in a scene used to panic, and `"../"` could read outside the store.
+  - `put` writes to a temp file and renames.
+  - An out-of-range `JOINTS_0` index is an error, not a panic.
+  - Zero normals and tangents no longer make NaN.
+  - Mirrored nodes swap winding.
+  - Primitives are validated (triangles only, indices in range, attribute counts), and unindexed primitives now import.
+- **CLI/MCP:**
+  - Clap usage errors are `INVALID_ARGS` in the envelope.
+  - New `RECORDING_INVALID` (version, inputs, `dump_every = 0`), `INVALID_DUMP_EVERY` and `INVALID_SAMPLE_RATE` (mix, both surfaces).
+  - `weft_inspect` with a recording and a scene is `SIM_SOURCE_CONFLICT`.
+  - A wrong MCP param doc was corrected.
+  - `--watch` error events carry `context`.
+  - `play` runs at most 5 ticks per frame, so a slow sim no longer spirals.
+  - Six unused public wrappers were deleted.
+- **Script:**
+  - Despawning another scripted entity no longer panics dispatch.
+  - `engine.random` rejects infinite bounds; it used to panic in `rand`.
+  - `engine.play_sound` rejects NaN and negative volumes.
+  - `engine.query` returns entities in id order.
+  - `dofile`, `loadfile` and `string.dump` are gone, and `load` is text-only.
+  - `print` goes to stderr; it used to corrupt `--format json` and the MCP stdio stream.
+- **Audio/scene:** `SoundsPlayed` inserts in id order (a `HashMap` order used to leak into archetype layout). `[meta] dt` must be finite and positive. The `AudioSource` doc matches the code.
+- **Render:**
+  - Skinned bounds no longer cull a mesh whose weights don't sum to 1; the unit test asserted the wrong formula.
+  - `Text` rejects unknown keys.
+  - The window survives `Outdated`/`Lost` surfaces on resize.
+  - Joint palettes are compared without allocating.
+  - Probe-capture evictions are no longer forgotten.
+  - New `RENDER_INVALID_SIZE`, for a zero or >8,192 target; both used to panic in wgpu.
+  - New `RENDER_INVALID_CAMERA`. A top-down camera, which used to render NaN, now draws.
+  - New `RENDER_INVALID_TRANSFORM`, and finite-only material factors (`RENDER_INVALID_MATERIAL` now has `context.entity`).
+  - Textures and heightmaps over the GPU's limit are `RENDER_ASSET_ERROR` rather than a wgpu panic.
+
+Checked and not a bug: `ColliderShape::is_infinite` isn't dead (`games/campsite/tests` uses it).
 
 ## 1. The error contract: panics and silent no-ops
 
@@ -24,9 +63,9 @@ _Filled in once the fix commits land; see the commit log from `8b3399b` on._
 | 1.1 | **Component edits after a body's first tick are ignored.** Later writes to `Collider` (shape, sensor, groups, friction, offset), `RigidBody` (type, damping) or `Terrain` never reach rapier. A script that turns a pickup into a sensor does nothing, and a retyped door still fails `PHYSICS_BODY_NOT_KINEMATIC` as "fixed". | `engine-physics/src/system.rs:384-390` | Keep the registered `(RigidBody, Collider, terrain hash)` in `PhysicsState` and compare each tick. Rebuild through rapier's `set_shape`/`set_sensor`/`set_body_type`, or fail with `PHYSICS_COMPONENT_CHANGED`. Rebuilding is friendlier. | M | high |
 | 1.2 | **`AudioSource` edits after start are ignored.** Changing `playing`, `clip`, `volume` or `looping`, or removing the component, has no effect, and a finished one-shot source never replays. Games write `playing = false`. | `engine-audio/src/system.rs:325-347` | Track the `(clip, looping, volume)` each voice started with. Stop and restart it on a mismatch or `!playing`, and evict it when the component is removed. Supersedes ADR-0016's scoping. | M | high |
 | 1.3 | **Script write-back replaces whole components and skips `require`.** Returning `{Transform = {position = …}}` resets rotation and scale. A script can add a `MeshRef` without a `Material`. | `engine-script/src/host.rs:367-388` | Merge the returned fields over the component's current dump before calling the loader, then run the registry's `require` check on the entity. A design call: at least document the current behaviour. | S–M | high |
-| 1.4 | **Camera values aren't validated.** `target == position`, a camera looking straight up or down (an ordinary top-down shot), `near <= 0`, `far <= near` or a field of view outside (0°, 180°) all give a NaN view or projection and a garbage frame with no error. | `engine-render/src/gpu.rs:5963-5995`, `6267-6275` | `validate_camera` → new `RENDER_INVALID_CAMERA`. Use the "up = X when nearly parallel to Y" fallback that `cascades_for` already has. | S | high |
-| 1.5 | **Material factors and mesh `Transform`s aren't checked for NaN.** `color`, `roughness`, `metallic` and `normal_scale` can be NaN, infinite or out of range (bloom spreads NaN). A NaN `Transform` gives NaN bounds and the mesh is silently culled. | `gpu.rs` `extract_scene` | Extend the `InvalidMaterial` checks; add a transform-finiteness check (`RENDER_INVALID_TRANSFORM`, or at load time). | S | high |
-| 1.6 | **Oversized textures and heightmaps panic in wgpu.** Device limits are the defaults (8,192 per side), but `decode_texture` has no cap and `MAX_HEIGHTMAP_SIDE` is 8,193, so a full-size heightmap panics in `upload_grid_normals`. wgpu's default error handler panics on validation errors everywhere. | `gpu.rs:7002` `load_rgba_view`, `6835`; `terrain.rs:961` | Check against `device.limits()` and return `RENDER_ASSET_ERROR` with the hash. For terrain, upload from the first mip that fits, or lower the heightmap limit to 8,192. Consider an error scope around frame encoding as a backstop. | S | high |
+| 1.4 | **A heightmap with an 8,193-sample side imports and collides, but can't render.** Its normals texture would exceed the 8,192 limit. That's now a structured error, where it was a panic. 8,193 (2¹³+1) is a common heightmap size. | `engine-render/src/terrain.rs` `upload_grid_normals` | Upload the normals from the first mip level that fits and pass that size to the shader (~30–50 lines). Or cap import at 8,192. | S | high |
+| 1.5 | **wgpu validation errors still panic as a class.** The cases found are fixed, but any future one panics too. `WindowRenderer::resize` doesn't check a window larger than the texture limit. | `gpu.rs`, `window.rs` | An error scope around resource creation and frame encoding, mapped to a `RENDER_*` error, as a backstop. | S | medium |
+| 1.6 | **Skinned meshes are shaded at a position scaled by their weight sum.** `world_position = world_pos.xyz` isn't divided by w, so lighting and haze are slightly off when a vertex's weights don't sum to 1. Clip position is right. | `engine-render/src/skinned_shader.wgsl` | Divide by w (or normalise weights at import). Moves skinned goldens, so review them. | S | high |
 | 1.7 | **CLI and MCP each re-implement argument checks and output JSON.** The core is shared, but the `ticks == 0` check (6 copies in the CLI, 5 in MCP), the success JSON, the replay branch and source resolution are written twice and have already drifted (two drifts were fixed in this review). | `engine-cli/src/commands/*`, `engine-mcp/src/lib.rs` | An `ops` layer of `Game::run_op(RunRequest) -> Result<Value, CliError>` and so on, with validation inside. CLI commands then only format, and MCP tools become one line each. Add a table-driven CLI-vs-MCP parity test. Decide whether `ticks = 0` is a surface rule or an operation rule. | M | high |
 | 1.8 | **MCP `run`/`render`/`mix` require `scene` even when the game has a default scene.** `campsite render --to x.png` works; `weft_render` without `scene` doesn't. | `engine-mcp/src/lib.rs` | Make `scene` optional with the same fallback as the CLI. Update the AGENTS.md table. | S | high |
 | 1.9 | **MCP tools run blocking work on tokio workers, and a panic gives no structured reply.** `--lod` bakes take seconds. | `engine-mcp/src/lib.rs` | `spawn_blocking` per tool, mapping a `JoinError` panic to `INTERNAL_PANIC`. Add a CLI panic hook that prints the same envelope. Together these make every remaining panic still honour the contract. | S | medium |
@@ -52,7 +91,8 @@ _Filled in once the fix commits land; see the commit log from `8b3399b` on._
 | # | Issue | Where | Approach | Size | Conf. |
 |---|---|---|---|---|---|
 | 3.1 | **No CPU or memory budget.** `while true do end` hangs `run`, `test` and the MCP server forever. | `engine-script/src/host.rs` | An instruction-count hook with a per-dispatch budget → `SCRIPT_BUDGET_EXCEEDED`, plus `lua.set_memory_limit` mapped to a `SCRIPT_*` code. | S–M | high |
-| 3.2 | **`_G` is shared between scripts.** Any script can overwrite `math`, `engine` or `string` for every other script, undermining ADR-0012's per-script isolation. | `host.rs:527-549` | A read-only proxy of the globals per environment, or freeze the standard-library tables. | S | high |
+| 3.2 | **`_G` is shared between scripts.** Any script can overwrite `math`, `engine` or `string` for every other script, undermining ADR-0012's per-script isolation. A chunk run through `load` without an `env` also gets the real globals, not the script's environment. | `host.rs:527-549` | A read-only proxy of the globals per environment, or freeze the standard-library tables; default `load`'s env to the caller's. | S | high |
+| 3.3 | **No test that `print` lands on stderr.** It's fixed, but only a CLI run of a printing script with `--format json` would pin it. | `engine-cli/tests` | Add one. | S | high |
 
 ## 4. Performance on the per-frame and per-tick paths
 
@@ -61,7 +101,7 @@ These line up with trail M2's "faster frames" item, so measure with the planned 
 | # | Issue | Where | Approach | Size | Conf. |
 |---|---|---|---|---|---|
 | 4.1 | **One changing drawable triggers whole-frame work.** One moving entity bumps `cache.list`. `frame_tables` then rebuilds every per-drawable array, each view's memo scans every stamp, and `tables.template.clone()` plus `DrawBuffers::upload` copy and re-upload every model matrix and material each frame (~640 KB at 10k drawables), even when nothing moved. Probably part of the trail's ~5 ms of CPU sync (*trail P22*). | `gpu.rs:4414` `draw_with`, `drawables.rs` `frame_tables`/`ViewMemo`, `batch.rs` | Patch the tables for the changed indices (stamps already identify them); keep the model/material buffers across frames, keyed by `FrameTables::id`, and upload only changed ranges. | M | high |
-| 4.2 | **More than 256 distinct meshes or textures thrashes the asset cache.** The LRUs cap at 256, and an eviction forces a full re-prepare that walks the drawables in a cycle, so every lookup misses and every mesh is reloaded from disk. Plausible with `--lod` kits (five levels a part). A light-probe capture's evictions are also missed (fixed in this review). | `gpu.rs:3220`, `3381`, `CACHE_CAPACITY` | Size the caches to the frame's live keys, or compare draw keys by asset rather than by buffer identity and drop the forced re-prepare. | M | medium-high |
+| 4.2 | **More than 256 distinct meshes or textures thrashes the asset cache.** The LRUs cap at 256, and an eviction forces a full re-prepare that walks the drawables in a cycle, so every lookup misses and every mesh is reloaded from disk. Plausible with `--lod` kits (five levels a part). | `gpu.rs:3220`, `3381`, `CACHE_CAPACITY` | Size the caches to the frame's live keys, or compare draw keys by asset rather than by buffer identity and drop the forced re-prepare. | M | medium-high |
 | 4.3 | **Every terrain chunk is built at every level up front, and stays resident.** At 8,193² the finest level alone would be ~3.2 GB of vertices; at 2,049², ~270 MB. `material_key` also serialises the terrain to JSON once per chunk. | `terrain.rs` `chunk_buffers`, `gpu.rs:3337` | Build chunk levels lazily when a view first selects them, with LRU eviction; cache the material key on the chunk. | M | high |
 | 4.4 | **Terrain detail is chosen by distance to the chunk's centre.** A camera inside a 40 m chunk can be ~1 m from part of it while the centre is ~28 m away, so a coarse level shows ~20 px of error up close. This is a correctness issue too, and possibly part of why trees look like they float on the slope. | `drawables.rs` `LodEye::screen_size`, `terrain.rs` `bands` | For terrain, measure to the chunk's box (`max(d − r, ε)` or closest point). | S–M | medium |
 | 4.5 | **Smaller per-frame allocations.** The UI pass builds a uniform buffer, bind group and vertex/index buffers every frame. `main_pipelines_for_drawables` clones two HashMaps. `live_skinned` is a fresh HashSet over all drawables. Bloom targets are cloned. Each probe recapture recreates its targets and readback buffer and blocks on it. | `gpu.rs:4734-4860`, `4866`, `ensure_probes` | Keep them across frames. | S each | high |
@@ -74,7 +114,7 @@ These line up with trail M2's "faster frames" item, so measure with the planned 
 
 The obstacle is `RenderContext`, a ~75-field struct whose methods borrow many fields at once. Two steps:
 
-1. **Mechanical (low risk).** Turn `gpu.rs` into a `gpu/` directory and give the fields `pub(super)`. Then move the `impl RenderContext` blocks and free functions into submodules without changing the struct; the tests move with their code. Proposed modules, in dependency order:
+1. **Mechanical (low risk), with no change to the struct.** Turn `gpu.rs` into a `gpu/` directory and give the fields `pub(super)`. Then move the `impl RenderContext` blocks and free functions into submodules without changing the struct; the tests move with their code. Proposed modules, in dependency order:
    - `uniforms.rs`: every `#[repr(C)]` struct, with const size asserts against the WGSL (~350 lines).
    - `core.rs`: `GraphicsCore`, MSAA (~170).
    - `resources.rs`: uploads, `load_*`, material bind groups, the joint pool, readback (~600).
@@ -163,7 +203,6 @@ The layering is clean: types → core → {scene, physics, anim, audio, render} 
 - **engine-anim:** loop wrap at the duration, negative `speed`, non-looping clamp, switching clip mid-fade, a paused animator mid-fade.
 - **engine-audio:** resampling when clip and output rates differ, loop interpolation at the wrap (the last frame interpolates toward itself, not frame 0: a tiny seam), several entities' `SoundsPlayed` in one tick.
 - **engine-render:**
-  - The skinned-bounds test asserted the wrong formula (fixed in this review).
   - Terrain at the maximum heightmap size.
   - `kept_drawables` when an entity's component set changes (a `Material` removed while the `MeshRef` stays).
 
@@ -171,7 +210,7 @@ The layering is clean: types → core → {scene, physics, anim, audio, render} 
 
 A proposal for grouping the above. Order within each group is by value.
 
-1. **Error-contract hardening** (M, one phase): 1.4, 1.5, 1.6, 1.9, 1.13, 1.14, 1.16, 1.17, 3.1, 3.2. Mostly validation and a panic backstop, so every remaining failure is structured.
+1. **Error-contract hardening** (M, one phase): 1.4, 1.5, 1.6, 1.9, 1.13, 1.14, 1.16, 1.17, 3.1, 3.2, 3.3. Mostly validation and a panic backstop, so every remaining failure is structured.
 2. **Live component edits** (M): 1.1, 1.2, 1.3, 1.15. A scene author's or script's change takes effect or fails loudly. Needs an ADR on rebuild-vs-refuse.
 3. **One operations layer for CLI and MCP** (M): 1.7, 1.8, 1.10, 5.3, plus the parity test. Removes the drift class for good.
 4. **Determinism guarantee** (S–M): 2.1 (reproduce first), 2.2 as an ADR, 2.3.
