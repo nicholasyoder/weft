@@ -119,8 +119,10 @@ impl Aabb {
 /// box moved by `Mᵢ`, so with weights summing to one the vertex is inside
 /// the box around every moved joint box, whatever the pose: a clip, a
 /// crossfade or a palette written by a script. Weights summing to `s`
-/// scale that point by `s` about the mesh's origin, so the box is widened
-/// to hold it scaled by the smallest and the largest sum.
+/// give the point a clip-space `w` of `s`, which the perspective divide
+/// cancels, so the drawn point is the weighted average and stays in that
+/// box. The box is still widened to hold it scaled by the smallest and the
+/// largest sum, each taken together with 1, so it holds both.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SkinBounds {
     /// Indexed by joint; `None` for a joint no vertex weighs.
@@ -202,7 +204,9 @@ impl SkinBounds {
             });
         }
         let (min, max) = posed?;
-        let (lo, hi) = self.weight_sum;
+        // Always including 1: the rasterized point is the average (see
+        // above), and scaling by `s` alone could shrink the box off it.
+        let (lo, hi) = (self.weight_sum.0.min(1.0), self.weight_sum.1.max(1.0));
         let (min, max) = ((min * lo).min(min * hi), (max * lo).max(max * hi));
         (min.is_finite() && max.is_finite()).then_some(Aabb { min, max })
     }
@@ -718,7 +722,8 @@ mod tests {
         assert!(!wall.in_frustum(&planes));
     }
 
-    /// The skinned positions `Σ wᵢ Mᵢ v`, as the shaders compute them.
+    /// The skinned positions `Σ wᵢ Mᵢ v`, divided by their `w` (the weight
+    /// sum) as the perspective divide does to what the shaders compute.
     fn skinned(
         vertices: &[([f32; 3], [u32; 4], [f32; 4])],
         matrices: &[[[f32; 4]; 4]],
@@ -731,7 +736,7 @@ mod tests {
                 for (&j, &w) in joints.iter().zip(weights) {
                     sum += Mat4::from_cols_array_2d(&matrices[j as usize]) * v * w;
                 }
-                sum.truncate()
+                sum.truncate() / sum.w
             })
             .collect()
     }
@@ -787,8 +792,7 @@ mod tests {
 
     #[test]
     fn skin_bounds_widen_for_weights_off_one_and_give_up_when_they_cannot_hold() {
-        // Weights summing to 1.2 and 0.9 scale the skinned point about the
-        // origin; the box holds both.
+        // Weights summing to 1.2 and 0.9: the box holds the drawn points.
         let vertices = [
             ([0.0, 1.0, 0.0], [0, 0, 0, 0], [1.2, 0.0, 0.0, 0.0]),
             ([0.0, -1.0, 0.0], [0, 0, 0, 0], [0.9, 0.0, 0.0, 0.0]),
@@ -797,6 +801,14 @@ mod tests {
         let shift = [Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)).to_cols_array_2d()];
         let aabb = bounds.posed(&shift).unwrap();
         for p in skinned(&vertices, &shift) {
+            assert!(contains(&aabb, p), "{p} outside {aabb:?}");
+        }
+        // Every weight summing to 0.5, on a box away from the origin: the
+        // drawn point is still the unscaled one, which the box must hold.
+        let half = [([4.0, 4.0, 4.0], [0, 0, 0, 0], [0.5, 0.0, 0.0, 0.0])];
+        let half_bounds = SkinBounds::new(half.into_iter());
+        let aabb = half_bounds.posed(&shift).unwrap();
+        for p in skinned(&half, &shift) {
             assert!(contains(&aabb, p), "{p} outside {aabb:?}");
         }
         // A weighted joint with no matrix, a projective matrix, and a
