@@ -208,7 +208,7 @@ The layering is clean: types → core → {scene, physics, anim, audio, render} 
 
 ## Suggested roadmap items
 
-A proposal for grouping the above. Order within each group is by value.
+Triaged into [ROADMAP.md](../../ROADMAP.md) on 2026-12-06: `gpu.rs`, the error contract and determinism before trail M2; live component edits and the operations layer after it; the performance items into trail M2's own; the rest into the backlogs and known issues. The original proposal for grouping: Order within each group is by value.
 
 1. **Error-contract hardening** (M, one phase): 1.4, 1.5, 1.6, 1.9, 1.13, 1.14, 1.16, 1.17, 3.1, 3.2, 3.3. Mostly validation and a panic backstop, so every remaining failure is structured.
 2. **Live component edits** (M): 1.1, 1.2, 1.3, 1.15. A scene author's or script's change takes effect or fails loudly. Needs an ADR on rebuild-vs-refuse.
