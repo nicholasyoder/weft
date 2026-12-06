@@ -94,6 +94,22 @@ fn meta_dt_defaults_to_sixtieth_of_a_second() {
 }
 
 #[test]
+fn meta_dt_must_be_finite_and_positive() {
+    let (components, systems) = registries();
+    for dt in ["0.0", "-0.016", "inf", "nan"] {
+        let path = write_fixture(&format!("[meta]\ndt = {dt}\n"));
+        let err = engine_scene::load(&path, 1, &components, &systems)
+            .err()
+            .unwrap_or_else(|| panic!("dt = {dt} should fail to load"));
+        assert_eq!(err.code(), "SCENE_PARSE_ERROR", "dt = {dt}");
+        assert!(err.to_string().contains("dt"), "dt = {dt}: {err}");
+    }
+    let path = write_fixture("[meta]\ndt = 0.02\n");
+    let (sim, _) = engine_scene::load(&path, 1, &components, &systems).unwrap();
+    assert_eq!(sim.dt, 0.02);
+}
+
+#[test]
 fn unknown_component_is_a_structured_error_not_a_panic() {
     let path = write_fixture(
         r#"

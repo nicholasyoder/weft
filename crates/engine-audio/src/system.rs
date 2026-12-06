@@ -390,7 +390,11 @@ fn apply_sounds_played(world: &mut hecs::World, events: &[engine_core::SoundEven
     for entity in stale {
         let _ = world.remove_one::<SoundsPlayed>(entity);
     }
-    for (entity, clips) in played_by_entity {
+    // By entity id: inserting moves entities between archetypes, so a
+    // HashMap's order would leak into the world's layout.
+    let mut played: Vec<(hecs::Entity, Vec<String>)> = played_by_entity.into_iter().collect();
+    played.sort_by_key(|(entity, _)| entity.to_bits());
+    for (entity, clips) in played {
         let _ = world.insert_one(entity, SoundsPlayed { clips });
     }
 }

@@ -5,7 +5,22 @@ use serde::Deserialize;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Meta {
+    /// Seconds per tick: finite and positive, or the scene fails to load
+    /// (`SCENE_PARSE_ERROR`). An infinite one panicked the live audio
+    /// clock; zero or negative ones froze or reversed time.
+    #[serde(default, deserialize_with = "positive_dt")]
     pub dt: Option<f32>,
+}
+
+fn positive_dt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    let dt = f32::deserialize(d)?;
+    if dt.is_finite() && dt > 0.0 {
+        Ok(Some(dt))
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "[meta] dt must be a finite, positive number of seconds (got {dt})"
+        )))
+    }
 }
 
 fn default_volume() -> f32 {
