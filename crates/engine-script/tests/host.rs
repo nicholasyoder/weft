@@ -862,3 +862,182 @@ fn coroutines_are_usable_inside_a_script() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Runs `src` (an `on_tick` script) on one scripted `Counter` entity once,
+/// returning the dispatch errors' messages and the entity's counter after.
+fn run_one(name: &str, src: &str) -> (Vec<String>, i64) {
+    let dir =
+        std::env::temp_dir().join(format!("engine-script-test-{name}-{}", std::process::id()));
+    let path = write_script(&dir, &format!("{name}.lua"), src);
+    let mut world = hecs::World::new();
+    let entity = world.spawn((
+        Counter { value: 0 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+    ));
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut rng = engine_core::rng::seeded(1);
+    let errors = dispatch_once(&mut world, &registry, &mut rng, &mut host, 0);
+    std::fs::remove_dir_all(&dir).ok();
+    let value = world.get::<&Counter>(entity).unwrap().value;
+    (errors.iter().map(|(_, e)| e.to_string()).collect(), value)
+}
+
+/// One script despawning another scripted entity that would dispatch later
+/// in the same tick skips it, rather than panicking.
+#[test]
+fn a_scripted_entity_despawned_earlier_in_the_tick_is_skipped() {
+    let dir = std::env::temp_dir().join(format!(
+        "engine-script-test-despawn-scripted-{}",
+        std::process::id()
+    ));
+    let path = write_script(
+        &dir,
+        "despawns_others.lua",
+        r#"
+function on_tick(components, tick, dt, self_id)
+  for _, t in ipairs(engine.query({"Counter"})) do
+    if t.id ~= self_id then engine.despawn(t.id) end
+  end
+  return { Counter = { value = components.Counter.value + 1 } }
+end
+"#,
+    );
+    let script = || Script {
+        path: path.display().to_string(),
+        function: "on_tick".to_string(),
+    };
+    let mut world = hecs::World::new();
+    let first = world.spawn((Counter { value: 0 }, script()));
+    let second = world.spawn((Counter { value: 0 }, script()));
+
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut rng = engine_core::rng::seeded(1);
+    let errors = dispatch_once(&mut world, &registry, &mut rng, &mut host, 0);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(world.get::<&Counter>(first).unwrap().value, 1);
+    assert!(!world.contains(second));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn engine_random_rejects_bounds_rand_would_panic_on() {
+    for (name, call) in [
+        ("random_inf", "engine.random(0, math.huge)"),
+        ("random_ninf", "engine.random(-math.huge, 0)"),
+        ("random_overflow", "engine.random(-1e308, 1e308)"),
+    ] {
+        let src = format!("function on_tick(c)\n  {call}\n  return nil\nend\n");
+        let (errors, _) = run_one(name, &src);
+        assert_eq!(errors.len(), 1, "{call}");
+        assert!(
+            errors[0].contains("must be finite"),
+            "{call}: {}",
+            errors[0]
+        );
+    }
+}
+
+#[test]
+fn engine_play_sound_rejects_a_nan_or_negative_volume() {
+    for (name, volume) in [
+        ("vol_nan", "0/0"),
+        ("vol_neg", "-1"),
+        ("vol_inf", "math.huge"),
+    ] {
+        let src = format!(
+            "function on_tick(c)\n  engine.play_sound(\"abc\", {volume})\n  return nil\nend\n"
+        );
+        let (errors, _) = run_one(name, &src);
+        assert_eq!(errors.len(), 1, "{volume}");
+        assert!(errors[0].contains("volume"), "{volume}: {}", errors[0]);
+    }
+}
+
+/// `engine.query` returns entities by id, not in hecs' archetype order.
+#[test]
+fn engine_query_returns_entities_in_id_order() {
+    let dir = std::env::temp_dir().join(format!(
+        "engine-script-test-query-order-{}",
+        std::process::id()
+    ));
+    let path = write_script(
+        &dir,
+        "query_order.lua",
+        r#"
+function on_tick(components)
+  local n = 0
+  for _, t in ipairs(engine.query({"Counter"})) do n = n * 10 + t.Counter.value end
+  return { Counter = { value = n } }
+end
+"#,
+    );
+    let mut world = hecs::World::new();
+    // Ids 0, 1, 2, but archetypes [Counter, u8] (0 and 2) then
+    // [Counter, Script] (1): archetype order would be 2, 3, 1.
+    world.spawn((Counter { value: 2 }, 0u8));
+    let scripted = world.spawn((
+        Counter { value: 1 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+    ));
+    world.spawn((Counter { value: 3 }, 0u8));
+
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut rng = engine_core::rng::seeded(1);
+    let errors = dispatch_once(&mut world, &registry, &mut rng, &mut host, 0);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(world.get::<&Counter>(scripted).unwrap().value, 213);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `dofile`, `loadfile` and `string.dump` are gone, and `load` takes text
+/// only (a binary chunk is unverified bytecode), keeping an explicit env.
+#[test]
+fn dofile_loadfile_dump_and_binary_load_are_not_reachable_from_scripts() {
+    for (name, call) in [
+        ("tries_dofile", "dofile(\"/etc/hostname\")"),
+        ("tries_loadfile", "loadfile(\"/etc/hostname\")"),
+        ("tries_dump", "string.dump(on_tick)"),
+    ] {
+        let src = format!("function on_tick(c)\n  {call}\n  return nil\nend\n");
+        let (errors, _) = run_one(name, &src);
+        assert_eq!(errors.len(), 1, "{name} should have failed to run");
+        assert!(errors[0].contains("nil value"), "{name}: {}", errors[0]);
+    }
+    let (errors, value) = run_one(
+        "load_text_only",
+        r#"
+function on_tick(c)
+  local f, err = load("\27Lua")
+  assert(f == nil and err:find("binary"), tostring(err))
+  local g = load("return 40 + x", "chunk", "b", { x = 2 })
+  return { Counter = { value = g() } }
+end
+"#,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(value, 42);
+}
+
+/// `print` still works, but writes to stderr: stdout is `--format json`
+/// output and the MCP server's JSON-RPC stream.
+#[test]
+fn print_still_works_from_scripts() {
+    let (errors, value) = run_one(
+        "prints",
+        "function on_tick(c)\n  print(\"hello\", 1, nil, {})\n  return { Counter = { value = 7 } }\nend\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(value, 7);
+}

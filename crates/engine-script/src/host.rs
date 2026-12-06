@@ -25,7 +25,8 @@ const NO_RANDOM_MESSAGE: &str =
 /// a one-line change if a concrete future need shows up, same as any other
 /// "revisit when" item in this project. Lua's base library (`print`,
 /// `pairs`, `pcall`, `error`, `setmetatable`, ...) loads unconditionally
-/// regardless of this set and is unaffected.
+/// regardless of this set; `harden_base_library` then removes the parts of
+/// it (and of `string`) that reach the filesystem or bytecode.
 fn sandbox_stdlib() -> StdLib {
     StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH
 }
@@ -49,6 +50,10 @@ impl ScriptHost {
             }
         })?;
         disable_ambient_randomness(&lua)?;
+        harden_base_library(&lua).map_err(|e| ScriptError::LoadFailed {
+            path: "<sandbox init>".to_string(),
+            source: e,
+        })?;
         Ok(Self {
             lua,
             environments: HashMap::new(),
@@ -124,6 +129,10 @@ impl ScriptHost {
 
         let mut errors = Vec::new();
         for (entity, script) in targets {
+            // An earlier script this tick may have despawned it.
+            if !ctx.world.contains(entity) {
+                continue;
+            }
             if let Err(e) = self.dispatch_one(&mut ctx, entity, &script) {
                 errors.push((entity, e));
             }
@@ -195,6 +204,14 @@ impl ScriptHost {
                             "engine.random: lo ({lo}) must be less than hi ({hi})"
                         )));
                     }
+                    // rand panics on an infinite bound or a span that
+                    // overflows to infinity.
+                    if !(hi - lo).is_finite() {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "engine.random: lo ({lo}) and hi ({hi}) must be finite, \
+                             and hi - lo too"
+                        )));
+                    }
                     Ok(rng_cell.borrow_mut().gen_range(lo..hi))
                 })?;
                 engine_table.set("random", random_fn)?;
@@ -225,7 +242,11 @@ impl ScriptHost {
                     let world = world_cell.borrow();
                     let results = lua_ctx.create_table()?;
                     let mut i = 1i64;
-                    for entity_ref in world.iter() {
+                    // By entity id, like dispatch and the world dump: hecs
+                    // iterates in archetype order, which depends on history.
+                    let mut entities: Vec<hecs::EntityRef> = world.iter().collect();
+                    entities.sort_by_key(|e| e.entity().to_bits());
+                    for entity_ref in entities {
                         let dumped = dump_entity(&entity_ref, dumpers);
                         if !names.iter().all(|n| dumped.contains_key(n)) {
                             continue;
@@ -311,6 +332,13 @@ impl ScriptHost {
 
                 let play_sound_fn =
                     scope.create_function(|_, (clip, volume): (String, Option<f64>)| {
+                        let volume = volume.unwrap_or(1.0);
+                        if !(volume.is_finite() && volume >= 0.0) {
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "engine.play_sound: volume ({volume}) must be a finite, \
+                                 non-negative number"
+                            )));
+                        }
                         resources_cell
                             .borrow_mut()
                             .get_or_insert_with(SoundEventQueue::default)
@@ -318,7 +346,7 @@ impl ScriptHost {
                             .push(SoundEvent {
                                 entity,
                                 clip,
-                                volume: volume.unwrap_or(1.0) as f32,
+                                volume: volume as f32,
                                 position: None,
                             });
                         Ok(())
@@ -522,6 +550,43 @@ fn new_script_environment(lua: &Lua) -> mlua::Result<mlua::Table> {
     metatable.set("__index", lua.globals())?;
     env.set_metatable(Some(metatable))?;
     Ok(env)
+}
+
+/// Lua source run once at sandbox init. `dofile`/`loadfile` read files,
+/// `string.dump` makes bytecode, and `load` of a binary chunk runs
+/// unverified bytecode, which can crash the VM: so the first three go, and
+/// `load` takes text only. An explicit `env` argument (even `nil`) is
+/// passed on as given, so `load`'s documented behaviour is otherwise kept.
+const HARDEN_BASE_LIBRARY: &str = r##"
+dofile = nil
+loadfile = nil
+string.dump = nil
+local raw_load = load
+load = function(chunk, chunkname, _, ...)
+  if select("#", ...) > 0 then
+    return raw_load(chunk, chunkname, "t", ...)
+  end
+  return raw_load(chunk, chunkname, "t")
+end
+"##;
+
+/// Applies [`HARDEN_BASE_LIBRARY`] and sends `print` to stderr: stdout
+/// carries `--format json` output and the MCP server's JSON-RPC stream,
+/// which a script's `print` would corrupt.
+fn harden_base_library(lua: &Lua) -> mlua::Result<()> {
+    lua.load(HARDEN_BASE_LIBRARY)
+        .set_name("<sandbox init>")
+        .exec()?;
+    let tostring: mlua::Function = lua.globals().get("tostring")?;
+    let print = lua.create_function(move |_, args: mlua::Variadic<mlua::Value>| {
+        let parts = args
+            .into_iter()
+            .map(|value| tostring.call::<String>(value))
+            .collect::<mlua::Result<Vec<String>>>()?;
+        eprintln!("{}", parts.join("\t"));
+        Ok(())
+    })?;
+    lua.globals().set("print", print)
 }
 
 fn disable_ambient_randomness(lua: &Lua) -> Result<(), ScriptError> {
