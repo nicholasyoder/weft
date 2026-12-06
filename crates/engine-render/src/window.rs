@@ -14,6 +14,9 @@ pub struct WindowRenderer {
     surface_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
+    /// The last acquire found the surface lost and reconfigured it; a
+    /// second loss in a row is an error, not another skipped frame.
+    lost: bool,
 }
 
 impl WindowRenderer {
@@ -30,7 +33,12 @@ impl WindowRenderer {
             .iter()
             .copied()
             .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| {
+                RenderError::SurfaceCreateFailed(
+                    "the window surface supports no texture formats on this GPU adapter".into(),
+                )
+            })?;
         let ctx = RenderContext::from_core(core)?;
 
         let mut renderer = Self {
@@ -39,6 +47,7 @@ impl WindowRenderer {
             surface_format,
             width,
             height,
+            lost: false,
         };
         renderer.configure_surface();
         Ok(renderer)
@@ -81,9 +90,11 @@ impl WindowRenderer {
     /// Extracts the camera/drawables from `world` exactly like
     /// `render_scene` does, draws into the next surface frame, and presents.
     /// `Timeout`/`Occluded` (transient — e.g. a minimized window) are
-    /// treated as "skip this frame," not an error; anything else that isn't
-    /// a clean acquire is surfaced as a `RenderError` rather than silently
-    /// swallowed.
+    /// treated as "skip this frame," not an error. `Outdated` (a resize
+    /// racing the acquire) reconfigures the surface and skips the frame;
+    /// so does `Lost`, once — lost again on the next frame, it's an error.
+    /// Anything else that isn't a clean acquire is surfaced as a
+    /// `RenderError` rather than silently swallowed.
     pub fn render(
         &mut self,
         world: &hecs::World,
@@ -96,10 +107,20 @@ impl WindowRenderer {
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(());
             }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.configure_surface();
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Lost if !self.lost => {
+                self.lost = true;
+                self.configure_surface();
+                return Ok(());
+            }
             other => {
                 return Err(RenderError::SurfaceAcquireFailed(format!("{other:?}")));
             }
         };
+        self.lost = false;
         let view = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
