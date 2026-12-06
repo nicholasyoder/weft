@@ -7131,6 +7131,7 @@ fn load_rgba_view(
     let bytes = store.get(hash)?;
     // A PNG or a JPEG, whichever import stored (ADR-0066).
     let rgba = engine_assets::decode_texture(&bytes, hash)?;
+    RenderError::check_texture_size(device, "texture", hash, rgba.dimensions())?;
     Ok(upload_rgba_texture(
         device,
         queue,

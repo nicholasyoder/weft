@@ -665,7 +665,16 @@ impl TerrainGpu {
             &textures.masks,
             mipmap::TextureKind::Linear,
         );
-        let grid_normals = upload_grid_normals(device, queue, &chunk.geometry.grid);
+        // One normal texel per heightmap sample: a heightmap past the
+        // device's texture limit (8,193 samples on most GPUs) fails here.
+        let grid = &chunk.geometry.grid;
+        RenderError::check_texture_size(
+            device,
+            "heightmap",
+            &terrain.heightmap,
+            (grid.columns, grid.rows),
+        )?;
+        let grid_normals = upload_grid_normals(device, queue, grid);
         let mut uniform = TerrainUniform {
             layers: [[[0.0; 4]; 2]; engine_core::MAX_TERRAIN_LAYERS],
             extent: [

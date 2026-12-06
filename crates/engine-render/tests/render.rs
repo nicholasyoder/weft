@@ -2136,3 +2136,36 @@ fn a_non_finite_mesh_transform_is_a_structured_error() {
         assert!(err.to_string().contains(&format!("{entity:?}")), "{err}");
     }
 }
+
+/// A texture wider than the device's largest texture (8,192 with the
+/// default limits) is a structured asset error naming it, not a wgpu panic.
+#[test]
+fn a_texture_too_large_for_the_gpu_is_a_structured_error() {
+    let assets_dir = scratch_assets_dir();
+    let store = engine_assets::AssetStore::new(&assets_dir);
+    let wide = image::RgbaImage::from_pixel(8193, 1, image::Rgba([255, 255, 255, 255]));
+    let mut bytes = Vec::new();
+    wide.write_to(
+        &mut std::io::Cursor::new(&mut bytes),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    let hash = store.put(&bytes).unwrap();
+    let mut world = hecs::World::new();
+    world.spawn(camera_at(Vec3::new(2.0, 2.0, 4.0)));
+    let (transform, mesh, material) = cube_at(Vec3::ZERO);
+    world.spawn((
+        transform,
+        mesh,
+        Material {
+            texture: Some(hash.clone()),
+            ..material
+        },
+    ));
+    let err =
+        render_scene(&world, 16, 16, &assets_dir, EnvironmentSettings::default()).unwrap_err();
+    assert_eq!(err.code(), "RENDER_ASSET_ERROR", "{err}");
+    assert!(err.to_string().contains(&hash), "{err}");
+    assert!(err.to_string().contains("8193x1"), "{err}");
+    std::fs::remove_dir_all(&assets_dir).ok();
+}

@@ -400,6 +400,15 @@ impl CliError {
             | engine_render::RenderError::InvalidTransform { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::TextureTooLarge {
+                hash,
+                width,
+                height,
+                max,
+                ..
+            } => error.with_context(serde_json::json!({
+                "hash": hash, "width": width, "height": height, "max": max,
+            })),
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

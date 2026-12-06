@@ -90,6 +90,18 @@ pub enum RenderError {
         #[source]
         source: image::ImageError,
     },
+    /// An image too big for one of this device's textures: a decoded
+    /// texture, or a heightmap (one normal texel per sample).
+    #[error(
+        "{what} '{hash}' is {width}x{height}, but this GPU's textures are at most {max} on a side"
+    )]
+    TextureTooLarge {
+        what: &'static str,
+        hash: String,
+        width: u32,
+        height: u32,
+        max: u32,
+    },
     #[error(transparent)]
     AssetLoadFailed(#[from] engine_assets::AssetError),
     #[error("failed to parse font: {0}")]
@@ -105,6 +117,26 @@ pub enum RenderError {
 }
 
 impl RenderError {
+    /// `TextureTooLarge` unless `width`x`height` fits `device`'s 2D textures.
+    pub(crate) fn check_texture_size(
+        device: &wgpu::Device,
+        what: &'static str,
+        hash: &str,
+        (width, height): (u32, u32),
+    ) -> Result<(), Self> {
+        let max = device.limits().max_texture_dimension_2d;
+        if width <= max && height <= max {
+            return Ok(());
+        }
+        Err(Self::TextureTooLarge {
+            what,
+            hash: hash.to_string(),
+            width,
+            height,
+            max,
+        })
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::NoCamera => "RENDER_NO_CAMERA",
@@ -135,7 +167,7 @@ impl RenderError {
             Self::SurfaceCreateFailed(_) => "RENDER_SURFACE_CREATE_ERROR",
             Self::SurfaceAcquireFailed(_) => "RENDER_SURFACE_ACQUIRE_ERROR",
             Self::EncodeFailed { .. } => "RENDER_ENCODE_ERROR",
-            Self::AssetLoadFailed(_) => "RENDER_ASSET_ERROR",
+            Self::AssetLoadFailed(_) | Self::TextureTooLarge { .. } => "RENDER_ASSET_ERROR",
             Self::FontParseFailed(_) => "RENDER_FONT_PARSE_ERROR",
             Self::SkinVertexCountMismatch { .. } => "RENDER_SKIN_VERTEX_MISMATCH",
             Self::TangentVertexCountMismatch { .. } => "RENDER_TANGENT_VERTEX_MISMATCH",

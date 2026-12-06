@@ -356,6 +356,28 @@ fn a_terrain_that_cant_be_drawn_fails_naming_why() {
     let err = render(&store, &missing).unwrap_err();
     assert_eq!(err.code(), "RENDER_ASSET_ERROR", "{err}");
 
+    // A heightmap with more samples a side than a texture can hold: its
+    // normals are one texel per sample, so it fails naming it.
+    let wide = Heightmap {
+        width: 8193,
+        depth: 2,
+        samples: vec![0; 8193 * 2],
+    };
+    let wide = AssetStore::new(&store.dir)
+        .put(&wide.encode_png().unwrap())
+        .unwrap();
+    let too_wide = scene(
+        Terrain {
+            heightmap: wide.clone(),
+            ..hill(&store)
+        },
+        eye,
+        Vec3::ZERO,
+    );
+    let err = render(&store, &too_wide).unwrap_err();
+    assert_eq!(err.code(), "RENDER_ASSET_ERROR", "{err}");
+    assert!(err.to_string().contains(&wide), "{err}");
+
     let mut no_layers = hill(&store);
     no_layers.layers.clear();
     let err = render(&store, &scene(no_layers, eye, Vec3::ZERO)).unwrap_err();
