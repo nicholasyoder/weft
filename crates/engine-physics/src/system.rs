@@ -297,6 +297,30 @@ fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<()
 /// body's pose was written by someone else. Scale is never compared;
 /// colliders don't scale.
 ///
+/// Checks that `transform` is a pose physics can take: a finite position
+/// and a finite, non-zero rotation (`PHYSICS_INVALID_POSE`). Returns the
+/// rotation's length, for a caller that normalizes it.
+fn check_pose(entity: hecs::Entity, transform: &Transform) -> Result<f32, PhysicsError> {
+    let invalid = |reason| PhysicsError::InvalidPose {
+        entity: format!("{entity:?}"),
+        reason,
+    };
+    if !transform.position.is_finite() {
+        return Err(invalid(format!(
+            "position {} is not finite",
+            transform.position
+        )));
+    }
+    let rotation = transform.rotation;
+    let length = rotation.length();
+    if !rotation.is_finite() || !length.is_normal() {
+        return Err(invalid(format!(
+            "rotation {rotation} is not finite and non-zero"
+        )));
+    }
+    Ok(length)
+}
+
 /// Fails, before changing anything, when a written pose is invalid
 /// (`PHYSICS_INVALID_POSE`), when the body is fixed or dynamic
 /// (`PHYSICS_BODY_NOT_KINEMATIC`), or when the same body was also given a
@@ -336,23 +360,10 @@ fn follow_written_transforms(
         if state.staged.contains(&entity) {
             return Err(PhysicsError::PoseConflict { entity: label });
         }
-        if !transform.position.is_finite() {
-            return Err(PhysicsError::InvalidPose {
-                entity: label,
-                reason: format!("position {} is not finite", transform.position),
-            });
-        }
-        let rotation = transform.rotation;
-        let length = rotation.length();
-        if !rotation.is_finite() || !length.is_normal() {
-            return Err(PhysicsError::InvalidPose {
-                entity: label,
-                reason: format!("rotation {rotation} is not finite and non-zero"),
-            });
-        }
+        let length = check_pose(entity, &transform)?;
         targets.push((
             handle,
-            rp::Pose::from_parts(transform.position, rotation / length),
+            rp::Pose::from_parts(transform.position, transform.rotation / length),
         ));
     }
     for (handle, pose) in targets {
@@ -415,6 +426,13 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         col.validate()
             .and_then(|()| infinite_on_a_moving_body())
             .map_err(invalid)?;
+        rb.validate().map_err(|reason| PhysicsError::InvalidBody {
+            entity: format!("{entity:?}"),
+            reason,
+        })?;
+        // Checked, not normalized: a fixed body's Transform must keep its
+        // exact bits, or the next tick would see it as moved.
+        check_pose(*entity, transform)?;
         if matches!(col.shape, ColliderShape::Terrain {}) {
             let grid = terrain_grid(args.world, *entity, transform, assets_dir.as_deref())?;
             terrains.insert(*entity, grid);
@@ -1632,6 +1650,35 @@ mod tests {
             let (_, error) = sim.step().unwrap_err();
             assert_eq!(error.code, "PHYSICS_INVALID_POSE");
         }
+    }
+
+    #[test]
+    fn a_new_body_with_an_invalid_pose_fails_the_tick_that_registers_it() {
+        for bad in [
+            Transform::from_position(Vec3::new(0.0, f32::INFINITY, 0.0)),
+            Transform {
+                rotation: glam::Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0),
+                ..Transform::default()
+            },
+        ] {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut().add_system("physics", physics_step);
+            let ball = spawn_ball(&mut sim, 1.0);
+            *sim.world.get::<&mut Transform>(ball).unwrap() = bad;
+            let (_, error) = sim.step().unwrap_err();
+            assert_eq!(error.code, "PHYSICS_INVALID_POSE");
+        }
+    }
+
+    #[test]
+    fn a_body_built_in_rust_with_a_bad_damping_fails_the_tick() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        let ball = spawn_ball(&mut sim, 1.0);
+        sim.world.get::<&mut RigidBody>(ball).unwrap().linear_damping = f32::NAN;
+        let (_, error) = sim.step().unwrap_err();
+        assert_eq!(error.code, "PHYSICS_INVALID_BODY");
+        assert!(error.message.contains("linear_damping"), "{}", error.message);
     }
 
     #[test]

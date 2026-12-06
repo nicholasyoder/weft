@@ -44,13 +44,59 @@ pub enum BodyType {
 /// that's a per-entity, scene-authored tuning choice, not an engine default,
 /// since a body that's *supposed* to coast (Phase 6's falling-ball demo)
 /// shouldn't quietly change behavior.
+///
+/// Both dampings must be finite and non-negative ([`RigidBody::validate`]):
+/// a scene file fails to load otherwise (`SCENE_COMPONENT_ERROR`), and
+/// `physics_step` re-checks a body built in Rust (`PHYSICS_INVALID_BODY`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "RigidBodyFields")]
 pub struct RigidBody {
     pub body_type: BodyType,
-    #[serde(default)]
     pub linear_damping: f32,
-    #[serde(default)]
     pub angular_damping: f32,
+}
+
+/// [`RigidBody`]'s fields exactly as a scene file spells them, before
+/// [`RigidBody::validate`].
+#[derive(Deserialize)]
+struct RigidBodyFields {
+    body_type: BodyType,
+    #[serde(default)]
+    linear_damping: f32,
+    #[serde(default)]
+    angular_damping: f32,
+}
+
+impl TryFrom<RigidBodyFields> for RigidBody {
+    type Error = String;
+
+    fn try_from(f: RigidBodyFields) -> Result<Self, String> {
+        let body = RigidBody {
+            body_type: f.body_type,
+            linear_damping: f.linear_damping,
+            angular_damping: f.angular_damping,
+        };
+        body.validate()?;
+        Ok(body)
+    }
+}
+
+impl RigidBody {
+    /// Checks the dampings, which rapier would take unchecked: each must be
+    /// finite and non-negative. The error is a sentence naming the field.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("linear_damping", self.linear_damping),
+            ("angular_damping", self.angular_damping),
+        ] {
+            if !(value.is_finite() && value >= 0.0) {
+                return Err(format!(
+                    "rigid body {name} must be a finite, non-negative number (got {value})"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A collider's shape, in engine-native terms — never a raw rapier type in
@@ -495,6 +541,25 @@ mod tests {
         assert_eq!(collider.membership, 1);
         assert_eq!(collider.filter, u32::MAX);
         assert_eq!(collider.offset, Vec3::ZERO);
+    }
+
+    #[test]
+    fn rigid_body_dampings_must_be_finite_and_non_negative() {
+        let parsed: RigidBody =
+            serde_json::from_value(serde_json::json!({ "body_type": "dynamic" })).unwrap();
+        assert_eq!((parsed.linear_damping, parsed.angular_damping), (0.0, 0.0));
+        let err = serde_json::from_value::<RigidBody>(serde_json::json!({
+            "body_type": "dynamic", "linear_damping": -1.0
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("linear_damping"), "{err}");
+        let body = RigidBody {
+            body_type: BodyType::Dynamic,
+            linear_damping: 0.0,
+            angular_damping: f32::NAN,
+        };
+        assert!(body.validate().unwrap_err().contains("angular_damping"));
     }
 
     #[test]

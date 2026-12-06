@@ -8,6 +8,11 @@ pub enum PhysicsError {
     /// rejects it as `SCENE_COMPONENT_ERROR`): built in Rust, say.
     #[error("entity {entity} has an invalid Collider: {reason}")]
     InvalidCollider { entity: String, reason: String },
+    /// A `RigidBody` that [`crate::RigidBody::validate`] rejects (a NaN or
+    /// negative damping), built in Rust: a scene file fails at load
+    /// (`SCENE_COMPONENT_ERROR`).
+    #[error("entity {entity} has an invalid RigidBody: {reason}")]
+    InvalidBody { entity: String, reason: String },
     /// An entity with a `RigidBody` or a `Collider` but not all three of
     /// `RigidBody`, `Collider` and `Transform` (ADR-0064), which physics
     /// can't place: spawned so in Rust, or a registered body that lost one.
@@ -62,6 +67,7 @@ impl PhysicsError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidCollider { .. } => "PHYSICS_INVALID_COLLIDER",
+            Self::InvalidBody { .. } => "PHYSICS_INVALID_BODY",
             Self::IncompleteBody { .. } => "PHYSICS_BODY_INCOMPLETE",
             Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
             Self::PoseConflict { .. } => "PHYSICS_POSE_CONFLICT",
