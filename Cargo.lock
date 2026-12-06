@@ -901,7 +901,6 @@ version = "0.1.0"
 dependencies = [
  "engine-core",
  "engine-physics",
- "engine-render",
  "glam 0.33.6",
  "hecs",
  "serde",

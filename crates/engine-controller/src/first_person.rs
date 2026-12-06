@@ -44,68 +44,122 @@
 //! see the player standing still at its authored yaw/pitch.
 
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{Input, KeyCode, Transform};
+use engine_core::{Camera, Input, KeyCode, Transform};
 use engine_physics::{CharacterSettings, PhysicsState};
-use engine_render::Camera;
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+/// Every value must be finite; speeds, accelerations, `jump_height`,
+/// `gravity` and `step_height` must also be non-negative. A scene file
+/// that breaks that fails to load (`SCENE_COMPONENT_ERROR`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "FirstPersonFields")]
 pub struct FirstPerson {
     /// Radians around +Y. 0 looks down −Z.
-    #[serde(default)]
     pub yaw: f32,
     /// Radians. Positive looks up.
-    #[serde(default)]
     pub pitch: f32,
     /// Radians of turn per raw mouse count.
-    #[serde(default = "default_mouse_sensitivity")]
     pub mouse_sensitivity: f32,
     /// Radians per second of turn from the arrow keys.
-    #[serde(default = "default_turn_rate")]
     pub turn_rate: f32,
     /// Metres per second.
-    #[serde(default = "default_walk_speed")]
     pub walk_speed: f32,
     /// Metres per second, with Shift held while moving forward.
-    #[serde(default = "default_jog_speed")]
     pub jog_speed: f32,
     /// m/s² toward the speed the keys ask for, on the ground.
-    #[serde(default = "default_acceleration")]
     pub acceleration: f32,
     /// m/s² when stopping or reversing, on the ground.
-    #[serde(default = "default_deceleration")]
     pub deceleration: f32,
     /// m/s² of horizontal steering while in the air.
-    #[serde(default = "default_air_acceleration")]
     pub air_acceleration: f32,
     /// Metres the body rises on a jump.
-    #[serde(default = "default_jump_height")]
     pub jump_height: f32,
     /// m/s².
-    #[serde(default = "default_gravity")]
     pub gravity: f32,
     /// Tallest ledge, in metres, the body steps onto without a jump. 0
     /// (the default) turns stepping off; see the module docs (campsite P24).
-    #[serde(default = "default_step_height")]
     pub step_height: f32,
     /// Eye height above the body's origin (the capsule's centre).
-    #[serde(default = "default_eye_offset")]
     pub eye_offset: f32,
     /// Current horizontal velocity in world X/Z, m/s.
-    #[serde(default)]
     pub velocity: Vec2,
     /// Current vertical speed, m/s.
-    #[serde(default)]
     pub vertical: f32,
     /// Whether the body stood on something after the last move.
-    #[serde(default)]
     pub grounded: bool,
     /// Whether Space was held last tick: a jump needs a fresh press, so
     /// holding Space doesn't bounce.
-    #[serde(default)]
     pub jump_held: bool,
+}
+
+/// [`FirstPerson`]'s fields as a scene file spells them, before
+/// [`FirstPerson::validate`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirstPersonFields {
+    #[serde(default)]
+    yaw: f32,
+    #[serde(default)]
+    pitch: f32,
+    #[serde(default = "default_mouse_sensitivity")]
+    mouse_sensitivity: f32,
+    #[serde(default = "default_turn_rate")]
+    turn_rate: f32,
+    #[serde(default = "default_walk_speed")]
+    walk_speed: f32,
+    #[serde(default = "default_jog_speed")]
+    jog_speed: f32,
+    #[serde(default = "default_acceleration")]
+    acceleration: f32,
+    #[serde(default = "default_deceleration")]
+    deceleration: f32,
+    #[serde(default = "default_air_acceleration")]
+    air_acceleration: f32,
+    #[serde(default = "default_jump_height")]
+    jump_height: f32,
+    #[serde(default = "default_gravity")]
+    gravity: f32,
+    #[serde(default = "default_step_height")]
+    step_height: f32,
+    #[serde(default = "default_eye_offset")]
+    eye_offset: f32,
+    #[serde(default)]
+    velocity: Vec2,
+    #[serde(default)]
+    vertical: f32,
+    #[serde(default)]
+    grounded: bool,
+    #[serde(default)]
+    jump_held: bool,
+}
+
+impl TryFrom<FirstPersonFields> for FirstPerson {
+    type Error = String;
+
+    fn try_from(f: FirstPersonFields) -> Result<Self, String> {
+        let body = FirstPerson {
+            yaw: f.yaw,
+            pitch: f.pitch,
+            mouse_sensitivity: f.mouse_sensitivity,
+            turn_rate: f.turn_rate,
+            walk_speed: f.walk_speed,
+            jog_speed: f.jog_speed,
+            acceleration: f.acceleration,
+            deceleration: f.deceleration,
+            air_acceleration: f.air_acceleration,
+            jump_height: f.jump_height,
+            gravity: f.gravity,
+            step_height: f.step_height,
+            eye_offset: f.eye_offset,
+            velocity: f.velocity,
+            vertical: f.vertical,
+            grounded: f.grounded,
+            jump_held: f.jump_held,
+        };
+        body.validate()?;
+        Ok(body)
+    }
 }
 
 fn default_mouse_sensitivity() -> f32 {
@@ -170,6 +224,48 @@ impl Default for FirstPerson {
 }
 
 impl FirstPerson {
+    /// Checks what movement would turn into NaN or a runaway: every value
+    /// finite, and speeds, accelerations, `jump_height`, `gravity` and
+    /// `step_height` non-negative (a negative `gravity * jump_height` is
+    /// the square root of a negative). The error names the field.
+    pub fn validate(&self) -> Result<(), String> {
+        let non_negative = [
+            ("walk_speed", self.walk_speed),
+            ("jog_speed", self.jog_speed),
+            ("acceleration", self.acceleration),
+            ("deceleration", self.deceleration),
+            ("air_acceleration", self.air_acceleration),
+            ("jump_height", self.jump_height),
+            ("gravity", self.gravity),
+            ("step_height", self.step_height),
+        ];
+        for (name, value) in non_negative {
+            if !(value.is_finite() && value >= 0.0) {
+                return Err(format!(
+                    "FirstPerson {name} must be a finite, non-negative number (got {value})"
+                ));
+            }
+        }
+        let finite = [
+            ("yaw", self.yaw),
+            ("pitch", self.pitch),
+            ("mouse_sensitivity", self.mouse_sensitivity),
+            ("turn_rate", self.turn_rate),
+            ("eye_offset", self.eye_offset),
+            ("velocity.x", self.velocity.x),
+            ("velocity.y", self.velocity.y),
+            ("vertical", self.vertical),
+        ];
+        for (name, value) in finite {
+            if !value.is_finite() {
+                return Err(format!(
+                    "FirstPerson {name} must be a finite number (got {value})"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Unit look direction from yaw/pitch.
     pub fn forward(&self) -> Vec3 {
         Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch) * Vec3::NEG_Z
@@ -398,6 +494,27 @@ mod tests {
         assert!((body.mouse_sensitivity - 0.00115).abs() < 1e-5);
         assert!(serde_json::from_str::<FirstPerson>(r#"{"speed": 3.0}"#).is_err());
         assert!(serde_json::from_str::<FirstPerson>(r#"{"sensitivity": 0.1}"#).is_err());
+    }
+
+    #[test]
+    fn values_movement_cant_use_fail_to_load_naming_the_field() {
+        for (json, field) in [
+            (r#"{"gravity": -9.81}"#, "gravity"),
+            (r#"{"jump_height": -1.0}"#, "jump_height"),
+            (r#"{"acceleration": -8.0}"#, "acceleration"),
+            (r#"{"walk_speed": -1.0}"#, "walk_speed"),
+        ] {
+            let err = serde_json::from_str::<FirstPerson>(json)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(field), "{json}: {err}");
+        }
+        let body = FirstPerson {
+            eye_offset: f32::INFINITY,
+            ..FirstPerson::default()
+        };
+        assert!(body.validate().unwrap_err().contains("eye_offset"));
+        assert!(FirstPerson::default().validate().is_ok());
     }
 
     #[test]
