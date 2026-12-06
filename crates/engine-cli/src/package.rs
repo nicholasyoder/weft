@@ -267,19 +267,18 @@ impl Game {
         let dump = engine_core::inspect::sim_to_json(&built.sim, 1, &built.dumpers);
         collect_dump_hashes(&dump, &mut hashes);
         let store = engine_assets::AssetStore::new(assets_dir);
-        let missing: Vec<(String, String)> = hashes
-            .iter()
-            .filter(|(hash, _)| !store.path_for(hash).is_file())
-            .map(|(h, by)| (h.clone(), by.clone()))
-            .collect();
+        let mut missing: Vec<(String, String)> = Vec::new();
+        for (hash, by) in &hashes {
+            match store.path_for(hash).filter(|path| path.is_file()) {
+                Some(source) => entries.push(Entry {
+                    source,
+                    dest: Path::new(ASSETS_DIR).join(&hash[0..2]).join(hash),
+                }),
+                None => missing.push((hash.clone(), by.clone())),
+            }
+        }
         if !missing.is_empty() {
             return Err(CliError::package_assets_missing(assets_dir, &missing));
-        }
-        for hash in hashes.keys() {
-            entries.push(Entry {
-                source: store.path_for(hash),
-                dest: Path::new(ASSETS_DIR).join(&hash[0..2]).join(hash),
-            });
         }
 
         if let Some(notes) = notes {
@@ -437,13 +436,6 @@ fn slash(path: &Path) -> String {
         .join("/")
 }
 
-/// An asset hash: 64 lowercase hex digits, the store's file names.
-fn is_hash(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Every asset hash in a world dump's entities and environment settings,
 /// with the first place each was seen (`"entity 'barrel' Material"`,
 /// `"[environment] map"`). The dump covers every registered component,
@@ -472,7 +464,7 @@ fn collect_dump_hashes(dump: &serde_json::Value, hashes: &mut BTreeMap<String, S
 
 fn walk(value: &serde_json::Value, location: &str, hashes: &mut BTreeMap<String, String>) {
     match value {
-        serde_json::Value::String(s) if is_hash(s) => {
+        serde_json::Value::String(s) if engine_assets::is_hash(s) => {
             hashes
                 .entry(s.clone())
                 .or_insert_with(|| location.to_string());
@@ -487,7 +479,7 @@ fn walk(value: &serde_json::Value, location: &str, hashes: &mut BTreeMap<String,
 /// every whole word of exactly 64 lowercase hex digits.
 fn hashes_in_text(text: &str) -> Vec<String> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|word| is_hash(word))
+        .filter(|word| engine_assets::is_hash(word))
         .map(str::to_string)
         .collect()
 }

@@ -393,6 +393,10 @@ pub fn import_gltf_with(
             mesh_node.transform
         };
         let normal_matrix = Mat3::from_mat4(transform).inverse().transpose();
+        // A mirroring transform turns every triangle inside out: its
+        // winding is swapped back below, and a file tangent's handedness
+        // flipped with it.
+        let mirrored = Mat3::from_mat4(transform).determinant() < 0.0;
 
         // Joint ordering/skeleton/clip depend only on the skin, not on any
         // one primitive, so compute them once per skinned mesh node and
@@ -446,13 +450,18 @@ pub fn import_gltf_with(
                 Some(tex_coords) => tex_coords.into_f32().collect(),
                 None => vec![[0.0, 0.0]; positions.len()],
             };
-            let indices: Vec<u32> = reader
-                .read_indices()
-                .ok_or_else(|| {
-                    unsupported(&label, &format!("primitive is not indexed ({where_})"))
-                })?
-                .into_u32()
-                .collect();
+            // An unindexed primitive draws its vertices in order.
+            let mut indices: Vec<u32> = match reader.read_indices() {
+                Some(indices) => indices.into_u32().collect(),
+                None => (0..vertex_count as u32).collect(),
+            };
+            validate_primitive(&primitive, &positions, &normals, &uvs, &indices)
+                .map_err(|reason| unsupported(&label, &format!("{reason} ({where_})")))?;
+            if mirrored {
+                for triangle in indices.as_chunks_mut::<3>().0 {
+                    triangle.swap(1, 2);
+                }
+            }
 
             let positions: Vec<[f32; 3]> = positions
                 .iter()
@@ -461,9 +470,11 @@ pub fn import_gltf_with(
             let normals: Vec<[f32; 3]> = normals
                 .iter()
                 .map(|n| {
+                    // A zero normal (or one a degenerate transform
+                    // squashed) points up rather than becoming NaN.
                     normal_matrix
                         .mul_vec3(Vec3::from(*n))
-                        .normalize()
+                        .normalize_or(Vec3::Y)
                         .to_array()
                 })
                 .collect();
@@ -551,9 +562,11 @@ pub fn import_gltf_with(
                     Some(iter) => {
                         let rotation = Mat3::from_mat4(transform);
                         iter.map(|t| {
-                            let rotated =
-                                rotation.mul_vec3(Vec3::new(t[0], t[1], t[2])).normalize();
-                            [rotated.x, rotated.y, rotated.z, t[3]]
+                            let rotated = rotation
+                                .mul_vec3(Vec3::new(t[0], t[1], t[2]))
+                                .normalize_or(Vec3::X);
+                            let w = if mirrored { -t[3] } else { t[3] };
+                            [rotated.x, rotated.y, rotated.z, w]
                         })
                         .collect()
                     }
@@ -620,8 +633,22 @@ pub fn import_gltf_with(
 
                     let remapped_joints = joints
                         .into_iter()
-                        .map(|j| j.map(|x| ordering.orig_to_new[x as usize]))
-                        .collect();
+                        .map(|j| {
+                            let mut out = [0u16; 4];
+                            for (slot, x) in out.iter_mut().zip(j) {
+                                *slot = *ordering.orig_to_new.get(x as usize).ok_or_else(|| {
+                                    unsupported(
+                                        &label,
+                                        &format!(
+                                            "JOINTS_0 names joint {x}, but the skin has {} ({where_})",
+                                            ordering.orig_to_new.len()
+                                        ),
+                                    )
+                                })?;
+                            }
+                            Ok(out)
+                        })
+                        .collect::<Result<_, AssetError>>()?;
                     let skin_data = SkinData {
                         joints: remapped_joints,
                         weights,
@@ -1524,6 +1551,44 @@ fn texture_transform_error(
             .map(|(slot, _, t)| (slot.to_string(), t.to_json()))
             .collect(),
     }
+}
+
+/// What the rest of the import (and the renderer) assumes of a primitive:
+/// triangles, whole ones, every index naming a vertex, and one normal and
+/// one UV per position. The error is the reason, without the file.
+fn validate_primitive(
+    primitive: &gltf::Primitive,
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+) -> Result<(), String> {
+    let mode = primitive.mode();
+    if mode != gltf::mesh::Mode::Triangles {
+        return Err(format!(
+            "primitive mode is {mode:?}; only triangle lists are supported"
+        ));
+    }
+    if !indices.len().is_multiple_of(3) {
+        return Err(format!(
+            "primitive has {} indices, not a whole number of triangles",
+            indices.len()
+        ));
+    }
+    let vertices = positions.len();
+    if let Some(&bad) = indices.iter().find(|&&i| i as usize >= vertices) {
+        return Err(format!(
+            "primitive index {bad} is past its {vertices} vertices"
+        ));
+    }
+    for (name, count) in [("NORMAL", normals.len()), ("TEXCOORD_0", uvs.len())] {
+        if count != vertices {
+            return Err(format!(
+                "primitive has {count} {name} values for {vertices} positions"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn unsupported(path: &str, reason: &str) -> AssetError {

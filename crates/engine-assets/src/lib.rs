@@ -25,5 +25,5 @@ pub use gltf_import::{
     PartImpostor, UvTransform,
 };
 pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid};
-pub use store::AssetStore;
+pub use store::{is_hash, AssetStore};
 pub use texture_import::{decode_texture, import_texture, TextureFormat};

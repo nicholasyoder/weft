@@ -298,11 +298,73 @@ fn missing_normals_gltf_is_a_structured_error() {
 }
 
 #[test]
-fn non_indexed_gltf_is_a_structured_error() {
+fn a_non_indexed_gltf_draws_its_vertices_in_order() {
     let dir = scratch_store_dir();
     let store = AssetStore::new(&dir);
-    let err = import_gltf(&fixture("non_indexed.gltf"), &store).unwrap_err();
-    assert_eq!(err.code(), "ASSET_GLTF_UNSUPPORTED");
+    let asset = import_gltf(&fixture("non_indexed.gltf"), &store).unwrap();
+    let data = mesh::decode(&store.get(&asset.parts[0].mesh_hash).unwrap()).unwrap();
+    assert_eq!(data.indices, (0..24).collect::<Vec<u32>>());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `box.gltf` with its JSON changed by `edit`, written beside a copy of
+/// its buffer.
+fn box_variant(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::copy(fixture("Box0.bin"), dir.join("Box0.bin")).unwrap();
+    let mut gltf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("box.gltf")).unwrap()).unwrap();
+    edit(&mut gltf);
+    let path = dir.join("variant.gltf");
+    std::fs::write(&path, serde_json::to_string(&gltf).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn a_primitive_the_engine_cant_draw_is_a_structured_error() {
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(Edit, &str); 4] = [
+        (
+            |g| g["meshes"][0]["primitives"][0]["mode"] = 1.into(),
+            "mode",
+        ),
+        (|g| g["accessors"][0]["count"] = 35.into(), "35 indices"),
+        (
+            |g| {
+                g["accessors"][1]["count"] = 20.into();
+                g["accessors"][2]["count"] = 20.into();
+            },
+            "past its 20 vertices",
+        ),
+        (|g| g["accessors"][1]["count"] = 20.into(), "NORMAL"),
+    ];
+    for (i, (edit, expected)) in cases.into_iter().enumerate() {
+        let dir = scratch_store_dir();
+        let path = box_variant(&dir.join("src"), edit);
+        let err = import_gltf(&path, &AssetStore::new(dir.join("store"))).unwrap_err();
+        assert_eq!(err.code(), "ASSET_GLTF_UNSUPPORTED", "case {i}: {err}");
+        assert!(err.to_string().contains(expected), "case {i}: {err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// A mirroring node transform keeps every triangle facing out: the baked
+/// winding is the unmirrored one with each triangle's last two swapped.
+#[test]
+fn a_mirrored_node_keeps_its_triangles_facing_out() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let plain = import_gltf(&fixture("box.gltf"), &store).unwrap();
+    let mirrored_path = box_variant(&dir.join("src"), |g| {
+        g["nodes"][1]["scale"] = serde_json::json!([-1.0, 1.0, 1.0]);
+    });
+    let mirrored = import_gltf(&mirrored_path, &store).unwrap();
+    let indices = |hash: &str| mesh::decode(&store.get(hash).unwrap()).unwrap().indices;
+    let mut expected = indices(&plain.parts[0].mesh_hash);
+    for triangle in expected.as_chunks_mut::<3>().0 {
+        triangle.swap(1, 2);
+    }
+    assert_eq!(indices(&mirrored.parts[0].mesh_hash), expected);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -730,5 +792,26 @@ fn bounds_are_the_stored_vertices_in_model_space() {
         .map(|p| p[0])
         .fold(f32::INFINITY, f32::min);
     assert_eq!(min_x, -3.5);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A JOINTS_0 value past the skin's joints is a structured error, not a
+/// panic.
+#[test]
+fn a_joint_index_past_the_skin_is_a_structured_error() {
+    let dir = scratch_store_dir();
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::copy(fixture("skinned.bin"), src.join("skinned.bin")).unwrap();
+    let mut gltf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("skinned.gltf")).unwrap()).unwrap();
+    gltf["skins"][0]["joints"] = serde_json::json!([0]);
+    gltf["accessors"][5]["count"] = 1.into();
+    gltf.as_object_mut().unwrap().remove("animations");
+    let path = src.join("variant.gltf");
+    std::fs::write(&path, serde_json::to_string(&gltf).unwrap()).unwrap();
+    let err = import_gltf(&path, &AssetStore::new(dir.join("store"))).unwrap_err();
+    assert_eq!(err.code(), "ASSET_GLTF_UNSUPPORTED", "{err}");
+    assert!(err.to_string().contains("JOINTS_0 names joint 1"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
