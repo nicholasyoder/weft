@@ -2059,7 +2059,8 @@ fn a_top_down_camera_sees_what_is_below_it() {
 /// A camera that can't make a view is a structured error naming it.
 #[test]
 fn an_invalid_camera_is_a_structured_error() {
-    let cases: [(&str, fn(&mut Transform, &mut Camera)); 8] = [
+    type Change = fn(&mut Transform, &mut Camera);
+    let cases: [(&str, Change); 8] = [
         ("target at position", |t, c| c.target = t.position),
         ("NaN target", |_, c| c.target.x = f32::NAN),
         ("infinite position", |t, _| t.position.y = f32::INFINITY),
@@ -2090,7 +2091,8 @@ fn an_invalid_camera_is_a_structured_error() {
 /// error, not NaN pixels. No range is imposed beyond finiteness.
 #[test]
 fn a_non_finite_material_factor_is_a_structured_error() {
-    let cases: [(&str, fn(&mut Material)); 4] = [
+    type Change = fn(&mut Material);
+    let cases: [(&str, Change); 4] = [
         ("color", |m| m.color[1] = f32::NAN),
         ("roughness", |m| m.roughness = f32::INFINITY),
         ("metallic", |m| m.metallic = f32::NAN),
