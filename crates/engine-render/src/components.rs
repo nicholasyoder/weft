@@ -652,8 +652,9 @@ fn default_box_projection() -> bool {
 /// pixel height. `font` is a content hash into `engine-assets` (import any
 /// `.ttf`/`.otf` via `engine import`, see ADR-0014); `None` falls back to
 /// the engine's embedded default font, so text renders with zero asset
-/// authoring required.
+/// authoring required. Unknown keys are rejected (`deny_unknown_fields`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Text {
     pub content: String,
     pub x: f32,
@@ -677,6 +678,13 @@ fn default_text_color() -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_rejects_unknown_keys() {
+        let json = serde_json::json!({ "content": "hi", "x": 0.0, "y": 0.0, "colour": [1, 0, 0] });
+        let err = serde_json::from_value::<Text>(json).unwrap_err();
+        assert!(err.to_string().contains("colour"), "{err}");
+    }
 
     /// A pre-PBR scene file's `Material` table has only `color`/`texture`
     /// keys — `roughness`/`metallic` must still deserialize to their
