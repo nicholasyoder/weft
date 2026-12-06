@@ -566,6 +566,10 @@ pub struct ImportResult {
     pub audio_hash: Option<String>,
     /// Set when importing an `.hdr`/`.exr` environment map (ADR-0025).
     pub environment_map_hash: Option<String>,
+    /// Set when importing with `heightmap` (ADR-0070), with its samples
+    /// along x and z.
+    pub heightmap_hash: Option<String>,
+    pub heightmap_samples: Option<[u32; 2]>,
     /// One entry per glTF part, in the fragment's order. Empty for every
     /// other kind of file.
     pub parts: Vec<ImportedPartSummary>,
@@ -589,6 +593,8 @@ impl ImportResult {
             "clips": self.clips,
             "audio_hash": self.audio_hash,
             "environment_map_hash": self.environment_map_hash,
+            "heightmap_hash": self.heightmap_hash,
+            "heightmap_samples": self.heightmap_samples,
             "parts": self.parts,
         })
     }
@@ -707,11 +713,14 @@ pub struct ImportOptions {
     /// Generate levels of detail for every unskinned part (ADR-0068): each
     /// part's `MeshRef.lod` in the fragment, and `lod` in its summary.
     pub lod: bool,
+    /// Import an image as a terrain's heightmap (ADR-0070) rather than a
+    /// texture: 16 bits of gray, and a `Terrain` entity as the fragment.
+    pub heightmap: bool,
 }
 
 impl ImportOptions {
     fn is_default(&self) -> bool {
-        self.prefab.is_none() && !self.kit && !self.lod
+        self.prefab.is_none() && !self.kit && !self.lod && !self.heightmap
     }
 
     fn validate(&self) -> Result<(), CliError> {
@@ -762,6 +771,46 @@ pub fn import_asset_with(
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+
+    // A heightmap (ADR-0070) is an image read as heights, never a glTF's
+    // option.
+    if options.heightmap {
+        let image = matches!(
+            extension.as_str(),
+            "png" | "tif" | "tiff" | "bmp" | "tga" | "webp" | "gif" | "pgm" | "pnm"
+        );
+        let gltf_options: Vec<&str> = [
+            options.prefab.as_ref().map(|_| "prefab"),
+            options.kit.then_some("kit"),
+            options.lod.then_some("lod"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !image || !gltf_options.is_empty() {
+            let mut given = vec!["heightmap"];
+            given.extend(gltf_options);
+            return Err(CliError::invalid_import_options(
+                format!(
+                    "'heightmap' reads a grayscale image (a 16-bit PNG, say) as a terrain's heights, alone; '{}' {}",
+                    input.display(),
+                    if image { "was given glTF options too" } else { "isn't such an image" }
+                ),
+                serde_json::json!({
+                    "options": given,
+                    "path": input.display().to_string(),
+                }),
+            ));
+        }
+        let imported = engine_assets::import_heightmap(input, &store)
+            .map_err(|e| CliError::from_asset_error(&e))?;
+        return Ok(ImportResult {
+            fragment: commands::import::heightmap_fragment(&imported),
+            heightmap_hash: Some(imported.hash),
+            heightmap_samples: Some([imported.width, imported.depth]),
+            ..Default::default()
+        });
+    }
 
     if !options.is_default() && !matches!(extension.as_str(), "gltf" | "glb") {
         let given: Vec<&str> = [

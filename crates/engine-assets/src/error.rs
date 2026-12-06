@@ -47,6 +47,10 @@ pub enum AssetError {
     },
     #[error("failed to decode environment map data: {0}")]
     EnvironmentMapDecodeFailed(String),
+    /// A heightmap that can't be one (ADR-0070): color, the wrong size, or
+    /// a blob that isn't a 16-bit grayscale PNG.
+    #[error("heightmap '{path}' is invalid: {reason}")]
+    HeightmapInvalid { path: String, reason: String },
     #[error("failed to encode mesh data: {0}")]
     MeshEncodeFailed(String),
     #[error("failed to decode mesh data: {0}")]
@@ -83,6 +87,7 @@ impl AssetError {
             Self::EnvironmentMapTooLarge { .. } | Self::EnvironmentMapDecodeFailed(_) => {
                 "ASSET_ENVIRONMENT_MAP_ERROR"
             }
+            Self::HeightmapInvalid { .. } => "ASSET_HEIGHTMAP_ERROR",
             Self::MeshEncodeFailed(_) | Self::MeshDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::SkinEncodeFailed(_) | Self::SkinDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::SkeletonEncodeFailed(_) | Self::SkeletonDecodeFailed(_) => "ASSET_ENCODE_ERROR",

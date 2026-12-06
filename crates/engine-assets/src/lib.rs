@@ -4,6 +4,7 @@ pub mod environment_map;
 mod error;
 mod font_import;
 mod gltf_import;
+pub mod heightmap;
 pub mod impostor;
 pub mod lod;
 pub mod mesh;
@@ -23,5 +24,6 @@ pub use gltf_import::{
     ImportedClip, ImportedLod, ImportedPart, ImpostorAtlas, LodSphere, MeshSpace, NodeTransform,
     PartImpostor, UvTransform,
 };
+pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid};
 pub use store::AssetStore;
 pub use texture_import::{decode_texture, import_texture, TextureFormat};

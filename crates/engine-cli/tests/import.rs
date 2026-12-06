@@ -749,3 +749,145 @@ fn levels_that_cant_be_drawn_fail_the_scene_load() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A 16-bit grayscale PNG `side` samples square, its height rising with x.
+fn write_heightmap(dir: &std::path::Path, side: u32) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let image = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_fn(side, side, |x, _| {
+        image::Luma([(x * 65535 / (side - 1)) as u16])
+    });
+    let path = dir.join("heights.png");
+    image.save(&path).unwrap();
+    path
+}
+
+/// `--heightmap` (ADR-0070) stores a grayscale image as a terrain's
+/// heights: a 16-bit PNG byte for byte, its hash and samples in the JSON,
+/// and a fragment that loads, draws as terrain chunks and is solid ground.
+#[test]
+fn a_heightmap_imports_as_a_terrain_that_draws_and_collides() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let png = write_heightmap(&dir, 129);
+    let json = import_json(&[png.to_str().unwrap(), "--heightmap"], &assets_dir);
+    let hash = json["heightmap_hash"].as_str().unwrap().to_string();
+    assert_eq!(json["heightmap_samples"], serde_json::json!([129, 129]));
+    // An L16 PNG is stored as it is.
+    let bytes = std::fs::read(&png).unwrap();
+    let stored = std::fs::read(assets_dir.join(&hash[..2]).join(&hash)).unwrap();
+    assert_eq!(bytes, stored);
+    let fragment = json["fragment"].as_str().unwrap();
+    assert!(fragment.contains("kind = \"terrain\""), "{fragment}");
+
+    // The fragment as a scene: a camera, a ball dropped on the slope.
+    let scene = dir.join("terrain.toml");
+    std::fs::write(
+        &scene,
+        format!(
+            "{}\n{fragment}\n{}",
+            r#"[[entity]]
+name = "camera"
+components.Transform = { position = [-80.0, 60.0, 0.0] }
+components.Camera = { target = [0.0, 30.0, 0.0] }
+"#,
+            r#"[[entity]]
+name = "ball"
+components.Transform = { position = [32.0, 80.0, 0.0] }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "sphere", radius = 0.5 } }
+
+[[system]]
+name = "physics"
+"#
+        ),
+    )
+    .unwrap();
+    let to = dir.join("terrain.png");
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args(["render", scene.to_str().unwrap(), "--to"])
+        .arg(&to)
+        .args(["--assets-dir", assets_dir.to_str().unwrap()])
+        .args(["--ticks", "1", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let render: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    // 128 cells a side: 2 x 2 chunks.
+    assert_eq!(render["stats"]["terrain_chunks"], 4, "{render}");
+    assert_eq!(render["stats"]["drawables"], 4, "{render}");
+
+    // The ball comes to rest on the slope: x = 32 is three quarters of
+    // the way up the 100 m range.
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args(["run", scene.to_str().unwrap()])
+        .args(["--assets-dir", assets_dir.to_str().unwrap()])
+        .args(["--ticks", "240", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let run: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let ball = run["world"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["components"]["SceneName"] == "ball")
+        .unwrap()["components"]["Transform"]["position"]
+        .clone();
+    let (x, y) = (ball[0].as_f64().unwrap(), ball[1].as_f64().unwrap());
+    let ground = (x + 64.0) / 128.0 * 100.0;
+    assert!(
+        y > ground && y < ground + 1.0,
+        "ball at {ball}, ground {ground}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A heightmap must be grayscale, and `--heightmap` takes no glTF layout.
+#[test]
+fn heightmap_imports_that_cant_apply_are_structured_errors() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let color = dir.join("color.png");
+    image::RgbImage::from_fn(8, 8, |x, _| image::Rgb([x as u8 * 30, 0, 0]))
+        .save(&color)
+        .unwrap();
+    let png = write_heightmap(&dir, 9);
+    let cases: [(Vec<&str>, &str); 3] = [
+        (
+            vec![color.to_str().unwrap(), "--heightmap"],
+            "ASSET_HEIGHTMAP_ERROR",
+        ),
+        (
+            vec![png.to_str().unwrap(), "--heightmap", "--kit"],
+            "IMPORT_INVALID_OPTIONS",
+        ),
+        (vec![BOX_TEXTURED, "--heightmap"], "IMPORT_INVALID_OPTIONS"),
+    ];
+    for (args, code) in cases {
+        let output = Command::cargo_bin("engine")
+            .unwrap()
+            .arg("import")
+            .args(&args)
+            .args([
+                "--assets-dir",
+                assets_dir.to_str().unwrap(),
+                "--format",
+                "json",
+            ])
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let error: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(error["error"]["code"], code, "{args:?}: {error}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

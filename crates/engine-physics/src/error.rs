@@ -43,6 +43,19 @@ pub enum PhysicsError {
     /// take: a non-finite position or rotation, or a zero rotation.
     #[error("entity {entity}'s Transform is not a valid pose: {reason}")]
     InvalidPose { entity: String, reason: String },
+    /// A terrain collider (ADR-0070) on a sim with no asset store to read
+    /// its heightmap from (no `AssetsDir` resource): a `Sim` built in Rust.
+    #[error(
+        "entity {entity} has a terrain collider, but there's no asset store to read its heightmap from"
+    )]
+    NoAssetStore { entity: String },
+    /// A terrain collider's heightmap couldn't be read: its asset error's
+    /// own code (`ASSET_NOT_FOUND`, `ASSET_HEIGHTMAP_ERROR`, ...).
+    #[error("entity {entity}'s terrain collider: {source}")]
+    Asset {
+        entity: String,
+        source: engine_assets::AssetError,
+    },
 }
 
 impl PhysicsError {
@@ -53,6 +66,8 @@ impl PhysicsError {
             Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
             Self::PoseConflict { .. } => "PHYSICS_POSE_CONFLICT",
             Self::InvalidPose { .. } => "PHYSICS_INVALID_POSE",
+            Self::NoAssetStore { .. } => "PHYSICS_NO_ASSET_STORE",
+            Self::Asset { source, .. } => source.code(),
         }
     }
 }

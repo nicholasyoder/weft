@@ -937,6 +937,7 @@ dependencies = [
 name = "engine-physics"
 version = "0.1.0"
 dependencies = [
+ "engine-assets",
  "engine-core",
  "glam 0.33.6",
  "hecs",
@@ -1003,6 +1004,7 @@ dependencies = [
  "glam 0.33.6",
  "hecs",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

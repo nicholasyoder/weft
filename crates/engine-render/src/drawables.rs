@@ -26,6 +26,8 @@ use crate::components::{
     AlphaMode, Material, MeshKind, MeshLod, MeshRef, LOD_FADE, MAX_LOD_LEVELS,
 };
 use crate::error::RenderError;
+use crate::terrain::TerrainChunk;
+use engine_core::Terrain;
 
 /// A number no other call in this process returns: a generation.
 pub(crate) fn fresh_generation() -> u64 {
@@ -116,6 +118,17 @@ pub(crate) struct Drawable {
     /// and normal atlases, `transform` taking the unit sphere to the
     /// level's sphere.
     pub impostor: Option<u32>,
+    /// A terrain's chunk at `level` (ADR-0070): drawn with its own mesh,
+    /// textures and pipelines, which the chunk names.
+    pub terrain: Option<TerrainChunk>,
+}
+
+impl Drawable {
+    /// Which part of its entity this is, for counting what a view drew:
+    /// a terrain's chunk, or `u32::MAX` for its mesh.
+    pub fn part(&self) -> u32 {
+        self.terrain.as_ref().map_or(u32::MAX, |t| t.chunk)
+    }
 }
 
 /// The screen sizes one level of detail is drawn at (ADR-0068): from `lo`
@@ -283,15 +296,44 @@ pub(crate) struct Prepared {
     pub bounds: Option<WorldBounds>,
 }
 
-/// The components a drawable was built from, compared bit for bit with
-/// the world's each frame. Floats compare by their bits, so `-0.0` and
-/// `0.0` differ and a NaN equals itself: the comparison is exactly "would
-/// building the drawable again give the same bits".
+/// The components an entity's drawables were built from, compared bit
+/// for bit with the world's each frame. Floats compare by their bits, so
+/// `-0.0` and `0.0` differ and a NaN equals itself: the comparison is
+/// exactly "would building the drawables again give the same bits".
 struct Source {
     transform: Transform,
-    mesh: MeshRef,
-    material: Material,
-    palette: Option<JointPalette>,
+    kind: SourceKind,
+}
+
+// Nearly every source is a mesh, so boxing it to shrink the rare terrain
+// would cost an allocation where none saves anything.
+#[allow(clippy::large_enum_variant)]
+enum SourceKind {
+    Mesh {
+        mesh: MeshRef,
+        material: Material,
+        palette: Option<JointPalette>,
+    },
+    Terrain(Terrain),
+}
+
+/// What one of the world's drawn entities is, as the sync reads it: its
+/// mesh and material, or its terrain (ADR-0070). An entity with both has
+/// a span for each.
+#[derive(Clone, Copy)]
+pub(crate) enum Item<'a> {
+    Mesh(&'a MeshRef, &'a Material, Option<&'a JointPalette>),
+    Terrain(&'a Terrain),
+}
+
+impl Item<'_> {
+    /// Which of an entity's spans it is.
+    fn kind(&self) -> u8 {
+        match self {
+            Item::Mesh(..) => 0,
+            Item::Terrain(_) => 1,
+        }
+    }
 }
 
 fn bits<const N: usize>(values: [f32; N]) -> [u32; N] {
@@ -299,41 +341,99 @@ fn bits<const N: usize>(values: [f32; N]) -> [u32; N] {
 }
 
 impl Source {
-    fn of(t: &Transform, m: &MeshRef, mat: &Material, palette: Option<&JointPalette>) -> Self {
+    fn of(t: &Transform, item: Item<'_>) -> Self {
         Self {
             transform: *t,
-            mesh: m.clone(),
-            material: mat.clone(),
-            palette: palette.cloned(),
+            kind: match item {
+                Item::Mesh(m, mat, palette) => SourceKind::Mesh {
+                    mesh: m.clone(),
+                    material: mat.clone(),
+                    palette: palette.cloned(),
+                },
+                Item::Terrain(terrain) => SourceKind::Terrain(terrain.clone()),
+            },
         }
     }
 
-    fn same(
-        &self,
-        t: &Transform,
-        m: &MeshRef,
-        mat: &Material,
-        palette: Option<&JointPalette>,
-    ) -> bool {
-        same_transform(&self.transform, t)
-            && same_mesh_ref(&self.mesh, m)
-            && same_material(&self.material, mat)
-            && match (&self.palette, palette) {
-                (None, None) => true,
-                (Some(a), Some(b)) => {
-                    let words = |p: &JointPalette| -> Vec<u32> {
-                        p.matrices
-                            .iter()
-                            .flatten()
-                            .flatten()
-                            .map(|v| v.to_bits())
-                            .collect()
-                    };
-                    a.matrices.len() == b.matrices.len() && words(a) == words(b)
-                }
-                _ => false,
+    fn same(&self, t: &Transform, item: Item<'_>) -> bool {
+        if !same_transform(&self.transform, t) {
+            return false;
+        }
+        match (&self.kind, item) {
+            (
+                SourceKind::Mesh {
+                    mesh,
+                    material,
+                    palette: kept,
+                },
+                Item::Mesh(m, mat, palette),
+            ) => {
+                same_mesh_ref(mesh, m)
+                    && same_material(material, mat)
+                    && match (kept, palette) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => {
+                            let words = |p: &JointPalette| -> Vec<u32> {
+                                p.matrices
+                                    .iter()
+                                    .flatten()
+                                    .flatten()
+                                    .map(|v| v.to_bits())
+                                    .collect()
+                            };
+                            a.matrices.len() == b.matrices.len() && words(a) == words(b)
+                        }
+                        _ => false,
+                    }
             }
+            (SourceKind::Terrain(a), Item::Terrain(b)) => same_terrain(a, b),
+            _ => false,
+        }
     }
+}
+
+fn same_terrain(a: &Terrain, b: &Terrain) -> bool {
+    // Destructured, so a new field can't be left out of the comparison.
+    let Terrain {
+        heightmap,
+        size,
+        height_range,
+        layers,
+        macro_variation,
+        casts_shadow,
+        in_light_probes,
+        visible,
+    } = a;
+    *heightmap == b.heightmap
+        && bits(*size) == bits(b.size)
+        && bits(*height_range) == bits(b.height_range)
+        && macro_variation.to_bits() == b.macro_variation.to_bits()
+        && *casts_shadow == b.casts_shadow
+        && *in_light_probes == b.in_light_probes
+        && *visible == b.visible
+        && layers.len() == b.layers.len()
+        && layers.iter().zip(&b.layers).all(|(a, b)| {
+            let engine_core::TerrainLayer {
+                color,
+                texture,
+                normal_texture,
+                arm_texture,
+                height_texture,
+                roughness,
+                normal_scale,
+                tile,
+                mask,
+                height_blend,
+            } = a;
+            bits(*color) == bits(b.color)
+                && *texture == b.texture
+                && *normal_texture == b.normal_texture
+                && *arm_texture == b.arm_texture
+                && *height_texture == b.height_texture
+                && bits([*roughness, *normal_scale, *tile, *height_blend])
+                    == bits([b.roughness, b.normal_scale, b.tile, b.height_blend])
+                && *mask == b.mask
+        })
 }
 
 fn same_transform(a: &Transform, b: &Transform) -> bool {
@@ -438,14 +538,8 @@ fn same_material(a: &Material, b: &Material) -> bool {
 /// Builds an entity's drawables from its components, validating them:
 /// one, or one per level of detail (`expand_levels`). `extract_scene`
 /// passes its own.
-pub(crate) type BuildDrawable<'a> = dyn FnMut(
-        hecs::Entity,
-        &Transform,
-        &MeshRef,
-        &Material,
-        Option<&JointPalette>,
-    ) -> Result<Vec<Drawable>, RenderError>
-    + 'a;
+pub(crate) type BuildDrawable<'a> =
+    dyn FnMut(hecs::Entity, &Transform, Item<'_>) -> Result<Vec<Drawable>, RenderError> + 'a;
 
 /// Every drawable the last frame saw, and what was derived from them.
 ///
@@ -510,9 +604,11 @@ impl Default for DrawableCache {
 }
 
 /// One entity's drawables in the cache: `count` of them from `first`.
+/// `kind` is which of its spans: its mesh (0) or its terrain (1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Span {
     pub entity: hecs::Entity,
+    pub kind: u8,
     pub first: u32,
     pub count: u32,
 }
@@ -552,14 +648,24 @@ impl DrawableCache {
         world: &hecs::World,
         build: &mut BuildDrawable<'_>,
     ) -> Result<(), RenderError> {
-        let mut query = world.query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>();
+        let mut meshes = world.query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>();
+        let mut terrains = world.query::<(&Transform, &Terrain)>();
+        let items: Vec<(hecs::Entity, &Transform, Item<'_>)> = meshes
+            .iter()
+            .map(|(e, (t, m, mat, palette))| (e, t, Item::Mesh(m, mat, palette)))
+            .chain(
+                terrains
+                    .iter()
+                    .map(|(e, (t, terrain))| (e, t, Item::Terrain(terrain))),
+            )
+            .collect();
         let mut changes = Changes::default();
         // The common case: the same entities in the same order. Compared
         // in place, and a changed entity rebuilt in place while it keeps
         // its number of drawables; nothing else moves.
         let mut count = 0;
         let mut same_entities = true;
-        for (e, (t, m, mat, palette)) in query.iter() {
+        for &(e, t, item) in &items {
             let Some(&n) = self.query_order.get(count) else {
                 same_entities = false;
                 break;
@@ -567,12 +673,12 @@ impl DrawableCache {
             count += 1;
             let n = n as usize;
             let span = self.spans[n];
-            if span.entity != e {
+            if span.entity != e || span.kind != item.kind() {
                 same_entities = false;
                 break;
             }
-            if !self.sources[n].same(t, m, mat, palette) {
-                let built = build(e, t, m, mat, palette)?;
+            if !self.sources[n].same(t, item) {
+                let built = build(e, t, item)?;
                 if built.len() != span.count as usize {
                     same_entities = false;
                     break;
@@ -586,11 +692,11 @@ impl DrawableCache {
                     self.ids[i] = None;
                     self.stamps[i] = fresh_generation();
                 }
-                self.sources[n] = Source::of(t, m, mat, palette);
+                self.sources[n] = Source::of(t, item);
             }
         }
         if !(same_entities && count == self.spans.len()) {
-            self.rebuild(&mut query, build, &mut changes)?;
+            self.rebuild(&items, build, &mut changes)?;
         }
         if changes.list {
             self.list = fresh_generation();
@@ -606,20 +712,24 @@ impl DrawableCache {
     /// whose components are unchanged.
     fn rebuild(
         &mut self,
-        query: &mut hecs::QueryBorrow<'_, (&Transform, &MeshRef, &Material, Option<&JointPalette>)>,
+        items: &[(hecs::Entity, &Transform, Item<'_>)],
         build: &mut BuildDrawable<'_>,
         changes: &mut Changes,
     ) -> Result<(), RenderError> {
-        type Item = (Drawable, Option<Prepared>, Option<DrawIds>, u64);
-        type Entry = (hecs::Entity, Source, Vec<Item>);
-        let index: HashMap<hecs::Entity, usize> = self
+        type Prep = (Drawable, Option<Prepared>, Option<DrawIds>, u64);
+        type Entry = ((hecs::Entity, u8), Source, Vec<Prep>);
+        let index: HashMap<(hecs::Entity, u8), usize> = self
             .spans
             .iter()
             .enumerate()
-            .map(|(n, span)| (span.entity, n))
+            .map(|(n, span)| ((span.entity, span.kind), n))
             .collect();
-        let before: Vec<hecs::Entity> = self.drawables.iter().map(|d| d.entity).collect();
-        let mut items = std::mem::take(&mut self.drawables)
+        let before: Vec<(hecs::Entity, u32)> = self
+            .drawables
+            .iter()
+            .map(|d| (d.entity, d.part()))
+            .collect();
+        let mut kept_items = std::mem::take(&mut self.drawables)
             .into_iter()
             .zip(std::mem::take(&mut self.prepared))
             .zip(std::mem::take(&mut self.ids))
@@ -629,28 +739,30 @@ impl DrawableCache {
             .into_iter()
             .zip(std::mem::take(&mut self.sources))
             .map(|(span, source)| {
-                let entity_items: Vec<Item> = items.by_ref().take(span.count as usize).collect();
-                Some((span.entity, source, entity_items))
+                let entity_items: Vec<Prep> =
+                    kept_items.by_ref().take(span.count as usize).collect();
+                Some(((span.entity, span.kind), source, entity_items))
             })
             .collect();
         let mut entries: Vec<Entry> = Vec::with_capacity(old.len());
-        for (e, (t, m, mat, palette)) in query.iter() {
-            let slot = index.get(&e).map(|&n| &mut old[n]);
-            let kept = slot.and_then(|s| s.take_if(|entry| entry.1.same(t, m, mat, palette)));
+        for &(e, t, item) in items {
+            let key = (e, item.kind());
+            let slot = index.get(&key).map(|&n| &mut old[n]);
+            let kept = slot.and_then(|s| s.take_if(|entry| entry.1.same(t, item)));
             match kept {
                 Some(entry) => entries.push(entry),
                 None => {
-                    if let Some(gone) = index.get(&e).and_then(|&n| old[n].take()) {
+                    if let Some(gone) = index.get(&key).and_then(|&n| old[n].take()) {
                         gone.2.iter().for_each(|item| changes.touched(&item.0));
                     }
-                    let built = build(e, t, m, mat, palette)?;
+                    let built = build(e, t, item)?;
                     built.iter().for_each(|d| changes.touched(d));
-                    let source = Source::of(t, m, mat, palette);
+                    let source = Source::of(t, item);
                     let built = built
                         .into_iter()
                         .map(|d| (d, None, None, fresh_generation()))
                         .collect();
-                    entries.push((e, source, built));
+                    entries.push((key, source, built));
                 }
             }
         }
@@ -659,20 +771,24 @@ impl DrawableCache {
             gone.2.iter().for_each(|item| changes.touched(&item.0));
         }
 
-        // Entity order, as `extract_scene` always sorted them; the query's
-        // own order is the archetypes', which a component added elsewhere
-        // can change.
+        // Entity order, as `extract_scene` always sorted them, an entity's
+        // mesh before its terrain; the query's own order is the
+        // archetypes', which a component added elsewhere can change.
         let mut order: Vec<u32> = (0..entries.len() as u32).collect();
-        order.sort_by_key(|&q| entries[q as usize].0.to_bits());
+        order.sort_by_key(|&q| {
+            let (entity, kind) = entries[q as usize].0;
+            (entity.to_bits(), kind)
+        });
         self.query_order = vec![0; entries.len()];
         for (sorted, &q) in order.iter().enumerate() {
             self.query_order[q as usize] = sorted as u32;
         }
         let mut entries: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
         for &q in &order {
-            let (entity, source, entity_items) = entries[q as usize].take().unwrap();
+            let ((entity, kind), source, entity_items) = entries[q as usize].take().unwrap();
             self.spans.push(Span {
                 entity,
+                kind,
                 first: self.drawables.len() as u32,
                 count: entity_items.len() as u32,
             });
@@ -684,11 +800,40 @@ impl DrawableCache {
                 self.stamps.push(stamp);
             }
         }
-        if self.drawables.iter().map(|d| d.entity).ne(before) {
+        if self
+            .drawables
+            .iter()
+            .map(|d| (d.entity, d.part()))
+            .ne(before)
+        {
             self.structure = fresh_generation();
             changes.list = true;
         }
         Ok(())
+    }
+
+    /// Each drawable's part of what a view counts (`count_view`): a number
+    /// shared by an entity's levels of detail, and by a terrain chunk's
+    /// levels, in drawable order.
+    pub fn parts(&self) -> Vec<u32> {
+        part_numbers(&self.drawables.iter().collect::<Vec<_>>())
+    }
+
+    /// How many things the frame could draw: an entity's mesh is one, and
+    /// each of a terrain's chunks.
+    pub fn things(&self) -> (u32, u32) {
+        let mut chunks = 0;
+        for span in &self.spans {
+            if span.kind == 1 {
+                let first = &self.drawables[span.first as usize];
+                chunks += first
+                    .terrain
+                    .as_ref()
+                    .map_or(0, |t| t.geometry.chunks.len() as u32);
+            }
+        }
+        let meshes = self.spans.iter().filter(|s| s.kind == 0).count() as u32;
+        (meshes + chunks, chunks)
     }
 
     /// Forgets every drawable's GPU state, for when a mesh or texture it
@@ -1097,6 +1242,25 @@ impl ViewMemo {
         };
         (batches, memo)
     }
+}
+
+/// Numbers `drawables` (in order) by what a view counts as one thing: an
+/// entity's mesh with its levels of detail, or one chunk of a terrain with
+/// its levels.
+pub(crate) fn part_numbers(drawables: &[&Drawable]) -> Vec<u32> {
+    let mut n = 0u32;
+    let mut last = None;
+    drawables
+        .iter()
+        .map(|d| {
+            let key = (d.entity, d.part());
+            if last.is_some_and(|l| l != key) {
+                n += 1;
+            }
+            last = Some(key);
+            n
+        })
+        .collect()
 }
 
 /// What one view drew, as `PassStats::add_view` counts it (ADR-0068):

@@ -15,15 +15,16 @@ use crate::components::{
     AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshKind, Text, Tonemap,
 };
 use crate::drawables::{
-    count_view, encode_visible, expand_levels, fresh_generation, CullInput, DrawIds, Drawable,
-    DrawableCache, FrameTables, LodEye, Prepared, ViewKey, ViewMemo, ViewSlot, WorldLod,
-    INDEX_MASK, NO_MATERIAL,
+    count_view, encode_visible, expand_levels, fresh_generation, part_numbers, CullInput, DrawIds,
+    Drawable, DrawableCache, FrameTables, Item, LodEye, Prepared, ViewKey, ViewMemo, ViewSlot,
+    WorldLod, INDEX_MASK, NO_MATERIAL,
 };
 use crate::error::RenderError;
 use crate::ibl;
 use crate::mesh::{self, SkinnedVertex, Vertex};
 use crate::mipmap;
 use crate::particles::{ParticleEmitter, MAX_PARTICLES};
+use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries, TerrainGpu};
 use crate::text::{self, GlyphAtlas};
 use engine_core::{EnvironmentSettings, Transform};
 
@@ -556,6 +557,10 @@ struct MainPipelines {
     /// Impostors (ADR-0069): a card facing the camera, coverage and
     /// crossfade as sample masks. Built on first use.
     impostor: Option<wgpu::RenderPipeline>,
+    /// Terrain chunks (ADR-0070), whole and crossfading. Built on first
+    /// use.
+    terrain: Option<wgpu::RenderPipeline>,
+    terrain_faded: Option<wgpu::RenderPipeline>,
     sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     particles: wgpu::RenderPipeline,
@@ -960,6 +965,9 @@ pub struct RenderContext {
     capture_pipeline_layout: wgpu::PipelineLayout,
     skinned_capture_pipeline_layout: wgpu::PipelineLayout,
     capture_pipelines: HashMap<(AlphaMode, bool, bool), wgpu::RenderPipeline>,
+    // Heightmap terrain (ADR-0070): its layout, shader, textures, chunk
+    // meshes and geometries.
+    terrain: TerrainGpu,
     targets: Option<FrameTargets>,
     core: GraphicsCore,
 }
@@ -1084,6 +1092,7 @@ fn build_pipeline(
             // An impostor's card (ADR-0069) has its own vertex stage.
             entry_point: Some(match fragment_entry_point {
                 "fs_impostor" => "vs_impostor",
+                "fs_terrain" | "fs_terrain_faded" | "fs_capture_terrain" => "vs_terrain",
                 _ => "vs_main",
             }),
             buffers: &[Some(vertex_buffer_layout)],
@@ -1990,6 +1999,7 @@ impl RenderContext {
                 ],
                 immediate_size: 0,
             });
+        let terrain = TerrainGpu::new(device, &draw_layout, &lights_bind_group_layout);
         let skinned_capture_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weft-skinned-capture-pipeline-layout"),
@@ -2382,6 +2392,7 @@ impl RenderContext {
             capture_pipeline_layout,
             skinned_capture_pipeline_layout,
             capture_pipelines: HashMap::new(),
+            terrain,
             targets: None,
             core,
         })
@@ -2509,7 +2520,7 @@ impl RenderContext {
         // mode and sidedness a level of detail needs.
         for drawable in drawables
             .iter()
-            .filter(|d| d.lod.is_some() && d.impostor.is_none())
+            .filter(|d| d.lod.is_some() && d.impostor.is_none() && d.terrain.is_none())
         {
             let key = (drawable.alpha_mode, drawable.double_sided);
             if pipelines.faded.contains_key(&key) {
@@ -2534,6 +2545,30 @@ impl RenderContext {
                 None,
                 samples,
             ));
+            built = true;
+        }
+        if pipelines.terrain.is_none() && drawables.iter().any(|d| d.terrain.is_some()) {
+            let device = &self.core.device;
+            let shader = self.terrain.shader(device).clone();
+            let layout = &self.terrain.pipeline_layout;
+            let build = |label, entry_point| {
+                build_pipeline(
+                    device,
+                    label,
+                    layout,
+                    &shader,
+                    entry_point,
+                    vertex_layout(),
+                    HDR_FORMAT,
+                    None,
+                    Some(wgpu::Face::Back),
+                    Some((true, wgpu::CompareFunction::Less)),
+                    samples,
+                )
+            };
+            pipelines.terrain = Some(build("weft-terrain-pipeline", "fs_terrain"));
+            pipelines.terrain_faded =
+                Some(build("weft-terrain-faded-pipeline", "fs_terrain_faded"));
             built = true;
         }
         if built {
@@ -2643,6 +2678,8 @@ impl RenderContext {
             two_sided: HashMap::new(),
             faded: HashMap::new(),
             impostor: None,
+            terrain: None,
+            terrain_faded: None,
             sky,
             particles,
         };
@@ -3213,6 +3250,31 @@ impl RenderContext {
         drawable: &Drawable,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<Prepared, RenderError> {
+        if let Some(chunk) = &drawable.terrain {
+            // A terrain's chunk (ADR-0070): its own mesh and textures.
+            let textures = self.terrain.material(
+                chunk,
+                &self.core.device,
+                &self.core.queue,
+                asset_store,
+                &self.sampler,
+                &self.white_view,
+                &self.flat_normal_view,
+            )?;
+            let (vertex, index, count, bounds) =
+                self.terrain
+                    .chunk_buffers(chunk, drawable.level, &self.core.device);
+            let model = drawable.transform.to_matrix();
+            return Ok(Prepared {
+                model,
+                vertex,
+                index,
+                count,
+                textures,
+                joints: None,
+                bounds: bounds.map(|b| b.to_world(model)),
+            });
+        }
         let textures = material_bind_group(
             drawable,
             &mut self.texture_cache,
@@ -3304,13 +3366,17 @@ impl RenderContext {
             // through the dithered pipeline.
             let fade = (d.visible && d.lod.is_some()).then(|| {
                 interned.main.id(DrawKey {
-                    pipeline: match d.impostor {
+                    pipeline: match (d.impostor, &d.terrain) {
                         // An impostor's one pipeline crossfades too.
-                        Some(_) => main_pipelines
+                        (Some(_), _) => main_pipelines
                             .impostor
                             .clone()
                             .expect("built for impostors"),
-                        None => main_pipelines.faded[&(d.alpha_mode, d.double_sided)].clone(),
+                        (_, Some(_)) => main_pipelines
+                            .terrain_faded
+                            .clone()
+                            .expect("built for terrain"),
+                        _ => main_pipelines.faded[&(d.alpha_mode, d.double_sided)].clone(),
                     },
                     vertex: p.vertex.clone(),
                     index: p.index.clone(),
@@ -3395,10 +3461,9 @@ impl RenderContext {
             .collect();
         let has_lod = lod.iter().any(Option::is_some);
         let level = cache.drawables.iter().map(|d| d.level).collect();
-        let mut span = vec![0; cache.drawables.len()];
-        for (n, s) in cache.spans.iter().enumerate() {
-            span[s.first as usize..(s.first + s.count) as usize].fill(n as u32);
-        }
+        // What the stats count as one thing: an entity's mesh, or a
+        // terrain's chunk (ADR-0070).
+        let span = cache.parts();
         // Batches depend only on the classes (ADR-0065): when a rebuild
         // left every drawable in the class it had (an animated or moving
         // drawable), the views' kept batches still hold, so the id stays.
@@ -3478,6 +3543,55 @@ impl RenderContext {
             joints: p.joints.clone(),
             material: if cutout { material } else { depth_only },
         })
+    }
+
+    /// The capture pipeline (ADR-0054) for terrain (ADR-0070), built on
+    /// first use.
+    fn terrain_capture_pipeline(&mut self) -> wgpu::RenderPipeline {
+        if let Some(pipeline) = &self.terrain.capture {
+            return pipeline.clone();
+        }
+        let device = &self.core.device;
+        let shader = self.terrain.shader(device).clone();
+        let target = Some(wgpu::ColorTargetState {
+            format: PROBE_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("weft-terrain-capture-pipeline"),
+            layout: Some(&self.terrain.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_terrain"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_capture_terrain"),
+                targets: &[target.clone(), target],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.terrain.capture = Some(pipeline.clone());
+        pipeline
     }
 
     /// The capture pipeline (ADR-0054) for an alpha mode, skinned or not,
@@ -3683,16 +3797,7 @@ impl RenderContext {
             .map(|(d, p)| d.lod.as_ref().map(|band| WorldLod::new(band, p.model)))
             .collect();
         let level: Vec<u8> = seen.iter().map(|d| d.level).collect();
-        let span: Vec<u32> = seen
-            .iter()
-            .scan((0u32, None), |(n, last), d| {
-                if last.is_some_and(|e| e != d.entity) {
-                    *n += 1;
-                }
-                *last = Some(d.entity);
-                Some(*n)
-            })
-            .collect();
+        let span: Vec<u32> = part_numbers(&seen);
         let probe_eye = |points: Vec<Vec3>| LodEye {
             points,
             // A capture face's field of view is 90 degrees.
@@ -3721,8 +3826,10 @@ impl RenderContext {
         let mut classes = Classes::default();
         let mut class = Vec::with_capacity(prepared.len());
         for (d, p) in seen.iter().zip(&prepared) {
-            let pipeline =
-                self.capture_pipeline((d.alpha_mode, p.joints.is_some(), d.double_sided));
+            let pipeline = match d.terrain {
+                Some(_) => self.terrain_capture_pipeline(),
+                None => self.capture_pipeline((d.alpha_mode, p.joints.is_some(), d.double_sided)),
+            };
             class.push(classes.id(DrawKey {
                 pipeline,
                 vertex: p.vertex.clone(),
@@ -4092,8 +4199,10 @@ impl RenderContext {
     ) -> Result<(), RenderError> {
         check_msaa_supported(msaa, &self.msaa_supported)?;
         let asset_store = engine_assets::AssetStore::new(assets_dir);
+        let (drawables, terrain_chunks) = cache.things();
         self.stats = RenderStats {
-            drawables: cache.spans.len() as u32,
+            drawables,
+            terrain_chunks,
             ..RenderStats::default()
         };
         // Light probes first (ADR-0054): a capture renders with this
@@ -4671,6 +4780,13 @@ impl RenderContext {
             .map(|d| d.entity)
             .collect();
         self.joint_pool.retain(|e, _| live_skinned.contains(e));
+        // And the terrains no longer drawn (ADR-0070).
+        let terrains: Vec<_> = cache
+            .spans
+            .iter()
+            .filter_map(|s| cache.drawables.get(s.first as usize)?.terrain.as_ref())
+            .collect();
+        self.terrain.forget_unused(&terrains);
 
         // The frame is encoded: the layers it draws hold its views' depth.
         self.shadow_layers.extend(drawn_layers);
@@ -4856,6 +4972,9 @@ fn main_pipeline<'p>(
 ) -> &'p wgpu::RenderPipeline {
     if drawable.impostor.is_some() {
         return pipelines.impostor.as_ref().expect("built for impostors");
+    }
+    if drawable.terrain.is_some() {
+        return pipelines.terrain.as_ref().expect("built for terrain");
     }
     let (static_pipeline, skinned_pipeline) = match drawable.alpha_mode {
         AlphaMode::Opaque => (&pipelines.static_mesh, &pipelines.skinned),
@@ -5615,12 +5734,16 @@ fn tonemap_shader_index(tonemap: Tonemap) -> u32 {
     }
 }
 
+/// `terrains` and `assets_dir` are where a `Terrain`'s heights are loaded
+/// from (ADR-0070); without an assets dir a terrain fails to draw.
 fn extract_scene(
     world: &hecs::World,
     width: u32,
     height: u32,
     environment: EnvironmentSettings,
     cache: &mut DrawableCache,
+    terrains: &mut TerrainGeometries,
+    assets_dir: Option<&Path>,
 ) -> Result<ExtractedScene, RenderError> {
     let mut cameras: Vec<_> = world
         .query::<(&Transform, &Camera)>()
@@ -5658,7 +5781,21 @@ fn extract_scene(
 
     // The drawables, into the context's cache (ADR-0058): only new or
     // changed ones are built and validated, in entity order.
-    cache.sync(world, &mut |e, t, m, mat, palette| {
+    let store = assets_dir.map(engine_assets::AssetStore::new);
+    cache.sync(world, &mut |e, t, item| {
+        let (m, mat, palette) = match item {
+            Item::Mesh(m, mat, palette) => (m, mat, palette),
+            Item::Terrain(terrain) => {
+                // A terrain (ADR-0070): a drawable per chunk and level.
+                validate_terrain(e, t, terrain)?;
+                let store = store.as_ref().ok_or_else(|| RenderError::InvalidTerrain {
+                    entity: format!("{e:?}"),
+                    reason: "there's no asset store to load its heightmap from".to_string(),
+                })?;
+                let geometry = terrains.get(terrain, store)?;
+                return Ok(terrain_drawables(e, t, terrain, geometry));
+            }
+        };
         let base = Drawable {
             entity: e,
             transform: *t,
@@ -5691,6 +5828,7 @@ fn extract_scene(
             level: 0,
             lod: None,
             impostor: None,
+            terrain: None,
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
         if let Some(lod) = &m.lod {
@@ -6229,7 +6367,15 @@ pub fn render_scene_with_context(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<image::RgbaImage, RenderError> {
-    let scene = extract_scene(world, width, height, environment, &mut ctx.drawable_cache)?;
+    let scene = extract_scene(
+        world,
+        width,
+        height,
+        environment,
+        &mut ctx.drawable_cache,
+        &mut ctx.terrain.geometries,
+        Some(assets_dir),
+    )?;
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("weft-color-target"),
@@ -6283,7 +6429,15 @@ pub(crate) fn draw_to_surface(
     assets_dir: &Path,
     environment: EnvironmentSettings,
 ) -> Result<wgpu::CommandBuffer, RenderError> {
-    let scene = extract_scene(world, width, height, environment, &mut ctx.drawable_cache)?;
+    let scene = extract_scene(
+        world,
+        width,
+        height,
+        environment,
+        &mut ctx.drawable_cache,
+        &mut ctx.terrain.geometries,
+        Some(assets_dir),
+    )?;
     let mut encoder = ctx
         .core
         .device
@@ -6908,6 +7062,8 @@ mod tests {
             height,
             environment,
             &mut DrawableCache::default(),
+            &mut TerrainGeometries::default(),
+            None,
         )
     }
 
@@ -8200,7 +8356,16 @@ mod tests {
         let probe_entity = world.spawn((Transform::default(), probe(Vec3::splat(4.0), Vec3::ZERO)));
         let mut cache = DrawableCache::default();
         let mut key = |world: &hecs::World, environment: EnvironmentSettings| {
-            let scene = super::extract_scene(world, 64, 64, environment, &mut cache).unwrap();
+            let scene = super::extract_scene(
+                world,
+                64,
+                64,
+                environment,
+                &mut cache,
+                &mut TerrainGeometries::default(),
+                None,
+            )
+            .unwrap();
             probe_capture_key(&scene.probes, cache.probe_seen, &scene.lights)
         };
         let mut last = key(&world, EnvironmentSettings::default());

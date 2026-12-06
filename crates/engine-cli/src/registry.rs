@@ -9,7 +9,7 @@ use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlay
 use engine_controller::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
 };
-use engine_core::Transform;
+use engine_core::{Terrain, Transform};
 use engine_physics::{physics_step, Collider, RigidBody};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
@@ -126,6 +126,11 @@ impl Named for FirstPerson {
 impl Named for FirstPersonCamera {
     const NAME: &'static str = "FirstPersonCamera";
 }
+/// Heightmap terrain (ADR-0070), drawn by the renderer and, with a
+/// `kind = "terrain"` collider, collided with by physics.
+impl Named for Terrain {
+    const NAME: &'static str = "Terrain";
+}
 
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
@@ -160,6 +165,7 @@ pub fn components() -> ComponentRegistry {
         load::<FirstPersonCamera>,
         dump::<FirstPersonCamera>,
     );
+    registry.register("Terrain", load::<Terrain>, dump::<Terrain>);
 
     // What each built-in does nothing without (ADR-0064): the systems
     // that read these query for the whole set and skip an entity missing
@@ -178,6 +184,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("Animator", &["MeshRef"]);
     registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
     registry.require("FirstPersonCamera", &["Transform", "Camera"]);
+    registry.require("Terrain", &["Transform"]);
     registry
 }
 

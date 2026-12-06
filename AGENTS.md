@@ -27,13 +27,13 @@ Each row: CLI subcommand, its args, and the equivalent MCP tool + params. Args n
 
 | CLI | Args | MCP tool | Params |
 |---|---|---|---|
-| `engine run <scene>` | `--seed 1`, `--ticks 60`, `--watch`, `--format human\|json` | `weft_run` | `scene` (required), `seed`, `ticks` |
-| `engine test [--scenario \| --scene]` | `--scenario` (default `basic`) or `--scene`, `--seed 1`, `--ticks 60`, `--format` | `weft_test` | `scenario` or `scene` (at most one; defaults to `"basic"`), `seed`, `ticks` |
-| `engine inspect [--scenario \| --scene \| --recording]` | same as `test`, plus `--recording` | `weft_inspect` | `scenario`/`scene`/`recording` (at most one), `seed`, `ticks` |
-| `engine replay <recording>` | `--format` | `weft_replay` | `recording` (required) |
+| `engine run <scene>` | `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--watch`, `--format human\|json` | `weft_run` | `scene` (required), `assets_dir`, `seed`, `ticks` |
+| `engine test [--scenario \| --scene]` | `--scenario` (default `basic`) or `--scene`, `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--format` | `weft_test` | `scenario` or `scene` (at most one; defaults to `"basic"`), `assets_dir`, `seed`, `ticks` |
+| `engine inspect [--scenario \| --scene \| --recording]` | same as `test`, plus `--recording` | `weft_inspect` | `scenario`/`scene`/`recording` (at most one), `assets_dir`, `seed`, `ticks` |
+| `engine replay <recording>` | `--assets-dir assets`, `--format` | `weft_replay` | `recording` (required), `assets_dir` |
 | `engine render <scene> --to <file.png>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--width 256`, `--height 256`, `--format` | `weft_render` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `width`, `height` |
 | `engine mix <scene> --to <file.wav>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--sample-rate 44100`, `--format` | `weft_mix` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `sample_rate` |
-| `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--prefab <name>`, `--kit`, `--lod` (glTF only; see below), `--format` | `weft_import` | `input` (required), `assets_dir`, `prefab`, `kit`, `lod` |
+| `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--prefab <name>`, `--kit`, `--lod` (glTF only; see below), `--heightmap` (see [terrain](#heightmap-terrain)), `--format` | `weft_import` | `input` (required), `assets_dir`, `prefab`, `kit`, `lod`, `heightmap` |
 
 Two deliberate differences, not omissions:
 
@@ -106,7 +106,7 @@ dist/campsite/campsite render --to shot.png               # every headless subco
 ```json
 {"status": "ok", "scene": "...", "seed": 1, "ticks": 60, "world": {"tick": 60, "seed": 1, "entities": [...]}}
 ```
-`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass. Each pass also has `levels` (instances drawn at each level of detail, `[0]` being meshes' own, every mesh without levels included, an impostor at its level's index) and `faded` (instances drawn dithered in a crossfade, both sides counted); `drawables` and `culled` count entities, whatever their levels.
+`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass. Each pass also has `levels` (instances drawn at each level of detail, `[0]` being meshes' own, every mesh without levels included, an impostor at its level's index) and `faded` (instances drawn dithered in a crossfade, both sides counted); `drawables` and `culled` count entities, whatever their levels. `terrain_chunks` counts the chunks of every terrain; each chunk counts in `drawables` and in every pass like one more entity ([ADR-0070](docs/decisions/0070-heightmap-terrain-with-blended-ground-layers.md)).
 
 A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot) always has the same five keys ([ADR-0041](docs/decisions/0041-scene-settings-in-the-world-dump.md)):
 ```json
@@ -130,7 +130,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 - **CLI**: non-zero exit code; the error is always on **stderr**, regardless of `--format`. `--format json` prints `{"error": {...}}`; the default human format prints `error[CODE]: message`.
 - **MCP**: `isError: true` with `structuredContent: {"error": {...}}` — the identical envelope, reached via `CallToolResult::structured_error`, never a raw MCP protocol-level error. A domain failure like an unknown scenario is something the calling agent is meant to see and act on, not something hidden behind an opaque JSON-RPC error (see the doc comment on `CallToolResult::error` in `rmcp` for the distinction, and [ADR-0007](docs/decisions/0007-cli-mcp-code-sharing.md)).
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter` or `AudioSpatial` without a `Transform`, an `Animator` without a `MeshRef`, a `FirstPerson` without a `Transform`, `RigidBody` and `Collider`, or a `FirstPersonCamera` without a `Transform` and a `Camera` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter` or `AudioSpatial` without a `Transform`, an `Animator` without a `MeshRef`, a `Terrain` without a `Transform`, a `FirstPerson` without a `Transform`, `RigidBody` and `Collider`, or a `FirstPersonCamera` without a `Transform` and a `Camera` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -184,6 +184,34 @@ The last level can instead be an impostor, the object baked from many directions
 - The camera's view crossfades two levels, dithered, from `below / 1.1` to `below * 1.1`. Shadow views switch outright at `below`, chosen from the camera; light-probe captures choose from the probe. Nothing depends on earlier frames, so `render` is deterministic.
 - The `Material`, `visible`, `casts_shadow` and `in_light_probes` apply to every level. Not for a skinned mesh.
 - Failures: `SCENE_COMPONENT_ERROR` at load (1–4 levels, each `below` positive and at most 0.8 of the one before, a positive `radius`, a finite `center`, no `tangent` without a `mesh`, an `impostor` only on the last level, without a `mesh`, with 2–16 `views`), and `RENDER_INVALID_MESH_LOD` (`context.entity`) for the same, or levels on a skinned mesh, in a world built in Rust.
+
+## Heightmap terrain
+
+Ground can be a `Terrain`: a heightmap from the store, drawn in chunks with levels of detail and painted with blended ground layers, plus a `kind = "terrain"` collider that is the same surface ([ADR-0070](docs/decisions/0070-heightmap-terrain-with-blended-ground-layers.md)). `engine import --heightmap <file.png>` / `heightmap: true` stores the heights and writes a ready entity; the response adds `heightmap_hash` and `heightmap_samples: [width, depth]`. A 16-bit grayscale PNG is stored byte for byte; 8-bit gray (or color with equal channels) is widened to 16 bits; color fails (`ASSET_HEIGHTMAP_ERROR`), as does a side outside 2–8,193 samples. `--heightmap` with `--prefab`, `--kit` or `--lod` is `IMPORT_INVALID_OPTIONS`.
+
+```toml
+[[entity]]
+name = "ground"
+components.Transform = {}                       # places and turns it; scale must be 1
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "terrain" } }
+[entity.components.Terrain]
+heightmap = "<hash>"
+size = [320.0, 400.0]                           # metres along x and z, corner sample to corner sample, centred on the Transform
+height_range = [-5.0, 54.0]                     # metres at sample 0 and at 65535
+macro_variation = 0.35                          # 0-1, a slow brightness/warmth drift; 0.3 by default
+layers = [                                      # bottom first, 1-8
+  { texture = "<hash>", normal_texture = "<hash>", arm_texture = "<hash>", tile = 1.5 },
+  { texture = "<hash>", normal_texture = "<hash>", arm_texture = "<hash>", tile = 2.0,
+    mask = "<hash>", height_blend = 0.7, color = [0.85, 0.82, 0.78] },
+]
+```
+
+- The first layer covers everything and has no `mask`; every later one has one, a grayscale image stretched over the whole terrain (0 none, 1 all, row 0 toward −Z), laid over the layers below. `height_blend` (0–1, 0.5 by default) lets the higher surface show first along a mask's edge; a layer's height is its `height_texture`, else its ARM occlusion. `tile` is metres per repeat (2 by default); `color` tints, `roughness` and `normal_scale` multiply. Layer textures are resized to a common size of at most 1,024, masks to at most 4,096. Import masks and textures as ordinary images.
+- `casts_shadow`, `in_light_probes` and `visible` work as on `MeshRef`. A hidden terrain still collides.
+- It's cut into 64 × 64-cell chunks, each with up to five levels chosen by screen-space error and crossfaded like mesh levels; skirts hide the cracks between levels. Every level splits its cells along the collider's diagonal, so the finest is exactly the collider. `render`'s `stats.terrain_chunks` counts the chunks, which also count in `drawables` and each pass's numbers like a mesh entity.
+- The collider needs a `Terrain` on its entity, a `fixed` body, a scale of 1 and a zero offset (`PHYSICS_INVALID_COLLIDER`), and reads the heightmap from the assets dir every operation passes in (`--assets-dir`/`assets_dir`). A `Sim` built in Rust without an `AssetsDir` resource fails with `PHYSICS_NO_ASSET_STORE`. In Rust, `engine_assets::TerrainGrid::height_at`/`normal_at` read the same surface for placement; scenes can't snap to it at load yet.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a non-positive `size`, an inverted `height_range`, 0 or more than 8 layers, a mask on the first layer or none on a later one, a value out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform`, `RENDER_INVALID_TERRAIN` (`context.entity`: a scaled or non-finite `Transform`, or the same checks in a world built in Rust), `ASSET_NOT_FOUND`/`ASSET_HEIGHTMAP_ERROR` from physics and `RENDER_ASSET_ERROR` from `render` for a heightmap, mask or texture that can't be read.
 
 ## Moving bodies (doors, curtains, platforms)
 

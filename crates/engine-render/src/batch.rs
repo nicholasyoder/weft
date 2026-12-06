@@ -371,9 +371,13 @@ impl PassStats {
 /// are a few fixed draws of their own): `engine render`'s `stats`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct RenderStats {
-    /// Entities with a `MeshRef`, before culling, hidden ones (ADR-0060)
-    /// included; `main`'s candidates leave those out.
+    /// Entities with a `MeshRef`, and terrain chunks (ADR-0070), before
+    /// culling, hidden ones (ADR-0060) included; `main`'s candidates leave
+    /// those out.
     pub drawables: u32,
+    /// The terrains' chunks among `drawables` (ADR-0070). Each is counted
+    /// in a pass like an entity, its levels of detail like a mesh's.
+    pub terrain_chunks: u32,
     /// The camera's view.
     pub main: PassStats,
     /// The sun's cascades and every local light's views (ADR-0051,

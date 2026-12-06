@@ -187,6 +187,29 @@ async fn every_tool_succeeds_against_a_fixture() {
     let lod = lod.structured_content.unwrap();
     assert_eq!(lod["parts"][0]["triangles"], 12);
     assert!(lod["parts"][0]["lod"].is_null());
+
+    // A heightmap (ADR-0070): a terrain's heights, and a terrain to paste.
+    let heightmap = client
+        .call_tool(
+            CallToolRequestParams::new("weft_import").with_arguments(args(json!({
+                "input": "../engine-assets/tests/fixtures/heightmap.png",
+                "assets_dir": import_assets_dir.to_str().unwrap(),
+                "heightmap": true,
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        heightmap.is_error,
+        Some(true),
+        "weft_import heightmap: {heightmap:?}"
+    );
+    let heightmap = heightmap.structured_content.unwrap();
+    assert_eq!(heightmap["heightmap_samples"], json!([17, 17]));
+    assert!(heightmap["fragment"]
+        .as_str()
+        .unwrap()
+        .contains(heightmap["heightmap_hash"].as_str().unwrap()));
     std::fs::remove_dir_all(&import_assets_dir).ok();
 
     client.cancel().await.ok();

@@ -138,6 +138,10 @@ enum Command {
         /// or more (ADR-0069), written into each part's `MeshRef.lod`.
         #[arg(long)]
         lod: bool,
+        /// Import a grayscale image (a 16-bit PNG, say) as a terrain's
+        /// heightmap (ADR-0070), not a texture; the fragment is a terrain.
+        #[arg(long)]
+        heightmap: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -397,12 +401,18 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             prefab,
             kit,
             lod,
+            heightmap,
             format,
         } => commands::import::run(
             &input,
             &assets_dir,
             out.as_deref(),
-            &crate::ImportOptions { prefab, kit, lod },
+            &crate::ImportOptions {
+                prefab,
+                kit,
+                lod,
+                heightmap,
+            },
             format,
         ),
         Command::Inspect {

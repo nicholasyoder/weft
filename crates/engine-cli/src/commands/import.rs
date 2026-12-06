@@ -368,3 +368,26 @@ pub(crate) fn audio_fragment(hash: &str) -> String {
          or use \"{hash}\" directly in a scripted engine.play_sound() call:\nclip = \"{hash}\"\n"
     )
 }
+
+/// A heightmap's fragment (ADR-0070): a terrain entity, solid, with a
+/// metre between samples, a 100 m height range and one grey layer, each
+/// for the author to set.
+pub(crate) fn heightmap_fragment(imported: &engine_assets::ImportedHeightmap) -> String {
+    format!(
+        "# A terrain from a {w}x{d}-sample heightmap (ADR-0070). Set `size` (metres\n\
+         # along x and z, corner sample to corner sample; here a metre a sample)\n\
+         # and `height_range` (metres at black and at white), and paint it with\n\
+         # `layers`. The collider makes it solid ground.\n\
+         [[entity]]\n\
+         name = \"terrain\"\n\
+         components.Transform = {{}}\n\
+         components.Terrain = {{ heightmap = \"{hash}\", size = [{sx:.1}, {sz:.1}], height_range = [0.0, 100.0], layers = [{{ color = [0.5, 0.5, 0.5] }}] }}\n\
+         components.RigidBody = {{ body_type = \"fixed\" }}\n\
+         components.Collider = {{ shape = {{ kind = \"terrain\" }} }}\n",
+        w = imported.width,
+        d = imported.depth,
+        hash = imported.hash,
+        sx = (imported.width - 1) as f32,
+        sz = (imported.depth - 1) as f32,
+    )
+}

@@ -92,7 +92,35 @@ impl PhysicsState {
     }
 }
 
-fn build_collider(collider: &Collider) -> rp::ColliderBuilder {
+/// A terrain collider's heights (ADR-0070), loaded before it's built.
+fn terrain_shape(grid: &engine_assets::TerrainGrid) -> rp::SharedShape {
+    use rapier3d::parry::shape::HeightFieldFlags;
+    use rapier3d::parry::utils::Array2;
+    // Rows along z, columns along x, column-major, as parry's heightfield
+    // reads them; its cells are split along the same diagonal as
+    // `TerrainGrid`'s, so the collider is the surface the renderer draws
+    // at its finest level.
+    let (rows, columns) = (grid.rows as usize, grid.columns as usize);
+    let mut heights = Vec::with_capacity(rows * columns);
+    for column in 0..columns {
+        for row in 0..rows {
+            heights.push(grid.heights[row * columns + column]);
+        }
+    }
+    rp::SharedShape::heightfield_with_flags(
+        Array2::new(rows, columns, heights),
+        rp::Vector::new(grid.size[0], 1.0, grid.size[1]),
+        // Contacts on a triangle's inner edges take the surface's normal,
+        // not the edge's, so a capsule slides across cells without
+        // catching (the seams of trail P4).
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    )
+}
+
+fn build_collider(
+    collider: &Collider,
+    terrain: Option<&engine_assets::TerrainGrid>,
+) -> rp::ColliderBuilder {
     let builder = match collider.shape {
         ColliderShape::Box { half_extents } => {
             rp::ColliderBuilder::cuboid(half_extents.x, half_extents.y, half_extents.z)
@@ -109,6 +137,9 @@ fn build_collider(collider: &Collider) -> rp::ColliderBuilder {
         ColliderShape::HalfSpace {} => {
             rp::ColliderBuilder::new(rp::SharedShape::halfspace(rp::Vector::Y))
         }
+        ColliderShape::Terrain {} => rp::ColliderBuilder::new(terrain_shape(
+            terrain.expect("a terrain collider's heights are loaded before it's built"),
+        )),
     };
     builder
         // Relative to the body, so it turns with the body's rotation
@@ -131,6 +162,51 @@ fn build_collider(collider: &Collider) -> rp::ColliderBuilder {
         // which body types are involved, so every combination is enabled
         // here rather than left at rapier's narrower default.
         .active_collision_types(rp::ActiveCollisionTypes::all())
+}
+
+/// The heights of `entity`'s `Terrain` (ADR-0070), for its terrain
+/// collider: read from the store in `AssetsDir`. Fails if the entity has
+/// no valid `Terrain`, its `Transform` is scaled, there's no store, or the
+/// heightmap can't be read (its asset error's own code, so a missing
+/// heightmap is `ASSET_NOT_FOUND` here as in the renderer).
+fn terrain_grid(
+    world: &hecs::World,
+    entity: hecs::Entity,
+    transform: &Transform,
+    assets_dir: Option<&std::path::Path>,
+) -> Result<engine_assets::TerrainGrid, PhysicsError> {
+    let name = format!("{entity:?}");
+    let invalid = |reason: String| PhysicsError::InvalidCollider {
+        entity: name.clone(),
+        reason,
+    };
+    let terrain = world
+        .get::<&engine_core::Terrain>(entity)
+        .map_err(|_| invalid("a terrain collider needs a Terrain on its entity".to_string()))?
+        .clone();
+    terrain.validate().map_err(&invalid)?;
+    if transform.scale != glam::Vec3::ONE {
+        return Err(invalid(format!(
+            "a terrain's Transform must have a scale of 1 (its size and height_range are its extent), got {:?}",
+            transform.scale.to_array()
+        )));
+    }
+    let Some(assets_dir) = assets_dir else {
+        return Err(PhysicsError::NoAssetStore { entity: name });
+    };
+    let store = engine_assets::AssetStore::new(assets_dir);
+    let map =
+        engine_assets::heightmap::load_heightmap(&store, &terrain.heightmap).map_err(|source| {
+            PhysicsError::Asset {
+                entity: name.clone(),
+                source,
+            }
+        })?;
+    Ok(engine_assets::TerrainGrid::new(
+        &map,
+        terrain.size,
+        terrain.height_range,
+    ))
 }
 
 /// Removes any rapier body whose owning entity no longer exists in `world`
@@ -297,6 +373,10 @@ fn follow_written_transforms(
 /// updated pose back to its `Transform`. Registered into `SystemRegistry`
 /// as `"physics"`.
 pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
+    let assets_dir = args
+        .resources
+        .get::<engine_core::AssetsDir>()
+        .map(|a| a.0.clone());
     let state = args.resources.get_or_insert_with(PhysicsState::default);
     evict_despawned(state, args.world);
     check_complete_bodies(state, args.world)?;
@@ -313,22 +393,32 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     // catches colliders built in Rust, before rapier silently accepts a
     // negative radius or a NaN offset. All are checked before any is
     // registered, so a failing tick leaves the rapier world untouched.
-    for (entity, rb, col, _) in &new_entities {
+    let mut terrains: HashMap<hecs::Entity, engine_assets::TerrainGrid> = HashMap::new();
+    for (entity, rb, col, transform) in &new_entities {
         let infinite_on_a_moving_body = || -> Result<(), String> {
-            if col.shape.is_infinite() && rb.body_type != BodyType::Fixed {
+            if col.shape.needs_fixed_body() && rb.body_type != BodyType::Fixed {
+                let kind = match col.shape {
+                    ColliderShape::Terrain {} => "a terrain collider is ground",
+                    _ => "a half_space collider is infinite",
+                };
                 return Err(format!(
-                    "a half_space collider is infinite, so it needs a fixed body (got {:?})",
+                    "{kind}, so it needs a fixed body (got {:?})",
                     rb.body_type
                 ));
             }
             Ok(())
         };
+        let invalid = |reason| PhysicsError::InvalidCollider {
+            entity: format!("{entity:?}"),
+            reason,
+        };
         col.validate()
             .and_then(|()| infinite_on_a_moving_body())
-            .map_err(|reason| PhysicsError::InvalidCollider {
-                entity: format!("{entity:?}"),
-                reason,
-            })?;
+            .map_err(invalid)?;
+        if matches!(col.shape, ColliderShape::Terrain {}) {
+            let grid = terrain_grid(args.world, *entity, transform, assets_dir.as_deref())?;
+            terrains.insert(*entity, grid);
+        }
     }
     for (entity, rb, col, transform) in new_entities {
         let pose = rp::Pose::from_parts(transform.position, transform.rotation);
@@ -340,7 +430,8 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         .pose(pose)
         .linear_damping(rb.linear_damping)
         .angular_damping(rb.angular_damping);
-        let (body_handle, collider_handle) = state.world.insert(body_builder, build_collider(&col));
+        let collider = build_collider(&col, terrains.get(&entity));
+        let (body_handle, collider_handle) = state.world.insert(body_builder, collider);
         state.bodies.insert(entity, body_handle);
         state.colliders.insert(entity, collider_handle);
         state.entity_by_collider.insert(collider_handle, entity);
@@ -452,6 +543,162 @@ mod tests {
         ))
     }
 
+    /// A store holding one heightmap: a 33 x 17 grid over 64 m x 32 m,
+    /// a ridge along x and a slope along z, its heights 0 to 8 m.
+    fn terrain_store(name: &str) -> (std::path::PathBuf, engine_core::Terrain) {
+        let dir = std::env::temp_dir().join(format!(
+            "weft-physics-terrain-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (width, depth) = (33u32, 17u32);
+        let samples = (0..depth)
+            .flat_map(|r| (0..width).map(move |c| (c, r)))
+            .map(|(c, r)| {
+                let ridge = 1.0 - ((c as f32 - 16.0) / 16.0).abs();
+                ((0.6 * ridge + 0.4 * r as f32 / 16.0) * 65535.0) as u16
+            })
+            .collect();
+        let map = engine_assets::Heightmap {
+            width,
+            depth,
+            samples,
+        };
+        let store = engine_assets::AssetStore::new(&dir);
+        let hash = store.put(&map.encode_png().unwrap()).unwrap();
+        let terrain: engine_core::Terrain = serde_json::from_value(serde_json::json!({
+            "heightmap": hash,
+            "size": [64.0, 32.0],
+            "height_range": [0.0, 8.0],
+            "layers": [{}],
+        }))
+        .unwrap();
+        (dir, terrain)
+    }
+
+    fn spawn_terrain(
+        sim: &mut Sim,
+        terrain: engine_core::Terrain,
+        body_type: BodyType,
+        at: Vec3,
+    ) -> hecs::Entity {
+        sim.world.spawn((
+            RigidBody {
+                body_type,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            Collider::new(ColliderShape::Terrain {}),
+            terrain,
+            Transform::from_position(at),
+        ))
+    }
+
+    fn physics_sim(assets: Option<&std::path::Path>) -> Sim {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        if let Some(dir) = assets {
+            sim.resources
+                .insert(engine_core::AssetsDir(dir.to_path_buf()));
+        }
+        sim
+    }
+
+    /// The heightfield is the terrain's own surface (ADR-0070): a ray
+    /// straight down meets it at `TerrainGrid::height_at` everywhere, and a
+    /// ball comes to rest on it.
+    #[test]
+    fn a_terrain_collider_is_the_surface_its_grid_describes() {
+        let (dir, terrain) = terrain_store("surface");
+        let grid = engine_assets::TerrainGrid::new(
+            &engine_assets::heightmap::load_heightmap(
+                &engine_assets::AssetStore::new(&dir),
+                &terrain.heightmap,
+            )
+            .unwrap(),
+            terrain.size,
+            terrain.height_range,
+        );
+        let mut sim = physics_sim(Some(&dir));
+        let origin = Vec3::new(5.0, 1.0, -3.0);
+        let ground = spawn_terrain(&mut sim, terrain, BodyType::Fixed, origin);
+        let ball = spawn_ball(&mut sim, 0.0);
+        sim.world.get::<&mut Transform>(ball).unwrap().position =
+            origin + Vec3::new(3.3, 12.0, 2.1);
+        sim.step().unwrap();
+        for (x, z) in [
+            (0.0, 0.0),
+            (-20.3, 7.7),
+            (13.1, -9.9),
+            (0.25, 0.75),
+            (31.0, 15.0),
+        ] {
+            let state = sim.resources.required::<PhysicsState>();
+            let hit = state
+                .cast_ray(
+                    origin + Vec3::new(x, 50.0, z),
+                    Vec3::NEG_Y,
+                    100.0,
+                    Some(ball),
+                )
+                .expect("the terrain is under every point");
+            assert_eq!(hit.entity, ground);
+            let expected = origin.y + grid.height_at(x, z);
+            assert!(
+                (hit.point.y - expected).abs() < 1e-3,
+                "({x}, {z}): {} vs {expected}",
+                hit.point.y
+            );
+            let normal = grid.normal_at(x, z);
+            assert!(hit.normal.dot(normal) > 0.999, "{} vs {normal}", hit.normal);
+        }
+        sim.run(240).unwrap();
+        let rest = sim.world.get::<&Transform>(ball).unwrap().position;
+        let below = origin.y + grid.height_at(rest.x - origin.x, rest.z - origin.z);
+        assert!(
+            rest.y - below > 0.4 && rest.y - below < 0.6,
+            "{rest} over {below}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_terrain_collider_without_what_it_needs_fails_the_tick() {
+        let (dir, terrain) = terrain_store("needs");
+        // No store.
+        let mut sim = physics_sim(None);
+        spawn_terrain(&mut sim, terrain.clone(), BodyType::Fixed, Vec3::ZERO);
+        assert_eq!(sim.step().unwrap_err().1.code, "PHYSICS_NO_ASSET_STORE");
+        // A heightmap that isn't in it.
+        let mut sim = physics_sim(Some(&dir));
+        let missing = engine_core::Terrain {
+            heightmap: "0".repeat(64),
+            ..terrain.clone()
+        };
+        spawn_terrain(&mut sim, missing, BodyType::Fixed, Vec3::ZERO);
+        assert_eq!(sim.step().unwrap_err().1.code, "ASSET_NOT_FOUND");
+        // A moving body, a scaled Transform, no Terrain at all.
+        let mut sim = physics_sim(Some(&dir));
+        spawn_terrain(&mut sim, terrain.clone(), BodyType::Dynamic, Vec3::ZERO);
+        let err = sim.step().unwrap_err().1;
+        assert_eq!(err.code, "PHYSICS_INVALID_COLLIDER");
+        assert!(err.message.contains("fixed body"), "{}", err.message);
+        let mut sim = physics_sim(Some(&dir));
+        let e = spawn_terrain(&mut sim, terrain, BodyType::Fixed, Vec3::ZERO);
+        sim.world.get::<&mut Transform>(e).unwrap().scale = Vec3::splat(2.0);
+        let err = sim.step().unwrap_err().1;
+        assert!(err.message.contains("scale"), "{}", err.message);
+        let mut sim = physics_sim(Some(&dir));
+        sim.world.spawn((
+            fixed_body(),
+            Collider::new(ColliderShape::Terrain {}),
+            Transform::default(),
+        ));
+        let err = sim.step().unwrap_err().1;
+        assert!(err.message.contains("needs a Terrain"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn build_collider_maps_capsule_shape_to_a_rapier_capsule() {
         let collider = Collider {
@@ -466,7 +713,7 @@ mod tests {
             filter: u32::MAX,
             offset: Vec3::ZERO,
         };
-        let built = build_collider(&collider).build();
+        let built = build_collider(&collider, None).build();
         let capsule = built
             .shape()
             .as_capsule()
@@ -481,10 +728,13 @@ mod tests {
 
     #[test]
     fn build_collider_maps_cylinder_shape_to_an_upright_rapier_cylinder() {
-        let built = build_collider(&Collider::new(ColliderShape::Cylinder {
-            half_height: 0.45,
-            radius: 0.28,
-        }))
+        let built = build_collider(
+            &Collider::new(ColliderShape::Cylinder {
+                half_height: 0.45,
+                radius: 0.28,
+            }),
+            None,
+        )
         .build();
         let cylinder = built
             .shape()
@@ -498,7 +748,7 @@ mod tests {
     fn build_collider_places_the_shape_at_its_offset_relative_to_the_body() {
         let mut collider = Collider::new(ColliderShape::Sphere { radius: 0.5 });
         collider.offset = Vec3::new(0.25, 0.5, -1.0);
-        let built = build_collider(&collider).build();
+        let built = build_collider(&collider, None).build();
         assert_eq!(built.translation(), Vec3::new(0.25, 0.5, -1.0));
     }
 
@@ -764,7 +1014,7 @@ mod tests {
             filter: 8,
             offset: Vec3::ZERO,
         };
-        let built = build_collider(&collider).build();
+        let built = build_collider(&collider, None).build();
         assert!(built.is_sensor());
         let groups = built.collision_groups();
         assert_eq!(groups.memberships, rp::Group::from_bits_truncate(4));

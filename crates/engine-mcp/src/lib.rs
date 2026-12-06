@@ -190,6 +190,11 @@ pub struct ImportParams {
     /// more (ADR-0069), written into each part's `MeshRef.lod` and listed
     /// in `parts[].lod`.
     pub lod: Option<bool>,
+    /// Import a grayscale image (a 16-bit PNG, say) as a terrain's
+    /// heightmap (ADR-0070), not a texture: `heightmap_hash` and
+    /// `heightmap_samples` in the response, and a `Terrain` entity as the
+    /// fragment. Alone, not with the glTF options.
+    pub heightmap: Option<bool>,
 }
 
 /// The MCP server for one [`Game`]: every tool runs against that game's
@@ -487,7 +492,7 @@ impl WeftServer {
     /// written out).
     #[tool(
         name = "weft_import",
-        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail and impostors."
+        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail and impostors. `heightmap` imports a grayscale image as a terrain's heights."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
         let assets_dir = self.assets_dir(p.assets_dir);
@@ -495,6 +500,7 @@ impl WeftServer {
             prefab: p.prefab,
             kit: p.kit.unwrap_or(false),
             lod: p.lod.unwrap_or(false),
+            heightmap: p.heightmap.unwrap_or(false),
         };
         match engine_cli::import_asset_with(p.input.as_ref(), &assets_dir, &options) {
             Ok(result) => ok(result.to_json(p.input.as_ref(), &assets_dir)),

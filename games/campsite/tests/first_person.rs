@@ -336,7 +336,8 @@ impl Footprint {
             ColliderShape::Cylinder { radius, .. } => local.x.hypot(local.z) - radius,
             ColliderShape::Sphere { radius } => local.x.hypot(local.z) - radius,
             ColliderShape::Capsule { radius, .. } => local.x.hypot(local.z) - radius,
-            ColliderShape::HalfSpace {} => f32::MAX,
+            // Ground, not a prop: never the nearest footprint.
+            ColliderShape::HalfSpace {} | ColliderShape::Terrain {} => f32::MAX,
         }
     }
 }
@@ -434,6 +435,7 @@ fn prop_colliders_sit_on_the_ground() {
         }
         let center = transform.position.y + (transform.rotation * collider.offset).y;
         let half_height = match collider.shape {
+            ColliderShape::Terrain {} => unreachable!("the campsite has no terrain"),
             ColliderShape::HalfSpace {} => {
                 // The ground: its surface is the visible plane.
                 assert!(center.abs() < 1e-4, "ground surface at {center}");

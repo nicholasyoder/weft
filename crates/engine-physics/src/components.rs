@@ -93,6 +93,13 @@ pub enum ColliderShape {
     /// it loses precision in rapier's shape casts, and the character
     /// controller jitters by centimetres on it (campsite P23).
     HalfSpace {},
+    /// The entity's `Terrain` as ground (`kind = "terrain"`, ADR-0070): a
+    /// heightfield from the same heightmap, `size` and `height_range`,
+    /// triangulated exactly as the terrain is drawn at its finest level.
+    /// The entity must have a `Terrain`, a `fixed` body and a `Transform`
+    /// with a scale of 1, or the tick that registers it fails with
+    /// `PHYSICS_INVALID_COLLIDER`. Its `offset` must be zero.
+    Terrain {},
 }
 
 impl ColliderShape {
@@ -100,6 +107,15 @@ impl ColliderShape {
     /// body.
     pub fn is_infinite(&self) -> bool {
         matches!(self, ColliderShape::HalfSpace {})
+    }
+
+    /// Whether this shape is only valid on a `Fixed` body: an infinite
+    /// one, or a terrain's.
+    pub fn needs_fixed_body(&self) -> bool {
+        matches!(
+            self,
+            ColliderShape::HalfSpace {} | ColliderShape::Terrain {}
+        )
     }
 }
 
@@ -251,6 +267,14 @@ impl Collider {
                 positive("radius", radius)?;
             }
             ColliderShape::HalfSpace {} => {}
+            ColliderShape::Terrain {} => {
+                if self.offset != Vec3::ZERO {
+                    return Err(format!(
+                        "a terrain collider sits where its Terrain is drawn, so its offset must be zero (got {:?})",
+                        self.offset.to_array()
+                    ));
+                }
+            }
         }
         if !self.offset.is_finite() {
             return Err(format!(

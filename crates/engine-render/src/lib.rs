@@ -8,6 +8,7 @@ pub mod mesh;
 mod mipmap;
 mod particles;
 mod sun;
+mod terrain;
 mod text;
 mod window;
 
