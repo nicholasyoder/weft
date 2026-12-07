@@ -444,7 +444,7 @@ impl Game {
         height: u32,
         backends: wgpu::Backends,
         max_ticks: Option<u64>,
-    ) -> Result<(), CliError> {
+    ) -> Result<live::PlaySummary, CliError> {
         live::play(
             scene,
             seed,

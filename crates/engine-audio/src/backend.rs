@@ -69,6 +69,9 @@ impl LiveAudioBackend {
 pub enum AudioBackend {
     Live(Box<LiveAudioBackend>),
     Mix(Mixdown),
+    /// A device that takes nothing, to test what a refusal does.
+    #[cfg(test)]
+    Full,
 }
 
 impl AudioBackend {
@@ -76,30 +79,33 @@ impl AudioBackend {
     /// already pre-multiplied `AudioSettings.master * .sfx` into it, the
     /// same formula for both backends (see this module's doc comment).
     /// `heard` places it (ADR-0062); only a placed one-shot returns a
-    /// handle, since only it is updated after it starts.
+    /// handle, since only it is updated after it starts. An `Err` says why
+    /// the live device took no sound (`Mixdown` can't refuse one).
     pub(crate) fn play_one_shot(
         &mut self,
         clip: &StaticSoundData,
         volume: f32,
         heard: Option<AudioHeard>,
-    ) -> Option<VoiceHandle> {
+    ) -> Result<Option<VoiceHandle>, String> {
         match self {
             AudioBackend::Live(live) => {
                 let sound = placed(clip.clone(), volume, heard);
-                let handle = live.sfx_track.play(sound).ok()?;
-                heard.map(|_| VoiceHandle::Live(handle))
+                let handle = live.sfx_track.play(sound).map_err(|e| e.to_string())?;
+                Ok(heard.map(|_| VoiceHandle::Live(handle)))
             }
             AudioBackend::Mix(mixdown) => {
                 let id = play_in_mixdown(mixdown, clip, volume, false, heard);
-                heard.map(|_| VoiceHandle::Mix(id))
+                Ok(heard.map(|_| VoiceHandle::Mix(id)))
             }
+            #[cfg(test)]
+            AudioBackend::Full => Err("the test device is full".to_string()),
         }
     }
 
     /// Starts a (typically looping) `AudioSource`, placed when `heard` is
     /// `Some` (ADR-0062). Returns a handle for later stopping-on-despawn
     /// and placing — a live `StaticSoundHandle` for the live backend, or a
-    /// `Mixdown` voice id for the offline one (see `VoiceHandle`); `None`
+    /// `Mixdown` voice id for the offline one (see `VoiceHandle`); an `Err`
     /// only if the underlying start itself failed (live backend only —
     /// `Mixdown::play` cannot fail).
     pub(crate) fn play_source(
@@ -108,19 +114,22 @@ impl AudioBackend {
         volume: f32,
         looping: bool,
         heard: Option<AudioHeard>,
-    ) -> Option<VoiceHandle> {
+    ) -> Result<VoiceHandle, String> {
         match self {
             AudioBackend::Live(live) => {
                 let mut sound = placed(clip.clone(), volume, heard);
                 if looping {
                     sound = sound.loop_region(..);
                 }
-                live.music_track.play(sound).ok().map(VoiceHandle::Live)
+                let handle = live.music_track.play(sound).map_err(|e| e.to_string())?;
+                Ok(VoiceHandle::Live(handle))
             }
             AudioBackend::Mix(mixdown) => {
                 let id = play_in_mixdown(mixdown, clip, volume, looping, heard);
-                Some(VoiceHandle::Mix(id))
+                Ok(VoiceHandle::Mix(id))
             }
+            #[cfg(test)]
+            AudioBackend::Full => Err("the test device is full".to_string()),
         }
     }
 
@@ -156,6 +165,8 @@ impl AudioBackend {
             (_, VoiceHandle::Live(handle)) => handle.state() != PlaybackState::Stopped,
             (AudioBackend::Mix(mixdown), VoiceHandle::Mix(id)) => mixdown.is_playing(*id),
             (AudioBackend::Live(_), VoiceHandle::Mix(_)) => false,
+            #[cfg(test)]
+            (AudioBackend::Full, VoiceHandle::Mix(_)) => false,
         }
     }
 }

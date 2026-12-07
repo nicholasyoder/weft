@@ -25,14 +25,21 @@ pub fn run(
     );
 
     match result {
-        Ok(()) => {
+        Ok(summary) => {
             if format.is_json() {
                 println!(
                     "{}",
-                    serde_json::json!({ "status": "ok", "scene": scene.display().to_string() })
+                    serde_json::json!({
+                        "status": "ok",
+                        "scene": scene.display().to_string(),
+                        "dropped_sounds": summary.dropped_sounds,
+                    })
                 );
             } else {
                 println!("'{}' exited cleanly", scene.display());
+                if summary.dropped_sounds > 0 {
+                    println!("the audio device dropped {} sounds", summary.dropped_sounds);
+                }
             }
             ExitCode::SUCCESS
         }

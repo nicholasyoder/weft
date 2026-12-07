@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 
@@ -181,15 +181,33 @@ impl AudioCache {
 pub struct AudioState {
     pub backend: Option<AudioBackend>,
     cache: AudioCache,
+    dropped: u64,
+    /// Sources the device refused, so each is counted once while it's
+    /// tried again every tick.
+    refused: HashSet<hecs::Entity>,
 }
 
 impl AudioState {
     pub fn with_backend(backend: AudioBackend) -> Self {
         Self {
             backend: Some(backend),
-            cache: AudioCache::default(),
+            ..Self::default()
         }
     }
+
+    /// Sounds the live device refused (past its capacity, say), which
+    /// `play` reports when it ends.
+    pub fn dropped_sounds(&self) -> u64 {
+        self.dropped
+    }
+}
+
+/// Counts a sound the device refused, warning on the first.
+fn drop_sound(dropped: &mut u64, why: &str) {
+    if *dropped == 0 {
+        eprintln!("warning: the audio device dropped a sound ({why})");
+    }
+    *dropped += 1;
 }
 
 /// The listener (ADR-0062): the scene's one `Camera`, found the first time
@@ -308,9 +326,13 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                 .clip(store, &event.clip, heard.is_some())
                 .map_err(|e| e.with_entity(entity_label(args.world, event.entity)))?;
             let volume = event.volume * settings.sfx * settings.master;
-            if let (Some(voice), Some(position)) =
-                (backend.play_one_shot(&clip, volume, heard), position)
-            {
+            let voice = backend
+                .play_one_shot(&clip, volume, heard)
+                .unwrap_or_else(|why| {
+                    drop_sound(&mut state.dropped, &why);
+                    None
+                });
+            if let (Some(voice), Some(position)) = (voice, position) {
                 state.cache.one_shots.push(PlacedOneShot {
                     voice,
                     position,
@@ -358,7 +380,16 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                     .cache
                     .clip(store, &source.clip, heard.is_some())
                     .map_err(|e| e.with_entity(entity_label(args.world, entity)))?;
-                backend.play_source(&clip, volume, source.looping, heard)
+                match backend.play_source(&clip, volume, source.looping, heard) {
+                    Ok(voice) => Some(voice),
+                    // Not recorded as started, so it's tried again.
+                    Err(why) => {
+                        if state.refused.insert(entity) {
+                            drop_sound(&mut state.dropped, &why);
+                        }
+                        continue;
+                    }
+                }
             }
             None => None,
         };
@@ -405,5 +436,51 @@ fn apply_sounds_played(world: &mut hecs::World, events: &[engine_core::SoundEven
     played.sort_by_key(|(entity, _)| entity.to_bits());
     for (entity, clips) in played {
         let _ = world.insert_one(entity, SoundsPlayed { clips });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The CLI's `mix` fixture clip.
+    const CLIP: &str = "8177c945026317eac5e844ce58204a1e81037b48f8d709a5f3c4ab94cd01b917";
+
+    #[test]
+    fn a_sound_the_device_refuses_is_counted_and_a_source_is_tried_again() {
+        let mut world = hecs::World::new();
+        let source = world.spawn((AudioSource {
+            clip: CLIP.to_string(),
+            looping: true,
+            volume: 1.0,
+            playing: true,
+        },));
+        let mut resources = engine_core::Resources::new();
+        resources.insert(AssetsDir("../engine-cli/tests/fixtures/assets".into()));
+        resources.insert(AudioState::with_backend(AudioBackend::Full));
+        let mut rng = engine_core::rng::seeded(1);
+        for tick in 0..3 {
+            resources
+                .get_or_insert_with(SoundEventQueue::default)
+                .0
+                .push(engine_core::SoundEvent {
+                    entity: source,
+                    clip: CLIP.to_string(),
+                    volume: 1.0,
+                    position: None,
+                });
+            audio_step(&mut SystemArgs {
+                world: &mut world,
+                rng: &mut rng,
+                resources: &mut resources,
+                tick,
+                dt: 1.0 / 60.0,
+            })
+            .unwrap();
+        }
+        let state = resources.get::<AudioState>().unwrap();
+        // Three one-shots, and the source once.
+        assert_eq!(state.dropped_sounds(), 4);
+        assert!(!state.cache.started.contains_key(&source));
     }
 }

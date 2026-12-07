@@ -27,6 +27,13 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::diagnostics::CliError;
 
+/// What a `play` session that ended cleanly has to report.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaySummary {
+    /// Sounds the audio device refused to play.
+    pub dropped_sounds: u64,
+}
+
 /// Loads `scene`, opens a window, and runs it live until the window is
 /// closed, Escape is pressed, or (if set) `max_ticks` is reached — the
 /// non-interactive escape hatch that makes this command testable in CI/a
@@ -45,7 +52,7 @@ pub fn play(
     backends: wgpu::Backends,
     max_ticks: Option<u64>,
     script_root: Option<&Path>,
-) -> Result<(), CliError> {
+) -> Result<PlaySummary, CliError> {
     let (sim, dumpers, host) = build(scene, seed, assets_dir, components, systems, script_root)?;
 
     let event_loop =
@@ -74,9 +81,14 @@ pub fn play(
         .run_app(&mut app)
         .map_err(|e| CliError::play_event_loop_failed(&e.to_string()))?;
 
+    let dropped_sounds = app
+        .sim
+        .resources
+        .get::<engine_audio::AudioState>()
+        .map_or(0, engine_audio::AudioState::dropped_sounds);
     match app.error.take() {
         Some(err) => Err(err),
-        None => Ok(()),
+        None => Ok(PlaySummary { dropped_sounds }),
     }
 }
 
