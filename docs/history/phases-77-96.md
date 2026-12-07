@@ -50,3 +50,41 @@ Part of the [build log](README.md).
 - New `games/trail/tests/ground.rs`: every woodland placement in the settled scene has its highest foot at its sink (±1 cm) on the heightmap, every fir with at least 12 feet. `walk.rs` settles the scene and finds trunks in it; the whole-trail walk still passes.
 - Screenshots: [`floating-fir`](../../games/trail/screenshots/2026-12-07-floating-fir.jpg) and [`floating-fir-slope`](../../games/trail/screenshots/2026-12-07-floating-fir-slope.jpg) before, [`grounded-fir`](../../games/trail/screenshots/2026-12-07-grounded-fir.jpg) and [`grounded-fir-slope`](../../games/trail/screenshots/2026-12-07-grounded-fir-slope.jpg) after, the same cameras.
 - Gate: `cargo nextest run` on `engine-types`, `engine-scene`, `engine-cli` and `trail`, doc-tests for them, clippy `-D warnings` and fmt are clean.
+
+## Phase 80 — A frame-time readout — **done** (2026-12-07)
+
+**Goal**: the first "Trail M2 blockers" item: GPU and CPU milliseconds per pass in `render`'s `stats` and a readout in `play`, so frame-rate work is measured with the engine rather than a temporary bench (*trail P16*). See [ADR-0075](../decisions/0075-frame-time-from-timestamp-queries-and-repeated-frames.md).
+
+- **CPU per step**: extract, probes, prepare, cull, upload, the recording of each pass, submit, and offscreen the readback (a window's acquire), from `Instant` laps on the rendering thread. — **done**
+- **GPU per pass** from timestamp queries: each shadow view, the main pass split into meshes, terrain, impostors, sky and particles by timestamps inside it, bloom, the tone map and the UI. `null` without the adapter feature, or with `--no-gpu-times`. A window reads its timestamps a frame or two late, without waiting. — **done**
+- **Repeated frames**: `render --frames N` medians over the frames after the first, with the first frame's and the fastest frame's totals; `--moving` forgets the views' memos and the shadow layers before each, as a moving camera does. Same image, same counts. `weft_render` takes `frames`, `moving` and `gpu_times`. — **done**
+- **`play`**: `frame_times` in the exit report (fps, frame time median/p95/max, sim, CPU and GPU medians), and with `--frame-times` a line a second on stderr. No overlay yet (ADR-0075). — **done**
+- **GPU hangs found on the way.** Measuring the trail, about 1 in 15 thirty-frame `--moving` renders lost the device to an amdgpu ring timeout. A first bisect blamed the timestamps (0 of 30 without, 3 of 54 with), but a re-run hung with them off too, every time while other GPU work ran on the machine, and 60 runs on a quiet machine hung none, with or without. radv flags GFX12 as not yet conformant; the hangs came back as `RENDER_DEVICE_LOST`. Not chased further here: worth watching in long `play` sessions. — **done**
+
+**The trail, measured** (current main with the Grounded wood; release, radv on an RX 9060 XT, 1280×720, `trail render --frames 30 [--moving]`, the median of 3 runs of each, run to run within ~1 ms). The five views are the screenshots' (the start; 215 m in along the second switchback; 300 m in looking back down; near the top looking back; at the tread's edge 120 m in looking down), placed on `assets-src/trail.json`. Standing is a still camera, whose shadow maps aren't redrawn; walking (`--moving`) redraws every view. Milliseconds:
+
+| View | | GPU frame | shadow (cascades 1 / 2 / 3 / 4) | main | meshes | terrain | impostors | sky | tonemap | CPU extract | prepare | cull | encode | submit | render CPU w/o readback |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| start | standing | 10.0 | – | 10.0 | 7.6 | 1.6 | 0.66 | 0.10 | 0.02 | 4.5 | 1.3 | 0.3 | 0.30 | 0.38 | 6.8 |
+| start | walking | 22.6 | 12.6 (1.9 / 2.8 / 3.9 / 4.0) | 9.9 | 7.6 | 1.5 | 0.64 | 0.10 | 0.02 | 4.7 | 1.4 | 2.0 | 0.35 | 0.65 | 8.7 |
+| switchback | standing | 11.7 | – | 11.6 | 10.0 | 1.1 | 0.38 | 0.12 | 0.02 | 4.5 | 1.4 | 0.3 | 0.27 | 0.34 | 6.7 |
+| switchback | walking | 26.7 | 15.5 (1.6 / 2.9 / 4.9 / 6.1) | 11.2 | 9.7 | 1.0 | 0.36 | 0.12 | 0.02 | 4.7 | 1.4 | 2.0 | 0.30 | 0.63 | 9.3 |
+| down | standing | 11.4 | – | 11.4 | 9.7 | 1.1 | 0.44 | 0.12 | 0.02 | 4.5 | 1.3 | 0.3 | 0.23 | 0.32 | 6.6 |
+| down | walking | 26.6 | 16.0 (1.4 / 3.1 / 5.1 / 6.3) | 10.5 | 9.0 | 1.0 | 0.40 | 0.12 | 0.02 | 4.7 | 1.3 | 2.0 | 0.33 | 0.55 | 9.2 |
+| top | standing | 10.5 | – | 10.5 | 9.0 | 0.9 | 0.37 | 0.14 | 0.02 | 4.6 | 1.4 | 0.3 | 0.29 | 0.40 | 7.0 |
+| top | walking | 24.9 | 14.8 (1.6 / 3.2 / 4.9 / 5.1) | 10.0 | 8.7 | 0.8 | 0.35 | 0.14 | 0.02 | 4.7 | 1.3 | 2.0 | 0.36 | 0.61 | 9.0 |
+| tread | standing | 2.5 | – | 2.4 | 1.1 | 1.1 | 0.10 | 0.07 | 0.02 | 4.4 | 1.3 | 0.3 | 0.23 | 0.27 | 6.6 |
+| tread | walking | 21.0 | 18.7 (2.1 / 3.6 / 6.0 / 6.9) | 2.2 | 1.0 | 1.0 | 0.10 | 0.07 | 0.02 | 4.6 | 1.4 | 1.9 | 0.31 | 0.53 | 8.8 |
+
+No bloom on the trail, no particles or text; upload ~0.01 ms and probes 0. The start view draws 12,035 drawables (130 terrain chunks): main 5,884 instances in 243 draws, shadows 4,851 instances in 279 draws over the 4 cascades. The first frame takes ~5.9 s of CPU (uploads, the environment's prefilter, pipelines) and ~18 ms of GPU.
+
+- **Walking is GPU-bound, and the shadows are most of it**: 12.6–18.7 ms of a 21–27 ms GPU frame, the two far cascades 9–13 ms of that (4–7 ms each). Standing, the shadow maps are kept and the GPU frame is 10–12 ms. Cheaper far cascades (foliage casting from coarser levels or not at all past some distance, lower resolution, updating them less often) are the largest single saving.
+- **The main pass is the wood**: meshes 7.6–10 ms, the terrain 0.8–1.6 ms, impostors under 0.7 ms, the sky 0.1 ms, the tone map 0.02 ms. Looking at the ground (the tread) the whole main pass is 2.4 ms.
+- **CPU, every frame**: ~4.5 ms syncing ~12,000 drawables (`extract`) and ~1.4 ms in `prepare` even when nothing changed, then 2 ms culling when the camera moves: ~9 ms walking, before the sim. Only syncing what changed and skipping `prepare`'s unchanged work would halve it.
+- `readback` (10–34 ms here) is the offscreen path's own wait and copy, not a window's cost.
+
+**Definition of done**:
+- New `crates/engine-cli/tests/frame_time.rs`: `stats.timing`'s keys and nulls, GPU times off with `--no-gpu-times`, `--frames`/`--moving` giving the same image and counts as one frame with the shadow views not redrawn standing and redrawn moving, bloom and UI timed when drawn, `INVALID_FRAMES`, the human line, and (ignored, needs a window) `play --frame-times`'s line and `frame_times`.
+- `engine-render` unit tests: medians and the first frame apart, nulls without timestamp queries, pass and section times from timestamps, a timed frame's pixels equal to an untimed one's, and `forget_views` redrawing every shadow view without changing what's drawn. `engine-cli` unit tests for `play`'s log; `weft_render` with `frames`, `moving` and `INVALID_FRAMES` in the MCP test.
+- Checked on lavapipe as well as radv (both have timestamps inside passes); `play` under Xvfb.
+- Gate: `cargo nextest run` on `engine-render`, `engine-cli`, `engine-mcp` and `sandbox`, doc-tests for them, clippy `-D warnings` and fmt are clean.
