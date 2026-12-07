@@ -22,6 +22,12 @@ const NO_RANDOM_MESSAGE: &str =
 /// per-tick function needs, and about a tenth of a second of looping.
 pub const INSTRUCTION_BUDGET: u64 = 10_000_000;
 
+/// How deep, and how many values in all, a script's returned table may be.
+/// Components nest a few levels; decoding a table nested without end would
+/// overflow the stack, and one that repeats itself would fill memory.
+const MAX_RESULT_DEPTH: u32 = 64;
+const MAX_RESULT_VALUES: u32 = 1_000_000;
+
 /// The memory all of a scene's scripts may hold at once, in bytes.
 pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
@@ -435,9 +441,10 @@ impl ScriptHost {
             return Ok(());
         }
 
+        let mut values_left = MAX_RESULT_VALUES;
         let output: serde_json::Value =
-            self.lua
-                .from_value(result)
+            check_result_size(&result, MAX_RESULT_DEPTH, &mut values_left)
+                .and_then(|()| self.lua.from_value(result))
                 .map_err(|e| ScriptError::ResultDecodeFailed {
                     path: script.path.clone(),
                     function: script.function.clone(),
@@ -484,6 +491,35 @@ impl ScriptHost {
             .expect("entity came from this world");
         Ok(())
     }
+}
+
+/// Fails on a result too deep or too big to decode, a table that contains
+/// itself included.
+fn check_result_size(
+    value: &mlua::Value,
+    depth_left: u32,
+    values_left: &mut u32,
+) -> mlua::Result<()> {
+    let mlua::Value::Table(table) = value else {
+        return Ok(());
+    };
+    let too_big = |what| {
+        Err(mlua::Error::RuntimeError(format!(
+            "the returned table {what}"
+        )))
+    };
+    if depth_left == 0 {
+        return too_big("is nested too deeply, or contains itself");
+    }
+    for pair in table.pairs::<mlua::Value, mlua::Value>() {
+        let (_, value) = pair?;
+        match values_left.checked_sub(1) {
+            Some(left) => *values_left = left,
+            None => return too_big("has too many values"),
+        }
+        check_result_size(&value, depth_left - 1, values_left)?;
+    }
+    Ok(())
 }
 
 /// Dumps every registered component `dumpers` finds on `entity_ref` into one

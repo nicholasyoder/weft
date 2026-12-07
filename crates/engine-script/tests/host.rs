@@ -1196,3 +1196,21 @@ end
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(world.get::<&Counter>(read).unwrap().value, 7);
 }
+
+#[test]
+fn a_returned_table_too_deep_or_big_to_decode_is_an_error() {
+    for (name, body) in [
+        ("deep", "local t = {} for i = 1, 200000 do t = { t } end"),
+        ("cycle", "local t = {} t[1] = t"),
+        ("repeats", "local t = {} for i = 1, 60 do t = { t, t } end"),
+    ] {
+        let source = format!("function on_tick() {body} return {{ Counter = t }} end\n");
+        let errors = dispatch_source(name, &source);
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert_eq!(
+            errors[0].code(),
+            "SCRIPT_RESULT_ERROR",
+            "{name}: {errors:?}"
+        );
+    }
+}
