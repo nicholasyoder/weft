@@ -105,7 +105,8 @@ Moving doors, skinned animation, spatial audio, required components, JPEG storag
 
 ### [Phases 77–96: Engine health and trail M2](phases-77-96.md)
 
-Backstops for panics, GPU faults and runaway scripts, and what byte for byte covers (2026-12-07 on).
+Backstops for panics, GPU faults and runaway scripts, what byte for byte covers, and things grounded on the terrain (2026-12-07 on).
 
 - [Phase 77 — The error contract, everywhere — done (2026-12-07)](phases-77-96.md#phase-77--the-error-contract-everywhere--done-2026-12-07)
 - [Phase 78 — The determinism guarantee — done (2026-12-07)](phases-77-96.md#phase-78--the-determinism-guarantee--done-2026-12-07)
+- [Phase 79 — Things that sit on the ground — done (2026-12-07)](phases-77-96.md#phase-79--things-that-sit-on-the-ground--done-2026-12-07)

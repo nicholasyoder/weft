@@ -137,7 +137,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 **A bug still answers in the envelope** ([ADR-0072](docs/decisions/0072-backstops-for-panics-gpu-faults-and-runaway-scripts.md)): a panic is `INTERNAL_PANIC` (`context.location`; set `RUST_BACKTRACE=1` for the trace), exit code 1 on the CLI, and an MCP tool call answers with it and the server carries on. `run --watch` reports it and keeps watching.
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter` or `AudioSpatial` without a `Transform`, an `Animator` without a `MeshRef`, a `Terrain` without a `Transform`, a `FirstPerson` without a `Transform`, `RigidBody` and `Collider`, or a `FirstPersonCamera` without a `Transform` and a `Camera` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter` or `AudioSpatial` without a `Transform`, an `Animator` without a `MeshRef`, a `Terrain` or `Grounded` without a `Transform`, a `FirstPerson` without a `Transform`, `RigidBody` and `Collider`, or a `FirstPersonCamera` without a `Transform` and a `Camera` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -227,8 +227,33 @@ layers = [                                      # bottom first, 1-8
 - The first layer covers everything and has no `mask`; every later one has one, a grayscale image stretched over the whole terrain (0 none, 1 all, row 0 toward −Z), laid over the layers below. `height_blend` (0–1, 0.5 by default) lets the higher surface show first along a mask's edge; a layer's height is its `height_texture`, else its ARM occlusion. `tile` is metres per repeat (2 by default); `color` tints, `roughness` and `normal_scale` multiply. Layer textures are resized to a common size of at most 1,024, masks to at most 4,096. Import masks and textures as ordinary images.
 - `casts_shadow`, `in_light_probes` and `visible` work as on `MeshRef`. A hidden terrain still collides.
 - It's cut into 64 × 64-cell chunks, each with up to five levels chosen by screen-space error and crossfaded like mesh levels; skirts hide the cracks between levels. Every level splits its cells along the collider's diagonal, so the finest is exactly the collider. `render`'s `stats.terrain_chunks` counts the chunks, which also count in `drawables` and each pass's numbers like a mesh entity.
-- The collider needs a `Terrain` on its entity, a `fixed` body, a scale of 1 and a zero offset (`PHYSICS_INVALID_COLLIDER`), and reads the heightmap from the assets dir every operation passes in (`--assets-dir`/`assets_dir`). A `Sim` built in Rust without an `AssetsDir` resource fails with `PHYSICS_NO_ASSET_STORE`. In Rust, `engine_assets::TerrainGrid::height_at`/`normal_at` read the same surface for placement; scenes can't snap to it at load yet.
+- The collider needs a `Terrain` on its entity, a `fixed` body, a scale of 1 and a zero offset (`PHYSICS_INVALID_COLLIDER`), and reads the heightmap from the assets dir every operation passes in (`--assets-dir`/`assets_dir`). A `Sim` built in Rust without an `AssetsDir` resource fails with `PHYSICS_NO_ASSET_STORE`. In Rust, `engine_assets::TerrainGrid::height_at`/`normal_at` read the same surface; a scene puts things on it with `Grounded` ([below](#things-on-the-ground)).
 - Failures: `SCENE_COMPONENT_ERROR` at load (a non-positive `size`, an inverted `height_range`, 0 or more than 8 layers, a mask on the first layer or none on a later one, a value out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform`, `RENDER_INVALID_TERRAIN` (`context.entity`: a scaled or non-finite `Transform`, or the same checks in a world built in Rust), `ASSET_NOT_FOUND`/`ASSET_HEIGHTMAP_ERROR` from physics and `RENDER_ASSET_ERROR` from `render` for a heightmap, mask or texture that can't be read, or a heightmap or `Material` texture with more than the GPU's largest texture (8,192) on a side (`context.hash`, `width`, `height`, `max`): a terrain's normals take a texel per sample, so an 8,193-sample side imports and collides but doesn't draw yet.
+
+## Things on the ground
+
+A `Grounded` placement is settled on the scene's terrain when the scene loads, so it stands on the ground wherever the ground is ([ADR-0074](docs/decisions/0074-grounded-placements-settled-on-the-terrain-at-load.md)):
+
+```toml
+[prefab.fir]                                    # a prefab's Grounded is its placements' default
+components.Grounded = { feet = [[0.5, 0.1, -0.5], [-0.5, -0.05, 0.4]], sink = 0.03 }
+[[prefab.fir.part]]
+name = "tree"
+prefab = "fir_tree_01_a_LOD0"
+
+[[entity]]
+name = "fir"
+prefab = "fir"
+components.Transform = { position = [12.0, 0.0, -40.0], rotation = [0.0, 0.38, 0.0, 0.92] }   # y is replaced
+components.Grounded = { sink = 0.05 }           # overrides the prefab's field by field
+```
+
+- `feet` are points in the placement's own space (its `Transform` scales and turns them): the underside that must reach the ground, a root plate, a log's length, a stump's rim. The origin by default; 1 to 64. Its height becomes the one at which every foot is at or below the ground and the one that would float most is `sink` metres below it (0 by default; negative lifts). x, z, turn and scale are kept.
+- `align`, 0 (the default, upright) to 1, first tilts it toward the ground's normal, the mean under its feet: 1 lays a log along the slope.
+- It's a placement, like `Transform`: a multi-part instance or a part placing a prefab can set it, and every entity that placement spawns moves together. A part override can't (`SCENE_PREFAB_INSTANCE_ERROR`).
+- A foot is grounded on the highest `Terrain` under it, moved and turned with its `Transform`. Settling happens after loading and before the first tick, in every command and `play`, reading the heightmap from `--assets-dir`. It consumes `Grounded`: `inspect` shows the settled `Transform` only. A scene loaded in Rust with `engine_scene::load` settles with `engine_scene::settle_on_ground(&mut sim, path)` once its `AssetsDir` is in.
+- The engine doesn't read meshes for this: the feet come from whoever writes the scene. The trail's generator takes them from the glTFs (`games/trail/assets-src/hillside.py`, `underside`).
+- Failures: `SCENE_GROUND_NO_TERRAIN` (`context.entity`), `SCENE_GROUND_OFF_TERRAIN` (`context.entity`, `point`: the foot's x and z), `SCENE_GROUND_HEIGHTMAP_ERROR` (`context.terrain`, `hash`, `cause`), `SCENE_GROUND_NO_ASSET_STORE` (Rust, without an `AssetsDir`), `SCENE_COMPONENT_ERROR` at load (no feet or more than 64, a non-finite foot or `sink`, an `align` outside [0, 1], an unknown key), and `SCENE_MISSING_COMPONENT` without a `Transform`.
 
 ## Distance haze
 
