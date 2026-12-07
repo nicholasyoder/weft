@@ -48,10 +48,16 @@ kind = "texture"
 # The canopy: three tall firs (19, 17 and 12 m) with real needle geometry,
 # ~7 million triangles between them, one prefab each (fir_a, fir_b,
 # fir_c). Their twigs are BLEND in the glTF, and the engine draws blend
-# as an opaque stand-in (ADR-0048), so they're cutouts here.
+# as an opaque stand-in (ADR-0048), so they're cutouts here. Fir c's trunk
+# lost its UVs and its own bark in Poly Haven's glTF (P12), so a hook puts
+# them back from the .blend (~220 MB, fetched once).
 [[asset]]
 id = "fir_tree_01"
 kind = "model"
+[asset.patch]
+from = "blend"
+hook = "../../../tools/asset-fetch/hooks/fir_tree_01.py"
+maps = ["trunk_c_diff", "trunk_c_arm", "trunk_c_nor_gl"]
 [asset.kit]
 out = "../scenes/kit/firs.toml"
 

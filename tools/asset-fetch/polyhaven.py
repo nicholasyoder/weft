@@ -67,6 +67,17 @@ An animated model's library lists its clips' hashes in a comment:
     [asset.prefab.components.MeshRef]
     in_light_probes = false
 
+A glTF Poly Haven serves with a part broken can instead be patched from
+data in another of its formats, keeping the rest of the file (and so
+every other mesh's hash) as it is. The hook runs in headless Blender with
+that file open and the glTF given, and writes `<id>.patched.gltf`; the
+maps it names are fetched into the glTF's textures/ first (JPEG):
+
+    [asset.patch]
+    from = "blend"                       # the format to open in Blender
+    hook = "../../../tools/asset-fetch/hooks/fir_tree_01.py"   # relative to the manifest
+    maps = ["trunk_c_diff", "trunk_c_arm", "trunk_c_nor_gl"]
+
 Downloads are cached next to the manifest in `.cache/` (gitignored). The
 store is content-addressed and import is deterministic, so the same
 manifest always produces the same hashes; a pinned md5 that no longer
@@ -223,6 +234,31 @@ def convert_model(entry, files, out, manifest_dir, blender):
     return gltf
 
 
+def patch_model(entry, files, out, manifest_dir, blender, gltf):
+    """Runs an `[asset.patch]` hook: fetches the model in `from`'s format
+    and the hook's `maps` (beside the glTF's other textures), then runs
+    the hook in headless Blender with that file open, which reads `gltf`
+    and writes `<id>.patched.gltf` beside it. Returns its path."""
+    aid, res, spec = entry["id"], entry.get("res", "1k"), entry["patch"]
+    source = spec.get("from")
+    if source not in CONVERT_FORMATS:
+        sys.exit(f"error: {aid}: [asset.patch] from must be one of {CONVERT_FORMATS}")
+    f = files[source][res][source]
+    path = fetch(f["url"], os.path.join(out, source, f"{aid}.{source}"), f["md5"])
+    for name in spec.get("maps", []):
+        m = map_file(files, aid, f"{aid}_{name}", res, "jpg")
+        fetch(m["url"], os.path.join(out, "textures", f"{aid}_{name}_{res}.jpg"), m["md5"])
+    hook = os.path.normpath(os.path.join(manifest_dir, spec.get("hook", "")))
+    if not os.path.isfile(hook):
+        sys.exit(f"error: {aid}: [asset.patch] hook {hook} doesn't exist")
+    patched = os.path.join(out, f"{aid}.patched.gltf")
+    cmd = [blender, "-b", "--factory-startup", path, "--python-exit-code", "1", "--python", hook, "--", gltf, "--out", patched]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.isfile(patched):
+        sys.exit(f"error: {aid}: patching {gltf} in Blender failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
+    return patched
+
+
 def fetch_asset(entry, cache, manifest_dir, blender):
     aid, kind, res = entry["id"], entry["kind"], entry.get("res", "1k")
     files = json.loads(get(f"{API}/files/{aid}"))
@@ -234,7 +270,10 @@ def fetch_asset(entry, cache, manifest_dir, blender):
         main = fetch(g["url"], os.path.join(out, f"{aid}.gltf"), entry.get("md5"))
         for rel, f in g["include"].items():
             fetch(f["url"], os.path.join(out, rel), f["md5"])
-        return [restore_alpha(main, aid, res, files)]
+        path = restore_alpha(main, aid, res, files)
+        if "patch" in entry:
+            path = patch_model(entry, files, out, manifest_dir, blender, path)
+        return [path]
     if kind == "texture":
         paths = []
         for key in ("Diffuse", "arm", "nor_gl"):
