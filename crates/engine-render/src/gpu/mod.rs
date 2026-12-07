@@ -1,5 +1,6 @@
 mod core;
 mod extract;
+mod faults;
 mod frame;
 mod lighting;
 mod particles_gpu;
@@ -19,6 +20,7 @@ use std::path::Path;
 
 use self::core::supported_msaa_counts;
 use self::extract::extract_scene;
+pub(crate) use self::faults::GpuFaults;
 use self::lighting::{IblResources, LightingBindings};
 use self::particles_gpu::ParticleResources;
 use self::pipelines::PipelineCache;
@@ -112,6 +114,11 @@ impl RenderContext {
     }
 
     pub(crate) fn from_core(core: GraphicsCore) -> Result<Self, RenderError> {
+        let (faults, device) = (core.faults.clone(), core.device.clone());
+        faults.guard(&device, move || Self::build(core))
+    }
+
+    fn build(core: GraphicsCore) -> Result<Self, RenderError> {
         let device = &core.device;
         let queue = &core.queue;
         let shared = SharedResources::new(device, queue);
@@ -168,6 +175,22 @@ impl RenderContext {
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.core.queue
     }
+
+    /// What [`GpuFaults::guard`] needs, for a caller that can't lend the
+    /// whole context to it.
+    pub(crate) fn faults_and_device(&self) -> (GpuFaults, wgpu::Device) {
+        (self.core.faults.clone(), self.core.device.clone())
+    }
+
+    /// Runs `work` with this context's GPU faults turned into errors
+    /// ([`GpuFaults::guard`]).
+    pub(crate) fn guard<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let (faults, device) = self.faults_and_device();
+        faults.guard(&device, || work(self))
+    }
 }
 
 /// Renders `world` at `width`x`height` and returns the pixels. Builds a
@@ -194,6 +217,17 @@ pub fn render_scene(
 /// the actual perf-relevant difference; this fn's `read_back` stall is fine
 /// once per `engine render` invocation, not fine per frame.
 pub fn render_scene_with_context(
+    ctx: &mut RenderContext,
+    world: &hecs::World,
+    width: u32,
+    height: u32,
+    assets_dir: &Path,
+    environment: EnvironmentSettings,
+) -> Result<image::RgbaImage, RenderError> {
+    ctx.guard(|ctx| render_offscreen(ctx, world, width, height, assets_dir, environment))
+}
+
+fn render_offscreen(
     ctx: &mut RenderContext,
     world: &hecs::World,
     width: u32,
@@ -305,4 +339,56 @@ pub(crate) fn draw_to_surface(
         assets_dir,
     )?;
     Ok(encoder.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> RenderContext {
+        RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap()
+    }
+
+    fn render(ctx: &mut RenderContext) -> Result<image::RgbaImage, RenderError> {
+        let mut world = hecs::World::new();
+        world.spawn(test_support::camera_at(glam::Vec3::new(0.0, 0.0, 5.0)));
+        render_scene_with_context(
+            ctx,
+            &world,
+            16,
+            16,
+            Path::new("assets"),
+            EnvironmentSettings::default(),
+        )
+    }
+
+    #[test]
+    fn a_gpu_error_nothing_checked_for_is_an_error_not_a_panic() {
+        let mut ctx = context();
+        let result = ctx.guard(|ctx| {
+            // A buffer past every device's limit.
+            let _ = ctx.device().create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::MAX,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            });
+            Ok(())
+        });
+        let error = result.unwrap_err();
+        assert!(matches!(error, RenderError::GpuError(_)), "{error}");
+        // Reported once; the context still draws.
+        render(&mut ctx).unwrap();
+    }
+
+    #[test]
+    fn a_lost_device_is_an_error_on_every_later_render() {
+        let mut ctx = context();
+        render(&mut ctx).unwrap();
+        ctx.device().destroy();
+        for _ in 0..2 {
+            let error = render(&mut ctx).unwrap_err();
+            assert_eq!(error.code(), "RENDER_DEVICE_LOST", "{error}");
+        }
+    }
 }

@@ -77,7 +77,11 @@ impl WindowRenderer {
         }
         self.width = width;
         self.height = height;
-        self.configure_surface();
+        // A size past the GPU's limit can't be configured; the next
+        // `render` reports it (`RENDER_INVALID_SIZE`).
+        if gpu::check_size(self.ctx.device(), width, height).is_ok() {
+            self.configure_surface();
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -102,6 +106,19 @@ impl WindowRenderer {
         assets_dir: &std::path::Path,
         environment: engine_core::EnvironmentSettings,
     ) -> Result<(), RenderError> {
+        let (faults, device) = self.ctx.faults_and_device();
+        faults.guard(&device, || {
+            self.render_frame(world, assets_dir, environment)
+        })
+    }
+
+    fn render_frame(
+        &mut self,
+        world: &hecs::World,
+        assets_dir: &std::path::Path,
+        environment: engine_core::EnvironmentSettings,
+    ) -> Result<(), RenderError> {
+        gpu::check_size(self.ctx.device(), self.width, self.height)?;
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,

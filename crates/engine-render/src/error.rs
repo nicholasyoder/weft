@@ -78,6 +78,14 @@ pub enum RenderError {
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
     DeviceRequestFailed(String),
+    /// The GPU stopped responding to this process: a driver timeout reset
+    /// it, say, after a frame that ran too long.
+    #[error("the GPU device was lost: {0}")]
+    DeviceLost(String),
+    /// A GPU error nothing checked for up front: an engine bug, or the GPU
+    /// out of memory.
+    #[error("the GPU reported an error: {0}")]
+    GpuError(String),
     #[error("failed to read back the rendered frame: {0}")]
     ReadbackFailed(String),
     #[error("failed to create a window surface: {0}")]
@@ -193,6 +201,8 @@ impl RenderError {
             Self::InvalidSize { .. } => "RENDER_INVALID_SIZE",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
+            Self::DeviceLost(_) => "RENDER_DEVICE_LOST",
+            Self::GpuError(_) => "RENDER_GPU_ERROR",
             Self::ReadbackFailed(_) => "RENDER_READBACK_ERROR",
             Self::SurfaceCreateFailed(_) => "RENDER_SURFACE_CREATE_ERROR",
             Self::SurfaceAcquireFailed(_) => "RENDER_SURFACE_ACQUIRE_ERROR",
