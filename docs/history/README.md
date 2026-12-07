@@ -102,3 +102,9 @@ Moving doors, skinned animation, spatial audio, required components, JPEG storag
 - [Phase 74 — Impostors, and the trail's full wood — done (2026-12-05)](phases-59-76.md#phase-74--impostors-and-the-trails-full-wood--done-2026-12-05)
 - [Phase 75 — Heightmap terrain with blended ground layers — done (2026-12-05)](phases-59-76.md#phase-75--heightmap-terrain-with-blended-ground-layers--done-2026-12-05)
 - [Phase 76 — Distance haze — done (2026-12-05)](phases-59-76.md#phase-76--distance-haze--done-2026-12-05)
+
+### [Phases 77–96: Engine health and trail M2](phases-77-96.md)
+
+Backstops for panics, GPU faults and runaway scripts (2026-12-07 on).
+
+- [Phase 77 — The error contract, everywhere — done (2026-12-07)](phases-77-96.md#phase-77--the-error-contract-everywhere--done-2026-12-07)
