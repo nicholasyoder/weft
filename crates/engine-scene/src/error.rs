@@ -195,6 +195,42 @@ pub enum SceneError {
         part: Option<String>,
         reason: String,
     },
+    /// A `Grounded` placement in a scene with no `Terrain` to settle it on
+    /// (ADR-0074). `entity` is the first one.
+    #[error(
+        "scene '{path}': entity '{entity}' is Grounded, but the scene has no Terrain to settle it on"
+    )]
+    GroundNoTerrain { path: String, entity: String },
+    /// A `Grounded` placement with a foot (or, without feet, its origin)
+    /// past every terrain's edge. `point` is the foot's world x and z.
+    #[error(
+        "scene '{path}': entity '{entity}' is Grounded, but its foot at x = {}, z = {} is off every terrain",
+        .point[0], .point[1]
+    )]
+    GroundOffTerrain {
+        path: String,
+        entity: String,
+        point: [f32; 2],
+    },
+    /// A terrain's heightmap that can't be read while settling `Grounded`
+    /// placements on it.
+    #[error(
+        "scene '{path}': can't settle Grounded entities on terrain '{terrain}': its heightmap '{hash}' failed to load: {source}"
+    )]
+    GroundHeightmap {
+        path: String,
+        terrain: String,
+        hash: String,
+        /// Boxed, as `PrefabParseFailed`'s is: an asset error is large.
+        #[source]
+        source: Box<engine_assets::AssetError>,
+    },
+    /// A world with `Grounded` placements settled without an `AssetsDir`
+    /// to read its terrains' heightmaps from: a `Sim` built in Rust.
+    #[error(
+        "scene '{path}': can't settle Grounded entities: no AssetsDir resource to read the terrain's heightmap from"
+    )]
+    GroundNoAssetStore { path: String },
 }
 
 impl SceneError {
@@ -214,6 +250,10 @@ impl SceneError {
             Self::InvalidInstance { .. } => "SCENE_PREFAB_INSTANCE_ERROR",
             Self::PrefabCycle { .. } => "SCENE_PREFAB_CYCLE",
             Self::PrefabIncludeCycle { .. } => "SCENE_PREFAB_INCLUDE_CYCLE",
+            Self::GroundNoTerrain { .. } => "SCENE_GROUND_NO_TERRAIN",
+            Self::GroundOffTerrain { .. } => "SCENE_GROUND_OFF_TERRAIN",
+            Self::GroundHeightmap { .. } => "SCENE_GROUND_HEIGHTMAP_ERROR",
+            Self::GroundNoAssetStore { .. } => "SCENE_GROUND_NO_ASSET_STORE",
         }
     }
 }

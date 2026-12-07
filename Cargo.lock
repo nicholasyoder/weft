@@ -971,6 +971,7 @@ dependencies = [
 name = "engine-scene"
 version = "0.1.0"
 dependencies = [
+ "engine-assets",
  "engine-core",
  "glam 0.33.6",
  "hecs",

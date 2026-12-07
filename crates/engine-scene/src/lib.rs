@@ -1,5 +1,6 @@
 pub mod error;
 mod format;
+mod ground;
 mod prefab;
 pub mod registry;
 
@@ -13,6 +14,7 @@ use engine_core::sim::Sim;
 /// packaging compares paths the same way.
 use engine_core::SceneName;
 pub use error::{PrefabUser, SceneError};
+pub use ground::settle_on_ground;
 pub use prefab::normalize as normalize_path;
 pub use registry::{ComponentLoader, ComponentRegistry, SystemRegistry};
 
@@ -106,6 +108,9 @@ pub fn load_with_files(
         builder.add(SceneName(entity.name.clone()));
         if let Some(prefab) = &entity.prefab {
             builder.add(ScenePrefab(prefab.clone()));
+        }
+        if let Some(anchor) = entity.anchor {
+            builder.add(engine_core::GroundAnchor(anchor));
         }
         let names: Vec<String> = entity.components.keys().cloned().collect();
         for (component_name, json) in entity.components {

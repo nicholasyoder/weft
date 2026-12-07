@@ -22,6 +22,16 @@ use crate::format::{EntityDef, PartOverrideDef, PrefabDef, PrefabFileDef, SceneD
 /// composed through the prefab layers rather than merged.
 const TRANSFORM: &str = "Transform";
 
+/// Settles a placement on the terrain (ADR-0074). Like `Transform`, it
+/// belongs to a placement, so a multi-part instance can set it, and it
+/// layers through the placement frames rather than the part overrides.
+const GROUNDED: &str = "Grounded";
+
+/// The components that belong to a placement rather than to one entity.
+fn placement(component: &str) -> bool {
+    component == TRANSFORM || component == GROUNDED
+}
+
 type Components = BTreeMap<String, toml::Value>;
 type PartOverrides = BTreeMap<String, PartOverrideDef>;
 
@@ -32,6 +42,10 @@ pub(crate) struct Expanded {
     /// if any. Dumped as `ScenePrefab`.
     pub prefab: Option<String>,
     pub components: BTreeMap<String, Value>,
+    /// For a `Grounded` entity expanded from a prefab, the composed
+    /// `Transform` of the placement that set it (ADR-0074), which every
+    /// entity of that placement settles with.
+    pub anchor: Option<Transform>,
 }
 
 /// Every prefab a scene can see, with where each was defined.
@@ -358,7 +372,7 @@ impl Library {
             return Ok(());
         }
         let part_names = || leaves.join(", ");
-        if let Some(component) = components.keys().find(|c| *c != TRANSFORM) {
+        if let Some(component) = components.keys().find(|c| !placement(c)) {
             return Err((
                 None,
                 format!(
@@ -379,12 +393,12 @@ impl Library {
                     ),
                 ));
             }
-            if overrides.components.contains_key(TRANSFORM) {
+            if let Some(component) = overrides.components.keys().find(|c| placement(c)) {
                 return Err((
                     Some(part.clone()),
                     format!(
-                        "overrides `Transform` on part '{part}'; a part's placement comes from \
-                         the prefab, and the instance's own Transform moves every part"
+                        "overrides `{component}` on part '{part}'; a part's placement comes from \
+                         the prefab, and the instance's own {component} applies to every part"
                     ),
                 ));
             }
@@ -479,6 +493,7 @@ impl Library {
             return Ok(vec![Expanded {
                 name: entity.name.clone(),
                 prefab: None,
+                anchor: None,
                 components: entity
                     .components
                     .iter()
@@ -507,7 +522,7 @@ impl Library {
             .into_iter()
             .map(|leaf| {
                 let name = join(&entity.name, &leaf.path);
-                let components =
+                let (components, anchor) =
                     layer(&leaf.layers, &leaf.frames).map_err(|reason| match reason {
                         LayerError::Transform(source) => SceneError::ComponentDeserializeFailed {
                             path: path_str.to_string(),
@@ -531,6 +546,7 @@ impl Library {
                     name,
                     prefab: Some(leaf.prefab.to_string()),
                     components,
+                    anchor,
                 })
             })
             .collect()
@@ -614,14 +630,19 @@ enum LayerError {
 /// the instance's placement, then the prefab's shared frame, then the
 /// part's. A single `Transform` is passed through untouched, so a placement
 /// with nothing to compose is byte-identical to writing it out by hand.
+///
+/// `Grounded` (ADR-0074) also goes through the frames: field by field, an
+/// outer frame's fields winning, and anchored at the innermost frame that
+/// sets it. That frame's composed `Transform` is returned with the
+/// components: the placement every entity it spawns settles with.
 fn layer(
     layers: &[&BTreeMap<String, toml::Value>],
     frames: &[&BTreeMap<String, toml::Value>],
-) -> Result<BTreeMap<String, Value>, LayerError> {
+) -> Result<(BTreeMap<String, Value>, Option<Transform>), LayerError> {
     let mut components: BTreeMap<String, Value> = BTreeMap::new();
     for layer in layers.iter().rev() {
         for (name, value) in layer.iter() {
-            if name == TRANSFORM {
+            if placement(name) {
                 continue;
             }
             match (components.get_mut(name), to_json(value)) {
@@ -640,12 +661,9 @@ fn layer(
             components.insert(TRANSFORM.to_string(), to_json(only));
         }
         [outer, inner @ ..] => {
-            let parse = |v: &toml::Value| {
-                serde_json::from_value::<Transform>(to_json(v)).map_err(LayerError::Transform)
-            };
-            let mut composed = parse(outer)?;
+            let mut composed = parse_transform(outer)?;
             for inner in inner {
-                composed = compose(&composed, &parse(inner)?).ok_or(LayerError::Shear)?;
+                composed = compose(&composed, &parse_transform(inner)?).ok_or(LayerError::Shear)?;
             }
             components.insert(
                 TRANSFORM.to_string(),
@@ -653,7 +671,32 @@ fn layer(
             );
         }
     }
-    Ok(components)
+
+    let Some(innermost) = frames.iter().rposition(|f| f.contains_key(GROUNDED)) else {
+        return Ok((components, None));
+    };
+    let mut grounded = Value::Object(serde_json::Map::new());
+    for frame in frames.iter().rev() {
+        let Some(value) = frame.get(GROUNDED) else {
+            continue;
+        };
+        match (&mut grounded, to_json(value)) {
+            (Value::Object(inner), Value::Object(outer)) => inner.extend(outer),
+            (_, value) => grounded = value,
+        }
+    }
+    components.insert(GROUNDED.to_string(), grounded);
+    let mut anchor = Transform::default();
+    for frame in &frames[..=innermost] {
+        if let Some(t) = frame.get(TRANSFORM) {
+            anchor = compose(&anchor, &parse_transform(t)?).ok_or(LayerError::Shear)?;
+        }
+    }
+    Ok((components, Some(anchor)))
+}
+
+fn parse_transform(v: &toml::Value) -> Result<Transform, LayerError> {
+    serde_json::from_value::<Transform>(to_json(v)).map_err(LayerError::Transform)
 }
 
 /// `parent` applied to `child`: the child's frame placed in the parent's.

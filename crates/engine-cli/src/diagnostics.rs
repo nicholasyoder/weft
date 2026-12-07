@@ -419,7 +419,26 @@ impl CliError {
                     context["part"] = part.as_str().into();
                 }
             }
-            SceneError::ReadFailed { .. } | SceneError::ParseFailed { .. } => {}
+            SceneError::GroundNoTerrain { entity, .. } => {
+                context["entity"] = entity.as_str().into();
+            }
+            SceneError::GroundOffTerrain { entity, point, .. } => {
+                context["entity"] = entity.as_str().into();
+                context["point"] = serde_json::json!(point);
+            }
+            SceneError::GroundHeightmap {
+                terrain,
+                hash,
+                source,
+                ..
+            } => {
+                context["terrain"] = terrain.as_str().into();
+                context["hash"] = hash.as_str().into();
+                context["cause"] = source.code().into();
+            }
+            SceneError::ReadFailed { .. }
+            | SceneError::ParseFailed { .. }
+            | SceneError::GroundNoAssetStore { .. } => {}
         }
         Self::new(source.code(), source.to_string()).with_context(context)
     }

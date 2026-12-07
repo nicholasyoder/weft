@@ -120,6 +120,8 @@ fn build(
 
     sim.resources
         .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
+    engine_scene::settle_on_ground(&mut sim, scene)
+        .map_err(|e| CliError::from_scene_error(scene, &e))?;
 
     // Opens the real audio device once, up front — doesn't need
     // `ActiveEventLoop` the way the window does, so there's no need to

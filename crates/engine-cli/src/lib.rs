@@ -86,6 +86,12 @@ impl SimSource {
         };
         sim.resources
             .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
+        // Grounded placements onto the terrain (ADR-0074), before the
+        // first tick and the tick-0 dump.
+        if let SimSource::Scene(path) = self {
+            engine_scene::settle_on_ground(&mut sim, path)
+                .map_err(|e| CliError::from_scene_error(path, &e))?;
+        }
         Ok((sim, dumpers, prefab_files))
     }
 
