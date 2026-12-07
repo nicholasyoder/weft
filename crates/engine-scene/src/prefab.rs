@@ -22,7 +22,7 @@ use crate::format::{EntityDef, PartOverrideDef, PrefabDef, PrefabFileDef, SceneD
 /// composed through the prefab layers rather than merged.
 const TRANSFORM: &str = "Transform";
 
-/// Settles a placement on the terrain (ADR-0074). Like `Transform`, it
+/// Settles a placement on the terrain (ADR-0075). Like `Transform`, it
 /// belongs to a placement, so a multi-part instance can set it, and it
 /// layers through the placement frames rather than the part overrides.
 const GROUNDED: &str = "Grounded";
@@ -43,7 +43,7 @@ pub(crate) struct Expanded {
     pub prefab: Option<String>,
     pub components: BTreeMap<String, Value>,
     /// For a `Grounded` entity expanded from a prefab, the composed
-    /// `Transform` of the placement that set it (ADR-0074), which every
+    /// `Transform` of the placement that set it (ADR-0075), which every
     /// entity of that placement settles with.
     pub anchor: Option<Transform>,
 }
@@ -631,7 +631,7 @@ enum LayerError {
 /// part's. A single `Transform` is passed through untouched, so a placement
 /// with nothing to compose is byte-identical to writing it out by hand.
 ///
-/// `Grounded` (ADR-0074) also goes through the frames: field by field, an
+/// `Grounded` (ADR-0075) also goes through the frames: field by field, an
 /// outer frame's fields winning, and anchored at the innermost frame that
 /// sets it. That frame's composed `Transform` is returned with the
 /// components: the placement every entity it spawns settles with.

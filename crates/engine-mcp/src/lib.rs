@@ -153,6 +153,17 @@ pub struct RenderParams {
     pub width: Option<u32>,
     /// Output image height in pixels. Defaults to 256.
     pub height: Option<u32>,
+    /// Frames of the final world to render on one context, the image being
+    /// the last; `stats.timing` reports their median CPU and GPU times
+    /// (the first frame, which uploads every asset, apart). Defaults to 1.
+    pub frames: Option<u32>,
+    /// Time each frame as if the camera had moved: every view culled and
+    /// every shadow view drawn again. Defaults to false.
+    pub moving: Option<bool>,
+    /// Time each pass on the GPU with timestamp queries
+    /// (`stats.timing.gpu_ms`). Defaults to true; false leaves every GPU
+    /// value null.
+    pub gpu_times: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -416,14 +427,19 @@ impl WeftServer {
         let width = p.width.unwrap_or(default_width);
         let height = p.height.unwrap_or(default_height);
 
-        match self.game.render_scene(
+        let repeat = engine_cli::FrameRepeat {
+            frames: p.frames.unwrap_or(1),
+            moving: p.moving.unwrap_or(false),
+            gpu: p.gpu_times.unwrap_or(true),
+        };
+        match self.game.render_scene_timed(
             p.scene.as_ref(),
             seed,
             ticks,
-            width,
-            height,
+            (width, height),
             &assets_dir,
             p.to.as_ref(),
+            repeat,
         ) {
             Ok(stats) => ok(json!({
                 "status": "ok",
@@ -526,7 +542,7 @@ impl WeftServer {
     /// PNG file — the same operation as `engine render`.
     #[tool(
         name = "weft_render",
-        description = "Load a scene file, run it, and render the final world state to a PNG file."
+        description = "Load a scene file, run it, and render the final world state to a PNG file. Reports what the frame drew and how long it took (stats.timing: CPU ms per step, GPU ms per pass); frames > 1 renders that many and reports medians."
     )]
     async fn render(&self, Parameters(p): Parameters<RenderParams>) -> CallToolResult {
         self.blocking(move |server| server.render_now(p)).await

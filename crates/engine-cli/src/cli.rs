@@ -72,6 +72,19 @@ enum Command {
         width: u32,
         #[arg(long, default_value_t = 256)]
         height: u32,
+        /// Render this many frames of the final world on one context and
+        /// report their median times in `stats.timing` (the image is the
+        /// last frame's): the first frame uploads every asset.
+        #[arg(long, default_value_t = 1)]
+        frames: u32,
+        /// Time each frame as if the camera had moved: every view is
+        /// culled and every shadow view drawn again.
+        #[arg(long)]
+        moving: bool,
+        /// Don't time the passes on the GPU (timestamp queries): every
+        /// GPU value is null.
+        #[arg(long)]
+        no_gpu_times: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -93,6 +106,13 @@ enum Command {
         /// keyboard.
         #[arg(long)]
         max_ticks: Option<u64>,
+        /// Print a frame-time line to stderr every second: the frame rate,
+        /// and CPU and GPU milliseconds per step and pass.
+        #[arg(long)]
+        frame_times: bool,
+        /// Don't time the passes on the GPU (see `render --no-gpu-times`).
+        #[arg(long)]
+        no_gpu_times: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -402,6 +422,9 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             ticks,
             width,
             height,
+            frames,
+            moving,
+            no_gpu_times,
             format,
         } => commands::render::run(
             game,
@@ -410,8 +433,12 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             &assets_dir,
             seed,
             ticks,
-            width,
-            height,
+            (width, height),
+            engine_render::FrameRepeat {
+                frames,
+                moving,
+                gpu: !no_gpu_times,
+            },
             format,
         ),
         Command::Mix {
@@ -439,15 +466,17 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             width,
             height,
             max_ticks,
+            frame_times,
+            no_gpu_times,
             format,
         } => commands::play::run(
             game,
             &scene,
             seed,
             &assets_dir,
-            width,
-            height,
+            (width, height),
             max_ticks,
+            (frame_times, !no_gpu_times),
             format,
         ),
         Command::Import {

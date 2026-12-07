@@ -1,4 +1,4 @@
-//! Placing things on terrain from a scene (ADR-0074): a `Grounded`
+//! Placing things on terrain from a scene (ADR-0075): a `Grounded`
 //! placement is settled onto the scene's `Terrain` when the scene loads, so
 //! a tree's roots reach the ground wherever the ground is, whatever the
 //! slope and however the tree is turned.
@@ -11,7 +11,7 @@ use crate::Transform;
 pub const MAX_GROUNDED_FEET: usize = 64;
 
 /// Settles a placement onto the scene's terrain when the scene loads
-/// (ADR-0074).
+/// (ADR-0075).
 ///
 /// `feet` are points in the placement's own space (its `Transform` scales
 /// and turns them), the parts of the thing that must reach the ground: the

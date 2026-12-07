@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Instant;
 
 use super::core::check_msaa_supported;
 use super::extract::ExtractedScene;
@@ -7,6 +8,7 @@ use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCac
 use super::post::FrameTargets;
 use super::shadows::{encode_shadow_passes, shadow_view_batches, ShadowCasters};
 use super::shadows::{ShadowTarget, ShadowViewDraws};
+use super::timing::{lap, GpuTimer, Mark, Section};
 use super::RenderContext;
 use crate::batch::{
     frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform,
@@ -16,6 +18,7 @@ use crate::drawables::{
     ViewMemo, ViewSlot, WorldLod, NO_MATERIAL,
 };
 use crate::error::RenderError;
+use crate::timing::CpuTimes;
 
 impl RenderContext {
     /// Records one frame into `encoder`: the shadow pass, the main 3D pass
@@ -24,7 +27,9 @@ impl RenderContext {
     /// submit or present — that's the caller's job, since the offscreen
     /// path needs to append a copy-to-buffer step to the same encoder
     /// before submitting, while the windowed path just submits and
-    /// presents.
+    /// presents. Each step's CPU time goes into `cpu`, measured from
+    /// `since` (ADR-0075), and the passes are timed on the GPU when the
+    /// context's timer is running (`GpuTimer::begin_frame`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
@@ -35,6 +40,7 @@ impl RenderContext {
         width: u32,
         height: u32,
         assets_dir: &Path,
+        (cpu, since): (&mut CpuTimes, &mut Instant),
     ) -> Result<(), RenderError> {
         // The drawables `extract_scene` synced (ADR-0058), out of `self`
         // while the frame draws from them, and back whatever happens.
@@ -47,6 +53,7 @@ impl RenderContext {
             color_format,
             (width, height),
             assets_dir,
+            (cpu, since),
         );
         self.drawable_cache = cache;
         result
@@ -64,6 +71,7 @@ impl RenderContext {
         color_format: wgpu::TextureFormat,
         (width, height): (u32, u32),
         assets_dir: &Path,
+        (cpu, since): (&mut CpuTimes, &mut Instant),
     ) -> Result<(), RenderError> {
         let lights = &scene.lights;
         let msaa = scene.msaa;
@@ -83,9 +91,11 @@ impl RenderContext {
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
         // below then rewrites.
+        cpu.prepare += lap(since);
         if !scene.probes.is_empty() {
             self.ensure_probes(&scene.probes, cache, lights, &asset_store)?;
         }
+        cpu.probes = lap(since);
         let device = &self.core.device;
         let queue = &self.core.queue;
 
@@ -131,6 +141,7 @@ impl RenderContext {
             &self.pipelines,
             self.shared.draw_stride,
         );
+        cpu.prepare += lap(since);
         let views = view_batches(cache, scene, &shadow_targets, &mut self.stats);
         let tables = cache.tables.as_ref().expect("built by frame_tables");
         let draw_bind_group = DrawBuffers::upload(
@@ -145,12 +156,16 @@ impl RenderContext {
         // recorded once the frame is encoded.
         let (shadow_views, drawn_layers) =
             self.shadows.views_to_draw(&shadow_targets, views.shadow);
+        cpu.cull = lap(since);
+        let timer = &self.timer;
         encode_shadow_passes(
             encoder,
             &draw_bind_group,
             &tables.shadow_keys,
             &shadow_views,
+            |i| timer.pass(Mark::Shadow(i)),
         );
+        cpu.shadow = lap(since);
 
         // The environment's lighting (ADR-0031). The crossfade's second
         // map is prefiltered as soon as it appears, even at blend 0, so
@@ -176,6 +191,7 @@ impl RenderContext {
         let lights_bind_group =
             self.lighting
                 .bind_group(device, &self.shadows, &self.ibl, &self.probes);
+        cpu.upload = lap(since);
         encode_main_pass(
             encoder,
             self.post.targets(),
@@ -189,7 +205,9 @@ impl RenderContext {
             &main_pipelines,
             sky_bind_group.as_ref(),
             particle_draws.as_ref(),
+            &self.timer,
         );
+        cpu.main = lap(since);
 
         // Bloom (ADR-0038) and the tone map, into `color_view`.
         self.post.encode(
@@ -199,7 +217,9 @@ impl RenderContext {
             color_format,
             &tonemap_pipeline,
             scene.tonemap,
+            &self.timer,
         );
+        cpu.post = lap(since);
 
         // UI pass: drawn onto the tone-mapped output, so text colors land
         // exactly as authored (rendering design doc, step 7).
@@ -213,6 +233,7 @@ impl RenderContext {
             &scene.texts,
             (width, height),
             &asset_store,
+            &self.timer,
         )?;
 
         // Drop what entities no longer drawn held: their joint buffers
@@ -228,6 +249,8 @@ impl RenderContext {
 
         // The frame is encoded: the layers it draws hold its views' depth.
         self.shadows.remember(drawn_layers);
+        self.shadow_targets = shadow_targets.len();
+        cpu.ui = lap(since);
         Ok(())
     }
 }
@@ -353,7 +376,9 @@ struct MainPassDraws<'a> {
 }
 
 /// Records the main pass into `targets`: the meshes, then the sky
-/// (ADR-0025) and the particles (ADR-0039), each when there are any.
+/// (ADR-0025) and the particles (ADR-0039), each when there are any. The
+/// pass is timed by `timer`, and each run of draws of one `Section` from
+/// its first draw (ADR-0075).
 fn encode_main_pass(
     encoder: &mut wgpu::CommandEncoder,
     targets: &FrameTargets,
@@ -361,6 +386,7 @@ fn encode_main_pass(
     pipelines: &MainPipelines,
     sky: Option<&wgpu::BindGroup>,
     particles: Option<&ParticleDraws>,
+    timer: &GpuTimer,
 ) {
     // With MSAA, draw into the multisampled target and resolve (average
     // each pixel's samples) into `hdr_view` at the end of the pass, before
@@ -384,8 +410,10 @@ fn encode_main_pass(
             store,
         },
         Some((&targets.depth_view, wgpu::StoreOp::Store)),
+        timer.pass(Mark::Main),
     );
 
+    let mut section = None;
     draw_mesh_batches(
         &mut pass,
         meshes.batches,
@@ -393,11 +421,19 @@ fn encode_main_pass(
         meshes.draws,
         meshes.view,
         meshes.lights,
+        |pass, key| {
+            let this = pipelines.section(&key.pipeline);
+            if section != Some(this) {
+                timer.section(pass, this);
+                section = Some(this);
+            }
+        },
     );
 
     // Sky last, so the depth test rejects every pixel geometry already
     // covered (ADR-0025).
     if let Some(sky_bind_group) = sky {
+        timer.section(&mut pass, Section::Sky);
         pass.set_pipeline(&pipelines.sky);
         pass.set_bind_group(0, sky_bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -408,6 +444,7 @@ fn encode_main_pass(
     // place. Into the multisampled target, so the depth test is per sample
     // like the meshes'.
     if let Some((instances, draws)) = particles {
+        timer.section(&mut pass, Section::Particles);
         pass.set_pipeline(&pipelines.particles);
         pass.set_vertex_buffer(0, instances.slice(..));
         for (bind_group, range) in draws {
@@ -587,13 +624,15 @@ fn frame_tables(
 /// Begins a pass that draws into the color `targets`, each a view and an
 /// optional MSAA resolve target, all with the same `ops`. With `depth`,
 /// the depth attachment is cleared to 1.0 and stored or discarded as it
-/// says. No stencil, timestamps or queries.
+/// says. No stencil or occlusion queries; `timestamps` times the pass
+/// (`GpuTimer::pass`, ADR-0075).
 pub(super) fn color_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
     targets: &[(&wgpu::TextureView, Option<&wgpu::TextureView>)],
     ops: wgpu::Operations<wgpu::Color>,
     depth: Option<(&wgpu::TextureView, wgpu::StoreOp)>,
+    timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     let color_attachments: Vec<_> = targets
         .iter()
@@ -610,24 +649,25 @@ pub(super) fn color_pass<'e>(
         label: Some(label),
         color_attachments: &color_attachments,
         depth_stencil_attachment: depth.map(|(view, store)| depth_attachment(view, store)),
-        timestamp_writes: None,
+        timestamp_writes: timestamps,
         occlusion_query_set: None,
         multiview_mask: None,
     })
 }
 
 /// Begins a depth-only pass (the shadow views'): `target` cleared to 1.0
-/// and stored.
+/// and stored, timed by `timestamps` when given.
 pub(super) fn depth_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
     target: &wgpu::TextureView,
+    timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[],
         depth_stencil_attachment: Some(depth_attachment(target, wgpu::StoreOp::Store)),
-        timestamp_writes: None,
+        timestamp_writes: timestamps,
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -653,7 +693,8 @@ fn depth_attachment(
 /// the draw buffers `draws`, its material textures, and the lighting. A
 /// skinned draw's joints are group 2 and its lights group 3 (ADR-0015). A
 /// `skin` with no `JointPalette` yet draws static, in bind pose
-/// (`mesh_buffers_for`).
+/// (`mesh_buffers_for`). `before` sees each batch's class before it draws
+/// (the main pass times its sections there, ADR-0075).
 pub(super) fn draw_mesh_batches(
     pass: &mut wgpu::RenderPass,
     batches: &[Batch],
@@ -661,10 +702,12 @@ pub(super) fn draw_mesh_batches(
     draws: &wgpu::BindGroup,
     view: u32,
     lights: &wgpu::BindGroup,
+    mut before: impl FnMut(&mut wgpu::RenderPass, &DrawKey),
 ) {
     let mut state = PassState::default();
     for batch in batches {
         let key = &keys[batch.class as usize];
+        before(pass, key);
         state.pipeline(pass, &key.pipeline);
         state.bind(pass, 0, draws, &[view, key.material]);
         state.bind(pass, 1, key.textures.as_ref().unwrap(), &[]);

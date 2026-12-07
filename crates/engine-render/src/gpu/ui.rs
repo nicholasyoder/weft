@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 
 use super::frame::color_pass;
 use super::pipelines::build_pipeline;
+use super::timing::{GpuTimer, Mark};
 use super::uniforms::ScreenUniform;
 use super::CACHE_CAPACITY;
 use crate::error::RenderError;
@@ -144,6 +145,7 @@ impl UiResources {
         texts: &[TextDrawable],
         (width, height): (u32, u32),
         asset_store: &engine_assets::AssetStore,
+        timer: &GpuTimer,
     ) -> Result<(), RenderError> {
         let mut ui_buffers: Vec<(wgpu::Buffer, wgpu::Buffer, u32)> = Vec::new();
         let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
@@ -154,7 +156,9 @@ impl UiResources {
             load: wgpu::LoadOp::Load,
             store: wgpu::StoreOp::Store,
         };
-        let mut pass = color_pass(encoder, "weft-ui-pass", &[(color_view, None)], ops, None);
+        let timestamps = timer.pass(Mark::Ui);
+        let targets = [(color_view, None)];
+        let mut pass = color_pass(encoder, "weft-ui-pass", &targets, ops, None, timestamps);
 
         let screen_uniform = ScreenUniform {
             size: [width as f32, height as f32],

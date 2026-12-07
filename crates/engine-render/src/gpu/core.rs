@@ -130,8 +130,12 @@ impl GraphicsCore {
         // WebGPU's guaranteed 1 and 4 (radv adds 2 and 8, lavapipe adds 8)
         // for a `Camera.msaa` that asks for them (ADR-0032). Requested only
         // when offered, so no adapter is turned away for lacking it.
-        let required_features =
-            adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        // Timestamp queries, around passes and inside them, time a frame's
+        // passes on the GPU (ADR-0075); without them GPU times are null.
+        let required_features = adapter.features()
+            & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                | wgpu::Features::TIMESTAMP_QUERY
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("weft-render-device"),

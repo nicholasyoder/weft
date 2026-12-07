@@ -44,8 +44,8 @@ fn scene(position: [f32; 3], target: [f32; 3], sun: [f32; 3], entities: &str) ->
     )
 }
 
-/// Renders `text` at 128×128 and returns `--format json`'s `stats` and the
-/// image.
+/// Renders `text` at 128×128 and returns `--format json`'s `stats`, its
+/// measured `timing` left out (ADR-0075), and the image.
 fn render(dir: &Path, name: &str, text: &str) -> (serde_json::Value, image::RgbaImage) {
     let path = dir.join(format!("{name}.toml"));
     std::fs::write(&path, text).unwrap();
@@ -67,7 +67,8 @@ fn render(dir: &Path, name: &str, text: &str) -> (serde_json::Value, image::Rgba
         "render failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    json["stats"].as_object_mut().unwrap().remove("timing");
     (
         json["stats"].clone(),
         image::open(&out).unwrap().into_rgba8(),

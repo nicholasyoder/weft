@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use super::frame::color_pass;
 use super::pipelines::fullscreen_pipeline;
+use super::timing::{GpuTimer, Mark};
 use super::uniforms::TonemapParams;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
 use crate::components::Tonemap;
@@ -291,7 +292,9 @@ impl PostResources {
     /// of every level, which the tone-map pass averages and mixes in.
     ///
     /// The tone-map pass: HDR radiance → `color_view`'s format. Every
-    /// output pixel is overwritten, so the clear value never shows.
+    /// output pixel is overwritten, so the clear value never shows. Each
+    /// pass is timed by `timer` (ADR-0075).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &self,
         queue: &wgpu::Queue,
@@ -300,6 +303,7 @@ impl PostResources {
         color_format: wgpu::TextureFormat,
         tonemap_pipeline: &wgpu::RenderPipeline,
         tonemap: TonemapSettings,
+        timer: &GpuTimer,
     ) {
         let targets = self.targets();
         if tonemap.bloom > 0.0 {
@@ -308,7 +312,8 @@ impl PostResources {
                     load,
                     store: wgpu::StoreOp::Store,
                 };
-                let mut pass = color_pass(encoder, label, &[(target, None)], ops, None);
+                let timestamps = timer.pass(Mark::Bloom);
+                let mut pass = color_pass(encoder, label, &[(target, None)], ops, None, timestamps);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, source, &[]);
                 pass.draw(0..3, 0..1);
@@ -360,6 +365,7 @@ impl PostResources {
             &[(color_view, None)],
             ops,
             None,
+            timer.pass(Mark::Tonemap),
         );
         pass.set_pipeline(tonemap_pipeline);
         pass.set_bind_group(0, &targets.tonemap_bind_group, &[]);

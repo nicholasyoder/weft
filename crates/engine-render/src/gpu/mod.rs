@@ -12,11 +12,13 @@ mod shadows;
 mod sky;
 #[cfg(test)]
 mod test_support;
+mod timing;
 mod ui;
 mod uniforms;
 
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::time::Instant;
 
 use self::core::supported_msaa_counts;
 use self::extract::extract_scene;
@@ -26,14 +28,18 @@ use self::particles_gpu::ParticleResources;
 use self::pipelines::PipelineCache;
 use self::post::PostResources;
 use self::probes::ProbeResources;
-use self::resources::{read_back, AssetCaches, SharedResources};
+use self::resources::{copy_out, AssetCaches, SharedResources};
 use self::shadows::ShadowResources;
 use self::sky::SkyResources;
+pub(crate) use self::timing::lap;
+use self::timing::GpuTimer;
+pub(crate) use self::timing::Pending;
 use self::ui::UiResources;
 use crate::batch::{DrawBuffers, RenderStats};
 use crate::drawables::DrawableCache;
 use crate::error::RenderError;
 use crate::terrain::TerrainGpu;
+use crate::timing::{CpuTimes, FrameTiming};
 use engine_core::EnvironmentSettings;
 
 pub(crate) use self::core::GraphicsCore;
@@ -88,6 +94,12 @@ pub struct RenderContext {
     main_draws: Option<DrawBuffers>,
     /// What the last frame drew.
     stats: RenderStats,
+    /// The last frame's times, offscreen (ADR-0075).
+    last_timing: Option<FrameTiming>,
+    /// How many shadow targets the last frame had, timed or not.
+    shadow_targets: usize,
+    /// Timestamp queries around and inside the frame's passes.
+    timer: GpuTimer,
     /// Which `Camera.msaa` sample counts this device can draw the main
     /// pass at (ADR-0032), checked before any pipeline is built for one.
     msaa_supported: Vec<u32>,
@@ -139,6 +151,9 @@ impl RenderContext {
             drawable_cache: DrawableCache::default(),
             main_draws: None,
             stats: RenderStats::default(),
+            last_timing: None,
+            shadow_targets: 0,
+            timer: GpuTimer::new(device, queue),
             msaa_supported: supported_msaa_counts(&core.adapter, device),
             assets: AssetCaches::new(device),
             terrain: TerrainGpu::new(device, &shared.draw_layout, &lighting.layout),
@@ -166,6 +181,45 @@ impl RenderContext {
     /// culled drawables, per kind of pass.
     pub fn last_stats(&self) -> RenderStats {
         self.stats
+    }
+
+    /// The last offscreen frame's CPU and GPU times (ADR-0075).
+    pub fn last_timing(&self) -> Option<&FrameTiming> {
+        self.last_timing.as_ref()
+    }
+
+    /// Times this context's frames on the GPU with timestamp queries, or
+    /// stops (ADR-0075). On by default, where the adapter can.
+    pub fn set_gpu_timing(&mut self, enabled: bool) {
+        self.timer.set_enabled(enabled);
+    }
+
+    /// What this context's GPU times come from: `"passes"`, `"sections"`
+    /// (also inside the main pass), or `None` when GPU timing is off or
+    /// the adapter has no timestamp queries
+    /// ([`crate::RenderTiming::gpu_timestamps`]).
+    pub fn gpu_timestamps(&self) -> Option<&'static str> {
+        self.timer.source()
+    }
+
+    /// Forgets what each view saw and what each shadow layer holds, as a
+    /// camera that moved would (ADR-0075): the next frame culls every view
+    /// and draws every shadow view again. Changes nothing drawn.
+    pub fn forget_views(&mut self) {
+        self.drawable_cache.views.clear();
+        self.shadows.forget_layers();
+    }
+
+    /// A window's frame was submitted: its CPU times, and its timestamps
+    /// to read when the GPU is done (`collect_timings`).
+    pub(crate) fn frame_submitted(&mut self, pending: Option<Pending>, cpu: CpuTimes) {
+        self.timer.submitted(pending, cpu);
+    }
+
+    /// A window's frames whose GPU work has finished since the last call,
+    /// oldest first. Doesn't wait.
+    pub(crate) fn collect_timings(&mut self) -> Vec<FrameTiming> {
+        self.timer.collect(&self.core.device)
     }
 
     pub(crate) fn device(&self) -> &wgpu::Device {
@@ -236,6 +290,9 @@ fn render_offscreen(
     environment: EnvironmentSettings,
 ) -> Result<image::RgbaImage, RenderError> {
     check_size(&ctx.core.device, width, height)?;
+    let mut cpu = CpuTimes::default();
+    let start = Instant::now();
+    let mut since = start;
     let scene = extract_scene(
         world,
         width,
@@ -245,6 +302,7 @@ fn render_offscreen(
         &mut ctx.terrain.geometries,
         Some(assets_dir),
     )?;
+    cpu.extract = lap(&mut since);
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("weft-color-target"),
@@ -268,6 +326,7 @@ fn render_offscreen(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("weft-render-encoder"),
         });
+    ctx.timer.begin_frame();
     ctx.draw(
         &mut encoder,
         &scene,
@@ -276,15 +335,27 @@ fn render_offscreen(
         width,
         height,
         assets_dir,
+        (&mut cpu, &mut since),
     )?;
-    read_back(
+    let readback = copy_out(
         &ctx.core.device,
-        &ctx.core.queue,
-        encoder,
+        &mut encoder,
         &color_texture,
         width,
         height,
-    )
+    );
+    let pending = ctx.timer.finish(&mut encoder, ctx.shadow_targets);
+    ctx.core.queue.submit(std::iter::once(encoder.finish()));
+    cpu.submit = lap(&mut since);
+    let image = readback.read(&ctx.core.device)?;
+    cpu.readback = Some(lap(&mut since));
+    cpu.total = since.duration_since(start).as_secs_f64() * 1e3;
+    let gpu = match pending {
+        Some(pending) => Some(ctx.timer.read(&ctx.core.device, pending)?),
+        None => None,
+    };
+    ctx.last_timing = Some(FrameTiming { cpu, gpu });
+    Ok(image)
 }
 
 /// `RENDER_INVALID_SIZE` unless each side is from 1 to the device's
@@ -303,6 +374,10 @@ pub(crate) fn check_size(
     }
 }
 
+/// Records a frame into `color_view`, returning its commands and, when
+/// it's timed on the GPU, its timestamps to read once it's submitted
+/// (`RenderContext::frame_submitted`). Its CPU times go into `cpu` from
+/// `since`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_to_surface(
     ctx: &mut RenderContext,
@@ -313,7 +388,8 @@ pub(crate) fn draw_to_surface(
     height: u32,
     assets_dir: &Path,
     environment: EnvironmentSettings,
-) -> Result<wgpu::CommandBuffer, RenderError> {
+    (cpu, since): (&mut CpuTimes, &mut Instant),
+) -> Result<(wgpu::CommandBuffer, Option<Pending>), RenderError> {
     let scene = extract_scene(
         world,
         width,
@@ -323,12 +399,14 @@ pub(crate) fn draw_to_surface(
         &mut ctx.terrain.geometries,
         Some(assets_dir),
     )?;
+    cpu.extract = lap(since);
     let mut encoder = ctx
         .core
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("weft-window-render-encoder"),
         });
+    ctx.timer.begin_frame();
     ctx.draw(
         &mut encoder,
         &scene,
@@ -337,8 +415,10 @@ pub(crate) fn draw_to_surface(
         width,
         height,
         assets_dir,
+        (cpu, since),
     )?;
-    Ok(encoder.finish())
+    let pending = ctx.timer.finish(&mut encoder, ctx.shadow_targets);
+    Ok((encoder.finish(), pending))
 }
 
 #[cfg(test)]
@@ -347,6 +427,16 @@ mod tests {
 
     fn context() -> RenderContext {
         RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap()
+    }
+
+    fn timed_context() -> RenderContext {
+        context()
+    }
+
+    fn untimed_context() -> RenderContext {
+        let mut ctx = context();
+        ctx.set_gpu_timing(false);
+        ctx
     }
 
     fn render(ctx: &mut RenderContext) -> Result<image::RgbaImage, RenderError> {
@@ -360,6 +450,63 @@ mod tests {
             Path::new("assets"),
             EnvironmentSettings::default(),
         )
+    }
+
+    #[test]
+    fn a_frame_is_timed_on_the_cpu_and_on_the_gpu_when_asked_and_the_adapter_can() {
+        let mut ctx = timed_context();
+        let timed = render(&mut ctx).unwrap();
+        let timing = ctx.last_timing().unwrap().clone();
+        assert!(timing.cpu.total > 0.0);
+        assert!(timing.cpu.readback.is_some() && timing.cpu.acquire.is_none());
+        assert_eq!(timing.gpu.is_some(), ctx.gpu_timestamps().is_some());
+        if let Some(gpu) = &timing.gpu {
+            assert!(gpu.frame >= gpu.main, "{gpu:?}");
+            assert_eq!(gpu.ui, None);
+        }
+
+        // Without timestamp queries, or not asked: no GPU times, the same
+        // pixels.
+        let mut unsupported = timed_context();
+        unsupported.timer = GpuTimer::without_queries();
+        unsupported.set_gpu_timing(true);
+        for mut untimed in [unsupported, untimed_context()] {
+            assert_eq!(untimed.gpu_timestamps(), None);
+            let pixels = render(&mut untimed).unwrap();
+            let timing = untimed.last_timing().unwrap();
+            assert!(timing.gpu.is_none());
+            assert!(timing.cpu.total > 0.0);
+            assert_eq!(pixels, timed);
+        }
+    }
+
+    #[test]
+    fn forgetting_the_views_redraws_every_shadow_view_and_changes_nothing_drawn() {
+        let mut ctx = timed_context();
+        let mut world = hecs::World::new();
+        world.spawn(test_support::camera_at(glam::Vec3::new(0.0, 2.0, 5.0)));
+        world.spawn(test_support::sun());
+        world.spawn(test_support::cube_at(glam::Vec3::ZERO));
+        let frame = |ctx: &mut RenderContext| {
+            let env = EnvironmentSettings::default();
+            let image =
+                render_scene_with_context(ctx, &world, 32, 32, Path::new("assets"), env).unwrap();
+            (image, ctx.last_stats(), ctx.last_timing().unwrap().clone())
+        };
+        let (first, stats, _) = frame(&mut ctx);
+        assert_eq!(stats.shadow.views, 4);
+        // Unchanged, the shadow layers hold their depth and aren't drawn.
+        let (still, still_stats, timing) = frame(&mut ctx);
+        if let Some(gpu) = &timing.gpu {
+            assert_eq!(gpu.shadow_views, vec![None; 4]);
+        }
+        ctx.forget_views();
+        let (moved, moved_stats, timing) = frame(&mut ctx);
+        if let Some(gpu) = &timing.gpu {
+            assert!(gpu.shadow_views.iter().all(Option::is_some), "{gpu:?}");
+        }
+        assert_eq!((&still, &moved), (&first, &first));
+        assert_eq!((still_stats, moved_stats), (stats, stats));
     }
 
     #[test]

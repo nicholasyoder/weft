@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use super::probes::build_capture_pipeline;
 use super::resources::SharedResources;
+use super::timing::Section;
 use super::uniforms::ParticleInstance;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
 use crate::batch::{Classes, DrawKey, FrameDraws};
@@ -29,6 +30,21 @@ pub(super) struct MainPipelines {
     pub(super) sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     pub(super) particles: wgpu::RenderPipeline,
+}
+
+impl MainPipelines {
+    /// What part of the main pass a draw through `pipeline` is, for its
+    /// GPU time (ADR-0075).
+    pub(super) fn section(&self, pipeline: &wgpu::RenderPipeline) -> Section {
+        let is = |p: &Option<wgpu::RenderPipeline>| p.as_ref() == Some(pipeline);
+        if is(&self.terrain) || is(&self.terrain_faded) {
+            Section::Terrain
+        } else if is(&self.impostor) {
+            Section::Impostors
+        } else {
+            Section::Meshes
+        }
+    }
 }
 
 /// Which main-pass mesh pipeline a draw takes. The pipelines differ only

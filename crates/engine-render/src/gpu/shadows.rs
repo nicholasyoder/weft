@@ -367,14 +367,17 @@ impl ShadowResources {
 
 /// Records one depth pass per shadow view (ADR-0051, ADR-0052), each
 /// its batches' instanced draws (ADR-0055), from `shadow_view_batches`.
-pub(super) fn encode_shadow_passes(
+/// Each view's pass is timed by what `timestamps` gives for its index
+/// among the frame's shadow targets (ADR-0075).
+pub(super) fn encode_shadow_passes<'t>(
     encoder: &mut wgpu::CommandEncoder,
     bind_group: &wgpu::BindGroup,
     classes: &[DrawKey],
     views: &[ShadowViewDraws],
+    timestamps: impl Fn(usize) -> Option<wgpu::RenderPassTimestampWrites<'t>>,
 ) {
-    for (target, view, batches) in views {
-        let mut pass = depth_pass(encoder, "weft-shadow-pass", target);
+    for (target, view, batches, index) in views {
+        let mut pass = depth_pass(encoder, "weft-shadow-pass", target, timestamps(*index));
         let mut state = PassState::default();
         for batch in batches {
             let key = &classes[batch.class as usize];
@@ -395,9 +398,9 @@ pub(super) fn encode_shadow_passes(
     }
 }
 
-/// A shadow view's depth target, its view's dynamic offset, and its
-/// batches (ADR-0055).
-pub(super) type ShadowViewDraws = (wgpu::TextureView, u32, Vec<Batch>);
+/// A shadow view's depth target, its view's dynamic offset, its batches
+/// (ADR-0055), and its index among the frame's shadow targets.
+pub(super) type ShadowViewDraws = (wgpu::TextureView, u32, Vec<Batch>, usize);
 
 /// One layer of the shadow maps: a cascade of the sun's, or a local
 /// light's view (ADR-0051, ADR-0052).
@@ -486,7 +489,7 @@ pub(super) fn shadow_view_batches(
                 }
             };
             stats.add_view(&batches, candidates, count);
-            ((target.clone(), view, batches), stamps)
+            ((target.clone(), view, batches, i), stamps)
         })
         .collect()
 }

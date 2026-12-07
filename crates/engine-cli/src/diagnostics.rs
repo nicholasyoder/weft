@@ -6,6 +6,8 @@ use serde::Serialize;
 
 /// The sample rates `mix` accepts, in Hz.
 pub const SAMPLE_RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
+/// The most frames one `render` may time (`--frames`, ADR-0075).
+pub const MAX_RENDER_FRAMES: u32 = 1_000;
 
 thread_local! {
     /// How many [`catch_panic`] calls this thread is inside.
@@ -93,6 +95,15 @@ impl CliError {
             "INVALID_TICKS",
             format!("ticks must be greater than 0, got {ticks}"),
         )
+    }
+
+    /// `render --frames` of 0 or past [`MAX_RENDER_FRAMES`].
+    pub fn invalid_frames(frames: u32) -> Self {
+        Self::new(
+            "INVALID_FRAMES",
+            format!("frames must be from 1 to {MAX_RENDER_FRAMES}, got {frames}"),
+        )
+        .with_context(serde_json::json!({ "frames": frames, "max": MAX_RENDER_FRAMES }))
     }
 
     /// `run_and_dump_snapshots` asked to dump every 0 ticks.

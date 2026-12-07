@@ -102,6 +102,8 @@ async fn every_tool_succeeds_against_a_fixture() {
                 "to": render_to.to_str().unwrap(),
                 "width": 32,
                 "height": 32,
+                "frames": 3,
+                "moving": true,
             }))),
         )
         .await
@@ -111,6 +113,19 @@ async fn every_tool_succeeds_against_a_fixture() {
     assert_eq!(render["status"], "ok");
     // What the frame drew (ADR-0055), as `engine render --format json`.
     assert!(render["stats"]["main"]["draws"].as_u64().unwrap() >= 1);
+    // And how long it took (ADR-0075), the same shape too.
+    let timing = &render["stats"]["timing"];
+    assert_eq!(timing["frames"], 3, "{timing}");
+    assert_eq!(timing["measured"], 2, "{timing}");
+    assert_eq!(timing["moving"], true, "{timing}");
+    assert!(
+        timing["cpu_ms"]["total"].as_f64().unwrap() > 0.0,
+        "{timing}"
+    );
+    assert_eq!(
+        timing["gpu_ms"].is_null(),
+        timing["gpu_timestamps"].is_null()
+    );
     assert!(render_to.exists(), "weft_render should have written a PNG");
     std::fs::remove_file(&render_to).ok();
 
@@ -311,6 +326,13 @@ async fn structured_errors_survive_the_mcp_boundary() {
         "weft_render",
         json!({ "scene": RENDER_SCENE, "to": scratch_path("invalid-ticks.png").to_str().unwrap(), "ticks": 0 }),
         "INVALID_TICKS",
+    )
+    .await;
+    assert_tool_error(
+        &client,
+        "weft_render",
+        json!({ "scene": RENDER_SCENE, "to": scratch_path("invalid-frames.png").to_str().unwrap(), "frames": 0 }),
+        "INVALID_FRAMES",
     )
     .await;
     assert_tool_error(

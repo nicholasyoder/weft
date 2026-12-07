@@ -10,9 +10,12 @@ mod particles;
 mod sun;
 mod terrain;
 mod text;
+mod timing;
 mod window;
 
 use std::path::Path;
+
+use serde::Serialize;
 
 pub use batch::{PassStats, RenderStats};
 pub use components::{
@@ -27,13 +30,50 @@ pub use gpu::{
     MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
 };
 pub use particles::{particles_step, EmitterShape, ParticleEmitter, MAX_PARTICLES};
+pub use timing::{
+    median, round_ms, CpuTimes, FrameTiming, FrameTotal, GpuTimes, MainSections, RenderTiming,
+};
 pub use window::WindowRenderer;
 
+/// How [`render_scene_to_png`] renders (ADR-0075): `frames` frames of the
+/// same world on one context, the last one saved, so the frames after the
+/// first show what a frame costs once pipelines and assets are uploaded.
+/// With `moving`, each frame first forgets what the views saw
+/// ([`RenderContext::forget_views`]), as a moving camera would. `gpu`
+/// (the default) times frames on the GPU too
+/// ([`RenderContext::set_gpu_timing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRepeat {
+    pub frames: u32,
+    pub moving: bool,
+    pub gpu: bool,
+}
+
+impl Default for FrameRepeat {
+    fn default() -> Self {
+        Self {
+            frames: 1,
+            moving: false,
+            gpu: true,
+        }
+    }
+}
+
+/// What `engine render` reports about a frame: what it drew, and how long
+/// it took. Serialized as `stats`, the timing under `stats.timing`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RenderReport {
+    #[serde(flatten)]
+    pub stats: RenderStats,
+    pub timing: RenderTiming,
+}
+
 /// Renders `world` and writes it to `path` as a PNG, returning what the
-/// frame drew (ADR-0055). The only entry point `engine-cli` needs —
-/// pixel-buffer and `image`-crate details stay inside this crate.
-/// `assets_dir` is where `MeshKind::Asset`/textured `Material` content
-/// hashes are resolved from.
+/// frame drew (ADR-0055) and how long it took (ADR-0075). The only entry
+/// point `engine-cli` needs — pixel-buffer and `image`-crate details stay
+/// inside this crate. `assets_dir` is where `MeshKind::Asset`/textured
+/// `Material` content hashes are resolved from. Renders `repeat.frames`
+/// frames (at least one); the image and the stats are the last one's.
 pub fn render_scene_to_png(
     world: &hecs::World,
     width: u32,
@@ -41,12 +81,29 @@ pub fn render_scene_to_png(
     assets_dir: &Path,
     path: &Path,
     environment: EnvironmentSettings,
-) -> Result<RenderStats, RenderError> {
+    repeat: FrameRepeat,
+) -> Result<RenderReport, RenderError> {
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN)?;
-    let image = render_scene_with_context(&mut ctx, world, width, height, assets_dir, environment)?;
+    ctx.set_gpu_timing(repeat.gpu);
+    let mut timings = Vec::new();
+    let mut image = None;
+    for _ in 0..repeat.frames.max(1) {
+        if repeat.moving {
+            ctx.forget_views();
+        }
+        let frame = environment.clone();
+        image = Some(render_scene_with_context(
+            &mut ctx, world, width, height, assets_dir, frame,
+        )?);
+        timings.extend(ctx.last_timing().cloned());
+    }
+    let image = image.expect("at least one frame");
     image.save(path).map_err(|e| RenderError::EncodeFailed {
         path: path.display().to_string(),
         source: e,
     })?;
-    Ok(ctx.last_stats())
+    Ok(RenderReport {
+        stats: ctx.last_stats(),
+        timing: RenderTiming::summarise(&timings, repeat.moving, ctx.gpu_timestamps()),
+    })
 }

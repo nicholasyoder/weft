@@ -76,6 +76,7 @@ pub fn play(
         wgpu::Backends::PRIMARY,
         max_ticks,
         None,
+        (false, false),
     )?;
     Ok(())
 }

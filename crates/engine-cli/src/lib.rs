@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod commands;
 pub mod diagnostics;
+pub mod frame_times;
 pub mod game;
 pub mod live;
 pub mod package;
@@ -9,6 +10,9 @@ pub mod registry;
 pub mod scenarios;
 pub mod testbed;
 pub mod watch;
+
+/// How `render` repeats a frame to time it (ADR-0075).
+pub use engine_render::FrameRepeat;
 
 use std::path::{Path, PathBuf};
 
@@ -86,7 +90,7 @@ impl SimSource {
         };
         sim.resources
             .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
-        // Grounded placements onto the terrain (ADR-0074), before the
+        // Grounded placements onto the terrain (ADR-0075), before the
         // first tick and the tick-0 dump.
         if let SimSource::Scene(path) = self {
             engine_scene::settle_on_ground(&mut sim, path)
@@ -335,7 +339,8 @@ impl Game {
     /// the scene's Lua scripts after the systems, exactly as `run`/
     /// `inspect`/`mix`/`play` do, so a render shows the same world state
     /// `inspect` dumps at that tick. Returns what the frame drew: draw
-    /// calls, instances and culled drawables per pass (ADR-0055).
+    /// calls, instances and culled drawables per pass (ADR-0055), and how
+    /// long it took (ADR-0075).
     #[allow(clippy::too_many_arguments)]
     pub fn render_scene(
         &self,
@@ -346,7 +351,29 @@ impl Game {
         height: u32,
         assets_dir: &Path,
         to: &Path,
-    ) -> Result<engine_render::RenderStats, CliError> {
+    ) -> Result<engine_render::RenderReport, CliError> {
+        let repeat = engine_render::FrameRepeat::default();
+        self.render_scene_timed(scene, seed, ticks, (width, height), assets_dir, to, repeat)
+    }
+
+    /// [`Game::render_scene`], rendering `repeat.frames` frames of the
+    /// final world on one context (`engine render --frames`, ADR-0075).
+    /// More than [`diagnostics::MAX_RENDER_FRAMES`] frames, or none, is
+    /// `INVALID_FRAMES`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_timed(
+        &self,
+        scene: &Path,
+        seed: u64,
+        ticks: u64,
+        (width, height): (u32, u32),
+        assets_dir: &Path,
+        to: &Path,
+        repeat: engine_render::FrameRepeat,
+    ) -> Result<engine_render::RenderReport, CliError> {
+        if !(1..=diagnostics::MAX_RENDER_FRAMES).contains(&repeat.frames) {
+            return Err(CliError::invalid_frames(repeat.frames));
+        }
         let Built {
             mut sim,
             dumpers,
@@ -361,8 +388,16 @@ impl Game {
             .resources
             .required::<engine_core::EnvironmentSettings>()
             .clone();
-        engine_render::render_scene_to_png(&sim.world, width, height, assets_dir, to, environment)
-            .map_err(|e| CliError::from_render_error(&e))
+        engine_render::render_scene_to_png(
+            &sim.world,
+            width,
+            height,
+            assets_dir,
+            to,
+            environment,
+            repeat,
+        )
+        .map_err(|e| CliError::from_render_error(&e))
     }
 
     /// Builds `scene`, runs it for `ticks` ticks, and writes the resulting
@@ -453,6 +488,7 @@ impl Game {
         height: u32,
         backends: wgpu::Backends,
         max_ticks: Option<u64>,
+        frame_times: (bool, bool),
     ) -> Result<live::PlaySummary, CliError> {
         live::play(
             scene,
@@ -465,6 +501,7 @@ impl Game {
             backends,
             max_ticks,
             self.script_root.as_deref(),
+            frame_times,
         )
     }
 }

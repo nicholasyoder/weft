@@ -1,4 +1,4 @@
-//! Placements settled on the terrain at load (ADR-0074): a `Grounded`
+//! Placements settled on the terrain at load (ADR-0075): a `Grounded`
 //! entity or prefab placement's height becomes the one at which its feet
 //! reach the ground, before the first tick, through the real CLI.
 //!

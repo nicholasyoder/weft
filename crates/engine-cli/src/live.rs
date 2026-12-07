@@ -26,12 +26,15 @@ use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::diagnostics::CliError;
+use crate::frame_times::{FrameTimeLog, FrameTimesSummary};
 
 /// What a `play` session that ended cleanly has to report.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PlaySummary {
     /// Sounds the audio device refused to play.
     pub dropped_sounds: u64,
+    /// How long its frames took (ADR-0075); `None` before a second frame.
+    pub frame_times: Option<FrameTimesSummary>,
 }
 
 /// Loads `scene`, opens a window, and runs it live until the window is
@@ -39,7 +42,9 @@ pub struct PlaySummary {
 /// non-interactive escape hatch that makes this command testable in CI/a
 /// headless sandbox without a human at the keyboard. Relative script
 /// paths resolve against `script_root` when given (a packaged game,
-/// ADR-0044), else the working directory.
+/// ADR-0044), else the working directory. `frame_times` is whether a line
+/// of frame times goes to stderr every second, and whether frames are
+/// timed on the GPU too (ADR-0075).
 #[allow(clippy::too_many_arguments)]
 pub fn play(
     scene: &Path,
@@ -52,6 +57,7 @@ pub fn play(
     backends: wgpu::Backends,
     max_ticks: Option<u64>,
     script_root: Option<&Path>,
+    (frame_times, gpu_times): (bool, bool),
 ) -> Result<PlaySummary, CliError> {
     let (sim, dumpers, host) = build(scene, seed, assets_dir, components, systems, script_root)?;
 
@@ -75,6 +81,10 @@ pub fn play(
         last_instant: None,
         max_ticks,
         error: None,
+        frame_times: FrameTimeLog::default(),
+        print_frame_times: frame_times.then(Instant::now),
+        gpu_times,
+        gpu_timestamps: None,
     };
 
     event_loop
@@ -88,7 +98,10 @@ pub fn play(
         .map_or(0, engine_audio::AudioState::dropped_sounds);
     match app.error.take() {
         Some(err) => Err(err),
-        None => Ok(PlaySummary { dropped_sounds }),
+        None => Ok(PlaySummary {
+            dropped_sounds,
+            frame_times: app.frame_times.summary(app.gpu_timestamps),
+        }),
     }
 }
 
@@ -166,6 +179,13 @@ struct App<'a> {
     last_instant: Option<Instant>,
     max_ticks: Option<u64>,
     error: Option<CliError>,
+    /// Each frame's times (ADR-0075).
+    frame_times: FrameTimeLog,
+    /// With `--frame-times`, when the last line was printed.
+    print_frame_times: Option<Instant>,
+    /// Whether frames are timed on the GPU too.
+    gpu_times: bool,
+    gpu_timestamps: Option<&'static str>,
 }
 
 /// Live input gathered from window and device events between sim ticks.
@@ -351,7 +371,10 @@ impl ApplicationHandler for App<'_> {
         };
 
         match WindowRenderer::new(window.clone(), self.width, self.height, self.backends) {
-            Ok(renderer) => self.renderer = Some(renderer),
+            Ok(mut renderer) => {
+                renderer.set_gpu_timing(self.gpu_times);
+                self.renderer = Some(renderer);
+            }
             Err(e) => {
                 self.error = Some(CliError::from_render_error(&e));
                 event_loop.exit();
@@ -442,6 +465,7 @@ impl ApplicationHandler for App<'_> {
 
         let (dumpers, components) = (&self.dumpers, self.components);
         let host = &mut self.host;
+        let sim_start = Instant::now();
         match run_due_ticks(
             &mut self.sim,
             &mut self.accumulator,
@@ -463,6 +487,8 @@ impl ApplicationHandler for App<'_> {
             }
         }
 
+        let sim_ms = sim_start.elapsed().as_secs_f64() * 1e3;
+
         if let Some(renderer) = &mut self.renderer {
             let environment = self
                 .sim
@@ -473,6 +499,17 @@ impl ApplicationHandler for App<'_> {
                 self.error = Some(CliError::from_render_error(&e));
                 event_loop.exit();
                 return;
+            }
+            self.frame_times.rendered(renderer.take_frame_timings());
+            self.gpu_timestamps = renderer.gpu_timestamps();
+        }
+        self.frame_times.frame(f64::from(elapsed) * 1e3, sim_ms);
+        if let Some(printed) = &mut self.print_frame_times {
+            if printed.elapsed().as_secs_f32() >= 1.0 {
+                *printed = Instant::now();
+                if let Some(line) = self.frame_times.line() {
+                    eprintln!("{line}");
+                }
             }
         }
         if let Some(window) = &self.window {

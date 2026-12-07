@@ -2,7 +2,9 @@
 
 use glam::Vec3;
 
-use crate::components::{Camera, Light, LightKind, LightProbe, Tonemap};
+use crate::components::{
+    Camera, Light, LightKind, LightProbe, Material, MeshKind, MeshRef, Tonemap,
+};
 use crate::drawables::DrawableCache;
 use crate::error::RenderError;
 use crate::gpu::extract::ExtractedScene;
@@ -73,4 +75,37 @@ pub(super) fn probe(size: Vec3, blend: Vec3) -> LightProbe {
         blend_distance: blend,
         box_projection: true,
     }
+}
+
+/// A shadow-casting sun, from above and to one side.
+pub(super) fn sun() -> (Transform, Light) {
+    (
+        Transform::default(),
+        Light {
+            kind: LightKind::Directional {
+                direction: Vec3::new(-0.3, -1.0, -0.4),
+            },
+            color: [1.0; 3],
+            intensity: 1.0,
+            casts_shadow: true,
+        },
+    )
+}
+
+/// A default-material unit cube at `position`.
+pub(super) fn cube_at(position: Vec3) -> (Transform, MeshRef, Material) {
+    (
+        Transform::from_position(position),
+        MeshRef {
+            mesh: MeshKind::Cube,
+            skin: None,
+            tangent: None,
+            casts_shadow: true,
+            two_sided_shadow: false,
+            in_light_probes: true,
+            visible: true,
+            lod: None,
+        },
+        Material::default(),
+    )
 }

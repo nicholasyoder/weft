@@ -1087,16 +1087,24 @@ pub(super) fn read_capture(bytes: &[u8], size: u32) -> ibl::CubeLevel<4> {
     ibl::CubeLevel { size, texels }
 }
 
-/// Copies `texture` (`width`x`height`, 4 bytes a texel) out through
-/// `encoder`, submits it, and returns the pixels.
-pub(super) fn read_back(
+/// Pixels on their way back to the CPU: `copy_out` records the copy,
+/// `read` waits for it once the encoder is submitted.
+pub(super) struct Readback {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+}
+
+/// Records a copy of `texture` (`width`x`height`, 4 bytes a texel) into a
+/// readback buffer through `encoder`.
+pub(super) fn copy_out(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    mut encoder: wgpu::CommandEncoder,
+    encoder: &mut wgpu::CommandEncoder,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
-) -> Result<image::RgbaImage, RenderError> {
+) -> Readback {
     let unpadded_bytes_per_row = width * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(align) * align;
@@ -1130,18 +1138,35 @@ pub(super) fn read_back(
         },
     );
 
-    queue.submit(std::iter::once(encoder.finish()));
-
-    let padded = map_readback(device, &output_buffer)?;
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for row in 0..height {
-        let start = (row * padded_bytes_per_row) as usize;
-        let end = start + unpadded_bytes_per_row as usize;
-        pixels.extend_from_slice(&padded[start..end]);
+    Readback {
+        buffer: output_buffer,
+        width,
+        height,
+        padded_bytes_per_row,
     }
+}
 
-    image::RgbaImage::from_raw(width, height, pixels)
-        .ok_or_else(|| RenderError::ReadbackFailed("pixel buffer size mismatch".to_string()))
+impl Readback {
+    /// Waits for the submitted copy and returns the pixels.
+    pub(super) fn read(self, device: &wgpu::Device) -> Result<image::RgbaImage, RenderError> {
+        let Readback {
+            buffer,
+            width,
+            height,
+            padded_bytes_per_row,
+        } = self;
+        let unpadded_bytes_per_row = width * 4;
+        let padded = map_readback(device, &buffer)?;
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height {
+            let start = (row * padded_bytes_per_row) as usize;
+            let end = start + unpadded_bytes_per_row as usize;
+            pixels.extend_from_slice(&padded[start..end]);
+        }
+
+        image::RgbaImage::from_raw(width, height, pixels)
+            .ok_or_else(|| RenderError::ReadbackFailed("pixel buffer size mismatch".to_string()))
+    }
 }
 
 #[cfg(test)]

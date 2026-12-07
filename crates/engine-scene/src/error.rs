@@ -196,7 +196,7 @@ pub enum SceneError {
         reason: String,
     },
     /// A `Grounded` placement in a scene with no `Terrain` to settle it on
-    /// (ADR-0074). `entity` is the first one.
+    /// (ADR-0075). `entity` is the first one.
     #[error(
         "scene '{path}': entity '{entity}' is Grounded, but the scene has no Terrain to settle it on"
     )]

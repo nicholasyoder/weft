@@ -289,6 +289,7 @@ impl ProbeResources {
                     &draws.bind_group,
                     &draws.shadow_keys,
                     &draws.shadow_views,
+                    |_| None,
                 );
             }
             for (i, faces) in draws.faces.chunks(6).enumerate() {
@@ -303,6 +304,7 @@ impl ProbeResources {
                         &[(&local_faces[face], None), (&bounce_faces[face], None)],
                         clear,
                         Some((&depth_view, wgpu::StoreOp::Discard)),
+                        None,
                     );
                     draw_mesh_batches(
                         &mut pass,
@@ -311,6 +313,7 @@ impl ProbeResources {
                         &draws.bind_group,
                         *view,
                         lights,
+                        |_, _| {},
                     );
                 }
                 for (layer, target) in [&local_target, &bounce_target].into_iter().enumerate() {

@@ -9,9 +9,9 @@ pub fn run(
     scene: &Path,
     seed: u64,
     assets_dir: &Path,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     max_ticks: Option<u64>,
+    frame_times: (bool, bool),
     format: OutputFormat,
 ) -> ExitCode {
     let result = game.play(
@@ -22,6 +22,7 @@ pub fn run(
         height,
         wgpu::Backends::PRIMARY,
         max_ticks,
+        frame_times,
     );
 
     match result {
@@ -33,10 +34,17 @@ pub fn run(
                         "status": "ok",
                         "scene": scene.display().to_string(),
                         "dropped_sounds": summary.dropped_sounds,
+                        "frame_times": summary.frame_times,
                     })
                 );
             } else {
                 println!("'{}' exited cleanly", scene.display());
+                if let Some(t) = &summary.frame_times {
+                    println!(
+                        "{} frames, median {:.1} ms ({:.1} fps), p95 {:.1} ms, max {:.1} ms",
+                        t.frames, t.frame_ms.median, t.fps, t.frame_ms.p95, t.frame_ms.max
+                    );
+                }
                 if summary.dropped_sounds > 0 {
                     println!("the audio device dropped {} sounds", summary.dropped_sounds);
                 }

@@ -1,4 +1,4 @@
-//! Settling `Grounded` placements onto the scene's terrain (ADR-0074):
+//! Settling `Grounded` placements onto the scene's terrain (ADR-0075):
 //! after a scene loads and before its first tick, each placement's height
 //! becomes the one at which every one of its feet reaches the ground.
 
@@ -51,7 +51,7 @@ fn ground_under(grounds: &[Ground], at: Vec2) -> Option<(f32, Vec3)> {
 }
 
 /// Settles every `Grounded` placement in `sim`'s world onto its terrain
-/// (ADR-0074): its height becomes the one at which every foot is at or
+/// (ADR-0075): its height becomes the one at which every foot is at or
 /// below the ground and the one that would float most is `sink` below
 /// it, after tilting it `align` of the way toward the ground's normal.
 /// The entities of one placement (a prefab's parts, which carry its

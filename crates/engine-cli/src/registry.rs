@@ -126,7 +126,7 @@ impl Named for FirstPersonCamera {
 impl Named for Terrain {
     const NAME: &'static str = "Terrain";
 }
-/// A placement settled onto the terrain when the scene loads (ADR-0074).
+/// A placement settled onto the terrain when the scene loads (ADR-0075).
 impl Named for Grounded {
     const NAME: &'static str = "Grounded";
 }
