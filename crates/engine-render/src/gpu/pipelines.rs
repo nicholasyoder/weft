@@ -1,10 +1,14 @@
 use std::collections::HashMap;
 
+use super::probes::build_capture_pipeline;
+use super::resources::SharedResources;
 use super::uniforms::ParticleInstance;
-use super::{RenderContext, DEPTH_FORMAT, HDR_FORMAT};
+use super::{DEPTH_FORMAT, HDR_FORMAT};
+use crate::batch::{Classes, DrawKey, FrameDraws};
 use crate::components::{AlphaMode, MeshKind};
-use crate::drawables::Drawable;
+use crate::drawables::{Drawable, Prepared};
 use crate::mesh::{SkinnedVertex, Vertex};
+use crate::terrain::TerrainGpu;
 
 /// The pipelines that draw into the main HDR pass, built for one MSAA
 /// sample count — a pipeline's sample count must match its attachments'.
@@ -349,12 +353,294 @@ pub(super) fn build_shadow_pipeline(
     })
 }
 
-impl RenderContext {
+/// Every pipeline that draws meshes, and the shaders and layouts that
+/// build those made on first use: the main pass's, the shadow passes' and
+/// the light probe captures'.
+pub(super) struct PipelineCache {
+    // The 3D pipelines always target `HDR_FORMAT`, whatever the output
+    // format, but their sample count follows `Camera.msaa` (ADR-0032), so
+    // they're cached per sample count, and with or without haze (ADR-0071),
+    // and built on first use from these shaders and layouts. `main` holds
+    // the mesh, sky and particle pipelines for each pair seen.
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    skinned_shader: wgpu::ShaderModule,
+    skinned_pipeline_layout: wgpu::PipelineLayout,
+    sky_shader: wgpu::ShaderModule,
+    sky_pipeline_layout: wgpu::PipelineLayout,
+    particle_shader: wgpu::ShaderModule,
+    particle_pipeline_layout: wgpu::PipelineLayout,
+    main: HashMap<(u32, bool), MainPipelines>,
+    // The shadow passes' pipelines (Phase 5): depth-only, built once here.
+    // The shaders and layouts that build them aren't kept — nothing
+    // rebuilds a shadow pipeline lazily, so once built there's no further
+    // use for them.
+    //
+    // Indexed `[two_sided][cutout][skinned]`. Cutouts (ADR-0048) have a
+    // fragment stage that drops texels under the material's cutoff, so
+    // they need the material textures too; every other drawable is
+    // depth-only. Double-sided materials (ADR-0049) and meshes with
+    // `MeshRef.two_sided_shadow` (ADR-0053) draw with no culling.
+    shadow: [[[wgpu::RenderPipeline; 2]; 2]; 2],
+    /// Impostors' shadows (ADR-0069): their cards facing the light.
+    impostor_shadow: wgpu::RenderPipeline,
+    // The light probe capture's pipelines (ADR-0054): the mesh shaders'
+    // `fs_capture*` entry points into two `PROBE_FORMAT` targets, with
+    // group 0 the main pass's (ADR-0055). Keyed by alpha mode, skinning and
+    // double-sidedness, and built on first use. Terrain's is in
+    // `TerrainGpu`.
+    capture_pipeline_layout: wgpu::PipelineLayout,
+    skinned_capture_pipeline_layout: wgpu::PipelineLayout,
+    capture: HashMap<(AlphaMode, bool, bool), wgpu::RenderPipeline>,
+}
+
+impl PipelineCache {
+    /// Builds the shaders and layouts, and the pipelines built up front:
+    /// the shadow passes'. Group 0 of every one is `shared`'s draw layout,
+    /// and the main and capture pipelines bind `lights_layout`'s lighting
+    /// group; the sky and particle pipelines bind `sky_layout` and
+    /// `particle_layout`.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        shared: &SharedResources,
+        lights_layout: &wgpu::BindGroupLayout,
+        sky_layout: &wgpu::BindGroupLayout,
+        particle_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-shader"),
+            // The fragment stage is shared with the skinned shader, which
+            // declares the same bindings (ADR-0031).
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../draw_bindings.wgsl"),
+                    include_str!("../shader.wgsl"),
+                    include_str!("../pbr_fragment.wgsl"),
+                    include_str!("../impostor_common.wgsl"),
+                    include_str!("../impostor.wgsl")
+                )
+                .into(),
+            ),
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("weft-pipeline-layout"),
+            bind_group_layouts: &[
+                Some(&shared.draw_layout),
+                Some(&shared.texture_layout),
+                Some(lights_layout),
+            ],
+            immediate_size: 0,
+        });
+
+        let skinned_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-skinned-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../draw_bindings.wgsl"),
+                    include_str!("../skinned_shader.wgsl"),
+                    include_str!("../pbr_fragment.wgsl")
+                )
+                .into(),
+            ),
+        });
+
+        let skinned_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-skinned-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&shared.draw_layout),
+                    Some(&shared.texture_layout),
+                    Some(&shared.joint_layout),
+                    Some(lights_layout),
+                ],
+                immediate_size: 0,
+            });
+
+        // Shadow map render pass (Phase 5). Group 0 is the main pass's
+        // (ADR-0055), with a shadow view's matrix in place of the camera's.
+        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-shadow-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../draw_bindings.wgsl"),
+                    include_str!("../shadow_shader.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-shadow-pipeline-layout"),
+                bind_group_layouts: &[Some(&shared.draw_layout)],
+                immediate_size: 0,
+            });
+        let skinned_shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-skinned-shadow-pipeline-layout"),
+                bind_group_layouts: &[Some(&shared.draw_layout), Some(&shared.joint_layout)],
+                immediate_size: 0,
+            });
+        // No rasterization-level depth bias here — deliberately. A
+        // shadow-pass `DepthBiasState` shifts every occluder's *stored*
+        // depth uniformly (in NDC units, translated to a comparatively huge
+        // world-space offset by a shadow view's wide depth range), which
+        // erodes genuinely-shadowed regions where a grazing light ray only
+        // clips a shallow depth of the occluder (confirmed empirically: even
+        // wgpu's small default-scale bias values washed out most of a test
+        // shadow's silhouette). The receiver's own biases, in texels of its
+        // view, applied once in the fragment stage (ADR-0033, ADR-0051,
+        // ADR-0052), are the only bias needed against acne here.
+        let shadow_bias = wgpu::DepthBiasState::default();
+        // Cutouts (ADR-0048): their own module, with the material textures
+        // as group 1 and (skinned) the joint matrices as group 2.
+        let shadow_cutout_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-shadow-cutout-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../draw_bindings.wgsl"),
+                    include_str!("../shadow_cutout_shader.wgsl"),
+                    include_str!("../impostor_common.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let shadow_cutout_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-shadow-cutout-pipeline-layout"),
+                bind_group_layouts: &[Some(&shared.draw_layout), Some(&shared.texture_layout)],
+                immediate_size: 0,
+            });
+        let skinned_shadow_cutout_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-skinned-shadow-cutout-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&shared.draw_layout),
+                    Some(&shared.texture_layout),
+                    Some(&shared.joint_layout),
+                ],
+                immediate_size: 0,
+            });
+        // Every combination of sidedness, cutout and skinning, indexed
+        // `[two_sided][cutout][skinned]`: a single-sided drawable culls
+        // back faces, as before ADR-0049, a double-sided one (ADR-0049) or
+        // one with `MeshRef.two_sided_shadow` (ADR-0053) nothing.
+        let shadow_pipelines = [false, true].map(|two_sided| {
+            [false, true].map(|cutout| {
+                [false, true].map(|skinned| {
+                    let (layout, shader, fragment) = match (cutout, skinned) {
+                        (false, false) => (&shadow_pipeline_layout, &shadow_shader, None),
+                        (false, true) => (&skinned_shadow_pipeline_layout, &shadow_shader, None),
+                        (true, false) => (
+                            &shadow_cutout_pipeline_layout,
+                            &shadow_cutout_shader,
+                            Some("fs_cutout"),
+                        ),
+                        (true, true) => (
+                            &skinned_shadow_cutout_pipeline_layout,
+                            &shadow_cutout_shader,
+                            Some("fs_cutout"),
+                        ),
+                    };
+                    let (entry_point, vertex_layout) = match skinned {
+                        false => ("vs_main", vertex_layout()),
+                        true => ("vs_main_skinned", skinned_vertex_layout()),
+                    };
+                    build_shadow_pipeline(
+                        device,
+                        "weft-shadow-pipeline",
+                        layout,
+                        shader,
+                        entry_point,
+                        fragment,
+                        vertex_layout,
+                        shadow_bias,
+                        (!two_sided).then_some(wgpu::Face::Back),
+                    )
+                })
+            })
+        });
+        let impostor_shadow_pipeline = build_shadow_pipeline(
+            device,
+            "weft-impostor-shadow-pipeline",
+            &shadow_cutout_pipeline_layout,
+            &shadow_cutout_shader,
+            "vs_impostor_shadow",
+            Some("fs_impostor_shadow"),
+            vertex_layout(),
+            shadow_bias,
+            None,
+        );
+
+        // A probe's capture (ADR-0054) draws with the mesh shaders and the
+        // same group 0 (ADR-0055), into its own draw buffers: six faces of
+        // every probe draw the scene.
+        let capture_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-capture-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&shared.draw_layout),
+                    Some(&shared.texture_layout),
+                    Some(lights_layout),
+                ],
+                immediate_size: 0,
+            });
+        let skinned_capture_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-skinned-capture-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&shared.draw_layout),
+                    Some(&shared.texture_layout),
+                    Some(&shared.joint_layout),
+                    Some(lights_layout),
+                ],
+                immediate_size: 0,
+            });
+
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-sky-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../sky_shader.wgsl").into()),
+        });
+        let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("weft-sky-pipeline-layout"),
+            bind_group_layouts: &[Some(sky_layout)],
+            immediate_size: 0,
+        });
+
+        let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-particle-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../particle_shader.wgsl").into()),
+        });
+        let particle_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("weft-particle-pipeline-layout"),
+                bind_group_layouts: &[Some(particle_layout)],
+                immediate_size: 0,
+            });
+        Self {
+            shader,
+            pipeline_layout,
+            skinned_shader,
+            skinned_pipeline_layout,
+            sky_shader,
+            sky_pipeline_layout,
+            particle_shader,
+            particle_pipeline_layout,
+            main: HashMap::new(),
+            shadow: shadow_pipelines,
+            impostor_shadow: impostor_shadow_pipeline,
+            capture_pipeline_layout,
+            skinned_capture_pipeline_layout,
+            capture: HashMap::new(),
+        }
+    }
+
     /// One main-pass pipeline drawing meshes (ADR-0048): static or skinned,
     /// with the given entry points and culling.
     #[allow(clippy::too_many_arguments)]
     fn build_mesh_pipeline(
         &self,
+        device: &wgpu::Device,
         label: &str,
         skinned: bool,
         vertex_entry_point: &str,
@@ -373,7 +659,7 @@ impl RenderContext {
             (&self.pipeline_layout, &self.shader, vertex_layout())
         };
         build_pipeline(
-            &self.core.device,
+            device,
             label,
             layout,
             shader,
@@ -392,11 +678,13 @@ impl RenderContext {
     /// The mesh pipeline for `key` (`MeshPipelineKey`).
     fn mesh_pipeline(
         &self,
+        device: &wgpu::Device,
         key: MeshPipelineKey,
         samples: u32,
         haze: bool,
     ) -> wgpu::RenderPipeline {
         self.build_mesh_pipeline(
+            device,
             key.label(),
             key.skinned,
             "vs_main",
@@ -411,6 +699,7 @@ impl RenderContext {
     /// there already. Returns whether it built one.
     fn ensure_mesh_pipeline(
         &self,
+        device: &wgpu::Device,
         pipelines: &mut MainPipelines,
         key: MeshPipelineKey,
         samples: u32,
@@ -419,7 +708,7 @@ impl RenderContext {
         if pipelines.meshes.contains_key(&key) {
             return false;
         }
-        let pipeline = self.mesh_pipeline(key, samples, haze);
+        let pipeline = self.mesh_pipeline(device, key, samples, haze);
         pipelines.meshes.insert(key, pipeline);
         true
     }
@@ -427,14 +716,16 @@ impl RenderContext {
     /// The main pass's pipelines for `samples` samples per pixel, with
     /// every double-sided (ADR-0049), crossfading (ADR-0068), impostor
     /// (ADR-0069) and terrain (ADR-0070) pipeline `drawables` need. Each
-    /// is built on first use and kept.
+    /// is built on first use and kept; terrain's from `terrain`'s shader.
     pub(super) fn main_pipelines_for_drawables(
         &mut self,
+        device: &wgpu::Device,
+        terrain: &mut TerrainGpu,
         samples: u32,
         haze: bool,
         drawables: &[Drawable],
     ) -> MainPipelines {
-        let mut pipelines = self.main_pipelines_for(samples, haze);
+        let mut pipelines = self.main_pipelines_for(device, samples, haze);
         let mut built = false;
         for drawable in drawables.iter().filter(|d| d.double_sided) {
             // Skinned exactly when the draw below takes the skinned path.
@@ -448,7 +739,7 @@ impl RenderContext {
                 two_sided: true,
                 faded: false,
             };
-            built |= self.ensure_mesh_pipeline(&mut pipelines, key, samples, haze);
+            built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, samples, haze);
         }
         // The crossfade's dithered pipelines (ADR-0068), for every alpha
         // mode and sidedness a level of detail needs.
@@ -462,10 +753,11 @@ impl RenderContext {
                 two_sided: drawable.double_sided,
                 faded: true,
             };
-            built |= self.ensure_mesh_pipeline(&mut pipelines, key, samples, haze);
+            built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, samples, haze);
         }
         if pipelines.impostor.is_none() && drawables.iter().any(|d| d.impostor.is_some()) {
             pipelines.impostor = Some(self.build_mesh_pipeline(
+                device,
                 "weft-impostor-pipeline",
                 false,
                 // An impostor's card (ADR-0069) has its own vertex stage.
@@ -478,9 +770,8 @@ impl RenderContext {
             built = true;
         }
         if pipelines.terrain.is_none() && drawables.iter().any(|d| d.terrain.is_some()) {
-            let device = &self.core.device;
-            let shader = self.terrain.shader(device).clone();
-            let layout = &self.terrain.pipeline_layout;
+            let shader = terrain.shader(device).clone();
+            let layout = &terrain.pipeline_layout;
             let build = |label, entry_point| {
                 build_pipeline(
                     device,
@@ -504,8 +795,7 @@ impl RenderContext {
             built = true;
         }
         if built {
-            self.main_pipelines
-                .insert((samples, haze), pipelines.clone());
+            self.main.insert((samples, haze), pipelines.clone());
         }
         pipelines
     }
@@ -513,9 +803,13 @@ impl RenderContext {
     /// The mesh, sky, and particle pipelines for a main pass with
     /// `samples` samples per pixel, built on first use (ADR-0032), with or
     /// without haze (ADR-0071).
-    fn main_pipelines_for(&mut self, samples: u32, haze: bool) -> MainPipelines {
-        let device = &self.core.device;
-        if let Some(pipelines) = self.main_pipelines.get(&(samples, haze)) {
+    fn main_pipelines_for(
+        &mut self,
+        device: &wgpu::Device,
+        samples: u32,
+        haze: bool,
+    ) -> MainPipelines {
+        if let Some(pipelines) = self.main.get(&(samples, haze)) {
             return pipelines.clone();
         }
         // One opaque, depth-tested static and skinned pipeline per alpha
@@ -534,7 +828,7 @@ impl RenderContext {
                     two_sided: false,
                     faded: false,
                 };
-                meshes.insert(key, self.mesh_pipeline(key, samples, haze));
+                meshes.insert(key, self.mesh_pipeline(device, key, samples, haze));
             }
         }
         // Far-plane triangle: passes only where the cleared depth (1.0)
@@ -592,36 +886,95 @@ impl RenderContext {
             sky,
             particles,
         };
-        self.main_pipelines
-            .insert((samples, haze), pipelines.clone());
+        self.main.insert((samples, haze), pipelines.clone());
         pipelines
     }
 
-    /// The fullscreen tone-map pipeline for an output `format`: no vertex
-    /// buffer (the triangle comes from `vertex_index`), no depth, no blend.
-    pub(super) fn tonemap_pipeline_for(
-        &mut self,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        let device = &self.core.device;
-        let shader = &self.tonemap_shader;
-        let layout = &self.tonemap_pipeline_layout;
-        self.tonemap_pipelines
-            .entry(format)
-            .or_insert_with(|| {
-                fullscreen_pipeline(
-                    device,
-                    "weft-tonemap-pipeline",
-                    layout,
-                    shader,
-                    "fs_main",
-                    format,
-                    None,
-                    None,
-                    1,
-                )
+    /// Each prepared drawable's class in the shadow views (ADR-0051,
+    /// ADR-0055), `None` for one that casts no shadow (`shadow_key`).
+    pub(super) fn shadow_classes<'p>(
+        &self,
+        prepared: impl Iterator<Item = (&'p Drawable, &'p Prepared)>,
+        frame: &mut FrameDraws,
+        classes: &mut Classes,
+    ) -> Vec<Option<u32>> {
+        prepared
+            .map(|(d, p)| {
+                let material = frame.material(d.material_uniform());
+                Some(classes.id(self.shadow_key(d, p, material, 0)?))
             })
-            .clone()
+            .collect()
+    }
+
+    /// A drawable's draw key in the shadow views (ADR-0051, ADR-0055),
+    /// `None` for one that casts no shadow: depth only (`depth_only` for
+    /// its material), so every caster of a mesh is one class whatever its
+    /// material, or a cutout's alpha test with its textures and `material`
+    /// (ADR-0048); unculled when two-sided (ADR-0049, ADR-0053).
+    pub(super) fn shadow_key(
+        &self,
+        d: &Drawable,
+        p: &Prepared,
+        material: u32,
+        depth_only: u32,
+    ) -> Option<DrawKey> {
+        if !d.casts_shadow {
+            return None;
+        }
+        let cutout = d.alpha_mode == AlphaMode::Mask;
+        let two_sided = d.double_sided || d.two_sided_shadow;
+        let sided = &self.shadow[two_sided as usize];
+        let pipeline = match d.impostor {
+            Some(_) => &self.impostor_shadow,
+            None => &sided[cutout as usize][p.joints.is_some() as usize],
+        };
+        Some(DrawKey {
+            pipeline: pipeline.clone(),
+            vertex: p.vertex.clone(),
+            index: p.index.clone(),
+            count: p.count,
+            textures: cutout.then(|| p.textures.clone()),
+            joints: p.joints.clone(),
+            material: if cutout { material } else { depth_only },
+        })
+    }
+
+    /// The capture pipeline (ADR-0054) for an alpha mode, skinned or not,
+    /// double-sided or not, built on first use.
+    pub(super) fn capture_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        key: (AlphaMode, bool, bool),
+    ) -> wgpu::RenderPipeline {
+        if let Some(pipeline) = self.capture.get(&key) {
+            return pipeline.clone();
+        }
+        let (alpha_mode, skinned, two_sided) = key;
+        let entry_point = match alpha_mode {
+            AlphaMode::Opaque => "fs_capture",
+            AlphaMode::Mask => "fs_capture_mask",
+            AlphaMode::Blend => "fs_capture_blend",
+        };
+        let (layout, shader, vertex_layout) = if skinned {
+            (
+                &self.skinned_capture_pipeline_layout,
+                &self.skinned_shader,
+                skinned_vertex_layout(),
+            )
+        } else {
+            (&self.capture_pipeline_layout, &self.shader, vertex_layout())
+        };
+        let pipeline = build_capture_pipeline(
+            device,
+            "weft-capture-pipeline",
+            layout,
+            shader,
+            vertex_layout,
+            ("vs_main", entry_point),
+            (!two_sided).then_some(wgpu::Face::Back),
+        );
+        self.capture.insert(key, pipeline.clone());
+        pipeline
     }
 }
 

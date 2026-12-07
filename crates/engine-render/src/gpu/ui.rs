@@ -1,6 +1,14 @@
+use std::collections::HashMap;
+
+use lru::LruCache;
+use wgpu::util::DeviceExt;
+
+use super::frame::color_pass;
 use super::pipelines::build_pipeline;
-use super::RenderContext;
-use crate::text;
+use super::uniforms::ScreenUniform;
+use super::CACHE_CAPACITY;
+use crate::error::RenderError;
+use crate::text::{self, GlyphAtlas};
 
 pub(super) struct TextDrawable {
     pub(super) content: String,
@@ -11,17 +19,95 @@ pub(super) struct TextDrawable {
     pub(super) font: Option<String>,
 }
 
-impl RenderContext {
+/// The UI/text pass's resources (ADR-0014): a shader and pipelines
+/// (alpha-blended, depth-always) cached per output format, since an
+/// offscreen render and a windowed surface may use different formats, and
+/// the glyph atlases. The atlases' textures use the material texture
+/// layout, since an R8Unorm atlas fits that same layout shape. It has its
+/// own `sampler`: glyphs draw at 1:1 in screen space, so the material
+/// sampler's anisotropic filtering (ADR-0026) would only blur them,
+/// differently per driver.
+pub(super) struct UiResources {
+    sampler: wgpu::Sampler,
+    shader: wgpu::ShaderModule,
+    bind_group_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    default_atlas: GlyphAtlas,
+    /// Imported fonts' atlases, by content hash.
+    font_cache: LruCache<String, GlyphAtlas>,
+}
+
+impl UiResources {
+    /// Builds the UI pass's resources and the default font's atlas, whose
+    /// textures `texture_layout` (the material textures' layout) binds.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture_layout: &wgpu::BindGroupLayout,
+    ) -> Result<Self, RenderError> {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-ui-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../ui_shader.wgsl").into()),
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("weft-ui-uniform-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("weft-ui-pipeline-layout"),
+            bind_group_layouts: &[Some(&bind_group_layout), Some(texture_layout)],
+            immediate_size: 0,
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-ui-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let default_atlas = GlyphAtlas::build(
+            device,
+            queue,
+            texture_layout,
+            &sampler,
+            text::DEFAULT_FONT_BYTES,
+        )?;
+        Ok(Self {
+            sampler,
+            shader,
+            bind_group_layout,
+            pipeline_layout,
+            pipelines: HashMap::new(),
+            default_atlas,
+            font_cache: LruCache::new(CACHE_CAPACITY),
+        })
+    }
+
     /// The UI/text pipeline variant: alpha-blended (the 3D pipeline never
     /// blends — `blend: None` there), with no depth attachment at all. It
     /// draws in its own pass after tone mapping, straight onto the output
     /// target, so HUD text always lands on top of the 3D scene and its
     /// colors are never run through the tone-map curve.
-    pub(super) fn ui_pipeline_for(&mut self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        let device = &self.core.device;
-        let shader = &self.ui_shader;
-        let pipeline_layout = &self.ui_pipeline_layout;
-        self.ui_pipelines
+    pub(super) fn pipeline_for(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let shader = &self.shader;
+        let pipeline_layout = &self.pipeline_layout;
+        self.pipelines
             .entry(format)
             .or_insert_with(|| {
                 build_pipeline(
@@ -41,5 +127,117 @@ impl RenderContext {
                 )
             })
             .clone()
+    }
+
+    /// Records the UI pass: `texts` drawn with `pipeline` onto
+    /// `color_view` (`width`x`height`), loading each imported font's atlas
+    /// on first use. Records nothing without text.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture_layout: &wgpu::BindGroupLayout,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        texts: &[TextDrawable],
+        (width, height): (u32, u32),
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<(), RenderError> {
+        let mut ui_buffers: Vec<(wgpu::Buffer, wgpu::Buffer, u32)> = Vec::new();
+        let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
+        if texts.is_empty() {
+            return Ok(());
+        }
+        let ops = wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        };
+        let mut pass = color_pass(encoder, "weft-ui-pass", &[(color_view, None)], ops, None);
+
+        let screen_uniform = ScreenUniform {
+            size: [width as f32, height as f32],
+            _pad: [0.0, 0.0],
+        };
+        let screen_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("weft-ui-screen-uniform"),
+            contents: bytemuck::bytes_of(&screen_uniform),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let screen_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weft-ui-screen-bind-group"),
+            layout: &self.bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: screen_buffer.as_entire_binding(),
+            }],
+        });
+        ui_uniform_state.push((screen_buffer, screen_bind_group));
+        let (_, screen_bind_group) = ui_uniform_state.last().unwrap();
+
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, screen_bind_group, &[]);
+
+        // Grouped by font (a `BTreeMap` for stable iteration order, per
+        // ADR-0002) so a HUD using two fonts costs two draw calls, not one
+        // per `Text` entity.
+        let mut groups: std::collections::BTreeMap<Option<&str>, Vec<&TextDrawable>> =
+            std::collections::BTreeMap::new();
+        for t in texts {
+            groups.entry(t.font.as_deref()).or_default().push(t);
+        }
+
+        for (font_key, group) in &groups {
+            if let Some(hash) = font_key {
+                if !self.font_cache.contains(*hash) {
+                    let bytes = asset_store.get(hash)?;
+                    let atlas =
+                        GlyphAtlas::build(device, queue, texture_layout, &self.sampler, &bytes)?;
+                    self.font_cache.put((*hash).to_string(), atlas);
+                }
+            }
+            let atlas = match font_key {
+                None => &self.default_atlas,
+                Some(hash) => self.font_cache.get(*hash).unwrap(),
+            };
+
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+            for t in group {
+                text::layout(
+                    atlas,
+                    &t.content,
+                    t.x,
+                    t.y,
+                    t.size,
+                    t.color,
+                    &mut vertices,
+                    &mut indices,
+                );
+            }
+            if indices.is_empty() {
+                continue;
+            }
+
+            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("weft-ui-vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("weft-ui-indices"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            ui_buffers.push((vbuf, ibuf, indices.len() as u32));
+            let (vbuf, ibuf, index_count) = ui_buffers.last().unwrap();
+
+            pass.set_bind_group(1, &atlas.bind_group, &[]);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*index_count, 0, 0..1);
+        }
+        Ok(())
     }
 }

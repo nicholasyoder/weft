@@ -1,10 +1,12 @@
 use glam::Vec3;
 
-use super::resources::write_square_mips;
+use super::probes::ProbeResources;
+use super::resources::{upload_brdf_lut, write_square_mips};
+use super::shadows::ShadowResources;
 use super::uniforms::{
-    GpuLight, GpuShadowView, LightingUniforms, GROUND_LOBE_VEC4S, HAZE_AZIMUTHS, HAZE_SKY_VEC4S,
+    GpuLight, GpuProbe, GpuShadowView, LightingUniforms, GROUND_LOBE_VEC4S, HAZE_AZIMUTHS,
+    HAZE_SKY_VEC4S,
 };
-use super::RenderContext;
 use crate::components::{Light, LightKind};
 use crate::error::RenderError;
 use crate::ibl;
@@ -79,27 +81,254 @@ pub(super) enum IblSource {
     Gradient { sky: [f32; 3], ground: [f32; 3] },
 }
 
-/// Every resource in the lighting bind group (see its layout in
-/// `RenderContext::from_core`).
-pub(super) struct LightsBindings<'a> {
-    pub(super) lights_buffer: &'a wgpu::Buffer,
-    pub(super) shadow_map_view: &'a wgpu::TextureView,
-    pub(super) shadow_sampler: &'a wgpu::Sampler,
-    pub(super) light_list_buffer: &'a wgpu::Buffer,
-    pub(super) ibl_specular: &'a wgpu::Texture,
-    pub(super) brdf_lut_view: &'a wgpu::TextureView,
-    pub(super) ibl_sampler: &'a wgpu::Sampler,
-    pub(super) ibl_specular_b: &'a wgpu::Texture,
-    pub(super) local_shadow_maps: &'a wgpu::TextureView,
-    pub(super) shadow_views_buffer: &'a wgpu::Buffer,
-    pub(super) probe_buffer: &'a wgpu::Buffer,
-    pub(super) probe_cubes: &'a wgpu::Texture,
+/// The lighting bind group and the buffers only it holds. Built once, not
+/// per frame (Phase 6): the buffers are rewritten each frame
+/// (`queue.write_buffer`), so the bind group's shape changes only when a
+/// texture it binds is replaced — the local shadow maps growing
+/// (ADR-0051) or the light probes' cubes (ADR-0054). The subsystem that
+/// replaces one marks it stale (`mark_stale`), and it's rebuilt around
+/// the current resources before its next use (`bind_group`).
+///
+/// The lighting group is fragment-only (no vertex-stage light math) and
+/// shared by every mesh pipeline. Since Phase 5 it also carries the shadow
+/// maps: the skinned pipeline lands at exactly 4 bind groups with it,
+/// wgpu's default `max_bind_groups`, so new lighting resources go in here
+/// as more bindings rather than as a 5th group (ADR-0030):
+///   0  `LightingUniforms` (cascades, light count, ambient)
+///   1  the sun's cascades (depth array, ADR-0052)
+///   2  shadow comparison sampler
+///   3  light list (read-only storage, `array<GpuLight>`)
+///   4  prefiltered specular cube   5  BRDF LUT
+///   6  IBL filtering sampler (ADR-0031; irradiance is SH in 0)
+///   7  `map_b`'s specular cube (ADR-0040)
+///   8  local shadow maps (depth array)   9  their views (ADR-0051)
+///  10  light probes (storage)  11  their cubes (cube array, ADR-0054)
+pub(super) struct LightingBindings {
+    pub(super) layout: wgpu::BindGroupLayout,
+    /// The `LightingUniforms` (binding 0).
+    lights_buffer: wgpu::Buffer,
+    /// The light list (binding 3, ADR-0030), allocated once at
+    /// `MAX_LIGHTS` (64 KiB) so it never has to grow.
+    light_list_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// Whether a resource `bind_group` binds was replaced since it was
+    /// built.
+    stale: bool,
 }
 
-pub(super) fn build_lights_bind_group(
+impl LightingBindings {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        shadows: &ShadowResources,
+        ibl: &IblResources,
+        probes: &ProbeResources,
+    ) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("weft-lights-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<GpuLight>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<GpuShadowView>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<GpuProbe>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::CubeArray,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        // Sized for the `LightingUniforms` struct up front and filled via
+        // `queue.write_buffer` every frame from here on.
+        let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-lights-uniforms"),
+            size: std::mem::size_of::<LightingUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_list_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-light-list"),
+            size: (MAX_LIGHTS * std::mem::size_of::<GpuLight>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = build_bind_group(
+            device,
+            &layout,
+            &lights_buffer,
+            &light_list_buffer,
+            shadows,
+            ibl,
+            probes,
+        );
+        Self {
+            layout,
+            lights_buffer,
+            light_list_buffer,
+            bind_group,
+            stale: false,
+        }
+    }
+
+    /// Notes that a resource the bind group binds was replaced.
+    pub(super) fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// The lighting bind group, rebuilt around the current resources first
+    /// if one was replaced since it was built.
+    pub(super) fn bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        shadows: &ShadowResources,
+        ibl: &IblResources,
+        probes: &ProbeResources,
+    ) -> &wgpu::BindGroup {
+        if self.stale {
+            self.bind_group = build_bind_group(
+                device,
+                &self.layout,
+                &self.lights_buffer,
+                &self.light_list_buffer,
+                shadows,
+                ibl,
+                probes,
+            );
+            self.stale = false;
+        }
+        &self.bind_group
+    }
+
+    /// Writes the lighting uniforms and the live prefix of the light list
+    /// (entries past `uniforms.count` are never read).
+    pub(super) fn write(
+        &self,
+        queue: &wgpu::Queue,
+        uniforms: &LightingUniforms,
+        list: &[GpuLight],
+    ) {
+        queue.write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(uniforms));
+        queue.write_buffer(&self.light_list_buffer, 0, bytemuck::cast_slice(list));
+    }
+}
+
+/// The lighting bind group around the given resources (`LightingBindings`).
+fn build_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    b: &LightsBindings,
+    lights_buffer: &wgpu::Buffer,
+    light_list_buffer: &wgpu::Buffer,
+    shadows: &ShadowResources,
+    ibl: &IblResources,
+    probes: &ProbeResources,
 ) -> wgpu::BindGroup {
     let cube_view = |texture: &wgpu::Texture| {
         texture.create_view(&wgpu::TextureViewDescriptor {
@@ -113,51 +342,51 @@ pub(super) fn build_lights_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: b.lights_buffer.as_entire_binding(),
+                resource: lights_buffer.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(b.shadow_map_view),
+                resource: wgpu::BindingResource::TextureView(&shadows.map_view),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(b.shadow_sampler),
+                resource: wgpu::BindingResource::Sampler(&shadows.sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: b.light_list_buffer.as_entire_binding(),
+                resource: light_list_buffer.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(&cube_view(b.ibl_specular)),
+                resource: wgpu::BindingResource::TextureView(&cube_view(&ibl.a.specular)),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
-                resource: wgpu::BindingResource::TextureView(b.brdf_lut_view),
+                resource: wgpu::BindingResource::TextureView(&ibl.brdf_lut_view),
             },
             wgpu::BindGroupEntry {
                 binding: 6,
-                resource: wgpu::BindingResource::Sampler(b.ibl_sampler),
+                resource: wgpu::BindingResource::Sampler(&ibl.sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 7,
-                resource: wgpu::BindingResource::TextureView(&cube_view(b.ibl_specular_b)),
+                resource: wgpu::BindingResource::TextureView(&cube_view(&ibl.b.specular)),
             },
             wgpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::TextureView(b.local_shadow_maps),
+                resource: wgpu::BindingResource::TextureView(&shadows.local_array_view),
             },
             wgpu::BindGroupEntry {
                 binding: 9,
-                resource: b.shadow_views_buffer.as_entire_binding(),
+                resource: shadows.views_buffer.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 10,
-                resource: b.probe_buffer.as_entire_binding(),
+                resource: probes.buffer.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 11,
-                resource: wgpu::BindingResource::TextureView(&b.probe_cubes.create_view(
+                resource: wgpu::BindingResource::TextureView(&probes.cubes.create_view(
                     &wgpu::TextureViewDescriptor {
                         dimension: Some(wgpu::TextureViewDimension::CubeArray),
                         ..Default::default()
@@ -168,13 +397,84 @@ pub(super) fn build_lights_bind_group(
     })
 }
 
-impl RenderContext {
-    /// Writes the lighting uniforms and the live prefix of the light list
-    /// (entries past `uniforms.count` are never read).
-    pub(super) fn write_lights(&self, uniforms: &LightingUniforms, list: &[GpuLight]) {
-        let queue = &self.core.queue;
-        queue.write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(uniforms));
-        queue.write_buffer(&self.light_list_buffer, 0, bytemuck::cast_slice(list));
+/// Image-based lighting (ADR-0031): the prefiltered specular cubes, the
+/// BRDF LUT and their sampler, all bound in the lighting group (bindings
+/// 4-7), plus what the CPU keeps of each environment for the lighting
+/// uniforms. The cubes are allocated once at a fixed size; a new
+/// environment only rewrites their texels, so the bind group never changes
+/// shape for one.
+pub(super) struct IblResources {
+    /// The scene's environment (`[environment] map`, or the gradient).
+    pub(super) a: IblSlot,
+    /// The crossfade's second environment (ADR-0040), `map_b`: always
+    /// allocated, so the bind group keeps one shape, and left black until a
+    /// scene sets it. Each slot is rebuilt only when its own source
+    /// changes, so ramping `map_blend` never prefilters anything.
+    pub(super) b: IblSlot,
+    pub(super) brdf_lut_view: wgpu::TextureView,
+    pub(super) sampler: wgpu::Sampler,
+}
+
+/// One environment's image-based lighting.
+pub(super) struct IblSlot {
+    pub(super) specular: wgpu::Texture,
+    /// What `specular` and the rest were built from; `None` until a frame
+    /// sets it.
+    source: Option<IblSource>,
+    pub(super) irradiance_sh: [[f32; 4]; 9],
+    /// The sky's irradiance on an upward plane (`ibl::Ibl::sky_up`), for
+    /// the ground's radiance (ADR-0045).
+    pub(super) sky_up: [f32; 3],
+    /// The sky's color for haze, in the map's frame (`ibl::Ibl::haze_sky`,
+    /// ADR-0071).
+    pub(super) haze_sky: Vec<[f32; 3]>,
+}
+
+impl IblResources {
+    /// The specular cubes start empty (black) and are filled by a frame
+    /// for whatever environment the scene has; the BRDF LUT never changes.
+    /// Clamp-to-edge so the LUT's n·v = 1 and roughness = 1 edges don't
+    /// wrap; cube sampling is seamless anyway.
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let slot = |label| IblSlot {
+            specular: device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: ibl::SPECULAR_SIZE,
+                    height: ibl::SPECULAR_SIZE,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: ibl::SPECULAR_LEVELS,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgb9e5Ufloat,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
+            source: None,
+            irradiance_sh: [[0.0; 4]; 9],
+            sky_up: [0.0; 3],
+            haze_sky: Vec::new(),
+        };
+        let a = slot("weft-ibl-specular");
+        let b = slot("weft-ibl-specular-b");
+        let brdf_lut_view = upload_brdf_lut(device, queue);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-ibl-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            a,
+            b,
+            brdf_lut_view,
+            sampler,
+        }
     }
 
     /// Makes the IBL resources match `source`: on a change, computes the
@@ -184,18 +484,15 @@ impl RenderContext {
     ///
     /// `slot_b` picks the crossfade's second environment (ADR-0040), which
     /// has its own cube, SH and cached source.
-    pub(super) fn ensure_ibl(
+    pub(super) fn ensure(
         &mut self,
+        queue: &wgpu::Queue,
         source: &IblSource,
         slot_b: bool,
         store: &engine_assets::AssetStore,
     ) -> Result<(), RenderError> {
-        let cached = if slot_b {
-            &self.ibl_source_b
-        } else {
-            &self.ibl_source
-        };
-        if cached.as_ref() == Some(source) {
+        let slot = if slot_b { &mut self.b } else { &mut self.a };
+        if slot.source.as_ref() == Some(source) {
             return Ok(());
         }
         let ibl = match source {
@@ -210,12 +507,8 @@ impl RenderContext {
             IblSource::Gradient { sky, ground } => ibl::from_gradient(*sky, *ground),
         };
         write_square_mips(
-            &self.core.queue,
-            if slot_b {
-                &self.ibl_specular_b
-            } else {
-                &self.ibl_specular
-            },
+            queue,
+            &slot.specular,
             ibl::SPECULAR_SIZE,
             4,
             0,
@@ -224,41 +517,54 @@ impl RenderContext {
                 .iter()
                 .map(|texels| bytemuck::cast_slice(texels)),
         );
-        if slot_b {
-            self.ibl_irradiance_sh_b = ibl.irradiance_sh;
-            self.ibl_sky_up_b = ibl.sky_up;
-            self.ibl_haze_sky_b = ibl.haze_sky;
-            self.ibl_source_b = Some(source.clone());
-        } else {
-            self.ibl_irradiance_sh = ibl.irradiance_sh;
-            self.ibl_sky_up = ibl.sky_up;
-            self.ibl_haze_sky = ibl.haze_sky;
-            self.ibl_source = Some(source.clone());
-        }
+        slot.irradiance_sh = ibl.irradiance_sh;
+        slot.sky_up = ibl.sky_up;
+        slot.haze_sky = ibl.haze_sky;
+        slot.source = Some(source.clone());
         Ok(())
     }
 
-    /// Rebuilds the lighting bind group around this context's current
-    /// resources, after one of them was replaced.
-    pub(super) fn rebuild_lights_bind_group(&mut self) {
-        self.lights_bind_group = build_lights_bind_group(
-            &self.core.device,
-            &self.lights_bind_group_layout,
-            &LightsBindings {
-                lights_buffer: &self.lights_buffer,
-                shadow_map_view: &self.shadow_map_view,
-                shadow_sampler: &self.shadow_sampler,
-                light_list_buffer: &self.light_list_buffer,
-                ibl_specular: &self.ibl_specular,
-                brdf_lut_view: &self.brdf_lut_view,
-                ibl_sampler: &self.ibl_sampler,
-                ibl_specular_b: &self.ibl_specular_b,
-                local_shadow_maps: &self.local_shadow_array_view,
-                shadow_views_buffer: &self.shadow_views_buffer,
-                probe_buffer: &self.probe_buffer,
-                probe_cubes: &self.probe_cubes,
-            },
-        );
+    /// The frame's lighting uniforms: `lights`' with this environment's
+    /// irradiance, the ground's radiance (ADR-0045), the light probes'
+    /// count and bounce scale (`probes` of them, ADR-0054) and the haze's
+    /// sky table (ADR-0071). Call after `ensure` for the frame's sources.
+    pub(super) fn lighting_uniforms(&self, lights: &Lights, probes: usize) -> LightingUniforms {
+        let (ground, ground_lobe) = match &lights.ground {
+            None => ([0.0; 4], [[0.0; 4]; GROUND_LOBE_VEC4S]),
+            Some(ground) => {
+                let radiance =
+                    ground_radiance(ground, &lights.uniforms, self.a.sky_up, self.b.sky_up);
+                (
+                    [radiance[0], radiance[1], radiance[2], 1.0],
+                    *ground_lobe_vec4s(),
+                )
+            }
+        };
+        // The probes' bounce layer is lit by a unit sky (ADR-0054); this
+        // frame's sky scales it.
+        let (probe_count, probe_bounce) = match probes {
+            0 => ([0.0; 4], [0.0; 4]),
+            n => {
+                let [r, g, b] = sky_irradiance(&lights.uniforms, self.a.sky_up, self.b.sky_up);
+                ([n as f32, 0.0, 0.0, 0.0], [r, g, b, 0.0])
+            }
+        };
+        let haze_sky = match &lights.haze {
+            None => [[0.0; 4]; HAZE_SKY_VEC4S],
+            Some(color) => {
+                haze_sky_table(color, &lights.uniforms, &self.a.haze_sky, &self.b.haze_sky)
+            }
+        };
+        LightingUniforms {
+            irradiance_sh: self.a.irradiance_sh,
+            irradiance_sh_b: self.b.irradiance_sh,
+            ground,
+            ground_lobe,
+            probe_count,
+            probe_bounce,
+            haze_sky,
+            ..lights.uniforms
+        }
     }
 }
 

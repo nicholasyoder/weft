@@ -1,11 +1,11 @@
 use glam::{Mat4, Vec3};
 
 use super::frame::{color_pass, draw_mesh_batches, lod_select};
-use super::lighting::Lights;
-use super::pipelines::{skinned_vertex_layout, vertex_layout};
+use super::lighting::{LightingBindings, Lights};
+use super::pipelines::vertex_layout;
 use super::resources::{map_readback, read_capture, write_square_mips};
 use super::shadows::{
-    shadow_view_batches, ShadowCasters, ShadowLayer, ShadowTarget, ShadowViewDraws,
+    encode_shadow_passes, shadow_view_batches, ShadowCasters, ShadowTarget, ShadowViewDraws,
     SHADOW_CASCADES, SHADOW_CASCADE_GUARD_TEXELS, SHADOW_CASTER_REACH, SHADOW_DEPTH_BIAS_TEXELS,
     SHADOW_MAP_SIZE, SHADOW_NORMAL_OFFSET_TEXELS,
 };
@@ -14,12 +14,12 @@ use super::{RenderContext, DEPTH_FORMAT};
 use crate::batch::{
     frustum_planes, Batch, Classes, DrawBuffers, DrawKey, FrameDraws, PassStats, ViewUniform,
 };
-use crate::components::AlphaMode;
 use crate::drawables::{
     count_view, encode_visible, part_numbers, Drawable, DrawableCache, LodEye, WorldLod, INDEX_MASK,
 };
 use crate::error::RenderError;
 use crate::ibl;
+use crate::terrain::TerrainGpu;
 
 /// The most `LightProbe`s a scene may have (ADR-0054). Each is two
 /// 64² cubes of `Rgba16Float` (0.5 MiB with mips) and two captures of the
@@ -101,114 +101,80 @@ pub(super) fn probe_cube_array(device: &wgpu::Device, probes: usize) -> wgpu::Te
     })
 }
 
-impl RenderContext {
+/// The light probes' GPU state (ADR-0054). The capture's pipelines are in
+/// `PipelineCache` (terrain's in `TerrainGpu`).
+pub(super) struct ProbeResources {
+    /// Every probe's box and SH (binding 10), allocated once at
+    /// `MAX_LIGHT_PROBES`.
+    pub(super) buffer: wgpu::Buffer,
+    /// A cube array (binding 11), two cubes per probe, grown (never shrunk)
+    /// to a power of two of probes, a 1x1 placeholder until a scene has
+    /// one, which rebuilds the lighting bind group.
+    pub(super) cubes: wgpu::Texture,
+    capacity: usize,
+    /// Everything the last capture saw, byte for byte
+    /// (`probe_capture_key`); a frame whose probes would see anything else
+    /// recaptures them, so a reused context renders exactly what a fresh
+    /// one would.
+    key: Option<Vec<u8>>,
+    /// The captures' draw buffers (ADR-0055), grown and never shrunk.
+    draws: Option<DrawBuffers>,
+}
+
+impl ProbeResources {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-light-probes"),
+            size: (MAX_LIGHT_PROBES * std::mem::size_of::<GpuProbe>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            buffer,
+            cubes: probe_cube_array(device, 0),
+            capacity: 0,
+            key: None,
+            draws: None,
+        }
+    }
+
     /// Grows the light probes' cube array (ADR-0054) to hold `probes`
-    /// probes, if it doesn't yet (to the next power of two), and rebuilds
-    /// the lighting bind group around it. Never shrinks it.
-    fn ensure_probe_capacity(&mut self, probes: usize) {
-        if probes <= self.probe_capacity {
+    /// probes, if it doesn't yet (to the next power of two), and marks the
+    /// lighting bind group stale around it. Never shrinks it.
+    fn ensure_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        probes: usize,
+        lighting: &mut LightingBindings,
+    ) {
+        if probes <= self.capacity {
             return;
         }
         let capacity = probes.next_power_of_two().min(MAX_LIGHT_PROBES);
-        self.probe_cubes = probe_cube_array(&self.core.device, capacity);
-        self.probe_capacity = capacity;
-        self.rebuild_lights_bind_group();
+        self.cubes = probe_cube_array(device, capacity);
+        self.capacity = capacity;
+        lighting.mark_stale();
     }
 
-    /// The capture pipeline (ADR-0054) for terrain (ADR-0070), built on
-    /// first use.
-    fn terrain_capture_pipeline(&mut self) -> wgpu::RenderPipeline {
-        if let Some(pipeline) = &self.terrain.capture {
-            return pipeline.clone();
-        }
-        let device = &self.core.device;
-        let shader = self.terrain.shader(device).clone();
-        let pipeline = build_capture_pipeline(
-            device,
-            "weft-terrain-capture-pipeline",
-            &self.terrain.pipeline_layout,
-            &shader,
-            vertex_layout(),
-            ("vs_terrain", "fs_capture_terrain"),
-            Some(wgpu::Face::Back),
-        );
-        self.terrain.capture = Some(pipeline.clone());
-        pipeline
-    }
-
-    /// The capture pipeline (ADR-0054) for an alpha mode, skinned or not,
-    /// double-sided or not, built on first use.
-    fn capture_pipeline(&mut self, key: (AlphaMode, bool, bool)) -> wgpu::RenderPipeline {
-        if let Some(pipeline) = self.capture_pipelines.get(&key) {
-            return pipeline.clone();
-        }
-        let (alpha_mode, skinned, two_sided) = key;
-        let entry_point = match alpha_mode {
-            AlphaMode::Opaque => "fs_capture",
-            AlphaMode::Mask => "fs_capture_mask",
-            AlphaMode::Blend => "fs_capture_blend",
-        };
-        let (layout, shader, vertex_layout) = if skinned {
-            (
-                &self.skinned_capture_pipeline_layout,
-                &self.skinned_shader,
-                skinned_vertex_layout(),
-            )
-        } else {
-            (&self.capture_pipeline_layout, &self.shader, vertex_layout())
-        };
-        let pipeline = build_capture_pipeline(
-            &self.core.device,
-            "weft-capture-pipeline",
-            layout,
-            shader,
-            vertex_layout,
-            ("vs_main", entry_point),
-            (!two_sided).then_some(wgpu::Face::Back),
-        );
-        self.capture_pipelines.insert(key, pipeline.clone());
-        pipeline
-    }
-
-    /// Makes the light probes (ADR-0054) match this frame: a no-op when
-    /// everything they see is what they saw last (`probe_capture_key`),
-    /// otherwise a full capture, which blocks until it's done.
-    ///
-    /// The probes are zeroed, so the first pass's surfaces get no light
-    /// from them, then captured `PROBE_CAPTURE_PASSES` times, each pass lit
-    /// by the previous one's: the shadow maps (the sun's fitted to the
-    /// probes, `capture_shadow_view`, and every local light's), then six
-    /// faces of each probe into two layers, read back, prefiltered on the
-    /// CPU (`ibl::from_capture`, one thread per probe) and uploaded. Only
-    /// the meshes with `in_light_probes` are drawn or cast shadows. The
-    /// main pass then rewrites every buffer the capture used.
-    pub(super) fn ensure_probes(
+    /// Readies the probes for a capture: grown to hold `probes`, which are
+    /// written with their SH zeroed, and every cube zeroed, so the first
+    /// pass's surfaces get no light from them. Returns the probes as
+    /// written.
+    fn begin_capture(
         &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         probes: &[ProbeVolume],
-        cache: &DrawableCache,
-        lights: &Lights,
-        asset_store: &engine_assets::AssetStore,
-    ) -> Result<(), RenderError> {
-        let key = probe_capture_key(probes, cache.probe_seen, lights);
-        if self.probe_key.as_ref() == Some(&key) {
-            return Ok(());
-        }
-        // Until this capture is complete, nothing is. It draws its own
-        // shadow maps into the frame's layers, so none holds what the frame
-        // last drew there (ADR-0058).
-        self.probe_key = None;
-        self.shadow_layers.clear();
-        let drawables = &cache.drawables;
-        self.ensure_probe_capacity(probes.len());
-        let mut gpu_probes: Vec<GpuProbe> = probes.iter().map(ProbeVolume::gpu).collect();
-        self.core
-            .queue
-            .write_buffer(&self.probe_buffer, 0, bytemuck::cast_slice(&gpu_probes));
+        lighting: &mut LightingBindings,
+    ) -> Vec<GpuProbe> {
+        self.ensure_capacity(device, probes.len(), lighting);
+        let gpu_probes: Vec<GpuProbe> = probes.iter().map(ProbeVolume::gpu).collect();
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&gpu_probes));
         let layers = 12 * probes.len() as u32;
         let zeros = vec![0u8; (ibl::PROBE_SIZE * ibl::PROBE_SIZE * 8 * layers) as usize];
         write_square_mips(
-            &self.core.queue,
-            &self.probe_cubes,
+            queue,
+            &self.cubes,
             ibl::PROBE_SIZE,
             8,
             0,
@@ -218,139 +184,44 @@ impl RenderContext {
                 &zeros[..(size * size * 8 * layers) as usize]
             }),
         );
+        gpu_probes
+    }
 
-        // The lights as the capture sees them: the sun's one view (no
-        // cascades: with `shadow_forward` zero every receiver's depth is 0,
-        // inside the first, which never ends or blends), and the probes.
-        let seen: Vec<&Drawable> = drawables.iter().filter(|d| d.in_light_probes).collect();
-        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
-        let mut uniforms = LightingUniforms {
-            shadow_forward: [0.0; 4],
-            cascade_blend: [f32::MAX; 4],
-            probe_count: [probes.len() as f32, 0.0, 0.0, 0.0],
-            ..lights.uniforms
-        };
-        let mut shadow_targets: Vec<ShadowTarget> = Vec::new();
-        if sun_casts {
-            let sun = lights.list[lights.uniforms.shadow_caster_index as usize];
-            let view = capture_shadow_view(Vec3::from_slice(&sun.pos_or_dir[..3]), probes);
-            uniforms.cascades = [view; SHADOW_CASCADES];
-            shadow_targets.push((
-                self.cascade_layers[0].clone(),
-                Mat4::from_cols_array_2d(&view.view_proj),
-                None,
-                ShadowLayer::Cascade(0),
-            ));
-        }
-        self.push_local_shadow_targets(lights, &mut shadow_targets);
-        self.write_lights(&uniforms, &lights.list);
-        // Everything the capture draws (ADR-0055), in its own draw
-        // buffers: the shadow views' casters and each face's meshes, each
-        // view culled to its own frustum. The same for every pass.
-        let prepared = self.prepare(seen.iter().copied(), asset_store)?;
-        let models = prepared.iter().map(|p| p.model.to_cols_array_2d());
-        let mut frame = FrameDraws::new(self.draw_stride, models.collect());
-        let mut shadow_classes = Classes::default();
-        let shadow_class = match shadow_targets.is_empty() {
-            true => Vec::new(),
-            false => self.shadow_classes(
-                seen.iter().copied().zip(&prepared),
-                &mut frame,
-                &mut shadow_classes,
-            ),
-        };
-        let bounds: Vec<_> = prepared.iter().map(|p| p.bounds).collect();
-        // Levels of detail (ADR-0068), chosen from the probes, switched
-        // outright: each face's from its probe, the shadows' from the
-        // nearest probe.
-        let lod: Vec<Option<WorldLod>> = seen
-            .iter()
-            .zip(&prepared)
-            .map(|(d, p)| d.lod.as_ref().map(|band| WorldLod::new(band, p.model)))
-            .collect();
-        let level: Vec<u8> = seen.iter().map(|d| d.level).collect();
-        let span: Vec<u32> = part_numbers(&seen);
-        let probe_eye = |points: Vec<Vec3>| LodEye {
-            points,
-            // A capture face's field of view is 90 degrees.
-            scale: 1.0,
-            fade: false,
-        };
-        let shadow_eye = probe_eye(probes.iter().map(|p| p.center).collect());
-        let shadow_views: Vec<ShadowViewDraws> = shadow_view_batches(
-            &ShadowCasters {
-                bounds: &bounds,
-                classes: &shadow_class,
-                class_count: shadow_classes.keys.len(),
-                lod: &lod,
-                level: &level,
-                span: &span,
-                eye: &shadow_eye,
-            },
-            &shadow_targets,
-            &mut frame,
-            &mut PassStats::default(),
-            None,
-        )
-        .into_iter()
-        .map(|(draws, _)| draws)
-        .collect();
-        let mut classes = Classes::default();
-        let mut class = Vec::with_capacity(prepared.len());
-        for (d, p) in seen.iter().zip(&prepared) {
-            let pipeline = match d.terrain {
-                Some(_) => self.terrain_capture_pipeline(),
-                None => self.capture_pipeline((d.alpha_mode, p.joints.is_some(), d.double_sided)),
-            };
-            class.push(classes.id(DrawKey {
-                pipeline,
-                vertex: p.vertex.clone(),
-                index: p.index.clone(),
-                count: p.count,
-                textures: Some(p.textures.clone()),
-                joints: p.joints.clone(),
-                material: frame.material(d.material_uniform()),
-            }));
-        }
-        let mut face_draws: Vec<(u32, Vec<Batch>)> = Vec::with_capacity(6 * probes.len());
-        let mut stats = PassStats::default();
-        let entities = level.iter().filter(|&&l| l == 0).count() as u32;
-        for probe in probes {
-            let eye = probe_eye(vec![probe.center]);
-            for face in 0..6 {
-                let view_proj = capture_face_view_proj(probe.center, face);
-                let view = frame.view(ViewUniform {
-                    view_proj: view_proj.to_cols_array_2d(),
-                    camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
-                });
-                let planes = frustum_planes(view_proj);
-                let visible: Vec<u32> = prepared
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, p)| {
-                        let fade = lod_select(&lod[i], &eye)?;
-                        let shown = p.bounds.is_none_or(|b| b.in_frustum(&planes));
-                        shown.then(|| encode_visible(i, fade))
-                    })
-                    .collect();
-                let items = visible
-                    .iter()
-                    .map(|&v| (v, class[(v & INDEX_MASK) as usize]));
-                let batches = frame.batch(classes.keys.len(), items);
-                stats.add_view(&batches, entities, count_view(&visible, &level, &span));
-                face_draws.push((view, batches));
+    /// Uploads one capture pass's prefiltered probes: each probe's SH into
+    /// `gpu_probes`, written whole, and its two cubes.
+    fn upload(&self, queue: &wgpu::Queue, filtered: &[ibl::ProbeIbl], gpu_probes: &mut [GpuProbe]) {
+        for (i, probe) in filtered.iter().enumerate() {
+            gpu_probes[i].sh_local = probe.sh_local;
+            gpu_probes[i].sh_bounce = probe.sh_bounce;
+            for (cube, levels) in [&probe.local, &probe.bounce].into_iter().enumerate() {
+                write_square_mips(
+                    queue,
+                    &self.cubes,
+                    ibl::PROBE_SIZE,
+                    8,
+                    6 * (2 * i + cube) as u32,
+                    6,
+                    levels.iter().map(|texels| bytemuck::cast_slice(texels)),
+                );
             }
         }
-        self.stats.probes = stats;
-        let draw_bind_group = DrawBuffers::upload(
-            &mut self.capture_draws,
-            &self.core.device,
-            &self.core.queue,
-            &self.draw_layout,
-            &frame,
-        );
-        let device = &self.core.device;
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(gpu_probes));
+    }
 
+    /// Captures the probes `draws` draws (`ensure_probes`),
+    /// `PROBE_CAPTURE_PASSES` times, each pass lit (through `lights`) by
+    /// the previous one's: the shadow maps on the first pass, then six
+    /// faces of each probe into two layers, read back, prefiltered on the
+    /// CPU (`ibl::from_capture`, one thread per probe) and uploaded with
+    /// `gpu_probes`. Blocks until it's done.
+    fn capture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        draws: &CaptureDraws,
+        lights: &wgpu::BindGroup,
+        mut gpu_probes: Vec<GpuProbe>,
+    ) -> Result<(), RenderError> {
         // Render targets for one probe's six faces, reused probe by probe
         // (each probe's faces are copied out before the next one draws),
         // and the buffer every probe's faces are read back into.
@@ -403,27 +274,24 @@ impl RenderContext {
         let probe_bytes = 12 * face_bytes;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("weft-capture-readback"),
-            size: probe_bytes * probes.len() as u64,
+            size: probe_bytes * (draws.faces.len() / 6) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
 
         for pass in 0..PROBE_CAPTURE_PASSES {
-            let mut encoder =
-                self.core
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("weft-capture-encoder"),
-                    });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("weft-capture-encoder"),
+            });
             if pass == 0 {
-                self.encode_shadow_passes(
+                encode_shadow_passes(
                     &mut encoder,
-                    &draw_bind_group,
-                    &shadow_classes.keys,
-                    &shadow_views,
+                    &draws.bind_group,
+                    &draws.shadow_keys,
+                    &draws.shadow_views,
                 );
             }
-            for (i, faces) in face_draws.chunks(6).enumerate() {
+            for (i, faces) in draws.faces.chunks(6).enumerate() {
                 for (face, (view, batches)) in faces.iter().enumerate() {
                     let clear = wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -439,10 +307,10 @@ impl RenderContext {
                     draw_mesh_batches(
                         &mut pass,
                         batches,
-                        &classes.keys,
-                        &draw_bind_group,
+                        &draws.keys,
+                        &draws.bind_group,
                         *view,
-                        &self.lights_bind_group,
+                        lights,
                     );
                 }
                 for (layer, target) in [&local_target, &bounce_target].into_iter().enumerate() {
@@ -469,8 +337,8 @@ impl RenderContext {
                     );
                 }
             }
-            self.core.queue.submit(std::iter::once(encoder.finish()));
-            let captured = map_readback(&self.core.device, &readback)?;
+            queue.submit(std::iter::once(encoder.finish()));
+            let captured = map_readback(device, &readback)?;
             let filtered: Vec<ibl::ProbeIbl> = std::thread::scope(|scope| {
                 let handles: Vec<_> = captured
                     .chunks(probe_bytes as usize)
@@ -486,35 +354,256 @@ impl RenderContext {
                     .map(|h| h.join().expect("a probe's prefilter panicked"))
                     .collect()
             });
-            for (i, probe) in filtered.iter().enumerate() {
-                gpu_probes[i].sh_local = probe.sh_local;
-                gpu_probes[i].sh_bounce = probe.sh_bounce;
-                for (cube, levels) in [&probe.local, &probe.bounce].into_iter().enumerate() {
-                    write_square_mips(
-                        &self.core.queue,
-                        &self.probe_cubes,
-                        ibl::PROBE_SIZE,
-                        8,
-                        6 * (2 * i + cube) as u32,
-                        6,
-                        levels.iter().map(|texels| bytemuck::cast_slice(texels)),
-                    );
-                }
-            }
-            self.core
-                .queue
-                .write_buffer(&self.probe_buffer, 0, bytemuck::cast_slice(&gpu_probes));
+            self.upload(queue, &filtered, &mut gpu_probes);
         }
-        self.probe_key = Some(key);
         Ok(())
     }
+}
+
+/// Everything a light probe capture draws (ADR-0055), in its own draw
+/// buffers (`bind_group`): the shadow views' batches and their classes'
+/// keys, and each probe's six faces' view entries and batches, with
+/// their classes' keys.
+struct CaptureDraws {
+    bind_group: wgpu::BindGroup,
+    shadow_keys: Vec<DrawKey>,
+    shadow_views: Vec<ShadowViewDraws>,
+    keys: Vec<DrawKey>,
+    faces: Vec<(u32, Vec<Batch>)>,
+}
+
+impl RenderContext {
+    /// Makes the light probes (ADR-0054) match this frame: a no-op when
+    /// everything they see is what they saw last (`probe_capture_key`),
+    /// otherwise a full capture, which blocks until it's done.
+    ///
+    /// The probes are zeroed, so the first pass's surfaces get no light
+    /// from them, then captured `PROBE_CAPTURE_PASSES` times, each pass lit
+    /// by the previous one's: the shadow maps (the sun's fitted to the
+    /// probes, `capture_shadow_view`, and every local light's), then six
+    /// faces of each probe into two layers, read back, prefiltered on the
+    /// CPU (`ibl::from_capture`, one thread per probe) and uploaded. Only
+    /// the meshes with `in_light_probes` are drawn or cast shadows. The
+    /// main pass then rewrites every buffer the capture used.
+    pub(super) fn ensure_probes(
+        &mut self,
+        probes: &[ProbeVolume],
+        cache: &DrawableCache,
+        lights: &Lights,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<(), RenderError> {
+        let key = probe_capture_key(probes, cache.probe_seen, lights);
+        if self.probes.key.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        // Until this capture is complete, nothing is. It draws its own
+        // shadow maps into the frame's layers, so none holds what the frame
+        // last drew there (ADR-0058).
+        self.probes.key = None;
+        self.shadows.forget_layers();
+        let drawables = &cache.drawables;
+        let gpu_probes = self.probes.begin_capture(
+            &self.core.device,
+            &self.core.queue,
+            probes,
+            &mut self.lighting,
+        );
+
+        // The lights as the capture sees them: the sun's one view (no
+        // cascades: with `shadow_forward` zero every receiver's depth is 0,
+        // inside the first, which never ends or blends), and the probes.
+        let seen: Vec<&Drawable> = drawables.iter().filter(|d| d.in_light_probes).collect();
+        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
+        let mut uniforms = LightingUniforms {
+            shadow_forward: [0.0; 4],
+            cascade_blend: [f32::MAX; 4],
+            probe_count: [probes.len() as f32, 0.0, 0.0, 0.0],
+            ..lights.uniforms
+        };
+        let mut shadow_targets: Vec<ShadowTarget> = Vec::new();
+        if sun_casts {
+            let sun = lights.list[lights.uniforms.shadow_caster_index as usize];
+            let view = capture_shadow_view(Vec3::from_slice(&sun.pos_or_dir[..3]), probes);
+            uniforms.cascades = [view; SHADOW_CASCADES];
+            shadow_targets.push(
+                self.shadows
+                    .capture_sun_target(Mat4::from_cols_array_2d(&view.view_proj)),
+            );
+        }
+        self.shadows.push_local_targets(
+            &self.core.device,
+            &self.core.queue,
+            lights,
+            &mut self.lighting,
+            &mut shadow_targets,
+        );
+        self.lighting
+            .write(&self.core.queue, &uniforms, &lights.list);
+        // Everything the capture draws (ADR-0055), in its own draw
+        // buffers: the shadow views' casters and each face's meshes, each
+        // view culled to its own frustum. The same for every pass.
+        let prepared = self.assets.prepare(
+            &self.core.device,
+            &self.core.queue,
+            &self.shared,
+            &mut self.terrain,
+            seen.iter().copied(),
+            asset_store,
+        )?;
+        let models = prepared.iter().map(|p| p.model.to_cols_array_2d());
+        let mut frame = FrameDraws::new(self.shared.draw_stride, models.collect());
+        let mut shadow_classes = Classes::default();
+        let shadow_class = match shadow_targets.is_empty() {
+            true => Vec::new(),
+            false => self.pipelines.shadow_classes(
+                seen.iter().copied().zip(&prepared),
+                &mut frame,
+                &mut shadow_classes,
+            ),
+        };
+        let bounds: Vec<_> = prepared.iter().map(|p| p.bounds).collect();
+        // Levels of detail (ADR-0068), chosen from the probes, switched
+        // outright: each face's from its probe, the shadows' from the
+        // nearest probe.
+        let lod: Vec<Option<WorldLod>> = seen
+            .iter()
+            .zip(&prepared)
+            .map(|(d, p)| d.lod.as_ref().map(|band| WorldLod::new(band, p.model)))
+            .collect();
+        let level: Vec<u8> = seen.iter().map(|d| d.level).collect();
+        let span: Vec<u32> = part_numbers(&seen);
+        let probe_eye = |points: Vec<Vec3>| LodEye {
+            points,
+            // A capture face's field of view is 90 degrees.
+            scale: 1.0,
+            fade: false,
+        };
+        let shadow_eye = probe_eye(probes.iter().map(|p| p.center).collect());
+        let shadow_views: Vec<ShadowViewDraws> = shadow_view_batches(
+            &ShadowCasters {
+                bounds: &bounds,
+                classes: &shadow_class,
+                class_count: shadow_classes.keys.len(),
+                lod: &lod,
+                level: &level,
+                span: &span,
+                eye: &shadow_eye,
+            },
+            &shadow_targets,
+            &mut frame,
+            &mut PassStats::default(),
+            None,
+        )
+        .into_iter()
+        .map(|(draws, _)| draws)
+        .collect();
+        let mut classes = Classes::default();
+        let mut class = Vec::with_capacity(prepared.len());
+        for (d, p) in seen.iter().zip(&prepared) {
+            let pipeline = match d.terrain {
+                Some(_) => terrain_capture_pipeline(&self.core.device, &mut self.terrain),
+                None => self.pipelines.capture_pipeline(
+                    &self.core.device,
+                    (d.alpha_mode, p.joints.is_some(), d.double_sided),
+                ),
+            };
+            class.push(classes.id(DrawKey {
+                pipeline,
+                vertex: p.vertex.clone(),
+                index: p.index.clone(),
+                count: p.count,
+                textures: Some(p.textures.clone()),
+                joints: p.joints.clone(),
+                material: frame.material(d.material_uniform()),
+            }));
+        }
+        let mut face_draws: Vec<(u32, Vec<Batch>)> = Vec::with_capacity(6 * probes.len());
+        let mut stats = PassStats::default();
+        let entities = level.iter().filter(|&&l| l == 0).count() as u32;
+        for probe in probes {
+            let eye = probe_eye(vec![probe.center]);
+            for face in 0..6 {
+                let view_proj = capture_face_view_proj(probe.center, face);
+                let view = frame.view(ViewUniform {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
+                });
+                let planes = frustum_planes(view_proj);
+                let visible: Vec<u32> = prepared
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| {
+                        let fade = lod_select(&lod[i], &eye)?;
+                        let shown = p.bounds.is_none_or(|b| b.in_frustum(&planes));
+                        shown.then(|| encode_visible(i, fade))
+                    })
+                    .collect();
+                let items = visible
+                    .iter()
+                    .map(|&v| (v, class[(v & INDEX_MASK) as usize]));
+                let batches = frame.batch(classes.keys.len(), items);
+                stats.add_view(&batches, entities, count_view(&visible, &level, &span));
+                face_draws.push((view, batches));
+            }
+        }
+        self.stats.probes = stats;
+        let draw_bind_group = DrawBuffers::upload(
+            &mut self.probes.draws,
+            &self.core.device,
+            &self.core.queue,
+            &self.shared.draw_layout,
+            &frame,
+        );
+        let lights_bind_group = self
+            .lighting
+            .bind_group(&self.core.device, &self.shadows, &self.ibl, &self.probes)
+            .clone();
+        self.probes.capture(
+            &self.core.device,
+            &self.core.queue,
+            &CaptureDraws {
+                bind_group: draw_bind_group,
+                shadow_keys: shadow_classes.keys,
+                shadow_views,
+                keys: classes.keys,
+                faces: face_draws,
+            },
+            &lights_bind_group,
+            gpu_probes,
+        )?;
+        self.probes.key = Some(key);
+        Ok(())
+    }
+}
+
+/// The capture pipeline (ADR-0054) for terrain (ADR-0070), built on
+/// first use.
+fn terrain_capture_pipeline(
+    device: &wgpu::Device,
+    terrain: &mut TerrainGpu,
+) -> wgpu::RenderPipeline {
+    if let Some(pipeline) = &terrain.capture {
+        return pipeline.clone();
+    }
+    let shader = terrain.shader(device).clone();
+    let pipeline = build_capture_pipeline(
+        device,
+        "weft-terrain-capture-pipeline",
+        &terrain.pipeline_layout,
+        &shader,
+        vertex_layout(),
+        ("vs_terrain", "fs_capture_terrain"),
+        Some(wgpu::Face::Back),
+    );
+    terrain.capture = Some(pipeline.clone());
+    pipeline
 }
 
 /// A light probe capture's pipeline (ADR-0054): `entry_points` (vertex,
 /// fragment) of `shader` drawing into the two capture layers' targets
 /// (`PROBE_FORMAT`, unblended), depth-tested and written, one sample per
 /// pixel.
-fn build_capture_pipeline(
+pub(super) fn build_capture_pipeline(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,

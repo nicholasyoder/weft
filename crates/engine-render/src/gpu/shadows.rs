@@ -3,16 +3,16 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3};
 
 use super::frame::{candidates, depth_pass, lod_select, PassState};
-use super::lighting::{light_direction, Lights, SpotCone};
+use super::lighting::{light_direction, LightingBindings, Lights, SpotCone};
 use super::uniforms::GpuShadowView;
-use super::{RenderContext, DEPTH_FORMAT};
+use super::DEPTH_FORMAT;
 use crate::batch::{
-    frustum_planes, Batch, Classes, DrawKey, FrameDraws, PassStats, ViewUniform, WorldBounds,
+    frustum_planes, Batch, DrawKey, FrameDraws, PassStats, ViewUniform, WorldBounds,
 };
-use crate::components::{AlphaMode, Light, LightKind};
+use crate::components::{Light, LightKind};
 use crate::drawables::{
-    count_view, encode_visible, CullInput, Drawable, LodEye, Prepared, ViewKey, ViewMemo, ViewSlot,
-    WorldLod, INDEX_MASK,
+    count_view, encode_visible, CullInput, LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod,
+    INDEX_MASK,
 };
 use engine_core::Transform;
 
@@ -67,7 +67,7 @@ pub const SHADOW_CASCADES: usize = 4;
 const _: () = assert!(SHADOW_CASCADES == 4);
 /// Each cascade's resolution — independent of the output width/height a
 /// given `draw()` call renders at, so (unlike the main depth buffer) the
-/// array is built once in `RenderContext::from_core`, not per frame.
+/// array is built once in `ShadowResources::new`, not per frame.
 pub(super) const SHADOW_MAP_SIZE: u32 = 2048;
 /// The cascades' split scheme (ADR-0052): each split is this blend of the
 /// logarithmic split (even texel density in screen space) and the uniform
@@ -154,35 +154,156 @@ pub(super) fn shadow_map_array(
     (array, targets)
 }
 
-impl RenderContext {
+/// The shadow maps (Phase 5, ADR-0051, ADR-0052) and what each layer
+/// holds. The shadow pipelines are in `PipelineCache`.
+pub(super) struct ShadowResources {
+    /// The sun's cascades (ADR-0052): the array view the lighting group
+    /// binds (binding 1), and one render target per cascade. Fixed
+    /// resolution (`SHADOW_MAP_SIZE`): a shadow map's size never depends
+    /// on the output's the way the main depth buffer does.
+    pub(super) map_view: wgpu::TextureView,
+    cascade_layers: Vec<wgpu::TextureView>,
+    /// The comparison sampler every shadow lookup uses (binding 2).
+    pub(super) sampler: wgpu::Sampler,
+    /// Local lights' shadow maps (ADR-0051): a depth texture array, one
+    /// `LOCAL_SHADOW_SIZE`² layer per view, allocated on first use and
+    /// grown (never shrunk) to the most views a frame has needed, rounded
+    /// up to a power of two. Until then binding 8 holds a 1x1 placeholder
+    /// no light reads. `local_layers` are the per-layer render targets.
+    pub(super) local_array_view: wgpu::TextureView,
+    local_layers: Vec<wgpu::TextureView>,
+    /// The local views' matrices and biases (binding 9), allocated once at
+    /// `MAX_LOCAL_SHADOW_VIEWS`.
+    pub(super) views_buffer: wgpu::Buffer,
+    /// What each shadow map layer holds, by the frame that last drew it
+    /// (ADR-0058): a pass whose key matches would draw the same depth
+    /// again, so it's skipped. Cleared whenever anything else writes the
+    /// layers (a probe capture) or they're reallocated.
+    layers: HashMap<ShadowLayer, ShadowLayerKey>,
+    /// How many of the last frame's shadow views were drawn, not kept.
+    pub(super) passes_drawn: u32,
+}
+
+impl ShadowResources {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        // The sun's cascades (ADR-0052), one layer each.
+        let (map_view, cascade_layers) = shadow_map_array(
+            device,
+            "weft-shadow-cascades",
+            SHADOW_MAP_SIZE,
+            SHADOW_CASCADES as u32,
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-shadow-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let (local_array_view, local_layers) = local_shadow_maps(device, 0);
+        let views_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-shadow-views"),
+            size: (MAX_LOCAL_SHADOW_VIEWS * std::mem::size_of::<GpuShadowView>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            map_view,
+            cascade_layers,
+            sampler,
+            local_array_view,
+            local_layers,
+            views_buffer,
+            layers: HashMap::new(),
+            passes_drawn: 0,
+        }
+    }
+
     /// Grows the local shadow maps (ADR-0051) to hold `views` layers, if
     /// they don't yet: to the next power of two, at most
-    /// `MAX_LOCAL_SHADOW_VIEWS`, and rebuilds the lighting bind group around
-    /// the new texture. Never shrinks them.
-    pub(super) fn ensure_local_shadow_capacity(&mut self, views: usize) {
-        if views <= self.local_shadow_layers.len() {
+    /// `MAX_LOCAL_SHADOW_VIEWS`, and marks the lighting bind group stale
+    /// around the new texture. Never shrinks them.
+    fn ensure_local_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        views: usize,
+        lighting: &mut LightingBindings,
+    ) {
+        if views <= self.local_layers.len() {
             return;
         }
         let layers = views.next_power_of_two().min(MAX_LOCAL_SHADOW_VIEWS) as u32;
-        let (array, targets) = local_shadow_maps(&self.core.device, layers);
-        self.local_shadow_array_view = array;
-        self.local_shadow_layers = targets;
-        self.shadow_layers.clear();
-        self.rebuild_lights_bind_group();
+        let (array, targets) = local_shadow_maps(device, layers);
+        self.local_array_view = array;
+        self.local_layers = targets;
+        self.layers.clear();
+        lighting.mark_stale();
+    }
+
+    /// A frame's shadow targets (ADR-0051, ADR-0052): the sun's cascades,
+    /// only when there's a directional caster (without one the shader never
+    /// reads them), each into its own layer, then the local views
+    /// (`push_local_targets`).
+    pub(super) fn frame_targets(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lights: &Lights,
+        lighting: &mut LightingBindings,
+    ) -> Vec<ShadowTarget> {
+        let mut targets = Vec::new();
+        let sun_casts = lights.uniforms.shadow_caster_index >= 0;
+        if sun_casts {
+            targets.extend(
+                lights
+                    .uniforms
+                    .cascades
+                    .iter()
+                    .zip(&self.cascade_layers)
+                    .enumerate()
+                    .map(|(i, (view, layer))| {
+                        (
+                            layer.clone(),
+                            Mat4::from_cols_array_2d(&view.view_proj),
+                            None,
+                            ShadowLayer::Cascade(i),
+                        )
+                    }),
+            );
+        }
+        self.push_local_targets(device, queue, lights, lighting, &mut targets);
+        targets
+    }
+
+    /// The sun's one view in a light probe capture (ADR-0054), drawn into
+    /// the first cascade's layer.
+    pub(super) fn capture_sun_target(&self, view_proj: Mat4) -> ShadowTarget {
+        (
+            self.cascade_layers[0].clone(),
+            view_proj,
+            None,
+            ShadowLayer::Cascade(0),
+        )
     }
 
     /// Readies the local lights' shadow views (ADR-0051) for drawing: grows
     /// the local shadow maps to hold them, writes them to the shader, and
     /// appends a target per view to `targets`, after any of the sun's.
-    pub(super) fn push_local_shadow_targets(
+    pub(super) fn push_local_targets(
         &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         lights: &Lights,
+        lighting: &mut LightingBindings,
         targets: &mut Vec<ShadowTarget>,
     ) {
-        self.ensure_local_shadow_capacity(lights.shadow_views.len());
+        self.ensure_local_capacity(device, lights.shadow_views.len(), lighting);
         if !lights.shadow_views.is_empty() {
-            self.core.queue.write_buffer(
-                &self.shadow_views_buffer,
+            queue.write_buffer(
+                &self.views_buffer,
                 0,
                 bytemuck::cast_slice(&lights.shadow_views),
             );
@@ -192,7 +313,7 @@ impl RenderContext {
                 .shadow_views
                 .iter()
                 .zip(&lights.shadow_cones)
-                .zip(&self.local_shadow_layers)
+                .zip(&self.local_layers)
                 .enumerate()
                 .map(|(i, ((view, cone), layer))| {
                     (
@@ -205,83 +326,71 @@ impl RenderContext {
         );
     }
 
-    /// Each prepared drawable's class in the shadow views (ADR-0051,
-    /// ADR-0055), `None` for one that casts no shadow (`shadow_key`).
-    pub(super) fn shadow_classes<'p>(
-        &self,
-        prepared: impl Iterator<Item = (&'p Drawable, &'p Prepared)>,
-        frame: &mut FrameDraws,
-        classes: &mut Classes,
-    ) -> Vec<Option<u32>> {
-        prepared
-            .map(|(d, p)| {
-                let material = frame.material(d.material_uniform());
-                Some(classes.id(self.shadow_key(d, p, material, 0)?))
-            })
-            .collect()
-    }
-
-    /// A drawable's draw key in the shadow views (ADR-0051, ADR-0055),
-    /// `None` for one that casts no shadow: depth only (`depth_only` for
-    /// its material), so every caster of a mesh is one class whatever its
-    /// material, or a cutout's alpha test with its textures and `material`
-    /// (ADR-0048); unculled when two-sided (ADR-0049, ADR-0053).
-    pub(super) fn shadow_key(
-        &self,
-        d: &Drawable,
-        p: &Prepared,
-        material: u32,
-        depth_only: u32,
-    ) -> Option<DrawKey> {
-        if !d.casts_shadow {
-            return None;
-        }
-        let cutout = d.alpha_mode == AlphaMode::Mask;
-        let two_sided = d.double_sided || d.two_sided_shadow;
-        let sided = &self.shadow_pipelines[two_sided as usize];
-        let pipeline = match d.impostor {
-            Some(_) => &self.impostor_shadow_pipeline,
-            None => &sided[cutout as usize][p.joints.is_some() as usize],
-        };
-        Some(DrawKey {
-            pipeline: pipeline.clone(),
-            vertex: p.vertex.clone(),
-            index: p.index.clone(),
-            count: p.count,
-            textures: cutout.then(|| p.textures.clone()),
-            joints: p.joints.clone(),
-            material: if cutout { material } else { depth_only },
-        })
-    }
-
-    /// Records one depth pass per shadow view (ADR-0051, ADR-0052), each
-    /// its batches' instanced draws (ADR-0055), from `shadow_view_batches`.
-    pub(super) fn encode_shadow_passes(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        bind_group: &wgpu::BindGroup,
-        classes: &[DrawKey],
-        views: &[ShadowViewDraws],
-    ) {
-        for (target, view, batches) in views {
-            let mut pass = depth_pass(encoder, "weft-shadow-pass", target);
-            let mut state = PassState::default();
-            for batch in batches {
-                let key = &classes[batch.class as usize];
-                state.pipeline(&mut pass, &key.pipeline);
-                state.bind(&mut pass, 0, bind_group, &[*view, key.material]);
-                match (&key.textures, &key.joints) {
-                    (Some(textures), Some(joints)) => {
-                        state.bind(&mut pass, 1, textures, &[]);
-                        state.bind(&mut pass, 2, joints, &[]);
-                    }
-                    (Some(textures), None) => state.bind(&mut pass, 1, textures, &[]),
-                    (None, Some(joints)) => state.bind(&mut pass, 1, joints, &[]),
-                    (None, None) => {}
+    /// The views of `views` (one per target of `targets`) whose layer
+    /// doesn't already hold that view's depth of these casters, each as it
+    /// was built (their stamps, ADR-0058): only those are drawn. Returns
+    /// them, and what their layers hold once the frame is encoded
+    /// (`remember`).
+    pub(super) fn views_to_draw(
+        &mut self,
+        targets: &[ShadowTarget],
+        views: Vec<(ShadowViewDraws, Vec<u64>)>,
+    ) -> (Vec<ShadowViewDraws>, Vec<(ShadowLayer, ShadowLayerKey)>) {
+        let mut drawn_layers = Vec::new();
+        let draws: Vec<ShadowViewDraws> = targets
+            .iter()
+            .zip(views)
+            .filter_map(|((_, view_proj, cone, layer), (draws, stamps))| {
+                let key = (ViewKey::new(*view_proj, cone.map(|c| c.words())), stamps);
+                if self.layers.get(layer) == Some(&key) {
+                    return None;
                 }
-                state.buffers(&mut pass, key);
-                pass.draw_indexed(0..key.count, 0, batch.instance_range());
+                drawn_layers.push((*layer, key));
+                Some(draws)
+            })
+            .collect();
+        self.passes_drawn = draws.len() as u32;
+        (draws, drawn_layers)
+    }
+
+    /// Records what the layers a frame drew hold (`views_to_draw`).
+    pub(super) fn remember(&mut self, drawn_layers: Vec<(ShadowLayer, ShadowLayerKey)>) {
+        self.layers.extend(drawn_layers);
+    }
+
+    /// Forgets what every layer holds: something else (a probe capture)
+    /// draws into them.
+    pub(super) fn forget_layers(&mut self) {
+        self.layers.clear();
+    }
+}
+
+/// Records one depth pass per shadow view (ADR-0051, ADR-0052), each
+/// its batches' instanced draws (ADR-0055), from `shadow_view_batches`.
+pub(super) fn encode_shadow_passes(
+    encoder: &mut wgpu::CommandEncoder,
+    bind_group: &wgpu::BindGroup,
+    classes: &[DrawKey],
+    views: &[ShadowViewDraws],
+) {
+    for (target, view, batches) in views {
+        let mut pass = depth_pass(encoder, "weft-shadow-pass", target);
+        let mut state = PassState::default();
+        for batch in batches {
+            let key = &classes[batch.class as usize];
+            state.pipeline(&mut pass, &key.pipeline);
+            state.bind(&mut pass, 0, bind_group, &[*view, key.material]);
+            match (&key.textures, &key.joints) {
+                (Some(textures), Some(joints)) => {
+                    state.bind(&mut pass, 1, textures, &[]);
+                    state.bind(&mut pass, 2, joints, &[]);
+                }
+                (Some(textures), None) => state.bind(&mut pass, 1, textures, &[]),
+                (None, Some(joints)) => state.bind(&mut pass, 1, joints, &[]),
+                (None, None) => {}
             }
+            state.buffers(&mut pass, key);
+            pass.draw_indexed(0..key.count, 0, batch.instance_range());
         }
     }
 }
@@ -858,7 +967,7 @@ mod tests {
                 EnvironmentSettings::default(),
             )
             .unwrap();
-            (ctx.shadow_passes_drawn, ctx.last_stats().shadow.views)
+            (ctx.shadows.passes_drawn, ctx.last_stats().shadow.views)
         };
         let (drawn, views) = frame(&world);
         assert_eq!((drawn, views), (10, 10), "four cascades and six faces");

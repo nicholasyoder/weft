@@ -5,12 +5,15 @@ use glam::Vec3;
 use lru::LruCache;
 use wgpu::util::DeviceExt;
 
-use super::RenderContext;
+use super::CACHE_CAPACITY;
+use crate::batch::{draw_bind_group_layout, MaterialUniform, ViewUniform};
 use crate::batch::{Aabb, SkinBounds};
 use crate::components::{AlphaMode, MeshKind};
 use crate::drawables::Drawable;
+use crate::drawables::{DrawableCache, Prepared};
 use crate::error::RenderError;
 use crate::mesh;
+use crate::terrain::TerrainGpu;
 use crate::{ibl, mipmap};
 
 /// A mesh's vertex and index buffers, its index count, and its box in its
@@ -70,17 +73,374 @@ fn write_pooled_buffer<'a, K: std::hash::Hash + Eq + Copy>(
     &pool.get(&entity).unwrap().1
 }
 
-impl RenderContext {
-    /// Grows the shadow draws' uniform buffer (ADR-0052) to hold `draws`
-    /// draws, if it doesn't yet (to the next power of two), and returns
-    /// the bind group that binds it.
+/// The layouts, sampler and default textures every mesh pass shares.
+pub(super) struct SharedResources {
+    /// Group 0 of every mesh pipeline (ADR-0055, `draw_bindings.wgsl`):
+    /// the view and material uniforms at dynamic offsets `draw_stride`
+    /// apart, the frame's model matrices and visible lists.
+    pub(super) draw_layout: wgpu::BindGroupLayout,
+    pub(super) draw_stride: usize,
+    /// A material's textures (group 1), also the UI's glyph atlases'.
+    pub(super) texture_layout: wgpu::BindGroupLayout,
+    /// A skinned draw's joint matrices (ADR-0015): a per-draw storage
+    /// buffer, the skinned pipelines' third bind group.
+    pub(super) joint_layout: wgpu::BindGroupLayout,
+    /// The material textures' sampler.
+    pub(super) sampler: wgpu::Sampler,
+    /// Shared 1x1 white view — the "no texture here" default for *any* of
+    /// the texture bind group's slots (base color, and since Phase 2,
+    /// metallic-roughness too): white is simultaneously a no-op color tint
+    /// and a no-op rough/metal multiplier, so one texture covers both.
+    pub(super) white_view: wgpu::TextureView,
+    /// Shared 1x1 flat-tangent-space-normal view `(128,128,255)` — decodes to
+    /// `(0,0,1)`, the "no perturbation" default for the normal-map slot
+    /// (Phase 3). Plain white would decode to an out-of-range direction, so
+    /// this can't reuse `white_view`.
+    pub(super) flat_normal_view: wgpu::TextureView,
+    /// The material bind group of an untextured material: `white_view` in
+    /// every slot but the normal map's, which is `flat_normal_view`.
+    pub(super) white_bind_group: wgpu::BindGroup,
+}
+
+impl SharedResources {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let draw_layout = draw_bind_group_layout(device);
+        let draw_stride = std::mem::size_of::<ViewUniform>()
+            .max(std::mem::size_of::<MaterialUniform>())
+            .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize);
+
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("weft-texture-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // Metallic-roughness texture (Phase 2) — reuses the
+                // same sampler at binding 1, glTF's own base-color and
+                // metallic-roughness textures are required to be
+                // sampler-compatible, and this engine already has
+                // exactly one shared sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // Normal map (Phase 3) — reuses the same shared sampler
+                // too, same reasoning as binding 2 above.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // Emissive texture (ADR-0037) — a slot in this group,
+                // not a new group: the skinned pipeline is already at
+                // wgpu's default 4. Same shared sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // Occlusion map (ADR-0043), R channel, linear. Often
+                // the same texture as binding 2 (an ORM/ARM map), in
+                // which case it's the same view, not a second upload.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let joint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("weft-joint-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("weft-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            // Trilinear, plus 16x anisotropic for surfaces seen at grazing
+            // angles (floors, roads). wgpu quietly drops this to 1x on
+            // adapters without anisotropic filtering.
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        // Untextured drawables sample a shared 1x1 white texture rather than
+        // branching in the shader — white * color reproduces the flat-color
+        // look exactly, and white as a rough/metal multiplier is likewise a
+        // no-op, so one shader code path covers both cases.
+        let white_view = upload_white_texture_view(device, queue);
+        let flat_normal_view = upload_flat_normal_view(device, queue);
+        let white_bind_group = create_white_texture_bind_group(
+            device,
+            &texture_layout,
+            &sampler,
+            &white_view,
+            &flat_normal_view,
+        );
+        Self {
+            draw_layout,
+            draw_stride,
+            texture_layout,
+            joint_layout,
+            sampler,
+            white_view,
+            flat_normal_view,
+            white_bind_group,
+        }
+    }
+}
+
+/// Every drawable's GPU data, loaded on first use and kept: the built-in
+/// meshes, imported meshes and skins, material bind groups, and the
+/// skinned meshes' joint buffers.
+pub(super) struct AssetCaches {
+    cube_buffers: MeshBuffers,
+    /// An impostor's card (ADR-0069): four corners whose UVs place them on
+    /// the card, at corners of the unit sphere's box, which bounds it.
+    impostor_buffers: MeshBuffers,
+    plane_buffers: MeshBuffers,
+    sphere_buffers: MeshBuffers,
+    /// Keyed by (mesh_hash, tangent_hash) — Phase 3 lets a `MeshRef`
+    /// reference an independent tangent-data asset, so the bare mesh hash no
+    /// longer uniquely identifies the vertex buffer a drawable needs (same
+    /// reasoning `texture_cache`/`skin_cache` already apply).
+    mesh_cache: LruCache<(String, Option<String>), MeshBuffers>,
+    /// Keyed by every texture slot a material can fill (`MaterialTextures`):
+    /// since Phase 2 a material references several independent textures, so
+    /// no one hash alone identifies the bind group a drawable needs.
+    texture_cache: LruCache<MaterialTextures, wgpu::BindGroup>,
+    /// Keyed by (mesh_hash, skin_hash) — a mesh could in principle be
+    /// referenced with different skins, though `engine import` never
+    /// produces that today.
+    skin_cache: LruCache<(String, String, Option<String>), SkinnedBuffers>,
+    /// The skinned meshes' joint matrices, one buffer per entity (Phase 6),
+    /// updated in place each frame and evicted at the end of `draw()` once
+    /// its entity is gone. Shared by the main, shadow and capture passes,
+    /// which all fill it from the same `JointPalette` matrices.
+    joint_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
+    /// Set by the mesh and texture caches when they evict an entry, which a
+    /// cached drawable may still hold (`prepare_cached`).
+    pub(super) evicted: bool,
+}
+
+impl AssetCaches {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        let cube_buffers = upload_mesh(device, &mesh::cube());
+        let impostor_buffers = upload_mesh(device, &mesh::impostor_card());
+        let plane_buffers = upload_mesh(device, &mesh::plane());
+        let sphere_buffers = upload_mesh(device, &mesh::sphere());
+        Self {
+            cube_buffers,
+            impostor_buffers,
+            plane_buffers,
+            sphere_buffers,
+            mesh_cache: LruCache::new(CACHE_CAPACITY),
+            texture_cache: LruCache::new(CACHE_CAPACITY),
+            skin_cache: LruCache::new(CACHE_CAPACITY),
+            joint_pool: HashMap::new(),
+            evicted: false,
+        }
+    }
+
+    /// Every drawable's GPU state for this frame (ADR-0055): its buffers,
+    /// loaded on first use, its material textures, a skinned mesh's joints,
+    /// and its bounds in the world. Loaded once, whatever the number of
+    /// views that draw it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare<'d>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        shared: &SharedResources,
+        terrain: &mut TerrainGpu,
+        drawables: impl IntoIterator<Item = &'d Drawable>,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<Vec<Prepared>, RenderError> {
+        drawables
+            .into_iter()
+            .map(|drawable| self.prepare_one(device, queue, shared, terrain, drawable, asset_store))
+            .collect()
+    }
+
+    /// One drawable's GPU state (`prepare`).
+    fn prepare_one(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        shared: &SharedResources,
+        terrain: &mut TerrainGpu,
+        drawable: &Drawable,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<Prepared, RenderError> {
+        if let Some(chunk) = &drawable.terrain {
+            // A terrain's chunk (ADR-0070): its own mesh and textures.
+            let textures = terrain.material(
+                chunk,
+                device,
+                queue,
+                asset_store,
+                &shared.sampler,
+                &shared.white_view,
+                &shared.flat_normal_view,
+            )?;
+            let (vertex, index, count, bounds) =
+                terrain.chunk_buffers(chunk, drawable.level, device);
+            let model = drawable.transform.to_matrix();
+            return Ok(Prepared {
+                model,
+                vertex,
+                index,
+                count,
+                textures,
+                joints: None,
+                bounds: bounds.map(|b| b.to_world(model)),
+            });
+        }
+        let textures = material_bind_group(
+            drawable,
+            &mut self.texture_cache,
+            &mut self.evicted,
+            device,
+            queue,
+            asset_store,
+            &shared.texture_layout,
+            &shared.sampler,
+            &shared.white_view,
+            &shared.flat_normal_view,
+            &shared.white_bind_group,
+        )?;
+        let (vertex, index, count, bounds, joints) =
+            self.mesh_buffers_for(device, queue, &shared.joint_layout, drawable, asset_store)?;
+        let model = drawable.transform.to_matrix();
+        Ok(Prepared {
+            model,
+            vertex,
+            index,
+            count,
+            textures,
+            joints,
+            bounds: bounds.map(|b| b.to_world(model)),
+        })
+    }
+
+    /// Fills in the GPU state of every drawable in `cache` that has none
+    /// (ADR-0058): those new or changed since the last frame. If that (or
+    /// this frame's probe capture, `draw_with`) evicted a mesh or textures from these caches, which a kept
+    /// drawable may still hold, every drawable is prepared again, in
+    /// order, as every frame did before the cache.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_cached(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        shared: &SharedResources,
+        terrain: &mut TerrainGpu,
+        cache: &mut DrawableCache,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<(), RenderError> {
+        for i in 0..cache.drawables.len() {
+            if cache.prepared[i].is_none() {
+                cache.prepared[i] = Some(self.prepare_one(
+                    device,
+                    queue,
+                    shared,
+                    terrain,
+                    &cache.drawables[i],
+                    asset_store,
+                )?);
+            }
+        }
+        if self.evicted {
+            cache.forget_prepared();
+            for i in 0..cache.drawables.len() {
+                cache.prepared[i] = Some(self.prepare_one(
+                    device,
+                    queue,
+                    shared,
+                    terrain,
+                    &cache.drawables[i],
+                    asset_store,
+                )?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops the joint buffers of entities no longer in `drawables`
+    /// (Phase 6): an entity despawned since the last frame shouldn't keep
+    /// its GPU buffer alive forever.
+    pub(super) fn forget_unused_joints(&mut self, drawables: &[Drawable]) {
+        let live_skinned: std::collections::HashSet<hecs::Entity> = drawables
+            .iter()
+            .filter(|d| {
+                matches!(
+                    (&d.mesh, &d.skin, &d.joint_matrices),
+                    (MeshKind::Asset(_), Some(_), Some(_))
+                )
+            })
+            .map(|d| d.entity)
+            .collect();
+        self.joint_pool.retain(|e, _| live_skinned.contains(e));
+    }
+
     /// A drawable's vertex and index buffers, index count and bounds in its
     /// own space (`MeshBuffers`), loading its mesh on first use, plus a
     /// skinned mesh's joint matrices, written into the entity's pooled
     /// joint buffer.
     #[allow(clippy::type_complexity)]
-    pub(super) fn mesh_buffers_for(
+    fn mesh_buffers_for(
         &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        joint_layout: &wgpu::BindGroupLayout,
         drawable: &Drawable,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<
@@ -106,10 +466,10 @@ impl RenderContext {
                             &key.0,
                             &key.1,
                             key.2.as_deref(),
-                            &self.core.device,
+                            device,
                             asset_store,
                         )?;
-                        self.assets_evicted |= self.skin_cache.push(key.clone(), buffers).is_some();
+                        self.evicted |= self.skin_cache.push(key.clone(), buffers).is_some();
                     }
                     let (vb, ib, count, skin_bounds) = self.skin_cache.get(&key).unwrap().clone();
                     // The box this pose fills (ADR-0065), or none (never
@@ -120,9 +480,9 @@ impl RenderContext {
                     // `matrices`, so whichever runs first creates it
                     // and the other rewrites it.
                     let joints = write_pooled_buffer(
-                        &self.core.device,
-                        &self.core.queue,
-                        &self.joint_bind_group_layout,
+                        device,
+                        queue,
+                        joint_layout,
                         &mut self.joint_pool,
                         drawable.entity,
                         "weft-joint-matrices",
@@ -147,10 +507,10 @@ impl RenderContext {
                                 let buffers = load_mesh_buffers(
                                     hash,
                                     drawable.tangent.as_deref(),
-                                    &self.core.device,
+                                    device,
                                     asset_store,
                                 )?;
-                                self.assets_evicted |=
+                                self.evicted |=
                                     self.mesh_cache.push(key.clone(), buffers).is_some();
                             }
                             self.mesh_cache.get(&key).unwrap().clone()
@@ -456,8 +816,8 @@ pub(super) fn upload_brdf_lut(device: &wgpu::Device, queue: &wgpu::Queue) -> wgp
 
 /// A 1x1 white view — simultaneously a no-op color tint and a no-op
 /// rough/metal multiplier, so it serves as the shared default for every
-/// slot in `texture_bind_group_layout`. Uploaded once and retained on
-/// `RenderContext` (see its `white_view` field) rather than rebuilt per
+/// slot in the material texture layout. Uploaded once and retained in
+/// `SharedResources::white_view` rather than rebuilt per
 /// bind group.
 pub(super) fn upload_white_texture_view(
     device: &wgpu::Device,
@@ -677,7 +1037,7 @@ pub(super) fn material_bind_group(
         flat_normal_view,
     )?;
     // Only pushed when missing, so anything returned was evicted
-    // (`RenderContext::prepare_cached`).
+    // (`AssetCaches::prepare_cached`).
     *evicted |= cache.push(key, bind_group.clone()).is_some();
     Ok(bind_group)
 }

@@ -280,7 +280,7 @@ impl Drawable {
 }
 
 /// One drawable's GPU state (ADR-0055), shared by every view that draws
-/// it: see `RenderContext::prepare`. Kept across frames while the
+/// it: see `AssetCaches::prepare`. Kept across frames while the
 /// drawable doesn't change (ADR-0058).
 pub(crate) struct Prepared {
     pub model: Mat4,
@@ -551,11 +551,11 @@ pub(crate) struct DrawableCache {
     pub spans: Vec<Span>,
     /// Each entity's components, by span.
     sources: Vec<Source>,
-    /// Each drawable's GPU state, `None` until `RenderContext::prepare_cached`
+    /// Each drawable's GPU state, `None` until `AssetCaches::prepare_cached`
     /// fills it.
     pub prepared: Vec<Option<Prepared>>,
     /// Each drawable's material and classes as interned numbers, `None`
-    /// until `RenderContext::frame_tables` fills it.
+    /// until `frame_tables` (`gpu/frame.rs`) fills it.
     pub ids: Vec<Option<DrawIds>>,
     /// What `ids` number.
     pub interned: Interned,

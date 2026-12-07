@@ -71,7 +71,7 @@ struct GlyphInfo {
 
 /// A font rasterized once into a single-channel coverage-bitmap atlas
 /// covering printable ASCII, cached by content hash in
-/// `RenderContext::font_cache` exactly like `texture_cache` already caches
+/// `UiResources::font_cache` exactly like `AssetCaches::texture_cache` caches
 /// imported images — built lazily on first use of a `Text.font` hash, not
 /// eagerly for every font a scene might ever reference.
 pub(crate) struct GlyphAtlas {
