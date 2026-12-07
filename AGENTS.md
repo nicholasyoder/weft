@@ -180,6 +180,8 @@ A `Script` runs sandboxed Lua 5.4 ([ADR-0012](docs/decisions/0012-expanded-scrip
 - Each file has its own globals, `_G`, `math`, `string`, `table`, `coroutine`, `utf8` and `load`: nothing one script writes is seen by another. There's no file or OS access, no `collectgarbage`, no `__gc`, and `print` goes to stderr.
 - One call (and one file's top level) may run 10 million VM instructions, and all scripts together may hold 256 MiB: past either is `SCRIPT_BUDGET_EXCEEDED`, and no later script runs that tick. A single library call isn't counted (a pathological string pattern can still stall).
 - A returned table deeper than 64 levels or with over a million values is `SCRIPT_RESULT_ERROR`.
+- `pairs` and `next` walk keys in sorted order: numbers ascending, then strings by bytes, then `false`, `true` ([ADR-0073](docs/decisions/0073-what-byte-for-byte-covers-sorted-lua-pairs-and-one-tick-number.md)). Lua's own order changes from run to run. Walking a table that has a table, function or coroutine key is `SCRIPT_RUNTIME_ERROR`; looking such a key up is fine. A `__pairs` metamethod keeps its own order.
+- A script's function is called as `on_tick(components, tick, dt, self_id)`. `tick` is the tick being stepped, the same number systems get: 0 in the first, so a write made when `tick == 30` shows in the dump after 31 ticks. A script error's `context.tick` is that tick.
 
 ## Levels of detail
 
@@ -275,7 +277,9 @@ components.AudioSpatial = { min_distance = 1.0, max_distance = 15.0, rolloff = "
 
 ## Determinism
 
-Every operation is a pure function of `(seed, scene-or-scenario, referenced .lua scripts)` — same seed, same output, byte-for-byte. `engine test`/`weft_test` exist specifically to assert this: they run the same source twice and diff the JSON. If you're debugging "why did this scene produce X," reproduce it with `inspect`/`weft_inspect` at a fixed seed rather than assuming any hidden state.
+Every operation is a pure function of `(seed, scene-or-scenario, referenced .lua scripts)` — same seed, same output, byte-for-byte. `engine test`/`weft_test` exist specifically to assert this: they run the same source twice and diff the JSON.
+
+Byte for byte means one binary on one platform (OS, CPU architecture and system `libm`), across any runs and processes ([ADR-0073](docs/decisions/0073-what-byte-for-byte-covers-sorted-lua-pairs-and-one-tick-number.md)). It covers the world dump of `run`/`test`/`inspect`/`replay` and `mix`'s WAV. Not covered: other platforms (rapier runs without `enhanced-determinism`, and `libm` and FMA contraction differ), `render`'s pixels (same machine and driver, [ADR-0004](docs/decisions/0004-headless-rendering-backend.md)), `play`, and a script that uses `tostring` of a table or function, which prints an address. If you're debugging "why did this scene produce X," reproduce it with `inspect`/`weft_inspect` at a fixed seed rather than assuming any hidden state.
 
 ## Watching a scene/script while iterating
 
