@@ -391,3 +391,35 @@ async fn missing_required_field_is_rejected_before_the_tool_body_runs() {
 
     client.cancel().await.ok();
 }
+
+#[tokio::test]
+async fn a_panicking_tool_call_answers_with_internal_panic_and_the_server_lives_on() {
+    let scene = scratch_path("panic.toml");
+    std::fs::write(&scene, "[[system]]\nname = \"panic\"\n").unwrap();
+    let (client_io, server_io) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        let server = engine_mcp::WeftServer::for_game(engine_cli::testbed::game());
+        server
+            .serve(server_io)
+            .await
+            .unwrap()
+            .waiting()
+            .await
+            .unwrap();
+    });
+    let client = ().serve(client_io).await.unwrap();
+
+    for _ in 0..2 {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("weft_run")
+                    .with_arguments(args(json!({ "scene": scene.to_str().unwrap() }))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let error = &result.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "INTERNAL_PANIC", "{error}");
+    }
+    client.cancel().await.unwrap();
+}

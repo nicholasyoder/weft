@@ -138,3 +138,21 @@ fn the_shipped_engine_has_no_test_only_components() {
         assert_eq!(error["code"], "SCENE_UNKNOWN_COMPONENT", "{error}");
     }
 }
+
+#[test]
+fn a_panic_is_an_internal_panic_in_the_envelope() {
+    let dir = scratch_dir("panic");
+    std::fs::write(dir.join("scene.toml"), "[[system]]\nname = \"panic\"\n").unwrap();
+    let output = Command::cargo_bin("engine-testbed")
+        .unwrap()
+        .current_dir(&dir)
+        .env_remove("RUST_BACKTRACE")
+        .args(["run", "scene.toml", "--format", "json"])
+        .output()
+        .unwrap();
+    // `error_of` parses all of stderr: the envelope and nothing else.
+    let error = error_of(&output);
+    assert_eq!(error["code"], "INTERNAL_PANIC", "{error}");
+    assert!(error["message"].as_str().unwrap().contains("panic system"));
+    assert!(error["context"]["location"].is_string(), "{error}");
+}

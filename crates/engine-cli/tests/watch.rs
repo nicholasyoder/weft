@@ -319,3 +319,20 @@ fn next_run_until(
     }
     panic!("no matching rerun after 10 events");
 }
+
+#[test]
+fn a_panicking_rerun_is_reported_and_watching_continues() {
+    let dir = std::env::temp_dir().join(format!("weft-watch-panic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = dir.join("scene.toml");
+    std::fs::write(&scene, "").unwrap();
+    let mut watch = support::WatchProcess::spawn(&scene);
+    let timeout = std::time::Duration::from_secs(20);
+    assert_eq!(watch.next_event(timeout)["status"], "ok");
+    assert_eq!(watch.next_event(timeout)["event"], "watching");
+
+    std::fs::write(&scene, "[[system]]\nname = \"panic\"\n").unwrap();
+    let event = watch.next_event(timeout);
+    assert_eq!(event["code"], "INTERNAL_PANIC", "{event}");
+    assert!(watch.is_alive());
+}

@@ -14,7 +14,7 @@ use notify::RecursiveMode;
 use notify_debouncer_mini::{new_debouncer, DebouncedEventKind};
 
 use crate::commands::OutputFormat;
-use crate::diagnostics::CliError;
+use crate::diagnostics::{catch_panic, CliError};
 use crate::SimSource;
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -129,12 +129,16 @@ fn build_run_and_print(
     format: OutputFormat,
     event_name: &str,
 ) -> Result<Vec<PathBuf>, ()> {
-    match game.run_and_dump_with_watch_paths(
-        SimSource::Scene(scene.to_path_buf()),
-        seed,
-        ticks,
-        assets_dir,
-    ) {
+    // A panic is one more failed run: report it and keep watching.
+    let run = catch_panic(|| {
+        game.run_and_dump_with_watch_paths(
+            SimSource::Scene(scene.to_path_buf()),
+            seed,
+            ticks,
+            assets_dir,
+        )
+    });
+    match run.and_then(|result| result) {
         Ok((world, mut paths)) => {
             paths.push(scene.to_path_buf());
             if format.is_json() {

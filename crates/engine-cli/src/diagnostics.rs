@@ -1,7 +1,48 @@
+use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Once;
+
 use serde::Serialize;
 
 /// The sample rates `mix` accepts, in Hz.
 pub const SAMPLE_RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
+
+thread_local! {
+    /// How many [`catch_panic`] calls this thread is inside.
+    static CATCHING: Cell<u32> = const { Cell::new(0) };
+    /// Where this thread's last caught panic happened.
+    static PANICKED_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, turning a panic into an `INTERNAL_PANIC` error, so a bug still
+/// answers in the envelope. Inside it the usual panic message isn't printed
+/// (the error carries it); `RUST_BACKTRACE` brings it back.
+pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, CliError> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let caught = CATCHING.get() > 0;
+            if caught {
+                PANICKED_AT.set(info.location().map(|l| l.to_string()));
+            }
+            if !caught || std::env::var_os("RUST_BACKTRACE").is_some() {
+                previous(info);
+            }
+        }));
+    });
+    CATCHING.set(CATCHING.get() + 1);
+    let result = catch_unwind(AssertUnwindSafe(f));
+    CATCHING.set(CATCHING.get() - 1);
+    result.map_err(|payload| {
+        let panic = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic with no message".to_string());
+        CliError::internal_panic(&panic, PANICKED_AT.take())
+    })
+}
 
 #[derive(Debug, Serialize)]
 pub struct CliError {
@@ -23,6 +64,15 @@ impl CliError {
     pub fn with_context(mut self, context: serde_json::Value) -> Self {
         self.context = context;
         self
+    }
+
+    /// The engine (or a game's system) panicked: a bug, not bad input.
+    pub fn internal_panic(panic: &str, location: Option<String>) -> Self {
+        Self::new(
+            "INTERNAL_PANIC",
+            format!("internal error (please report it): {panic}"),
+        )
+        .with_context(serde_json::json!({ "location": location }))
     }
 
     pub fn unknown_scenario(name: &str) -> Self {

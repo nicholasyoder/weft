@@ -1,9 +1,10 @@
 //! The engine's registries plus the toy components and systems that
 //! scenarios and test scenes use to move, count and despawn things without
 //! physics or assets: `Position`, `Velocity`, `DespawnAfter`, `Fuse`, and
-//! the `movement` and `despawn-after` systems. Only the `engine-testbed`
+//! the `movement`, `despawn-after` and `panic` systems. Only the `engine-testbed`
 //! binary and tests use it: `engine` and the games don't accept them.
 
+use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_scene::{ComponentRegistry, SystemRegistry};
 
 use crate::registry::{self, dump, load};
@@ -25,7 +26,13 @@ pub fn systems() -> SystemRegistry {
     let mut registry = registry::systems();
     registry.register("movement", movement_system);
     registry.register("despawn-after", despawn_after_system);
+    registry.register("panic", panic_system);
     registry
+}
+
+/// A system with a bug, to test that a panic is still a structured error.
+fn panic_system(_args: &mut SystemArgs) -> Result<(), SystemError> {
+    panic!("the testbed's panic system ran");
 }
 
 /// The `engine-testbed` binary's `Game`.

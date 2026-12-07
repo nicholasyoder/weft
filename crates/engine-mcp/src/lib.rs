@@ -27,7 +27,7 @@
 //! really is uniform across every failure, not just the ones tool bodies
 //! produce.
 
-use engine_cli::diagnostics::CliError;
+use engine_cli::diagnostics::{catch_panic, CliError};
 use engine_cli::recording::Recording;
 use engine_cli::{Game, SimSource};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -228,6 +228,20 @@ impl WeftServer {
         }
     }
 
+    /// Runs a tool's body on a blocking thread (an import's bake takes
+    /// seconds), so the server keeps answering, and turns a panic into an
+    /// `INTERNAL_PANIC` result rather than no reply.
+    async fn blocking(
+        &self,
+        body: impl FnOnce(&Self) -> CallToolResult + Send + 'static,
+    ) -> CallToolResult {
+        let server = self.clone();
+        match tokio::task::spawn_blocking(move || catch_panic(|| body(&server))).await {
+            Ok(result) => result.unwrap_or_else(err),
+            Err(e) => err(CliError::internal_panic(&e.to_string(), None)),
+        }
+    }
+
     /// A tool call's `assets_dir`, or the game's default when omitted.
     fn assets_dir(&self, given: Option<String>) -> std::path::PathBuf {
         given
@@ -266,15 +280,9 @@ pub fn serve_stdio(game: &Game) -> ExitCode {
     }
 }
 
-#[tool_router]
+/// Each tool's body, run off the async workers by `WeftServer::blocking`.
 impl WeftServer {
-    /// Loads a scene file, runs it for `ticks` ticks, and returns the final
-    /// world state — the same operation as `engine run`.
-    #[tool(
-        name = "weft_run",
-        description = "Load a scene file, run it for N ticks, and return the final world state."
-    )]
-    async fn run(&self, Parameters(p): Parameters<RunParams>) -> CallToolResult {
+    fn run_now(&self, p: RunParams) -> CallToolResult {
         let seed = p.seed.unwrap_or(1);
         let ticks = p.ticks.unwrap_or(60);
         if ticks == 0 {
@@ -298,13 +306,7 @@ impl WeftServer {
         }
     }
 
-    /// Runs a scenario or scene twice and verifies it produces byte-identical
-    /// world state — the same operation as `engine test`.
-    #[tool(
-        name = "weft_test",
-        description = "Run a scenario or scene twice and verify it is deterministic."
-    )]
-    async fn test(&self, Parameters(p): Parameters<TestParams>) -> CallToolResult {
+    fn test_now(&self, p: TestParams) -> CallToolResult {
         let seed = p.seed.unwrap_or(1);
         let ticks = p.ticks.unwrap_or(60);
         if ticks == 0 {
@@ -338,13 +340,7 @@ impl WeftServer {
         }
     }
 
-    /// Dumps a scenario's, scene's, or recording's final world state as
-    /// JSON — the same operation as `engine inspect`.
-    #[tool(
-        name = "weft_inspect",
-        description = "Dump a scenario's, scene's, or recording's final world state as JSON."
-    )]
-    async fn inspect(&self, Parameters(p): Parameters<InspectParams>) -> CallToolResult {
+    fn inspect_now(&self, p: InspectParams) -> CallToolResult {
         if p.recording.is_some() && (p.scenario.is_some() || p.scene.is_some()) {
             return err(CliError::new(
                 "SIM_SOURCE_CONFLICT",
@@ -381,13 +377,7 @@ impl WeftServer {
         }
     }
 
-    /// Replays a recording file deterministically — the same operation as
-    /// `engine replay`.
-    #[tool(
-        name = "weft_replay",
-        description = "Replay a recording file deterministically."
-    )]
-    async fn replay(&self, Parameters(p): Parameters<ReplayParams>) -> CallToolResult {
+    fn replay_now(&self, p: ReplayParams) -> CallToolResult {
         let recording = match Recording::load(p.recording.as_ref()) {
             Ok(r) => r,
             Err(e) => return err(e),
@@ -415,13 +405,7 @@ impl WeftServer {
         }
     }
 
-    /// Loads a scene file, runs it, and renders the final world state to a
-    /// PNG file — the same operation as `engine render`.
-    #[tool(
-        name = "weft_render",
-        description = "Load a scene file, run it, and render the final world state to a PNG file."
-    )]
-    async fn render(&self, Parameters(p): Parameters<RenderParams>) -> CallToolResult {
+    fn render_now(&self, p: RenderParams) -> CallToolResult {
         let seed = p.seed.unwrap_or(1);
         let ticks = p.ticks.unwrap_or(60);
         if ticks == 0 {
@@ -453,14 +437,7 @@ impl WeftServer {
         }
     }
 
-    /// Loads a scene file, runs it, and writes the resulting audio mixdown
-    /// to a WAV file — the same operation as `engine mix`. No real audio
-    /// device is used or required (see ADR-0016).
-    #[tool(
-        name = "weft_mix",
-        description = "Load a scene file, run it, and write the resulting audio mixdown to a WAV file. No real audio device required."
-    )]
-    async fn mix(&self, Parameters(p): Parameters<MixParams>) -> CallToolResult {
+    fn mix_now(&self, p: MixParams) -> CallToolResult {
         let seed = p.seed.unwrap_or(1);
         let ticks = p.ticks.unwrap_or(60);
         if ticks == 0 {
@@ -488,6 +465,84 @@ impl WeftServer {
         }
     }
 
+    fn import_now(&self, p: ImportParams) -> CallToolResult {
+        let assets_dir = self.assets_dir(p.assets_dir);
+        let options = engine_cli::ImportOptions {
+            prefab: p.prefab,
+            kit: p.kit.unwrap_or(false),
+            lod: p.lod.unwrap_or(false),
+            heightmap: p.heightmap.unwrap_or(false),
+        };
+        match engine_cli::import_asset_with(p.input.as_ref(), &assets_dir, &options) {
+            Ok(result) => ok(result.to_json(p.input.as_ref(), &assets_dir)),
+            Err(e) => err(e),
+        }
+    }
+}
+
+#[tool_router]
+impl WeftServer {
+    /// Loads a scene file, runs it for `ticks` ticks, and returns the final
+    /// world state — the same operation as `engine run`.
+    #[tool(
+        name = "weft_run",
+        description = "Load a scene file, run it for N ticks, and return the final world state."
+    )]
+    async fn run(&self, Parameters(p): Parameters<RunParams>) -> CallToolResult {
+        self.blocking(move |server| server.run_now(p)).await
+    }
+
+    /// Runs a scenario or scene twice and verifies it produces byte-identical
+    /// world state — the same operation as `engine test`.
+    #[tool(
+        name = "weft_test",
+        description = "Run a scenario or scene twice and verify it is deterministic."
+    )]
+    async fn test(&self, Parameters(p): Parameters<TestParams>) -> CallToolResult {
+        self.blocking(move |server| server.test_now(p)).await
+    }
+
+    /// Dumps a scenario's, scene's, or recording's final world state as
+    /// JSON — the same operation as `engine inspect`.
+    #[tool(
+        name = "weft_inspect",
+        description = "Dump a scenario's, scene's, or recording's final world state as JSON."
+    )]
+    async fn inspect(&self, Parameters(p): Parameters<InspectParams>) -> CallToolResult {
+        self.blocking(move |server| server.inspect_now(p)).await
+    }
+
+    /// Replays a recording file deterministically — the same operation as
+    /// `engine replay`.
+    #[tool(
+        name = "weft_replay",
+        description = "Replay a recording file deterministically."
+    )]
+    async fn replay(&self, Parameters(p): Parameters<ReplayParams>) -> CallToolResult {
+        self.blocking(move |server| server.replay_now(p)).await
+    }
+
+    /// Loads a scene file, runs it, and renders the final world state to a
+    /// PNG file — the same operation as `engine render`.
+    #[tool(
+        name = "weft_render",
+        description = "Load a scene file, run it, and render the final world state to a PNG file."
+    )]
+    async fn render(&self, Parameters(p): Parameters<RenderParams>) -> CallToolResult {
+        self.blocking(move |server| server.render_now(p)).await
+    }
+
+    /// Loads a scene file, runs it, and writes the resulting audio mixdown
+    /// to a WAV file — the same operation as `engine mix`. No real audio
+    /// device is used or required (see ADR-0016).
+    #[tool(
+        name = "weft_mix",
+        description = "Load a scene file, run it, and write the resulting audio mixdown to a WAV file. No real audio device required."
+    )]
+    async fn mix(&self, Parameters(p): Parameters<MixParams>) -> CallToolResult {
+        self.blocking(move |server| server.mix_now(p)).await
+    }
+
     /// Converts a glTF file, a loose image file, a font file, or an audio
     /// file into the content-addressed asset store and returns a
     /// pasteable scene-text-file fragment — the same operation as
@@ -501,17 +556,7 @@ impl WeftServer {
         description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail and impostors. `heightmap` imports a grayscale image as a terrain's heights."
     )]
     async fn import(&self, Parameters(p): Parameters<ImportParams>) -> CallToolResult {
-        let assets_dir = self.assets_dir(p.assets_dir);
-        let options = engine_cli::ImportOptions {
-            prefab: p.prefab,
-            kit: p.kit.unwrap_or(false),
-            lod: p.lod.unwrap_or(false),
-            heightmap: p.heightmap.unwrap_or(false),
-        };
-        match engine_cli::import_asset_with(p.input.as_ref(), &assets_dir, &options) {
-            Ok(result) => ok(result.to_json(p.input.as_ref(), &assets_dir)),
-            Err(e) => err(e),
-        }
+        self.blocking(move |server| server.import_now(p)).await
     }
 }
 

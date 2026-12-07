@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{self, OutputFormat};
-use crate::diagnostics::CliError;
+use crate::diagnostics::{catch_panic, CliError};
 use crate::{Game, SimSource};
 
 #[derive(Parser)]
@@ -237,7 +237,10 @@ where
         .try_get_matches_from(args)
         .and_then(|matches| Cli::from_arg_matches(&matches));
     match cli {
-        Ok(cli) => dispatch(game, cli.command),
+        Ok(cli) => catch_panic(|| dispatch(game, cli.command)).unwrap_or_else(|e| {
+            e.print(json);
+            ExitCode::FAILURE
+        }),
         Err(e) => usage_error(&e, json),
     }
 }
