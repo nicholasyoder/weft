@@ -88,3 +88,44 @@ No bloom on the trail, no particles or text; upload ~0.01 ms and probes 0. The s
 - `engine-render` unit tests: medians and the first frame apart, nulls without timestamp queries, pass and section times from timestamps, a timed frame's pixels equal to an untimed one's, and `forget_views` redrawing every shadow view without changing what's drawn. `engine-cli` unit tests for `play`'s log; `weft_render` with `frames`, `moving` and `INVALID_FRAMES` in the MCP test.
 - Checked on lavapipe as well as radv (both have timestamps inside passes); `play` under Xvfb.
 - Gate: `cargo nextest run` on `engine-render`, `engine-cli`, `engine-mcp` and `sandbox`, doc-tests for them, clippy `-D warnings` and fmt are clean.
+
+## Phase 81 — Faster frames on the trail: the sun's cascades — **done; 60 Hz not yet steady** (2026-12-07)
+
+**Goal**: the "Trail M2 blockers" item "Faster frames on the trail": measure with the readout and cut the biggest costs, toward a steady 60 Hz walking the trail at 1280×720 on the dev machine (*trail P22*). See [ADR-0076](../decisions/0076-sun-cascades-cast-what-they-resolve-and-what-can-be-seen.md).
+
+- **Re-measured after P26's haze**: the same as phase 80 within noise. Walking, the GPU frame was 22.8–27.3 ms, of which shadows 13.9–18.7. Counting each view's triangles found the cause: every cascade's sphere holds the camera, so the firs beside the player were drawn whole into all four cascades. That was 6–22 million triangles a cascade, and 14 million in the main pass. — **done**
+- **Each cascade casts no finer than its texels resolve**: the camera's level, or the one the caster's size in the cascade's texels would pick at the importer's 1,080-pixel reference, whichever is coarser. It depends only on the cascade's size, so it adds no switch while walking. The last cascade went from 4.4–6.9 ms to 0.3–0.7 ms. — **done**
+- **Each cascade draws only casters whose shadow can be seen**: their sphere, swept down the light, must reach the camera's view between the depths that read the cascade, with 10 texels of margin. This changes no pixel (bit for bit on the five views) and cuts cascades 2–3's triangles by 20–40% on four of the five views. — **done**
+- **Tried and dropped**: vertex-cache ordering of every mesh's indices at upload (meshoptimizer) made no measurable difference. — **done**
+- **Not done, measured**: `extract`'s ~4.5 ms is the sync comparing ~11,900 entities' components (~400 ns each, mostly reads of the asset hashes' heap strings). `prepare` is 1.5 ms. In a window CPU and GPU overlap and the CPU's ~8.5 ms (plus 0.8 ms of sim) fits in the frame, so neither moves the frame rate while the GPU is the limit. Review 4.1/4.2 stay open. — **deferred**
+
+**The trail, measured** (release, radv on an RX 9060 XT, 1280×720, `trail render --frames 30 --moving`, the median of 3 runs, the five screenshot views; milliseconds, before → after). Offscreen, the GPU idles while each frame is read back and its clocks drop, so these are higher than in a window:
+
+| View | GPU frame | shadow (cascades 1 / 2 / 3 / 4) | main (meshes) | render CPU w/o readback |
+|---|---|---|---|---|
+| start | 22.8 → 17.5 | 13.9 (2.2 / 3.0 / 4.2 / 4.4) → 7.6 (2.2 / 2.8 / 2.2 / 0.3) | 8.9 (6.6) → 9.9 (7.3) | 9.4 → 9.0 |
+| switchback | 26.4 → 19.9 | 15.3 (1.6 / 2.9 / 4.8 / 6.0) → 7.2 (1.6 / 2.5 / 2.7 / 0.3) | 11.0 (9.5) → 12.6 (10.9) | 9.0 → 9.6 |
+| down | 27.3 → 19.0 | 16.3 (1.5 / 3.2 / 5.2 / 6.5) → 6.6 (1.4 / 2.5 / 2.4 / 0.3) | 10.9 (9.3) → 12.3 (10.5) | 9.0 → 8.8 |
+| top | 24.5 → 18.2 | 14.6 (1.6 / 3.2 / 4.8 / 5.1) → 6.7 (1.7 / 2.5 / 2.2 / 0.4) | 9.9 (8.5) → 11.4 (9.9) | 9.4 → 9.0 |
+| tread | 21.0 → 13.7 | 18.7 (2.2 / 3.7 / 6.0 / 6.9) → 11.1 (2.2 / 3.5 / 4.7 / 0.7) | 2.2 (1.0) → 2.5 (1.1) | 9.0 → 8.9 |
+
+The main pass draws the same triangles before and after. Its ~1.5 ms rise is the clock: the lighter frame leaves the GPU idle longer. Standing still, the frames are unchanged (9.3–11.8 ms, tread 2.5).
+
+**In a window** (`trail play --frame-times`, a scripted camera walking the whole trail at 4 m/s for 140 s, with every shadow view redrawn as it moves; per-second lines):
+
+| | seconds under 59.5 fps | under 50 fps | slowest second | GPU median / worst second | shadow worst | main worst |
+|---|---|---|---|---|---|---|
+| before | 129 of 136 | 108 | 30.0 fps | 23.2 / 32.0 ms | 23.3 | 9.5 |
+| cascade cap | 25 of 137 | 0 | 58.4 fps | 15.2 / 19.6 ms | 10.7 | 9.6 |
+| + receiver cull | 13 of 137 | 0 | 58.6 fps | 13.8 / 18.5 ms | 9.6 | 10.7 |
+| (the cap at 2× texels, not taken) | 0 of 137 | 0 | 59.8 fps | 11.7 / 17.2 ms | 6.4 | 11.3 |
+
+The median frame is 16.7 ms throughout the walk. The seconds that drop a frame or two are on the steep wooded middle (~130–170 m and ~250–330 m in), where the GPU frame is 16–18.5 ms. Taking the cap to twice the texel size makes the walk steady at 60 Hz, but the twigs' shadows near the player get blobbier, a look for the user to judge in play (ADR-0076). Every frame's CPU is ~8.5 ms plus 0.8 ms of sim, so the GPU is the limit.
+
+- **No GPU hangs** in ~60 renders and six 2–3-minute `play` sessions, run one at a time on a quiet machine.
+
+**Definition of done**:
+- `engine-render` unit tests: each cascade's cap matches its texel and is the same wherever the camera stands, nearer cascades allowing finer levels; a caster behind the camera is culled from every cascade with the sun ahead and kept with the sun behind, a tree far to the side culled; a rendered cube whose shadow falls behind the camera leaves the frame bit for bit unchanged and isn't drawn, and the same cube with the sun behind is drawn.
+- `lod` tests updated: a cascade never casts finer than the camera's level, nor crossfades; the main view's levels are compared without the sun's shadows.
+- Screenshots: [`shadow-lod-before`](../../games/trail/screenshots/2026-12-07-shadow-lod-before.jpg) → [`shadow-lod`](../../games/trail/screenshots/2026-12-07-shadow-lod.jpg), and `-switchback`, `-down`, `-top`, `-tread` of each, the same cameras and build. The campsite's and the alley's goldens are unchanged.
+- Gate: `cargo nextest run` on `engine-render`, `engine-cli`, `engine-mcp`, `campsite`, `alley`, `trail` and `sandbox`, doc-tests for `engine-render`, clippy `-D warnings` and fmt are clean.

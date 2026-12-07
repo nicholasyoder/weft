@@ -111,3 +111,4 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 78 — The determinism guarantee — done (2026-12-07)](phases-77-96.md#phase-78--the-determinism-guarantee--done-2026-12-07)
 - [Phase 79 — Things that sit on the ground — done (2026-12-07)](phases-77-96.md#phase-79--things-that-sit-on-the-ground--done-2026-12-07)
 - [Phase 80 — A frame-time readout — done (2026-12-07)](phases-77-96.md#phase-80--a-frame-time-readout--done-2026-12-07)
+- [Phase 81 — Faster frames on the trail: the sun's cascades — done; 60 Hz not yet steady (2026-12-07)](phases-77-96.md#phase-81--faster-frames-on-the-trail-the-suns-cascades--done-60-hz-not-yet-steady-2026-12-07)
