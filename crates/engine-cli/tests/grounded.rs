@@ -155,14 +155,14 @@ components.Grounded = {{ align = 1.0 }}
     let up = r * Vec3::Y;
     let normal = Vec3::new(-1.0, 1.0, 0.0).normalize();
     assert!((up - normal).length() < 1e-4, "{up}");
-    // The component stays, so `inspect` shows what was settled.
+    // Settling consumes the component: the dump has the settled Transform.
     let log = world["entities"]
         .as_array()
         .unwrap()
         .iter()
         .find(|e| e["components"]["SceneName"] == "log")
         .unwrap();
-    assert_eq!(log["components"]["Grounded"]["align"], 1.0);
+    assert!(log["components"].get("Grounded").is_none(), "{log}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -349,6 +349,8 @@ fn settling_from_rust_needs_the_asset_store() {
     let err = engine_scene::settle_on_ground(&mut sim, &path).unwrap_err();
     assert_eq!(err.code(), "SCENE_GROUND_NO_ASSET_STORE");
     sim.resources.insert(engine_core::AssetsDir(assets));
+    engine_scene::settle_on_ground(&mut sim, &path).unwrap();
+    // Settled once: again changes nothing.
     engine_scene::settle_on_ground(&mut sim, &path).unwrap();
     let y = sim
         .world

@@ -29,7 +29,8 @@ pub const MAX_GROUNDED_FEET: usize = 64;
 /// whole placement as one: every entity it spawns moves together.
 /// Settling reads each `Terrain`'s heightmap from the asset store, after
 /// loading and before the first tick; a foot is grounded on the highest
-/// terrain under it.
+/// terrain under it. It consumes the component: the world has the settled
+/// `Transform` only.
 ///
 /// Fails to load (`SCENE_COMPONENT_ERROR`) on no feet or more than
 /// [`MAX_GROUNDED_FEET`], a non-finite foot or `sink`, or an `align`

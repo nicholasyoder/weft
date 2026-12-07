@@ -58,6 +58,10 @@ fn ground_under(grounds: &[Ground], at: Vec2) -> Option<(f32, Vec3)> {
 /// `GroundAnchor`) move together. Each terrain's heightmap is read from
 /// the store in the `AssetsDir` resource.
 ///
+/// Settling consumes `Grounded`, as expansion consumes a prefab: the
+/// world afterwards (and its dump) has the settled `Transform`s only, so
+/// settling again changes nothing.
+///
 /// The engine's commands do this after loading a scene; a `Sim` loaded
 /// with [`crate::load`] in Rust calls it once its `AssetsDir` is in. A
 /// world with no `Grounded` entity is left alone and reads nothing.
@@ -186,6 +190,7 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
             .get::<&mut Transform>(e)
             .expect("queried with a Transform") = moved;
         let _ = sim.world.remove_one::<GroundAnchor>(e);
+        let _ = sim.world.remove_one::<Grounded>(e);
     }
     Ok(())
 }
