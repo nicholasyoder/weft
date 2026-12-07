@@ -146,7 +146,7 @@ impl ScriptHost {
         entity: hecs::Entity,
         script: &Script,
     ) -> Result<(), ScriptError> {
-        let entity_label = format!("{entity:?}");
+        let entity_label = engine_core::entity_label(ctx.world, entity);
 
         let input = {
             let entity_ref = ctx

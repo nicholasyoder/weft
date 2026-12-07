@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::Transform;
 use rapier3d::prelude as rp;
@@ -175,7 +176,7 @@ fn terrain_grid(
     transform: &Transform,
     assets_dir: Option<&std::path::Path>,
 ) -> Result<engine_assets::TerrainGrid, PhysicsError> {
-    let name = format!("{entity:?}");
+    let name = entity_label(world, entity);
     let invalid = |reason: String| PhysicsError::InvalidCollider {
         entity: name.clone(),
         reason,
@@ -276,7 +277,7 @@ fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<()
             .map(|(name, _)| *name)
             .collect();
         return Err(PhysicsError::IncompleteBody {
-            entity: format!("{entity:?}"),
+            entity: entity_label(world, entity),
             has: if has.is_empty() {
                 "a registered physics body".to_string()
             } else {
@@ -300,9 +301,13 @@ fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<()
 /// Checks that `transform` is a pose physics can take: a finite position
 /// and a finite, non-zero rotation (`PHYSICS_INVALID_POSE`). Returns the
 /// rotation's length, for a caller that normalizes it.
-fn check_pose(entity: hecs::Entity, transform: &Transform) -> Result<f32, PhysicsError> {
+fn check_pose(
+    world: &hecs::World,
+    entity: hecs::Entity,
+    transform: &Transform,
+) -> Result<f32, PhysicsError> {
     let invalid = |reason| PhysicsError::InvalidPose {
-        entity: format!("{entity:?}"),
+        entity: entity_label(world, entity),
         reason,
     };
     if !transform.position.is_finite() {
@@ -350,7 +355,7 @@ fn follow_written_transforms(
         {
             continue;
         }
-        let label = format!("{entity:?}");
+        let label = entity_label(world, entity);
         if !body.is_kinematic() {
             return Err(PhysicsError::BodyNotKinematic {
                 entity: label,
@@ -360,7 +365,7 @@ fn follow_written_transforms(
         if state.staged.contains(&entity) {
             return Err(PhysicsError::PoseConflict { entity: label });
         }
-        let length = check_pose(entity, &transform)?;
+        let length = check_pose(world, entity, &transform)?;
         targets.push((
             handle,
             rp::Pose::from_parts(transform.position, transform.rotation / length),
@@ -420,19 +425,19 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             Ok(())
         };
         let invalid = |reason| PhysicsError::InvalidCollider {
-            entity: format!("{entity:?}"),
+            entity: entity_label(args.world, *entity),
             reason,
         };
         col.validate()
             .and_then(|()| infinite_on_a_moving_body())
             .map_err(invalid)?;
         rb.validate().map_err(|reason| PhysicsError::InvalidBody {
-            entity: format!("{entity:?}"),
+            entity: entity_label(args.world, *entity),
             reason,
         })?;
         // Checked, not normalized: a fixed body's Transform must keep its
         // exact bits, or the next tick would see it as moved.
-        check_pose(*entity, transform)?;
+        check_pose(args.world, *entity, transform)?;
         if matches!(col.shape, ColliderShape::Terrain {}) {
             let grid = terrain_grid(args.world, *entity, transform, assets_dir.as_deref())?;
             terrains.insert(*entity, grid);

@@ -280,6 +280,28 @@ pub(super) fn extract_scene(
     terrains: &mut TerrainGeometries,
     assets_dir: Option<&Path>,
 ) -> Result<ExtractedScene, RenderError> {
+    extract_by_id(
+        world,
+        width,
+        height,
+        environment,
+        cache,
+        terrains,
+        assets_dir,
+    )
+    .map_err(|e| e.naming_entities(world))
+}
+
+/// [`extract_scene`], its errors naming entities by raw id.
+fn extract_by_id(
+    world: &hecs::World,
+    width: u32,
+    height: u32,
+    environment: EnvironmentSettings,
+    cache: &mut DrawableCache,
+    terrains: &mut TerrainGeometries,
+    assets_dir: Option<&Path>,
+) -> Result<ExtractedScene, RenderError> {
     let mut cameras: Vec<_> = world
         .query::<(&Transform, &Camera)>()
         .iter()

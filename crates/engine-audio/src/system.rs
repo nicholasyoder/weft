@@ -3,6 +3,7 @@ use std::io::Cursor;
 use std::num::NonZeroUsize;
 
 use engine_assets::{AssetError, AssetStore};
+use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, AudioSettings, Camera, SoundEventQueue, Transform};
 use glam::Vec3;
@@ -228,9 +229,11 @@ fn source_position(world: &hecs::World, entity: hecs::Entity) -> Result<Vec3, Sy
         .get::<&Transform>(entity)
         .map(|t| t.position)
         .map_err(|_| {
+            let label = entity_label(world, entity);
             audio_error_to_system_error(AudioError::SpatialWithoutTransform {
-                entity: format!("{entity:?}"),
+                entity: label.clone(),
             })
+            .with_entity(label)
         })
 }
 
@@ -300,7 +303,10 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                 Some(position) => Some(hear(&listener.get(args.world)?, position, &spatial)),
                 None => None,
             };
-            let clip = state.cache.clip(store, &event.clip, heard.is_some())?;
+            let clip = state
+                .cache
+                .clip(store, &event.clip, heard.is_some())
+                .map_err(|e| e.with_entity(entity_label(args.world, event.entity)))?;
             let volume = event.volume * settings.sfx * settings.master;
             if let (Some(voice), Some(position)) =
                 (backend.play_one_shot(&clip, volume, heard), position)
@@ -348,7 +354,10 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         let volume = source.volume * settings.music * settings.master;
         let voice = match &mut playing {
             Some((backend, store)) => {
-                let clip = state.cache.clip(store, &source.clip, heard.is_some())?;
+                let clip = state
+                    .cache
+                    .clip(store, &source.clip, heard.is_some())
+                    .map_err(|e| e.with_entity(entity_label(args.world, entity)))?;
                 backend.play_source(&clip, volume, source.looping, heard)
             }
             None => None,

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use engine_assets::animation::AnimationClip;
 use engine_assets::skeleton::Skeleton;
 use engine_assets::{animation, skeleton, AssetError, AssetStore};
+use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, JointPalette};
 
@@ -161,14 +162,20 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         .collect();
 
     for entity in entities {
+        // An asset error names the entity whose `Animator` asked for it.
+        let named = |e: SystemError| {
+            let label = entity_label(args.world, entity);
+            SystemError::new(e.code, format!("entity {label}'s Animator: {}", e.message))
+                .with_entity(label)
+        };
         let matrices = {
             let mut animator = args.world.get::<&mut Animator>(entity).expect(
                 "entity came from a query over &Animator taken moments ago on this same world",
             );
             let animator = &mut *animator;
 
-            let clip = cache.clip(&store, &animator.clip)?;
-            let skeleton = cache.skeleton(&store, &animator.skeleton)?;
+            let clip = cache.clip(&store, &animator.clip).map_err(named)?;
+            let skeleton = cache.skeleton(&store, &animator.skeleton).map_err(named)?;
 
             // A changed `clip` (ADR-0061): with a fade, the clip it was
             // playing becomes the outgoing side of a crossfade, from where
@@ -193,7 +200,7 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
 
             let mut outgoing = None;
             if let Some(fading) = &mut animator.fading {
-                let from = cache.clip(&store, &fading.clip)?;
+                let from = cache.clip(&store, &fading.clip).map_err(named)?;
                 fading.time = advance(fading.time, step, from.duration, animator.looping);
                 fading.elapsed += args.dt;
                 outgoing = Some(from);

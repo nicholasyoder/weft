@@ -23,6 +23,9 @@ pub struct SystemArgs<'a> {
 pub struct SystemError {
     pub code: &'static str,
     pub message: String,
+    /// The entity at fault, by [`crate::entity_label`], when there is one:
+    /// `context.entity` on the CLI and MCP.
+    pub entity: Option<String>,
 }
 
 impl SystemError {
@@ -30,7 +33,13 @@ impl SystemError {
         Self {
             code,
             message: message.into(),
+            entity: None,
         }
+    }
+
+    pub fn with_entity(mut self, entity: impl Into<String>) -> Self {
+        self.entity = Some(entity.into());
+        self
     }
 }
 

@@ -210,7 +210,7 @@ pub(crate) fn step_and_dispatch_with_input(
             dt: sim.dt,
         });
         if !errors.is_empty() {
-            return Err(CliError::from_script_errors(&errors));
+            return Err(CliError::from_script_errors(&sim.world, &errors));
         }
     }
     Ok(())

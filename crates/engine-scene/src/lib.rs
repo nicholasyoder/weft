@@ -8,17 +8,13 @@ use std::path::{Path, PathBuf};
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
 
-pub use error::{PrefabUser, SceneError};
 /// How the loader resolves `prefab_files` entries (ADR-0056): lexically,
 /// `.` dropped and `..` folded, without touching the filesystem. Exposed so
 /// packaging compares paths the same way.
+use engine_core::SceneName;
+pub use error::{PrefabUser, SceneError};
 pub use prefab::normalize as normalize_path;
 pub use registry::{ComponentLoader, ComponentRegistry, SystemRegistry};
-
-/// Every entity spawned from a scene file carries this so `engine inspect`
-/// output can be diffed by the name the file author chose, instead of by
-/// hecs's internal (and spawn-order-derived) entity id.
-struct SceneName(String);
 
 fn dump_scene_name(e: &hecs::EntityRef) -> Option<(&'static str, serde_json::Value)> {
     e.get::<&SceneName>()

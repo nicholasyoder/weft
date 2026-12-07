@@ -473,11 +473,14 @@ impl CliError {
     /// behavior for the common single-error case), but every error is
     /// listed in `context` so a second (or third...) bad script isn't
     /// silently dropped on the floor — `errors` must be non-empty.
-    pub fn from_script_errors(errors: &[(hecs::Entity, engine_script::ScriptError)]) -> Self {
+    pub fn from_script_errors(
+        world: &hecs::World,
+        errors: &[(hecs::Entity, engine_script::ScriptError)],
+    ) -> Self {
         let (_, first) = &errors[0];
         Self::from_script_error(first).with_context(serde_json::json!({
             "errors": errors.iter().map(|(entity, e)| serde_json::json!({
-                "entity": format!("{entity:?}"),
+                "entity": engine_core::entity_label(world, *entity),
                 "code": e.code(),
                 "message": e.to_string(),
             })).collect::<Vec<_>>(),
@@ -499,8 +502,11 @@ impl CliError {
         tick: u64,
         error: &engine_core::scheduler::SystemError,
     ) -> Self {
-        Self::new(error.code, error.message.clone())
-            .with_context(serde_json::json!({ "system": system, "tick": tick }))
+        let mut context = serde_json::json!({ "system": system, "tick": tick });
+        if let Some(entity) = &error.entity {
+            context["entity"] = entity.as_str().into();
+        }
+        Self::new(error.code, error.message.clone()).with_context(context)
     }
 
     pub fn unsupported_import_extension(path: &std::path::Path, extension: &str) -> Self {

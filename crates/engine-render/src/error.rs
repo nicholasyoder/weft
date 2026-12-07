@@ -137,6 +137,36 @@ impl RenderError {
         })
     }
 
+    /// Swaps each entity's raw id for its `engine_core::entity_label`, so
+    /// the validators deep in extraction don't each need the world. Only
+    /// an error pays for the search.
+    pub(crate) fn naming_entities(mut self, world: &hecs::World) -> Self {
+        let rename = |id: &mut String| {
+            let found = world
+                .iter()
+                .map(|e| e.entity())
+                .find(|e| format!("{e:?}") == *id);
+            if let Some(entity) = found {
+                *id = engine_core::entity_label(world, entity);
+            }
+        };
+        match &mut self {
+            Self::InvalidCamera { entity, .. }
+            | Self::InvalidMaterial { entity, .. }
+            | Self::InvalidTransform { entity, .. }
+            | Self::InvalidLight { entity, .. }
+            | Self::InvalidMeshLod { entity, .. }
+            | Self::InvalidTerrain { entity, .. }
+            | Self::InvalidLightProbe { entity, .. }
+            | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
+            Self::ShadowBudgetExceeded { casters, .. } => {
+                casters.iter_mut().for_each(|(entity, ..)| rename(entity));
+            }
+            _ => {}
+        }
+        self
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::NoCamera => "RENDER_NO_CAMERA",

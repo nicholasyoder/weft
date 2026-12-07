@@ -1,4 +1,5 @@
 pub mod inspect;
+pub mod name;
 pub mod resources;
 pub mod rng;
 pub mod scheduler;
@@ -10,5 +11,6 @@ pub use engine_types::{
     Transform, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, MAX_TERRAIN_LAYERS,
 };
 pub use hecs;
+pub use name::{entity_label, SceneName};
 pub use resources::Resources;
 pub use scheduler::SystemError;

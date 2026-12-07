@@ -1,6 +1,6 @@
 /// Physics failures a scene, script, or Rust caller can cause. Surfaced
 /// through `physics_step`'s `SystemError` (ADR-0017), so on the CLI/MCP
-/// they arrive as `{code, message, context: {system, tick}}`.
+/// they arrive as `{code, message, context: {system, tick, entity}}`.
 #[derive(Debug, thiserror::Error)]
 pub enum PhysicsError {
     /// A `Collider` that [`crate::Collider::validate`] rejects, reaching
@@ -64,6 +64,20 @@ pub enum PhysicsError {
 }
 
 impl PhysicsError {
+    /// The entity at fault, by `engine_core::entity_label`.
+    pub fn entity(&self) -> &str {
+        match self {
+            Self::InvalidCollider { entity, .. }
+            | Self::InvalidBody { entity, .. }
+            | Self::IncompleteBody { entity, .. }
+            | Self::BodyNotKinematic { entity, .. }
+            | Self::PoseConflict { entity }
+            | Self::InvalidPose { entity, .. }
+            | Self::NoAssetStore { entity }
+            | Self::Asset { entity, .. } => entity,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidCollider { .. } => "PHYSICS_INVALID_COLLIDER",
@@ -80,6 +94,6 @@ impl PhysicsError {
 
 impl From<PhysicsError> for engine_core::scheduler::SystemError {
     fn from(e: PhysicsError) -> Self {
-        Self::new(e.code(), e.to_string())
+        Self::new(e.code(), e.to_string()).with_entity(e.entity())
     }
 }
