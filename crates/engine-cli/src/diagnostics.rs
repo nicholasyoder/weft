@@ -525,10 +525,12 @@ impl CliError {
     /// silently dropped on the floor — `errors` must be non-empty.
     pub fn from_script_errors(
         world: &hecs::World,
+        tick: u64,
         errors: &[(hecs::Entity, engine_script::ScriptError)],
     ) -> Self {
         let (_, first) = &errors[0];
         Self::from_script_error(first).with_context(serde_json::json!({
+            "tick": tick,
             "errors": errors.iter().map(|(entity, e)| serde_json::json!({
                 "entity": engine_core::entity_label(world, *entity),
                 "code": e.code(),

@@ -1,0 +1,8 @@
+# ADR-0073: a script whose output depends on `pairs` order.
+[[entity]]
+name = "walker"
+components.Transform = {}
+
+[entity.components.Script]
+path = "tests/fixtures/scripts/pairs_random.lua"
+function = "on_tick"

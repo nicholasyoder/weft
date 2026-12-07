@@ -197,6 +197,9 @@ pub(crate) fn step_and_dispatch_with_input(
     components: &ComponentRegistry,
     input: &Input,
 ) -> Result<(), CliError> {
+    // Scripts see the tick being stepped, as its systems do (ADR-0073):
+    // `sim.tick` has already counted it by the time they run.
+    let tick = sim.tick;
     sim.step()
         .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))?;
     if let Some(host) = host {
@@ -207,11 +210,11 @@ pub(crate) fn step_and_dispatch_with_input(
             rng: &mut sim.rng,
             input,
             resources: &mut sim.resources,
-            tick: sim.tick,
+            tick,
             dt: sim.dt,
         });
         if !errors.is_empty() {
-            return Err(CliError::from_script_errors(&sim.world, &errors));
+            return Err(CliError::from_script_errors(&sim.world, tick, &errors));
         }
     }
     Ok(())

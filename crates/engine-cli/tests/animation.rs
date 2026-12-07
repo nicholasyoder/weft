@@ -134,8 +134,15 @@ fn a_script_switching_clips_crossfades_deterministically() {
         .get("fading")
         .is_none());
 
+    // The script switches clips in tick 30 (ADR-0073), after the animation
+    // system has run, so the fade starts in tick 31.
+    let switched = run_crossfade(31);
+    assert!(entity(&switched, "arm")["components"]["Animator"]
+        .get("fading")
+        .is_none());
+
     // One tick into the fade: "bend" still almost all of it.
-    let first = run_crossfade(31);
+    let first = run_crossfade(32);
     let fading = &entity(&first, "arm")["components"]["Animator"]["fading"];
     assert_eq!(
         fading["clip"],
@@ -144,12 +151,12 @@ fn a_script_switching_clips_crossfades_deterministically() {
     assert!(forearm_x(&first) > 0.65, "{}", forearm_x(&first));
 
     // Halfway through, between the two.
-    let middle = forearm_x(&run_crossfade(37));
+    let middle = forearm_x(&run_crossfade(38));
     assert!(middle.abs() < 0.6, "{middle}");
 
     // Done: "wave" alone, 20 ticks in, about -30 degrees (nlerp, ADR-0015,
     // puts a third of the way through a 90-degree key pair at 29.3).
-    let after = run_crossfade(50);
+    let after = run_crossfade(51);
     assert!(entity(&after, "arm")["components"]["Animator"]
         .get("fading")
         .is_none());

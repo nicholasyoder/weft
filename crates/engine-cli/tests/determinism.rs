@@ -104,3 +104,63 @@ fn cli_rejects_zero_ticks() {
         .failure()
         .stderr(predicates::str::contains("INVALID_TICKS"));
 }
+
+/// Two processes, two Lua VMs with differently seeded string hashes: a
+/// script drawing random numbers inside `pairs` still matches byte for byte
+/// (ADR-0073). Each process's own `engine test` compares two VMs in one
+/// process, which this doesn't rely on.
+#[test]
+fn a_script_walking_pairs_matches_across_processes() {
+    let run = || {
+        let out = Command::cargo_bin("engine")
+            .unwrap()
+            .args([
+                "run",
+                "tests/fixtures/scenes/pairs_random.toml",
+                "--ticks",
+                "5",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let first = run();
+    for _ in 0..3 {
+        assert_eq!(run(), first);
+    }
+
+    // The last of 5 ticks is tick 4, to scripts as to systems.
+    let json: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    let walker = json["world"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["components"]["SceneName"] == "walker")
+        .unwrap();
+    assert_eq!(walker["components"]["Transform"]["position"][1], 4.0);
+}
+
+/// A script's error names the tick it failed in, as a system's does.
+#[test]
+fn a_script_error_names_its_tick() {
+    let out = Command::cargo_bin("engine-testbed")
+        .unwrap()
+        .args([
+            "run",
+            "tests/fixtures/scenes/two_broken_scripts.toml",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(json["error"]["context"]["tick"], 0, "{json}");
+}

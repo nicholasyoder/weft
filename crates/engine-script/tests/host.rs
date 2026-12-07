@@ -1214,3 +1214,111 @@ fn a_returned_table_too_deep_or_big_to_decode_is_an_error() {
         );
     }
 }
+
+/// Fails the script with `what` unless `actual` is `expected`, else sets the
+/// counter to 1: the shape of every `pairs`/`next` order test below.
+const EXPECT_ORDER: &str = r#"
+local function expect(what, actual, expected)
+  if actual ~= expected then error(what .. ": got '" .. actual .. "'", 2) end
+end
+local function keys_of(iterate, t)
+  local out = {}
+  for k in iterate(t) do out[#out + 1] = tostring(k) end
+  return table.concat(out, " ")
+end
+local function next_keys(t)
+  local out, k = {}, next(t)
+  while k ~= nil do out[#out + 1] = tostring(k); k = next(t, k) end
+  return table.concat(out, " ")
+end
+local MIXED = { b = 1, a = 2, [3] = 3, [1.5] = 4, [-2] = 5, [true] = 6, [false] = 7, B = 8, [1] = 9 }
+local SORTED = "-2 1 1.5 3 B a b false true"
+"#;
+
+/// Lua's own `pairs` order follows string hashes seeded per VM from the
+/// clock and addresses (ADR-0073); the sandbox's is sorted.
+#[test]
+fn pairs_and_next_walk_keys_in_sorted_order() {
+    let (errors, value) = run_one(
+        "pairs-sorted",
+        &format!(
+            "{EXPECT_ORDER}
+function on_tick(components)
+  expect('pairs', keys_of(pairs, MIXED), SORTED)
+  expect('next', next_keys(MIXED), SORTED)
+  expect('components', keys_of(pairs, components), 'Counter')
+  local nested = {{}}
+  for k in pairs({{ x = 1, y = 2 }}) do
+    for k2 in pairs({{ x = 1, y = 2 }}) do nested[#nested + 1] = k .. k2 end
+  end
+  expect('nested', table.concat(nested, ' '), 'xx xy yx yy')
+  -- Clearing fields while walking is allowed, as in Lua.
+  local t = {{ a = 1, b = 2, c = 3 }}
+  local seen = {{}}
+  for k in pairs(t) do seen[#seen + 1] = k; t[k] = nil; t.c = nil end
+  expect('cleared', table.concat(seen, ' '), 'a b')
+  expect('empty', tostring(next({{}})), 'nil')
+  return {{ Counter = {{ value = 1 }} }}
+end
+"
+        ),
+    );
+    assert_eq!((errors, value), (vec![], 1));
+}
+
+#[test]
+fn pairs_keeps_a_pairs_metamethods_own_order() {
+    let (errors, value) = run_one(
+        "pairs-metamethod",
+        &format!(
+            "{EXPECT_ORDER}
+function on_tick()
+  local backwards = setmetatable({{}}, {{ __pairs = function()
+    local i = 4
+    return function() i = i - 1; if i > 0 then return i end end
+  end }})
+  expect('__pairs', keys_of(pairs, backwards), '3 2 1')
+  return {{ Counter = {{ value = 1 }} }}
+end
+"
+        ),
+    );
+    assert_eq!((errors, value), (vec![], 1));
+}
+
+/// A table or function key has no order that holds between runs, so
+/// walking a table with one fails rather than diverging.
+#[test]
+fn pairs_over_a_table_keyed_by_tables_fails() {
+    for (name, walk) in [
+        ("pairs-table-key", "for _ in pairs(t) do end"),
+        ("next-table-key", "next(t)"),
+    ] {
+        let (errors, _) = run_one(
+            name,
+            &format!("function on_tick()\n  local t = {{ [{{}}] = 1 }}\n  {walk}\nend\n"),
+        );
+        assert_eq!(errors.len(), 1, "{name}");
+        assert!(
+            errors[0].contains("with a table key: its order differs between runs"),
+            "{name}: {}",
+            errors[0]
+        );
+    }
+    // Looking keys up is fine; only the walk has no order.
+    let (errors, value) = run_one(
+        "table-key-lookup",
+        "function on_tick()\n  local k = {}\n  local t = { [k] = 5 }\n  return { Counter = { value = t[k] } }\nend\n",
+    );
+    assert_eq!((errors, value), (vec![], 5));
+}
+
+#[test]
+fn next_with_a_key_not_in_the_table_fails_as_in_lua() {
+    let (errors, _) = run_one(
+        "next-bad-key",
+        "function on_tick()\n  next({ a = 1 }, 'zz')\nend\n",
+    );
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("invalid key to 'next'"), "{}", errors[0]);
+}

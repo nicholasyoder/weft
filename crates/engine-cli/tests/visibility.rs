@@ -45,16 +45,18 @@ fn scripts_hide_and_show_meshes_and_the_dump_shows_it() {
     let names = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
         v.iter().map(|&(n, b)| (n.to_string(), b)).collect()
     };
+    // A script's write in tick N (0-based, ADR-0073) shows in the dump
+    // after N + 1 ticks.
     assert_eq!(
-        visible(29),
+        visible(30),
         names(&[("ground", true), ("key", true), ("curtain", false)])
     );
     assert_eq!(
-        visible(30),
+        visible(31),
         names(&[("ground", true), ("key", false), ("curtain", false)])
     );
     assert_eq!(
-        visible(60),
+        visible(61),
         names(&[("ground", true), ("key", false), ("curtain", true)])
     );
 }

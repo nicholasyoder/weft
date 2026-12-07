@@ -639,6 +639,8 @@ pub struct DispatchCtx<'w, 'd, 'r, 'i, 'e> {
     /// at all, since `audio_step` (a system, running before this tick's
     /// script dispatch) is what actually drains the queue.
     pub resources: &'e mut Resources,
+    /// The tick being stepped, the same number its systems saw: 0 on the
+    /// first (ADR-0073).
     pub tick: u64,
     pub dt: f32,
 }
@@ -680,6 +682,94 @@ setmetatable = function(t, metatable)
     error("__gc metamethods are disabled", 2)
   end
   return raw_setmetatable(t, metatable)
+end
+
+-- `pairs` and `next` in a fixed order (ADR-0073): Lua's own order follows
+-- string hashes seeded per VM from the clock and addresses, so it differs
+-- between runs. Numbers ascending, then strings by bytes, then false, true.
+local raw_next, raw_pairs, raw_type, raw_rawget = next, pairs, type, rawget
+local raw_sort, raw_error = table.sort, error
+local function sorted_keys(t)
+  -- Usually every key is a number or every key a string: one sort.
+  local keys, n, numbers, strings, others = {}, 0, 0, 0, nil
+  local key = raw_next(t)
+  while key ~= nil do
+    local kind = raw_type(key)
+    if kind == "number" then
+      numbers = numbers + 1
+    elseif kind == "string" then
+      strings = strings + 1
+    elseif kind == "boolean" then
+      others = others or {}
+      others[key] = true
+    else
+      raw_error("pairs/next over a table with a " .. kind .. " key: its order differs "
+        .. "between runs, so key the table by numbers or strings", 3)
+    end
+    if kind ~= "boolean" then
+      n = n + 1
+      keys[n] = key
+    end
+    key = raw_next(t, key)
+  end
+  if numbers > 0 and strings > 0 then
+    local numbered, stringed = {}, {}
+    for i = 1, n do
+      local k = keys[i]
+      if raw_type(k) == "number" then numbered[#numbered + 1] = k else stringed[#stringed + 1] = k end
+    end
+    raw_sort(numbered)
+    raw_sort(stringed)
+    for i = 1, strings do numbered[numbers + i] = stringed[i] end
+    keys = numbered
+  elseif n > 1 then
+    raw_sort(keys)
+  end
+  if others then
+    if others[false] then n = n + 1; keys[n] = false end
+    if others[true] then n = n + 1; keys[n] = true end
+  end
+  return keys
+end
+pairs = function(t)
+  local f, s, c = raw_pairs(t)
+  -- A __pairs metamethod keeps its own order; a non-table fails as usual.
+  if f ~= raw_next or raw_type(s) ~= "table" then return f, s, c end
+  local keys, i = sorted_keys(s), 0
+  return function(tbl)
+    while true do
+      i = i + 1
+      local key = keys[i]
+      if key == nil then return nil end
+      local value = raw_rawget(tbl, key)
+      if value ~= nil then return key, value end
+    end
+  end, s, nil
+end
+-- `next` called directly keeps each table's sorted keys (and each key's
+-- place in them) from the call that began its traversal, `next(t, nil)`.
+local traversals = raw_setmetatable({}, { __mode = "k" })
+next = function(t, k)
+  if raw_type(t) ~= "table" or raw_next(t) == nil then return raw_next(t, k) end
+  local traversal = k ~= nil and traversals[t]
+  local i = traversal and traversal.place[k]
+  if k == nil or not i then
+    local keys = sorted_keys(t)
+    local place = {}
+    for j = 1, #keys do place[keys[j]] = j end
+    traversal = { keys = keys, place = place }
+    traversals[t] = traversal
+    if k == nil then i = 0 else i = place[k] end
+    if not i then raw_error("invalid key to 'next'", 2) end
+  end
+  local keys = traversal.keys
+  while true do
+    i = i + 1
+    local key = keys[i]
+    if key == nil then return nil end
+    local value = raw_rawget(t, key)
+    if value ~= nil then return key, value end
+  end
 end
 "##;
 
