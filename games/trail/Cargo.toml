@@ -26,5 +26,6 @@ glam.workspace = true
 hecs.workspace = true
 assert_cmd.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process"] }

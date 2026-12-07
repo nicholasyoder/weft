@@ -31,9 +31,16 @@ bottom (z ~ +185) and climbs ~560 m to the top (z ~ -185), straight-ish
 where the hill is gentle and in four switchbacks across the steep middle.
 The ground along the trail is cut flat across its width (a bench), the
 tread worn a few centimetres into it, and the path layer laid over it.
+
+Nothing is placed at a height: every tree, rock, log and plant is
+`Grounded` (ADR-0074), and the engine settles it on the terrain when the
+scene loads. Its feet are the underside of its mesh, read here from the
+fetched glTFs: the firs stand on scanned root plates ~15 degrees off
+level, so placing them by their origins left a side floating (P8).
 """
 
 import argparse
+import glob
 import json
 import math
 import os
@@ -93,6 +100,13 @@ FIRS = ["fir_tree_01_a_LOD0", "fir_tree_01_b_LOD0", "fir_tree_01_c_LOD0"]
 TRUNK_RADIUS = 0.16
 SAPLINGS = ["fir_sapling_a", "fir_sapling_b", "fir_sapling_c"]
 FERNS = ["fern_02_a", "fern_02_b", "fern_02_c", "fern_02_d"]
+# Fir saplings and ferns stand on a ring of feet this far out (before
+# their scale), so a slope's downhill side doesn't float.
+SAPLING_FOOT = 0.1
+FERN_FOOT = 0.15
+# The kits whose meshes' undersides are the feet of what's placed from
+# them (ADR-0074): Poly Haven ids, fetched to .cache/<id>/1k/<id>.gltf.
+FEET_FROM = ["fir_tree_01", "tree_stump_01", "dead_tree_trunk", "rock_moss_set_01", "rock_moss_set_02"]
 # (prefab, bounds min, bounds max) from the kit libraries' comments.
 ROCKS = [
     ("rock_moss_set_01_rock01", (-1.1140, -0.6566, -1.7010), (1.1236, 0.8161, 1.6678)),
@@ -417,6 +431,53 @@ def yaw_quat(yaw):
     return [0.0, math.sin(yaw / 2), 0.0, math.cos(yaw / 2)]
 
 
+def kit_meshes(ids):
+    """Every mesh node's positions in its kit prefab's space (the node's
+    own: `engine import --kit` doesn't apply its placement in the file),
+    by node name, from the fetched glTFs."""
+    meshes = {}
+    for asset in ids:
+        path = os.path.join(CACHE, asset, "1k", f"{asset}.gltf")
+        if not os.path.exists(path):
+            sys.exit(f"error: {path} is missing; run the Poly Haven fetch first")
+        g = json.load(open(path))
+        buf = open(os.path.join(os.path.dirname(path), g["buffers"][0]["uri"]), "rb").read()
+        for node in g["nodes"]:
+            if "mesh" not in node:
+                continue
+            parts = []
+            for prim in g["meshes"][node["mesh"]]["primitives"]:
+                a = g["accessors"][prim["attributes"]["POSITION"]]
+                view = g["bufferViews"][a["bufferView"]]
+                offset = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+                parts.append(np.frombuffer(buf, np.float32, a["count"] * 3, offset).reshape(-1, 3))
+            meshes[node["name"]] = np.concatenate(parts)
+    return meshes
+
+
+def underside(points, cell, reach, depth):
+    """A thing's feet for `Grounded` (ADR-0074): the lowest point in each
+    `cell` m square of its footprint within `reach` m of its origin, among
+    the points within `depth` m of its bottom. That's the underside that
+    has to reach the ground: a fir's root plate, a stump's rim, the length
+    of a log, a boulder's base."""
+    p = points[points[:, 1] < points[:, 1].min() + depth]
+    p = p[np.hypot(p[:, 0], p[:, 2]) <= reach]
+    keys = np.floor(p[:, [0, 2]] / cell).astype(np.int64)
+    lowest = {}
+    for key, point in zip(map(tuple, keys), p):
+        if key not in lowest or point[1] < lowest[key][1]:
+            lowest[key] = point
+    feet = [[round(float(v), 3) for v in lowest[k]] for k in sorted(lowest)]
+    assert 0 < len(feet) <= 64, len(feet)
+    return feet
+
+
+def ring(radius):
+    """Four feet `radius` out from the origin, for a plant's base."""
+    return [[radius, 0.0, 0.0], [-radius, 0.0, 0.0], [0.0, 0.0, radius], [0.0, 0.0, -radius]]
+
+
 # ---------------------------------------------------------------- output
 
 
@@ -530,7 +591,9 @@ def main():
         "# terrain (assets-src/hillside-height.png and the masks in",
         "# assets-src/.cache/hillside/), the walls around the walkable area,",
         "# and the woodland. Everything here is in world coordinates (each",
-        "# instance's Transform is the origin).",
+        "# instance's Transform is the origin). The woodland is placed at a",
+        "# height of 0 and Grounded: the engine settles each thing on the",
+        "# terrain when the scene loads (ADR-0074).",
         "#",
         f"# Trail: {len(hill.trail)} m from ({f(hill.trail[0][0], 1)}, {f(ground[0], 2)}, {f(hill.trail[0][1], 1)})"
         f" to ({f(hill.trail[-1][0], 1)}, {f(ground[-1], 2)}, {f(hill.trail[-1][1], 1)}),"
@@ -585,15 +648,47 @@ def main():
         )
     L.append("]")
 
-    def sink_for(x, z, base):
-        """How far to sink a thing's origin on a slope so its downhill
-        side doesn't float."""
-        return base + math.tan(math.radians(min(slope(x, z), 40))) * 0.5
+    # Each thing is Grounded (ADR-0074): written at a height of 0, and
+    # settled on the terrain when the scene loads, so that the underside
+    # of its mesh (its feet, read from the glTF) reaches the ground on its
+    # downhill side and sinks a little.
+    kit = kit_meshes(FEET_FROM)
+    downhill_tilt = 6.0
+
+    def fall_line_yaw(x, z):
+        """The yaw that turns a model's +Z down the slope."""
+        n = hill.normal(x, z)
+        return math.atan2(float(n[0]), float(n[2]))
 
     L += [
         "",
-        "# Firs: the three variants, turned and scaled 0.85-1.15, and a trunk",
-        "# collider each (a cylinder 3 m tall; the crowns are out of reach).",
+        "# Firs: the three variants, each with a trunk collider (a cylinder 3 m",
+        "# tall, the crowns out of reach) and Grounded by the underside of its",
+        "# scanned root plate, which rises ~15 degrees toward the model's -Z.",
+    ]
+    fir_prefab = {}
+    for name in FIRS:
+        short = "fir_" + name.split("_")[3]
+        fir_prefab[name] = short
+        feet = underside(kit[name], cell=0.25, reach=0.75, depth=0.4)
+        L += [
+            f"[prefab.{short}]",
+            f"components.Grounded = {{ feet = {toml_value(feet)}, sink = 0.03 }}",
+            f"[[prefab.{short}.part]]",
+            'name = "tree"',
+            f'prefab = "{name}"',
+            f"[[prefab.{short}.part]]",
+            'name = "trunk"',
+            "components.Transform = { position = [0.0, 1.5, 0.0] }",
+            fixed,
+            f'components.Collider = {{ shape = {{ kind = "cylinder", half_height = 1.5, radius = {f(TRUNK_RADIUS)} }} }}',
+        ]
+    L += [
+        "",
+        "# The wood: firs turned and scaled 0.85-1.15. On a slope a fir's root",
+        "# plate faces downhill, give or take 40 degrees, so it fits the ground;",
+        "# on the level, any way. Colliders don't scale (campsite P20), so each",
+        "# trunk's radius is set per fir.",
         "[prefab.firs]",
         "part = [",
     ]
@@ -601,20 +696,19 @@ def main():
         variant = scatter.pick(FIRS)
         scale = scatter.uniform(0.85, 1.15)
         yaw = scatter.uniform(0, 2 * math.pi)
-        y = float(hill.height(x, z)) - sink_for(x, z, 0.05)
+        if slope(x, z) >= downhill_tilt:
+            yaw = fall_line_yaw(x, z) + (yaw / math.pi - 1.0) * 0.7
         L.append(
-            f'  {{ name = "fir{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, y, z))}, '
-            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }} }},"
-        )
-        L.append(
-            f'  {{ name = "fir{i:04d}_trunk", components.Transform = {{ position = {vec((x, y + 1.5, z))} }}, {fixed}, '
-            f"components.Collider = {{ shape = {{ kind = \"cylinder\", half_height = 1.5, radius = {f(TRUNK_RADIUS * scale)} }} }} }},"
+            f'  {{ name = "fir{i:04d}", prefab = "{fir_prefab[variant]}", components.Transform = {{ position = {vec((x, 0.0, z))}, '
+            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
+            f"parts.trunk.components.Collider = {{ shape = {{ kind = \"cylinder\", half_height = 1.5, radius = {f(TRUNK_RADIUS * scale)} }} }} }},"
         )
     L.append("]")
 
     L += [
         "",
-        "# The understorey: fir saplings (0.7-2.5 m) and ferns, no colliders.",
+        "# The understorey: fir saplings (0.7-2.5 m) and ferns, no colliders,",
+        "# Grounded on a ring of feet a little way out from the stem.",
         "[prefab.understorey]",
         "part = [",
     ]
@@ -622,27 +716,50 @@ def main():
         variant = scatter.pick(SAPLINGS)
         scale = scatter.uniform(1.0, 2.0)
         yaw = scatter.uniform(0, 2 * math.pi)
-        y = float(hill.height(x, z)) - sink_for(x, z, 0.02) * 0.5
         L.append(
-            f'  {{ name = "sapling{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, y, z))}, '
-            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }} }},"
+            f'  {{ name = "sapling{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, 0.0, z))}, '
+            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
+            f"components.Grounded = {{ feet = {toml_value(ring(SAPLING_FOOT))}, sink = 0.02 }} }},"
         )
     for i, (x, z) in enumerate(ferns):
         variant = scatter.pick(FERNS)
         scale = scatter.uniform(1.6, 2.6)
         yaw = scatter.uniform(0, 2 * math.pi)
-        y = float(hill.height(x, z)) - sink_for(x, z, 0.02) * 0.4
         L.append(
-            f'  {{ name = "fern{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, y, z))}, '
-            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }} }},"
+            f'  {{ name = "fern{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, 0.0, z))}, '
+            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
+            f"components.Grounded = {{ feet = {toml_value(ring(FERN_FOOT))}, sink = 0.02 }} }},"
         )
     L.append("]")
 
     L += [
         "",
-        "# Mossy rocks, scaled 0.5-1.1 and sunk a fifth of their height, each",
-        "# with a box collider: its scaled bounds, trimmed 15% across for the",
-        "# rounded sides (colliders don't scale, campsite P20).",
+        "# Mossy rocks, each with a box collider (its scaled bounds, trimmed 15%",
+        "# across for the rounded sides; set per rock, since colliders don't",
+        "# scale), Grounded by its base, tilted halfway to the slope and sunk",
+        "# a fifth of its height.",
+    ]
+    rock_prefab = {}
+    for name, lo, hi in ROCKS:
+        short = "rock" + name.split("_rock")[1]
+        rock_prefab[name] = short
+        half = min(hi[0] - lo[0], hi[2] - lo[2]) / 2
+        feet = underside(kit[name], cell=half * 0.45, reach=half * 0.7, depth=0.3 * (hi[1] - lo[1]))
+        L += [
+            f"[prefab.{short}]",
+            f"components.Grounded = {{ feet = {toml_value(feet)}, align = 0.5 }}",
+            f"[[prefab.{short}.part]]",
+            'name = "rock"',
+            f'prefab = "{name}"',
+            f"[[prefab.{short}.part]]",
+            'name = "solid"',
+            "components.Transform = {}",
+            fixed,
+            'components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.5, 0.5] } }',
+        ]
+    L += [
+        "",
+        "# Placed scaled 0.5-1.1.",
         "[prefab.rocks]",
         "part = [",
     ]
@@ -651,58 +768,71 @@ def main():
         scale = scatter.uniform(0.5, 1.1)
         yaw = scatter.uniform(0, 2 * math.pi)
         height = (hi[1] - lo[1]) * scale
-        y = float(hill.height(x, z)) - lo[1] * scale - 0.2 * height - sink_for(x, z, 0.0)
-        q = yaw_quat(yaw)
-        L.append(
-            f'  {{ name = "rock{i:03d}", prefab = "{name}", components.Transform = {{ position = {vec((x, y, z))}, '
-            f"rotation = {vec(q, 5)}, scale = {vec((scale, scale, scale))} }} }},"
-        )
         half = ((hi[0] - lo[0]) / 2 * scale * 0.85, height / 2, (hi[2] - lo[2]) / 2 * scale * 0.85)
         offset = ((hi[0] + lo[0]) / 2 * scale, (hi[1] + lo[1]) / 2 * scale, (hi[2] + lo[2]) / 2 * scale)
         L.append(
-            f'  {{ name = "rock{i:03d}_solid", components.Transform = {{ position = {vec((x, y, z))}, rotation = {vec(q, 5)} }}, '
-            f"{fixed}, components.Collider = {{ shape = {{ kind = \"box\", half_extents = {vec(half)} }}, offset = {vec(offset)} }} }},"
+            f'  {{ name = "rock{i:03d}", prefab = "{rock_prefab[name]}", components.Transform = {{ position = {vec((x, 0.0, z))}, '
+            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, components.Grounded = {{ sink = {f(0.2 * height)} }}, "
+            f"parts.solid.components.Collider = {{ shape = {{ kind = \"box\", half_extents = {vec(half)} }}, offset = {vec(offset)} }} }},"
         )
     L.append("]")
 
+    name, lo, hi = LOG
+    log_feet = underside(kit[name], cell=0.5, reach=1.6, depth=0.1)
+    stump_name, radius, height = STUMP
+    stump_feet = underside(kit[stump_name], cell=0.3, reach=0.9, depth=0.25)
     L += [
         "",
-        "# Deadwood: fallen trunks lying across the slope, scaled 1-1.6 (3-5 m",
-        "# long), and stumps, each with a collider.",
+        "# Deadwood: fallen trunks lying across the slope and stumps, each with",
+        "# a collider (set per placement, colliders don't scale), Grounded:",
+        "# a trunk along its length and laid on the slope, a stump by its rim",
+        "# and tilted halfway to the slope.",
+        "[prefab.log]",
+        f"components.Grounded = {{ feet = {toml_value(log_feet)}, sink = 0.05, align = 1.0 }}",
+        "[[prefab.log.part]]",
+        'name = "trunk"',
+        f'prefab = "{name}"',
+        "[[prefab.log.part]]",
+        'name = "solid"',
+        "components.Transform = {}",
+        fixed,
+        'components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.5, 0.5] } }',
+        "[prefab.stump]",
+        f"components.Grounded = {{ feet = {toml_value(stump_feet)}, sink = 0.03, align = 0.5 }}",
+        "[[prefab.stump.part]]",
+        'name = "stump"',
+        f'prefab = "{stump_name}"',
+        "[[prefab.stump.part]]",
+        'name = "solid"',
+        f"components.Transform = {{ position = [0.0, {f(height / 2)}, 0.0] }}",
+        fixed,
+        'components.Collider = { shape = { kind = "cylinder", half_height = 0.5, radius = 0.5 } }',
+        "",
+        "# Trunks scaled 1-1.6 (3-5 m long) along the contour, give or take 30",
+        "# degrees; stumps scaled 0.8-1.3.",
         "[prefab.deadwood]",
         "part = [",
     ]
     for i, (x, z) in enumerate(logs.points):
-        name, lo, hi = LOG
         scale = scatter.uniform(1.0, 1.6)
         # Along the contour: perpendicular to the slope's fall line, give
         # or take 30 degrees.
         n = hill.normal(x, z)
         yaw = math.atan2(n[0], n[2]) + math.pi / 2 + scatter.uniform(-0.5, 0.5)
-        y = float(hill.height(x, z)) - sink_for(x, z, 0.05)
-        q = yaw_quat(yaw)
-        L.append(
-            f'  {{ name = "log{i:02d}", prefab = "{name}", components.Transform = {{ position = {vec((x, y, z))}, '
-            f"rotation = {vec(q, 5)}, scale = {vec((scale, scale, scale))} }} }},"
-        )
         half = ((hi[0] - lo[0]) / 2 * scale * 0.95, (hi[1] - lo[1]) / 2 * scale, (hi[2] - lo[2]) / 2 * scale)
         offset = ((hi[0] + lo[0]) / 2 * scale, (hi[1] + lo[1]) / 2 * scale, (hi[2] + lo[2]) / 2 * scale)
         L.append(
-            f'  {{ name = "log{i:02d}_solid", components.Transform = {{ position = {vec((x, y, z))}, rotation = {vec(q, 5)} }}, '
-            f"{fixed}, components.Collider = {{ shape = {{ kind = \"box\", half_extents = {vec(half)} }}, offset = {vec(offset)} }} }},"
+            f'  {{ name = "log{i:02d}", prefab = "log", components.Transform = {{ position = {vec((x, 0.0, z))}, '
+            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
+            f"parts.solid.components.Collider = {{ shape = {{ kind = \"box\", half_extents = {vec(half)} }}, offset = {vec(offset)} }} }},"
         )
     for i, (x, z) in enumerate(stumps.points):
-        name, radius, height = STUMP
         scale = scatter.uniform(0.8, 1.3)
         yaw = scatter.uniform(0, 2 * math.pi)
-        y = float(hill.height(x, z)) - sink_for(x, z, 0.05)
         L.append(
-            f'  {{ name = "stump{i:02d}", prefab = "{name}", components.Transform = {{ position = {vec((x, y, z))}, '
-            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }} }},"
-        )
-        L.append(
-            f'  {{ name = "stump{i:02d}_solid", components.Transform = {{ position = {vec((x, y + height * scale / 2, z))} }}, '
-            f"{fixed}, components.Collider = {{ shape = {{ kind = \"cylinder\", half_height = {f(height * scale / 2)}, radius = {f(radius * scale * 0.8)} }} }} }},"
+            f'  {{ name = "stump{i:02d}", prefab = "stump", components.Transform = {{ position = {vec((x, 0.0, z))}, '
+            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
+            f"parts.solid.components.Collider = {{ shape = {{ kind = \"cylinder\", half_height = {f(height * scale / 2)}, radius = {f(radius * scale * 0.8)} }} }} }},"
         )
     L.append("]")
 

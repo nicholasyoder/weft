@@ -43,6 +43,9 @@ fn load() -> Sim {
         .unwrap_or_else(|e| panic!("{e:?}"))
         .0;
     sim.resources.insert(AssetsDir(store().to_path_buf()));
+    // The woodland is Grounded (ADR-0074): settled on the terrain here,
+    // as the CLI does after loading.
+    engine_scene::settle_on_ground(&mut sim, &scene).unwrap_or_else(|e| panic!("{e:?}"));
     sim
 }
 
@@ -305,24 +308,17 @@ fn the_slope_off_the_trail_holds_the_player() {
 #[test]
 fn trunks_and_the_edge_stop_the_player() {
     let path = trail();
-    // The fir nearest the start of the trail, from hillside.toml.
-    let scene =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/hillside.toml"))
-            .unwrap();
-    let trunk = scene
-        .lines()
-        .filter(|l| l.contains("name = \"fir") && l.contains("_trunk\""))
-        .map(|l| {
-            let at = l.split("position = [").nth(1).unwrap();
-            let v: Vec<f32> = at
-                .split(']')
-                .next()
-                .unwrap()
-                .split(',')
-                .map(|c| c.trim().parse().unwrap())
-                .collect();
-            Vec3::new(v[0], v[1] - 1.5, v[2])
-        })
+    // The fir nearest the start of the trail: its trunk collider's foot,
+    // where it settled on the ground.
+    let sim = load();
+    let trunk = sim
+        .world
+        .query::<(&engine_core::SceneName, &Transform)>()
+        .iter()
+        .filter(|(_, (n, _))| n.0.starts_with("firs/") && n.0.ends_with("/trunk"))
+        .map(|(_, (_, t))| t.position - Vec3::Y * 1.5 * t.scale.y)
+        .collect::<Vec<_>>()
+        .into_iter()
         .min_by(|a, b| {
             let d = |p: &Vec3| (*p - path[2]).length();
             d(a).total_cmp(&d(b))
