@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 use super::frame::{candidates, depth_pass, lod_select, PassState};
 use super::lighting::{light_direction, LightingBindings, Lights, SpotCone};
-use super::uniforms::GpuShadowView;
+use super::uniforms::{GpuShadowView, LightingUniforms};
 use super::DEPTH_FORMAT;
 use crate::batch::{
     frustum_planes, Batch, DrawKey, FrameDraws, PassStats, ViewUniform, WorldBounds,
@@ -431,15 +431,20 @@ pub(super) struct ShadowCasters<'a> {
     pub(super) level: &'a [u8],
     pub(super) span: &'a [u32],
     pub(super) eye: &'a LodEye,
+    /// For each sun cascade, what its casters' shadows must reach to be
+    /// seen (`cascade_receivers`, ADR-0076); empty to draw every caster in
+    /// a cascade's frustum (a light probe's capture).
+    pub(super) receivers: &'a [CascadeReceivers],
 }
 
 /// Every shadow view's batches (ADR-0051, ADR-0052, ADR-0055): each
 /// target's view entry, and the casters whose bounds reach its own
 /// frustum and, for a spot's view, its cone, at the level of detail the
-/// casters' `eye` picks (ADR-0068). Never the camera's frustum: a caster
-/// out of sight still shadows what's in it. With `memo`, the views' memos
-/// and what they cull from (ADR-0058), each view is its memo brought up
-/// to date, and comes with its casters' stamps.
+/// casters' `eye` picks (ADR-0068), never finer than a sun cascade's
+/// texels resolve (`cascade_eye`, ADR-0076). Never the camera's frustum:
+/// a caster out of sight still shadows what's in it. With `memo`, the
+/// views' memos and what they cull from (ADR-0058), each view is its memo
+/// brought up to date, and comes with its casters' stamps.
 pub(super) fn shadow_view_batches(
     casters: &ShadowCasters,
     targets: &[ShadowTarget],
@@ -452,29 +457,47 @@ pub(super) fn shadow_view_batches(
     targets
         .iter()
         .enumerate()
-        .map(|(i, (target, view_proj, cone, _))| {
+        .map(|(i, (target, view_proj, cone, layer))| {
             let view = frame.view(ViewUniform {
                 view_proj: view_proj.to_cols_array_2d(),
                 camera_pos: [0.0; 4],
             });
             let planes = frustum_planes(*view_proj);
+            let receivers = match layer {
+                ShadowLayer::Cascade(c) => casters.receivers.get(*c),
+                ShadowLayer::Local(_) => None,
+            };
             let test = |b: &WorldBounds| {
-                b.in_frustum(&planes) && cone.is_none_or(|cone| cone.reaches(b.sphere))
+                b.in_frustum(&planes)
+                    && cone.is_none_or(|cone| cone.reaches(b.sphere))
+                    && receivers.is_none_or(|r| r.reached_by(b.sphere))
+            };
+            let eye = match layer {
+                ShadowLayer::Cascade(_) => cascade_eye(casters.eye, *view_proj),
+                ShadowLayer::Local(_) => casters.eye.clone(),
+            };
+            let select = |i: usize| {
+                casters.classes[i]?;
+                lod_select(&casters.lod[i], &eye)
             };
             let (batches, stamps, count) = match memo.as_mut() {
                 Some((memos, input)) => {
                     let key = ViewKey::new(*view_proj, cone.map(|c| c.words()))
-                        .with_lod(has_lod.then_some(casters.eye));
+                        .with_lod(has_lod.then_some(&eye))
+                        .with_region(receivers.map(CascadeReceivers::words));
+                    let input = CullInput {
+                        select: &select,
+                        ..**input
+                    };
                     let (batches, memo) =
-                        ViewMemo::batches(memos, ViewSlot::Shadow(i), key, input, test, frame);
+                        ViewMemo::batches(memos, ViewSlot::Shadow(i), key, &input, test, frame);
                     let count = count_view(&memo.seen, casters.level, casters.span);
                     (batches, memo.stamps.clone(), count)
                 }
                 None => {
                     let seen: Vec<u32> = (0..casters.classes.len())
                         .filter_map(|i| {
-                            casters.classes[i]?;
-                            let fade = lod_select(&casters.lod[i], casters.eye)?;
+                            let fade = select(i)?;
                             let shown = casters.bounds[i].is_none_or(|b| test(&b));
                             shown.then(|| encode_visible(i, fade))
                         })
@@ -492,6 +515,101 @@ pub(super) fn shadow_view_batches(
             ((target.clone(), view, batches, i), stamps)
         })
         .collect()
+}
+
+/// The eye a sun cascade's casters choose their levels from (ADR-0076):
+/// `eye`, with screen sizes capped at what the cascade's texels resolve,
+/// read from its orthographic `view_proj` (`SHADOW_MAP_SIZE` texels
+/// across `2 / |row 0|` metres). A level whose triangles and error are
+/// within a texel of the cascade draws the same shadow as a finer one, so
+/// a near fir, which every cascade's sphere holds, isn't drawn whole four
+/// times. The cap depends only on the cascade's size, never on where the
+/// camera is, so it adds no switch as the camera moves.
+pub(super) fn cascade_eye(eye: &LodEye, view_proj: Mat4) -> LodEye {
+    let row = view_proj.row(0).truncate().length();
+    let texel = 2.0 / (row * SHADOW_MAP_SIZE as f32);
+    eye.limited_to_texel(texel)
+}
+
+/// What a sun cascade's casters must reach for their shadow to be seen
+/// (ADR-0076): the part of the camera's view that samples the cascade
+/// (its frustum's sides, between the view depths the cascade is read at),
+/// grown by `CASCADE_RECEIVER_MARGIN_TEXELS` for the normal offset, the
+/// bias and the filter, and the sweep a caster's shadow travels down the
+/// light across the cascade's depth range. A caster whose sphere, swept
+/// that far, stays outside one of the planes shadows nothing the camera
+/// sees through this cascade, so leaving it out changes no pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CascadeReceivers {
+    planes: [Vec4; 6],
+    sweep: Vec3,
+}
+
+/// How far past the camera's view of a cascade a receiver may still read
+/// it, in its texels: the normal offset (`SHADOW_NORMAL_OFFSET_TEXELS`),
+/// the depth bias (`SHADOW_DEPTH_BIAS_TEXELS`) and the PCF kernel, with
+/// room to spare.
+const CASCADE_RECEIVER_MARGIN_TEXELS: f32 = 10.0;
+
+impl CascadeReceivers {
+    /// Whether a caster's `sphere`, swept down the light, reaches the
+    /// receivers: inside every plane at its start or its end.
+    pub(super) fn reached_by(&self, (center, radius): (Vec3, f32)) -> bool {
+        let end = center + self.sweep;
+        self.planes.iter().all(|p| {
+            let n = p.truncate();
+            n.dot(center).max(n.dot(end)) + p.w >= -radius
+        })
+    }
+
+    /// In bits, for a view's key (ADR-0058).
+    fn words(&self) -> Vec<u32> {
+        self.planes
+            .iter()
+            .flat_map(|p| p.to_array())
+            .chain(self.sweep.to_array())
+            .map(f32::to_bits)
+            .collect()
+    }
+}
+
+/// Each sun cascade's receivers (`CascadeReceivers`) for the camera
+/// `view_proj` and the cascades in `uniforms` (`cascades_for`): the
+/// camera's side planes, and the view depths from where the cascade
+/// starts being read (the previous one's blend band; the camera for the
+/// first) to its split, each grown by the margin in the cascade's texels.
+/// A caster's shadow travels down the light at most across the cascade's
+/// depth range, `1 / |row 2|` of its orthographic matrix.
+pub(super) fn cascade_receivers(
+    view_proj: Mat4,
+    uniforms: &LightingUniforms,
+) -> [CascadeReceivers; SHADOW_CASCADES] {
+    let sides = frustum_planes(view_proj);
+    let camera = Vec3::from_slice(&uniforms.shadow_camera[..3]);
+    let forward = Vec3::from_slice(&uniforms.shadow_forward[..3]);
+    std::array::from_fn(|i| {
+        let cascade = &uniforms.cascades[i];
+        let matrix = Mat4::from_cols_array_2d(&cascade.view_proj);
+        let margin = CASCADE_RECEIVER_MARGIN_TEXELS * cascade.params[0];
+        let near = match i {
+            0 => 0.0,
+            i => uniforms.cascade_blend[i - 1],
+        };
+        let far = cascade.params[3];
+        let depth = matrix.row(2).truncate();
+        let grow = |p: Vec4| p + Vec4::W * margin;
+        CascadeReceivers {
+            planes: [
+                grow(sides[0]),
+                grow(sides[1]),
+                grow(sides[2]),
+                grow(sides[3]),
+                grow(forward.extend(-forward.dot(camera) - near)),
+                grow((-forward).extend(forward.dot(camera) + far)),
+            ],
+            sweep: depth / depth.length_squared(),
+        }
+    })
 }
 
 /// The camera's view as the sun's cascades are fitted to it (ADR-0052).
@@ -888,6 +1006,172 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each cascade's casters choose their levels no finer than its
+    /// texels resolve (ADR-0076): a sphere covers `2r / texel` texels,
+    /// read as that many pixels of the 1,080-pixel reference height. The
+    /// cap depends on the cascade's size only, so it's the same wherever
+    /// the camera stands, and nearer cascades allow finer levels.
+    #[test]
+    fn cascades_cap_their_casters_levels_at_their_texels_wherever_the_camera_is() {
+        let direction = Vec3::new(-0.55, -0.74, -0.38);
+        let radius = 10.5;
+        let caps = |position: Vec3| -> Vec<f32> {
+            let (views, _) = cascades_for(direction, &cascade_camera(position, Vec3::NEG_Z));
+            views
+                .iter()
+                .map(|v| {
+                    let view_proj = Mat4::from_cols_array_2d(&v.view_proj);
+                    let eye = LodEye {
+                        points: vec![position],
+                        scale: 1.0 / 30f32.to_radians().tan(),
+                        fade: false,
+                        limit: f32::INFINITY,
+                    };
+                    let capped = cascade_eye(&eye, view_proj);
+                    // Read from the matrix, the cascade's own texel.
+                    let expected = 2.0 * radius / (v.params[0] * 1080.0);
+                    let got = capped.screen_size(position + Vec3::new(0.0, 0.0, -1.0), radius);
+                    assert!(
+                        (got - expected).abs() < 1e-3 * expected,
+                        "{got} vs {expected}"
+                    );
+                    // A sphere far off keeps the camera's own, smaller size.
+                    let far = position + Vec3::new(0.0, 0.0, -2000.0);
+                    assert_eq!(
+                        capped.screen_size(far, radius),
+                        eye.screen_size(far, radius)
+                    );
+                    got
+                })
+                .collect()
+        };
+        let here = caps(Vec3::new(0.0, 1.7, 0.0));
+        let there = caps(Vec3::new(37.3, 12.0, -81.9));
+        for (a, b) in here.iter().zip(&there) {
+            assert!((a - b).abs() < 1e-4 * a, "{here:?} vs {there:?}");
+        }
+        for pair in here.windows(2) {
+            assert!(pair[0] > pair[1], "{here:?}");
+        }
+    }
+
+    /// The camera's view of a frame's cascades (`cascade_receivers`), as
+    /// `extract_scene` would build it: the camera at `position` looking
+    /// down -Z, the sun travelling along `direction`.
+    fn receivers(position: Vec3, direction: Vec3) -> [CascadeReceivers; SHADOW_CASCADES] {
+        let camera = cascade_camera(position, Vec3::NEG_Z);
+        let (cascades, blend) = cascades_for(direction, &camera);
+        let mut uniforms: LightingUniforms = bytemuck::Zeroable::zeroed();
+        uniforms.cascades = cascades;
+        uniforms.cascade_blend = blend;
+        uniforms.shadow_camera = position.extend(0.0).to_array();
+        uniforms.shadow_forward = camera.forward.extend(0.0).to_array();
+        let projection = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            500.0,
+        );
+        let view = glam::camera::rh::view::look_at_mat4(position, position + Vec3::NEG_Z, Vec3::Y);
+        cascade_receivers(projection * view, &uniforms)
+    }
+
+    /// A caster is drawn into a cascade only if its shadow, swept down the
+    /// light, can reach what the camera sees through that cascade
+    /// (ADR-0076): a tree behind the camera with the sun ahead throws its
+    /// shadow away from the view and is left out of every cascade, the
+    /// same tree with the sun behind throws it into the view and is kept,
+    /// and a tree in view is kept in the cascade its depth falls in.
+    #[test]
+    fn a_caster_is_drawn_only_where_its_shadow_can_be_seen() {
+        let camera = Vec3::new(0.0, 1.7, 0.0);
+        let tree = (Vec3::new(0.0, 8.0, 6.0), 5.0);
+        let sun_ahead = Vec3::new(0.0, -0.7, 0.7);
+        let sun_behind = Vec3::new(0.0, -0.7, -0.7);
+        let ahead = receivers(camera, sun_ahead);
+        assert!(ahead.iter().all(|r| !r.reached_by(tree)));
+        let behind = receivers(camera, sun_behind);
+        assert!(behind[0].reached_by(tree) && behind[1].reached_by(tree));
+        // A tree 50 m ahead stands in the last cascade's slice; with the
+        // sun behind, its shadow runs on away from the camera, so the
+        // nearest cascade's slice never sees it.
+        let ahead_tree = (Vec3::new(0.0, 8.0, -50.0), 5.0);
+        assert!(behind[SHADOW_CASCADES - 1].reached_by(ahead_tree));
+        assert!(!behind[0].reached_by(ahead_tree));
+        // Off to the side, far out of the camera's frustum, with the sun
+        // overhead: nothing sees its shadow.
+        let side = (Vec3::new(120.0, 8.0, -20.0), 5.0);
+        let overhead = receivers(camera, Vec3::new(0.01, -1.0, 0.0));
+        assert!(overhead.iter().all(|r| !r.reached_by(side)));
+    }
+
+    /// Leaving out casters whose shadows can't be seen changes no pixel
+    /// (ADR-0076): a cube behind the camera, its shadow thrown away from
+    /// the view, isn't drawn into any cascade, and the frame is exactly
+    /// the one without it; a cube whose shadow falls into view is drawn.
+    #[test]
+    fn casters_whose_shadows_cant_be_seen_are_left_out_and_change_no_pixel() {
+        let scene = |extra: Option<Vec3>, direction: Vec3| {
+            let mut world = hecs::World::new();
+            let (t, mut camera) = camera_at(Vec3::new(0.0, 2.0, 6.0));
+            camera.target = Vec3::new(0.0, 0.5, 0.0);
+            world.spawn((t, camera));
+            world.spawn((
+                Transform {
+                    position: Vec3::ZERO,
+                    scale: Vec3::new(40.0, 1.0, 40.0),
+                    ..Transform::default()
+                },
+                MeshRef {
+                    mesh: MeshKind::Plane,
+                    ..crate::gpu::test_support::cube_at(Vec3::ZERO).1
+                },
+                Material::default(),
+            ));
+            world.spawn(crate::gpu::test_support::cube_at(Vec3::new(0.0, 0.5, 0.0)));
+            if let Some(at) = extra {
+                world.spawn(crate::gpu::test_support::cube_at(at));
+            }
+            world.spawn((
+                Transform::default(),
+                Light {
+                    kind: LightKind::Directional { direction },
+                    color: [1.0; 3],
+                    intensity: 2.0,
+                    casts_shadow: true,
+                },
+            ));
+            world
+        };
+        let render = |world: &hecs::World| {
+            let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+            let image = render_scene_with_context(
+                &mut ctx,
+                world,
+                64,
+                64,
+                Path::new("."),
+                EnvironmentSettings::default(),
+            )
+            .unwrap();
+            (image, ctx.last_stats())
+        };
+        // Above and behind the camera, the sun ahead of it: its shadow
+        // falls further behind.
+        let behind = Vec3::new(0.0, 4.0, 8.0);
+        let sun_ahead = Vec3::new(0.0, -0.6, 0.8);
+        let (with, with_stats) = render(&scene(Some(behind), sun_ahead));
+        let (without, without_stats) = render(&scene(None, sun_ahead));
+        assert!(with == without);
+        assert_eq!(with_stats.shadow.instances, without_stats.shadow.instances);
+        // The sun behind the camera throws the same cube's shadow forward,
+        // toward the view: it's drawn.
+        let sun_behind = Vec3::new(0.0, -0.6, -0.8);
+        let (_, kept) = render(&scene(Some(behind), sun_behind));
+        let (_, base) = render(&scene(None, sun_behind));
+        assert!(kept.shadow.instances > base.shadow.instances);
     }
 
     /// A camera move smaller than a texel that doesn't take a cascade's

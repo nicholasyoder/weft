@@ -6,7 +6,7 @@ use super::extract::ExtractedScene;
 use super::particles_gpu::ParticleDraws;
 use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCache};
 use super::post::FrameTargets;
-use super::shadows::{encode_shadow_passes, shadow_view_batches, ShadowCasters};
+use super::shadows::{cascade_receivers, encode_shadow_passes, shadow_view_batches, ShadowCasters};
 use super::shadows::{ShadowTarget, ShadowViewDraws};
 use super::timing::{lap, GpuTimer, Mark, Section};
 use super::RenderContext;
@@ -296,6 +296,7 @@ fn view_batches(
         points: vec![camera_pos],
         scale: scene.lod_scale,
         fade: true,
+        limit: f32::INFINITY,
     };
     let shadow_eye = LodEye {
         fade: false,
@@ -343,6 +344,12 @@ fn view_batches(
     let shown = candidates(&tables.main_class, &tables.level);
     let count = count_view(&main_memo.seen, &tables.level, &tables.span);
     stats.main.add_view(&main_batches, shown, count);
+    // The sun's casters, each cascade's culled to what the camera sees of
+    // its shadow (ADR-0076).
+    let receivers = match scene.lights.uniforms.shadow_caster_index >= 0 {
+        true => cascade_receivers(view_proj, &scene.lights.uniforms).to_vec(),
+        false => Vec::new(),
+    };
     let shadow = shadow_view_batches(
         &ShadowCasters {
             bounds: &tables.bounds,
@@ -352,6 +359,7 @@ fn view_batches(
             level: &tables.level,
             span: &tables.span,
             eye: &shadow_eye,
+            receivers: &receivers,
         },
         shadow_targets,
         &mut frame,

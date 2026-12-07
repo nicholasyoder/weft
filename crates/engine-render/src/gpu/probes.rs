@@ -480,6 +480,7 @@ impl RenderContext {
             // A capture face's field of view is 90 degrees.
             scale: 1.0,
             fade: false,
+            limit: f32::INFINITY,
         };
         let shadow_eye = probe_eye(probes.iter().map(|p| p.center).collect());
         let shadow_views: Vec<ShadowViewDraws> = shadow_view_batches(
@@ -491,6 +492,7 @@ impl RenderContext {
                 level: &level,
                 span: &span,
                 eye: &shadow_eye,
+                receivers: &[],
             },
             &shadow_targets,
             &mut frame,

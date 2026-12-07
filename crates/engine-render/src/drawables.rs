@@ -925,6 +925,11 @@ pub(crate) struct Interned {
 /// A shadow key's material when the draw reads none (depth only).
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;
 
+/// The view height, in pixels, at which the importer's levels of detail
+/// put at most a triangle on a pixel and their error within one
+/// (ADR-0068).
+const LOD_REFERENCE_HEIGHT: f32 = engine_assets::lod::REFERENCE_HEIGHT;
+
 impl Interned {
     /// Whether it holds far more than `drawables` can use.
     pub fn is_bloated(&self, drawables: usize) -> bool {
@@ -1046,21 +1051,39 @@ pub(crate) fn encode_visible(index: usize, fade: u8) -> u32 {
 /// points it's seen from (the screen size is the largest from any of
 /// them), the projection's vertical scale (`1 / tan(fov_y / 2)`), and
 /// whether levels crossfade or switch outright.
+///
+/// `limit` caps the screen size at `radius · limit` (ADR-0076): a view
+/// whose texels are a fixed size in the world (a sun cascade's) resolves
+/// no finer detail than a level drawn at the size the sphere covers in
+/// it, however near the eye is. Infinite for no cap.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LodEye {
     pub points: Vec<glam::Vec3>,
     pub scale: f32,
     pub fade: bool,
+    pub limit: f32,
 }
 
 impl LodEye {
     /// The share of the view's height a sphere covers: its diameter over
-    /// the view's height at its distance.
+    /// the view's height at its distance, at most `radius · limit`.
     pub fn screen_size(&self, center: glam::Vec3, radius: f32) -> f32 {
         self.points
             .iter()
             .map(|p| radius * self.scale / p.distance(center).max(1e-6))
             .fold(0.0, f32::max)
+            .min(radius * self.limit)
+    }
+
+    /// This eye with its screen sizes capped for an orthographic view
+    /// whose texels are `texel` metres (ADR-0076): a sphere covers
+    /// `2 · radius / texel` texels, which is the screen size it would have
+    /// at that many pixels of the levels' 1,080-pixel reference height.
+    pub fn limited_to_texel(&self, texel: f32) -> Self {
+        Self {
+            limit: self.limit.min(2.0 / (texel * LOD_REFERENCE_HEIGHT)),
+            ..self.clone()
+        }
     }
 
     /// The eye in bits, for a view's key.
@@ -1072,6 +1095,7 @@ impl LodEye {
             .collect();
         words.push(self.scale.to_bits());
         words.push(u32::from(self.fade));
+        words.push(self.limit.to_bits());
         words
     }
 }
@@ -1093,6 +1117,8 @@ pub(crate) struct ViewKey {
     pub view_proj: [u32; 16],
     pub cone: Option<[u32; 7]>,
     pub lod: Option<Vec<u32>>,
+    /// What a sun cascade's casters must reach (ADR-0076), in bits.
+    pub region: Option<Vec<u32>>,
 }
 
 impl ViewKey {
@@ -1101,7 +1127,14 @@ impl ViewKey {
             view_proj: bits(view_proj.to_cols_array()),
             cone: cone.map(bits),
             lod: None,
+            region: None,
         }
+    }
+
+    /// The key with the view's casters also culled to `region`'s words.
+    pub fn with_region(mut self, region: Option<Vec<u32>>) -> Self {
+        self.region = region;
+        self
     }
 
     /// The key with the view's levels of detail chosen from `eye`.
@@ -1144,6 +1177,7 @@ struct Batched {
 }
 
 /// What a view's culling and batching read from the frame.
+#[derive(Clone, Copy)]
 pub(crate) struct CullInput<'a> {
     pub cache_structure: u64,
     pub cache_list: u64,

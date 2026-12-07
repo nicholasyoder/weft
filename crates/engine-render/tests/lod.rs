@@ -232,8 +232,17 @@ fn each_level_draws_what_its_mesh_alone_draws() {
         (0.1, 2, Subject::Nothing),
     ] {
         let d = distance(size);
-        let (lod, stats) = render(&store, &scene(&store, d, Subject::Lod));
-        let (expected, _) = render(&store, &scene(&store, d, plain));
+        // Without the sun's shadows: a cascade may cast a coarser level
+        // than the camera draws (ADR-0076), which the plain mesh can't.
+        let unshadowed = |subject| {
+            let mut world = scene(&store, d, subject);
+            for (_, light) in world.query_mut::<&mut Light>() {
+                light.casts_shadow = false;
+            }
+            world
+        };
+        let (lod, stats) = render(&store, &unshadowed(Subject::Lod));
+        let (expected, _) = render(&store, &unshadowed(plain));
         assert!(lod == expected, "screen size {size}: not level {level}");
         // The ground is level 0, the box its level (or nothing).
         let mut levels = [0; 5];
@@ -264,10 +273,17 @@ fn near_a_switch_both_levels_draw_dithered_and_shadows_switch_hard() {
             levels[i + 1] += 1;
         }
         assert_eq!(stats.main.levels, levels, "the switch below {below}");
-        // The sun's cascades draw one level, the finer one above `below`.
+        // The sun's cascades switch hard: none draws a level finer than
+        // the camera's finer one, and none crossfades. Each casts that
+        // level, or a coarser one where its texels resolve no finer
+        // (ADR-0076).
         assert_eq!(stats.shadow.faded, 0);
+        // The ground (level 0) casts in every cascade.
+        let finer: u32 = stats.shadow.levels[..i].iter().sum();
+        let ground = if i > 0 { stats.shadow.views } else { 0 };
+        assert_eq!(finer, ground, "{:?}", stats.shadow);
         assert!(
-            stats.shadow.levels[i] > 0 && stats.shadow.levels[i + 1] == 0,
+            stats.shadow.levels[i..].iter().sum::<u32>() > 0,
             "{:?}",
             stats.shadow
         );
