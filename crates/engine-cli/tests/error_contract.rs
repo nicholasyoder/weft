@@ -83,3 +83,48 @@ name = "animation"
     assert_eq!(error["code"], "ASSET_NOT_FOUND", "{error}");
     assert_eq!(error["context"]["entity"], "rat", "{error}");
 }
+
+#[test]
+fn a_scripts_endless_loop_is_an_error_not_a_hang() {
+    let dir = scratch_dir("budget");
+    std::fs::write(
+        dir.join("spin.lua"),
+        "function on_tick() while true do end end\n",
+    )
+    .unwrap();
+    let error = error_of(&run(
+        &dir,
+        r#"
+[[entity]]
+name = "spinner"
+components.Script = { path = "spin.lua", function = "on_tick" }
+"#,
+    ));
+    assert_eq!(error["code"], "SCRIPT_BUDGET_EXCEEDED", "{error}");
+    assert_eq!(
+        error["context"]["errors"][0]["entity"], "spinner",
+        "{error}"
+    );
+}
+
+#[test]
+fn a_scripts_print_goes_to_stderr_and_leaves_the_json_whole() {
+    let dir = scratch_dir("print");
+    std::fs::write(
+        dir.join("chatty.lua"),
+        "function on_tick() print('hello', 1) end\n",
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        r#"
+[[entity]]
+name = "chatty"
+components.Script = { path = "chatty.lua", function = "on_tick" }
+"#,
+    );
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("hello\t1"));
+}

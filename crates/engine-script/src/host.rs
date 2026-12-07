@@ -1,12 +1,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use engine_core::inspect::ComponentDumper;
 use engine_core::rng::EngineRng;
 use engine_core::{Input, KeyCode, MouseButton, Resources, SoundEvent, SoundEventQueue};
 use engine_scene::ComponentRegistry;
-use mlua::{Lua, LuaOptions, LuaSerdeExt, StdLib};
+use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, VmState};
 use rand::Rng;
 
 use crate::error::ScriptError;
@@ -14,6 +16,17 @@ use crate::types::Script;
 
 const NO_RANDOM_MESSAGE: &str =
     "math.random/math.randomseed are disabled: scripts have no RNG access yet (see ADR-0006). Use engine.random/engine.random_int instead (see ADR-0012).";
+
+/// Lua VM instructions one script call (or one script file's top level) may
+/// run before it fails with `SCRIPT_BUDGET_EXCEEDED`: far past anything a
+/// per-tick function needs, and about a tenth of a second of looping.
+pub const INSTRUCTION_BUDGET: u64 = 10_000_000;
+
+/// The memory all of a scene's scripts may hold at once, in bytes.
+pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
+/// How often, in instructions, the running total is checked.
+const HOOK_INTERVAL: u32 = 1_000;
 
 /// The Lua standard-library allowlist scripts run under. **Not**
 /// `StdLib::ALL_SAFE`: that flag set (checked directly against mlua's own
@@ -26,7 +39,8 @@ const NO_RANDOM_MESSAGE: &str =
 /// "revisit when" item in this project. Lua's base library (`print`,
 /// `pairs`, `pcall`, `error`, `setmetatable`, ...) loads unconditionally
 /// regardless of this set; `harden_base_library` then removes the parts of
-/// it (and of `string`) that reach the filesystem or bytecode.
+/// it (and of `string`) that reach the filesystem, bytecode, or past the
+/// instruction budget.
 fn sandbox_stdlib() -> StdLib {
     StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH
 }
@@ -38,26 +52,53 @@ fn sandbox_stdlib() -> StdLib {
 /// gets its own environment rather than sharing the real Lua globals.
 pub struct ScriptHost {
     lua: Lua,
+    /// Instructions run since the current call began.
+    used: Arc<AtomicU64>,
+    /// Builds one script's private `_ENV` ([`NEW_ENVIRONMENT`]).
+    new_environment: mlua::Function,
     environments: HashMap<PathBuf, mlua::Table>,
 }
 
 impl ScriptHost {
     pub fn new() -> Result<Self, ScriptError> {
-        let lua = Lua::new_with(sandbox_stdlib(), LuaOptions::default()).map_err(|e| {
-            ScriptError::LoadFailed {
-                path: "<sandbox init>".to_string(),
-                source: e,
-            }
-        })?;
-        disable_ambient_randomness(&lua)?;
-        harden_base_library(&lua).map_err(|e| ScriptError::LoadFailed {
+        let init_error = |e| ScriptError::LoadFailed {
             path: "<sandbox init>".to_string(),
             source: e,
-        })?;
+        };
+        let lua = Lua::new_with(sandbox_stdlib(), LuaOptions::default()).map_err(init_error)?;
+        disable_ambient_randomness(&lua)?;
+        let used = Arc::new(AtomicU64::new(0));
+        let new_environment = harden_base_library(&lua, &used).map_err(init_error)?;
+        lua.set_memory_limit(MEMORY_LIMIT).map_err(init_error)?;
+        // Global, so coroutines are counted too.
+        let counter = used.clone();
+        lua.set_global_hook(
+            HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
+            move |_, _| {
+                let before = counter.fetch_add(u64::from(HOOK_INTERVAL), Ordering::Relaxed);
+                check_budget(before + u64::from(HOOK_INTERVAL))?;
+                Ok(VmState::Continue)
+            },
+        )
+        .map_err(init_error)?;
         Ok(Self {
             lua,
+            used,
+            new_environment,
             environments: HashMap::new(),
         })
+    }
+
+    /// Which budget a call just ran past, if either. The instruction count
+    /// is checked even for a call that returned normally.
+    fn budget_exceeded(&self, error: Option<&mlua::Error>) -> Option<(&'static str, u64)> {
+        if self.used.load(Ordering::Relaxed) >= INSTRUCTION_BUDGET {
+            Some(("instructions", INSTRUCTION_BUDGET))
+        } else if error.is_some_and(is_memory_error) {
+            Some(("bytes of memory", MEMORY_LIMIT as u64))
+        } else {
+            None
+        }
     }
 
     /// Loads (or reloads) the Lua chunk at `path` into its own private
@@ -84,19 +125,32 @@ impl ScriptHost {
             path: file.display().to_string(),
             source: e,
         })?;
-        let env = new_script_environment(&self.lua).map_err(|e| ScriptError::LoadFailed {
-            path: path_str.clone(),
-            source: e,
-        })?;
-        self.lua
+        let env: mlua::Table =
+            self.new_environment
+                .call(())
+                .map_err(|e| ScriptError::LoadFailed {
+                    path: path_str.clone(),
+                    source: e,
+                })?;
+        self.used.store(0, Ordering::Relaxed);
+        let loaded = self
+            .lua
             .load(&src)
             .set_name(&path_str)
             .set_environment(env.clone())
-            .exec()
-            .map_err(|e| ScriptError::LoadFailed {
-                path: path_str.clone(),
-                source: e,
-            })?;
+            .exec();
+        if let Some((budget, limit)) = self.budget_exceeded(loaded.as_ref().err()) {
+            return Err(ScriptError::BudgetExceeded {
+                path: path_str,
+                during: "while loading".to_string(),
+                budget,
+                limit,
+            });
+        }
+        loaded.map_err(|e| ScriptError::LoadFailed {
+            path: path_str.clone(),
+            source: e,
+        })?;
         self.environments.insert(path.to_path_buf(), env);
         Ok(())
     }
@@ -134,7 +188,12 @@ impl ScriptHost {
                 continue;
             }
             if let Err(e) = self.dispatch_one(&mut ctx, entity, &script) {
+                // The rest would likely each burn a whole budget too.
+                let over_budget = matches!(e, ScriptError::BudgetExceeded { .. });
                 errors.push((entity, e));
+                if over_budget {
+                    break;
+                }
             }
         }
         errors
@@ -194,174 +253,183 @@ impl ScriptHost {
         let self_id = entity.to_bits().get() as f64;
         let lua = &self.lua;
 
-        let result: mlua::Value = lua
-            .scope(|scope| {
-                let engine_table = lua.create_table()?;
+        self.used.store(0, Ordering::Relaxed);
+        let called: mlua::Result<mlua::Value> = lua.scope(|scope| {
+            let engine_table = lua.create_table()?;
 
-                let random_fn = scope.create_function(|_, (lo, hi): (f64, f64)| {
-                    if lo >= hi || lo.is_nan() || hi.is_nan() {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "engine.random: lo ({lo}) must be less than hi ({hi})"
-                        )));
-                    }
-                    // rand panics on an infinite bound or a span that
-                    // overflows to infinity.
-                    if !(hi - lo).is_finite() {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "engine.random: lo ({lo}) and hi ({hi}) must be finite, \
+            let random_fn = scope.create_function(|_, (lo, hi): (f64, f64)| {
+                if lo >= hi || lo.is_nan() || hi.is_nan() {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "engine.random: lo ({lo}) must be less than hi ({hi})"
+                    )));
+                }
+                // rand panics on an infinite bound or a span that
+                // overflows to infinity.
+                if !(hi - lo).is_finite() {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "engine.random: lo ({lo}) and hi ({hi}) must be finite, \
                              and hi - lo too"
-                        )));
-                    }
-                    Ok(rng_cell.borrow_mut().gen_range(lo..hi))
-                })?;
-                engine_table.set("random", random_fn)?;
+                    )));
+                }
+                Ok(rng_cell.borrow_mut().gen_range(lo..hi))
+            })?;
+            engine_table.set("random", random_fn)?;
 
-                let random_int_fn = scope.create_function(|_, (lo, hi): (i64, i64)| {
-                    if lo > hi {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "engine.random_int: lo ({lo}) must be <= hi ({hi})"
-                        )));
-                    }
-                    Ok(rng_cell.borrow_mut().gen_range(lo..=hi))
-                })?;
-                engine_table.set("random_int", random_int_fn)?;
+            let random_int_fn = scope.create_function(|_, (lo, hi): (i64, i64)| {
+                if lo > hi {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "engine.random_int: lo ({lo}) must be <= hi ({hi})"
+                    )));
+                }
+                Ok(rng_cell.borrow_mut().gen_range(lo..=hi))
+            })?;
+            engine_table.set("random_int", random_int_fn)?;
 
-                let despawn_fn = scope.create_function(|_, id: Option<f64>| {
-                    let target = match id {
-                        None => entity,
-                        Some(id) => decode_entity_id(id, "engine.despawn")?,
-                    };
-                    if target == entity {
-                        self_despawned.set(true);
-                    }
-                    Ok(world_cell.borrow_mut().despawn(target).is_ok())
-                })?;
-                engine_table.set("despawn", despawn_fn)?;
+            let despawn_fn = scope.create_function(|_, id: Option<f64>| {
+                let target = match id {
+                    None => entity,
+                    Some(id) => decode_entity_id(id, "engine.despawn")?,
+                };
+                if target == entity {
+                    self_despawned.set(true);
+                }
+                Ok(world_cell.borrow_mut().despawn(target).is_ok())
+            })?;
+            engine_table.set("despawn", despawn_fn)?;
 
-                let query_fn = scope.create_function(|lua_ctx, names: Vec<String>| {
-                    let world = world_cell.borrow();
-                    let results = lua_ctx.create_table()?;
-                    let mut i = 1i64;
-                    // By entity id, like dispatch and the world dump: hecs
-                    // iterates in archetype order, which depends on history.
-                    let mut entities: Vec<hecs::EntityRef> = world.iter().collect();
-                    entities.sort_by_key(|e| e.entity().to_bits());
-                    for entity_ref in entities {
-                        let dumped = dump_entity(&entity_ref, dumpers);
-                        if !names.iter().all(|n| dumped.contains_key(n)) {
-                            continue;
-                        }
-                        let row = lua_ctx.create_table()?;
-                        row.set("id", entity_ref.entity().to_bits().get() as f64)?;
-                        for name in &names {
-                            let value = dumped.get(name).expect("checked present above");
-                            row.set(name.as_str(), lua_ctx.to_value(value)?)?;
-                        }
-                        results.set(i, row)?;
+            let query_fn = scope.create_function(|lua_ctx, names: Vec<String>| {
+                let world = world_cell.borrow();
+                let results = lua_ctx.create_table()?;
+                let mut i = 1i64;
+                // By entity id, like dispatch and the world dump: hecs
+                // iterates in archetype order, which depends on history.
+                let mut entities: Vec<hecs::EntityRef> = world.iter().collect();
+                entities.sort_by_key(|e| e.entity().to_bits());
+                for entity_ref in entities {
+                    let dumped = dump_entity(&entity_ref, dumpers);
+                    if !names.iter().all(|n| dumped.contains_key(n)) {
+                        continue;
+                    }
+                    let row = lua_ctx.create_table()?;
+                    row.set("id", entity_ref.entity().to_bits().get() as f64)?;
+                    for name in &names {
+                        let value = dumped.get(name).expect("checked present above");
+                        row.set(name.as_str(), lua_ctx.to_value(value)?)?;
+                    }
+                    results.set(i, row)?;
+                    i += 1;
+                }
+                Ok(results)
+            })?;
+            engine_table.set("query", query_fn)?;
+
+            let overlapping_fn = scope.create_function(|lua_ctx, id: Option<f64>| {
+                let target = match id {
+                    None => entity,
+                    Some(id) => decode_entity_id(id, "engine.overlapping")?,
+                };
+                let results = lua_ctx.create_table()?;
+                let mut i = 1i64;
+                if let Some(physics) = resources_cell
+                    .borrow()
+                    .get::<engine_physics::PhysicsState>()
+                {
+                    for other in physics.overlapping(target) {
+                        results.set(i, other.to_bits().get() as f64)?;
                         i += 1;
                     }
-                    Ok(results)
-                })?;
-                engine_table.set("query", query_fn)?;
-
-                let overlapping_fn = scope.create_function(|lua_ctx, id: Option<f64>| {
-                    let target = match id {
-                        None => entity,
-                        Some(id) => decode_entity_id(id, "engine.overlapping")?,
-                    };
-                    let results = lua_ctx.create_table()?;
-                    let mut i = 1i64;
-                    if let Some(physics) = resources_cell
-                        .borrow()
-                        .get::<engine_physics::PhysicsState>()
-                    {
-                        for other in physics.overlapping(target) {
-                            results.set(i, other.to_bits().get() as f64)?;
-                            i += 1;
-                        }
-                    }
-                    Ok(results)
-                })?;
-                engine_table.set("overlapping", overlapping_fn)?;
-
-                let raycast_fn = scope.create_function(
-                    |lua_ctx, (origin, direction, max_distance): (mlua::Value, mlua::Value, f32)| {
-                        let origin: glam::Vec3 = lua_ctx.from_value(origin)?;
-                        let direction: glam::Vec3 = lua_ctx.from_value(direction)?;
-                        let resources = resources_cell.borrow();
-                        let Some(physics) = resources.get::<engine_physics::PhysicsState>()
-                        else {
-                            return Ok(mlua::Value::Nil);
-                        };
-                        let Some(hit) =
-                            physics.cast_ray(origin, direction, max_distance, Some(entity))
-                        else {
-                            return Ok(mlua::Value::Nil);
-                        };
-                        let result = lua_ctx.create_table()?;
-                        result.set("id", hit.entity.to_bits().get() as f64)?;
-                        result.set("distance", hit.distance)?;
-                        result.set("point", lua_ctx.to_value(&hit.point)?)?;
-                        result.set("normal", lua_ctx.to_value(&hit.normal)?)?;
-                        Ok(mlua::Value::Table(result))
-                    },
-                )?;
-                engine_table.set("raycast", raycast_fn)?;
-
-                let input = ctx.input;
-                let key_held_fn = scope.create_function(|_, name: String| {
-                    let key = parse_key_name(&name).ok_or_else(|| {
-                        mlua::Error::RuntimeError(format!(
-                            "engine.key_held: '{name}' is not a recognized key name"
-                        ))
-                    })?;
-                    Ok(input.is_held(key))
-                })?;
-                engine_table.set("key_held", key_held_fn)?;
-
-                let mouse_held_fn = scope.create_function(|_, name: String| {
-                    let button = parse_mouse_button_name(&name).ok_or_else(|| {
-                        mlua::Error::RuntimeError(format!(
-                            "engine.mouse_held: '{name}' is not a recognized mouse button name \
-                             (Left, Right, Middle, Back, Forward)"
-                        ))
-                    })?;
-                    Ok(input.is_button_held(button))
-                })?;
-                engine_table.set("mouse_held", mouse_held_fn)?;
-
-                let play_sound_fn =
-                    scope.create_function(|_, (clip, volume): (String, Option<f64>)| {
-                        let volume = volume.unwrap_or(1.0);
-                        if !(volume.is_finite() && volume >= 0.0) {
-                            return Err(mlua::Error::RuntimeError(format!(
-                                "engine.play_sound: volume ({volume}) must be a finite, \
-                                 non-negative number"
-                            )));
-                        }
-                        resources_cell
-                            .borrow_mut()
-                            .get_or_insert_with(SoundEventQueue::default)
-                            .0
-                            .push(SoundEvent {
-                                entity,
-                                clip,
-                                volume: volume as f32,
-                                position: None,
-                            });
-                        Ok(())
-                    })?;
-                engine_table.set("play_sound", play_sound_fn)?;
-
-                lua.globals().set("engine", engine_table)?;
-                func.call((input_value, ctx.tick, ctx.dt, self_id))
-            })
-            .map_err(|e| ScriptError::RuntimeFailed {
-                path: script.path.clone(),
-                function: script.function.clone(),
-                entity: entity_label.clone(),
-                source: Box::new(e),
+                }
+                Ok(results)
             })?;
+            engine_table.set("overlapping", overlapping_fn)?;
+
+            let raycast_fn = scope.create_function(
+                |lua_ctx, (origin, direction, max_distance): (mlua::Value, mlua::Value, f32)| {
+                    let origin: glam::Vec3 = lua_ctx.from_value(origin)?;
+                    let direction: glam::Vec3 = lua_ctx.from_value(direction)?;
+                    let resources = resources_cell.borrow();
+                    let Some(physics) = resources.get::<engine_physics::PhysicsState>() else {
+                        return Ok(mlua::Value::Nil);
+                    };
+                    let Some(hit) = physics.cast_ray(origin, direction, max_distance, Some(entity))
+                    else {
+                        return Ok(mlua::Value::Nil);
+                    };
+                    let result = lua_ctx.create_table()?;
+                    result.set("id", hit.entity.to_bits().get() as f64)?;
+                    result.set("distance", hit.distance)?;
+                    result.set("point", lua_ctx.to_value(&hit.point)?)?;
+                    result.set("normal", lua_ctx.to_value(&hit.normal)?)?;
+                    Ok(mlua::Value::Table(result))
+                },
+            )?;
+            engine_table.set("raycast", raycast_fn)?;
+
+            let input = ctx.input;
+            let key_held_fn = scope.create_function(|_, name: String| {
+                let key = parse_key_name(&name).ok_or_else(|| {
+                    mlua::Error::RuntimeError(format!(
+                        "engine.key_held: '{name}' is not a recognized key name"
+                    ))
+                })?;
+                Ok(input.is_held(key))
+            })?;
+            engine_table.set("key_held", key_held_fn)?;
+
+            let mouse_held_fn = scope.create_function(|_, name: String| {
+                let button = parse_mouse_button_name(&name).ok_or_else(|| {
+                    mlua::Error::RuntimeError(format!(
+                        "engine.mouse_held: '{name}' is not a recognized mouse button name \
+                             (Left, Right, Middle, Back, Forward)"
+                    ))
+                })?;
+                Ok(input.is_button_held(button))
+            })?;
+            engine_table.set("mouse_held", mouse_held_fn)?;
+
+            let play_sound_fn =
+                scope.create_function(|_, (clip, volume): (String, Option<f64>)| {
+                    let volume = volume.unwrap_or(1.0);
+                    if !(volume.is_finite() && volume >= 0.0) {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "engine.play_sound: volume ({volume}) must be a finite, \
+                                 non-negative number"
+                        )));
+                    }
+                    resources_cell
+                        .borrow_mut()
+                        .get_or_insert_with(SoundEventQueue::default)
+                        .0
+                        .push(SoundEvent {
+                            entity,
+                            clip,
+                            volume: volume as f32,
+                            position: None,
+                        });
+                    Ok(())
+                })?;
+            engine_table.set("play_sound", play_sound_fn)?;
+
+            lua.globals().set("engine", engine_table)?;
+            func.call((input_value, ctx.tick, ctx.dt, self_id))
+        });
+        if let Some((budget, limit)) = self.budget_exceeded(called.as_ref().err()) {
+            return Err(ScriptError::BudgetExceeded {
+                path: script.path.clone(),
+                during: format!(
+                    "in function '{}' for entity '{entity_label}'",
+                    script.function
+                ),
+                budget,
+                limit,
+            });
+        }
+        let result = called.map_err(|e| ScriptError::RuntimeFailed {
+            path: script.path.clone(),
+            function: script.function.clone(),
+            entity: entity_label.clone(),
+            source: Box::new(e),
+        })?;
 
         if self_despawned.get() {
             return Ok(());
@@ -539,44 +607,109 @@ pub struct DispatchCtx<'w, 'd, 'r, 'i, 'e> {
     pub dt: f32,
 }
 
-/// Builds a fresh, private table for one script's `_ENV` (ADR-0012): reads
-/// for anything not defined on the table itself fall through, live, to the
-/// real Lua globals (`__index`); writes (a top-level `function foo()`, or
-/// an implicit-global assignment) land only on this table, invisible to any
-/// other script.
-fn new_script_environment(lua: &Lua) -> mlua::Result<mlua::Table> {
-    let env = lua.create_table()?;
-    let metatable = lua.create_table()?;
-    metatable.set("__index", lua.globals())?;
-    env.set_metatable(Some(metatable))?;
-    Ok(env)
-}
-
-/// Lua source run once at sandbox init. `dofile`/`loadfile` read files,
-/// `string.dump` makes bytecode, and `load` of a binary chunk runs
-/// unverified bytecode, which can crash the VM: so the first three go, and
-/// `load` takes text only. An explicit `env` argument (even `nil`) is
-/// passed on as given, so `load`'s documented behaviour is otherwise kept.
+/// Lua source run once at sandbox init, with [`check_budget`] as its
+/// argument. `dofile`/`loadfile` read files, `string.dump` makes bytecode,
+/// `collectgarbage` tunes the collector for every script, and `__gc`
+/// finalizers run where the instruction hook can't stop them: so they go.
+/// `pcall` and its relatives catch the budget's own error, so each checks
+/// the budget again on the way out (`xpcall`'s handler runs after the
+/// unwind, where the hook still counts). The string metatable is locked:
+/// it reaches the `string` table every script's method calls use.
 const HARDEN_BASE_LIBRARY: &str = r##"
+local check = ...
 dofile = nil
 loadfile = nil
+collectgarbage = nil
 string.dump = nil
-local raw_load = load
-load = function(chunk, chunkname, _, ...)
-  if select("#", ...) > 0 then
-    return raw_load(chunk, chunkname, "t", ...)
+getmetatable("").__metatable = false
+
+local raw_pcall, raw_setmetatable = pcall, setmetatable
+local raw_resume, raw_close = coroutine.resume, coroutine.close
+local function checked(...)
+  check()
+  return ...
+end
+pcall = function(...) return checked(raw_pcall(...)) end
+xpcall = function(f, handler, ...)
+  local function handle(ok, ...)
+    if ok then return true, ... end
+    return false, handler((...))
   end
-  return raw_load(chunk, chunkname, "t")
+  return handle(pcall(f, ...))
+end
+coroutine.resume = function(...) return checked(raw_resume(...)) end
+coroutine.close = function(...) return checked(raw_close(...)) end
+setmetatable = function(t, metatable)
+  if type(metatable) == "table" and rawget(metatable, "__gc") ~= nil then
+    error("__gc metamethods are disabled", 2)
+  end
+  return raw_setmetatable(t, metatable)
 end
 "##;
 
-/// Applies [`HARDEN_BASE_LIBRARY`] and sends `print` to stderr: stdout
-/// carries `--format json` output and the MCP server's JSON-RPC stream,
-/// which a script's `print` would corrupt.
-fn harden_base_library(lua: &Lua) -> mlua::Result<()> {
+/// Lua source returning the function that builds one script's `_ENV`
+/// (ADR-0012). Reads fall through, live, to the real globals; writes stay
+/// on the environment, `_G` included. Each environment gets its own copy
+/// of the library tables, so `math.floor = ...` changes only its own, and
+/// its own `load`, whose chunks default to that environment (the real one
+/// has none). `load` takes text only: a binary chunk runs unverified
+/// bytecode, which can crash the VM.
+const NEW_ENVIRONMENT: &str = r##"
+local check = ...
+local globals, raw_load = _G, load
+load = nil
+local function checked(...)
+  check()
+  return ...
+end
+return function()
+  local env = {}
+  env._G = env
+  for _, name in ipairs({ "coroutine", "math", "string", "table", "utf8" }) do
+    local copy = {}
+    for key, value in pairs(globals[name]) do copy[key] = value end
+    env[name] = copy
+  end
+  env.load = function(chunk, chunkname, _, ...)
+    if select("#", ...) > 0 then
+      return checked(raw_load(chunk, chunkname, "t", ...))
+    end
+    return checked(raw_load(chunk, chunkname, "t", env))
+  end
+  return setmetatable(env, { __index = globals, __metatable = false })
+end
+"##;
+
+/// Fails once `used` instructions have spent the budget.
+fn check_budget(used: u64) -> mlua::Result<()> {
+    if used < INSTRUCTION_BUDGET {
+        return Ok(());
+    }
+    Err(mlua::Error::RuntimeError(format!(
+        "ran past its budget of {INSTRUCTION_BUDGET} instructions"
+    )))
+}
+
+/// Whether `error` is, or wraps, a failed allocation.
+fn is_memory_error(error: &mlua::Error) -> bool {
+    match error {
+        mlua::Error::MemoryError(_) => true,
+        mlua::Error::CallbackError { cause, .. } => is_memory_error(cause),
+        mlua::Error::WithContext { cause, .. } => is_memory_error(cause),
+        _ => false,
+    }
+}
+
+/// Applies [`HARDEN_BASE_LIBRARY`], sends `print` to stderr (stdout carries
+/// `--format json` output and the MCP server's JSON-RPC stream, which a
+/// script's `print` would corrupt), and returns [`NEW_ENVIRONMENT`]'s
+/// function.
+fn harden_base_library(lua: &Lua, used: &Arc<AtomicU64>) -> mlua::Result<mlua::Function> {
+    let counter = used.clone();
+    let check = lua.create_function(move |_, ()| check_budget(counter.load(Ordering::Relaxed)))?;
     lua.load(HARDEN_BASE_LIBRARY)
         .set_name("<sandbox init>")
-        .exec()?;
+        .call::<()>(check.clone())?;
     let tostring: mlua::Function = lua.globals().get("tostring")?;
     let print = lua.create_function(move |_, args: mlua::Variadic<mlua::Value>| {
         let parts = args
@@ -586,7 +719,10 @@ fn harden_base_library(lua: &Lua) -> mlua::Result<()> {
         eprintln!("{}", parts.join("\t"));
         Ok(())
     })?;
-    lua.globals().set("print", print)
+    lua.globals().set("print", print)?;
+    lua.load(NEW_ENVIRONMENT)
+        .set_name("<sandbox init>")
+        .call(check)
 }
 
 fn disable_ambient_randomness(lua: &Lua) -> Result<(), ScriptError> {

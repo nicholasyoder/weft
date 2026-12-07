@@ -12,6 +12,15 @@ pub enum ScriptError {
         #[source]
         source: mlua::Error,
     },
+    /// A script that ran past its instruction or memory budget: an endless
+    /// loop, say.
+    #[error("script '{path}' ran past its budget of {limit} {budget} {during}")]
+    BudgetExceeded {
+        path: String,
+        during: String,
+        budget: &'static str,
+        limit: u64,
+    },
     #[error("script '{path}' has no function named '{function}'")]
     UnknownFunction { path: String, function: String },
     #[error("script '{path}' function '{function}' failed for entity '{entity}': {source}")]
@@ -59,6 +68,7 @@ impl ScriptError {
         match self {
             Self::ReadFailed { .. } => "SCRIPT_READ_ERROR",
             Self::LoadFailed { .. } => "SCRIPT_LOAD_ERROR",
+            Self::BudgetExceeded { .. } => "SCRIPT_BUDGET_EXCEEDED",
             Self::UnknownFunction { .. } => "SCRIPT_UNKNOWN_FUNCTION",
             Self::RuntimeFailed { .. } => "SCRIPT_RUNTIME_ERROR",
             Self::ResultDecodeFailed { .. } => "SCRIPT_RESULT_ERROR",

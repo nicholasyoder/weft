@@ -1041,3 +1041,158 @@ fn print_still_works_from_scripts() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(value, 7);
 }
+
+/// Loads `source` as a script and dispatches its `on_tick` once.
+fn dispatch_source(name: &str, source: &str) -> Vec<ScriptError> {
+    let path = write_temp(name, source);
+    let mut host = ScriptHost::new().unwrap();
+    if let Err(e) = host.load_file(&path) {
+        return vec![e];
+    }
+    let mut world = hecs::World::new();
+    world.spawn((
+        Counter { value: 0 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+    ));
+    dispatch(&mut host, &mut world)
+}
+
+fn write_temp(name: &str, source: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("engine-script-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("script.lua");
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+fn dispatch(host: &mut ScriptHost, world: &mut hecs::World) -> Vec<ScriptError> {
+    let registry = registry();
+    let mut rng = engine_core::rng::seeded(1);
+    let input = engine_core::Input::default();
+    let mut resources = engine_core::Resources::new();
+    host.dispatch(DispatchCtx {
+        world,
+        components: &registry,
+        dumpers: DUMPERS,
+        rng: &mut rng,
+        input: &input,
+        resources: &mut resources,
+        tick: 0,
+        dt: 1.0 / 60.0,
+    })
+    .into_iter()
+    .map(|(_, e)| e)
+    .collect()
+}
+
+#[test]
+fn a_script_that_never_returns_runs_out_of_budget() {
+    let spin = "local function spin() while true do end end\n";
+    for (name, body) in [
+        ("plain", "spin()"),
+        ("pcall", "while true do pcall(spin) end"),
+        ("xpcall", "xpcall(spin, spin) while true do end"),
+        (
+            "coroutine",
+            "while true do coroutine.resume(coroutine.create(spin)) end",
+        ),
+        ("wrap", "coroutine.wrap(spin)()"),
+        ("load", "while true do load(spin) end"),
+    ] {
+        let source = format!("{spin}function on_tick() {body} end\n");
+        let errors = dispatch_source(name, &source);
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert_eq!(
+            errors[0].code(),
+            "SCRIPT_BUDGET_EXCEEDED",
+            "{name}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_top_level_that_never_returns_fails_the_load() {
+    let errors = dispatch_source("top-level", "while true do end\n");
+    assert_eq!(errors[0].code(), "SCRIPT_BUDGET_EXCEEDED", "{errors:?}");
+}
+
+#[test]
+fn a_script_that_hoards_memory_runs_out_of_budget() {
+    let errors = dispatch_source(
+        "memory",
+        "function on_tick() local s = 'x' while true do s = s .. s end end\n",
+    );
+    assert_eq!(errors[0].code(), "SCRIPT_BUDGET_EXCEEDED", "{errors:?}");
+    assert!(errors[0].to_string().contains("memory"), "{errors:?}");
+}
+
+#[test]
+fn the_budget_is_per_call_not_for_the_hosts_lifetime() {
+    let path = write_temp(
+        "per-call",
+        "function on_tick() for i = 1, 3000000 do end end\n",
+    );
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut world = hecs::World::new();
+    world.spawn((Script {
+        path: path.display().to_string(),
+        function: "on_tick".to_string(),
+    },));
+    for _ in 0..8 {
+        let errors = dispatch(&mut host, &mut world);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[test]
+fn one_script_cannot_overwrite_what_another_reads() {
+    let vandal = write_temp(
+        "vandal",
+        r#"
+function on_tick()
+  math.floor = nil
+  string.upper = nil
+  _G.tostring = nil
+  _G.math = nil
+  load("table.insert = nil; type = nil")()
+  assert(getmetatable("") == false)
+  assert(getmetatable(_G) == false)
+  assert(not pcall(setmetatable, {}, { __gc = function() end }))
+  assert(collectgarbage == nil)
+end
+"#,
+    );
+    let reader = write_temp(
+        "reader",
+        r#"
+function on_tick()
+  local t = {}
+  table.insert(t, math.floor(1.5))
+  assert(("a"):upper() == "A" and string.upper("a") == "A")
+  assert(tostring(t[1]) == "1" and type(t) == "table")
+  return { Counter = { value = 7 } }
+end
+"#,
+    );
+    let mut host = ScriptHost::new().unwrap();
+    let mut world = hecs::World::new();
+    let mut spawn = |path: &std::path::Path, host: &mut ScriptHost| {
+        host.load_file(path).unwrap();
+        world.spawn((
+            Counter { value: 0 },
+            Script {
+                path: path.display().to_string(),
+                function: "on_tick".to_string(),
+            },
+        ))
+    };
+    spawn(&vandal, &mut host);
+    let read = spawn(&reader, &mut host);
+    let errors = dispatch(&mut host, &mut world);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(world.get::<&Counter>(read).unwrap().value, 7);
+}
