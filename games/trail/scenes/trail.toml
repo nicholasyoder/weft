@@ -28,18 +28,21 @@ map = "1e79f2c272830071d59b279bc720e45b22e6bd01d5f5582d326cf8caeb566410"
 ground_albedo = [0.24, 0.13, 0.06]
 
 # Distance haze (ADR-0071): aerial perspective, so the far slopes and the
-# far wood recede into the sky's own color. Subtle, for a clear midday:
-# about 13% at the top of the hill (~250 m) seen from the bottom, less
-# higher up (it thins by 1/e every ~67 m of height above the valley
-# floor), and nothing within 20 m, so the shade at the player's feet
-# keeps its contrast. A little of the sun scattered toward the eye
-# brightens it looking sunward.
+# far wood recede into the sky's own color. Light, for a clear midday:
+# about 17% at the top of the hill (~250 m) seen from the bottom, 8-18%
+# over level ground 100-200 m off, less higher up (it thins by 1/e every
+# ~67 m of height above the valley floor), and nothing within 20 m, so
+# the shade at the player's feet keeps its contrast. A little of the sun
+# scattered toward the eye brightens it looking sunward. Raised from
+# 0.0008 (13% at the top) and a scatter of 0.2 after the M1 play-test
+# found it hard to see (P26); 0.0015 made the wood 100-200 m off read
+# as fog.
 [environment.haze]
-density = 0.0008
+density = 0.0011
 height_falloff = 0.015
 base_height = 0.0
 start_distance = 20.0
-sun_scatter = 0.2
+sun_scatter = 0.3
 
 # Points away from the HDRI's sun disc: 47.9 degrees up, at atan2(z, x) =
 # 34.2 degrees in the map's frame (the map's brightest texels, as for the
