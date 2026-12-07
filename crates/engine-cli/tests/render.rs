@@ -1057,7 +1057,7 @@ fn rendering_a_scenario_with_no_camera_is_a_structured_error() {
         .env_remove("DISPLAY")
         .args([
             "render",
-            "tests/fixtures/scenes/basic.toml",
+            "tests/fixtures/scenes/physics_demo.toml",
             "--to",
             out.to_str().unwrap(),
         ])

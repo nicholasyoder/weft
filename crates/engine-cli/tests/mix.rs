@@ -17,7 +17,7 @@ fn scratch_wav() -> PathBuf {
 }
 
 fn run_mix(scene: &str, to: &std::path::Path, ticks: &str, sample_rate: &str) {
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args([
             "mix",
@@ -127,7 +127,7 @@ fn mix_stops_a_looping_voice_at_the_same_tick_the_entity_despawns() {
 #[test]
 fn cli_mix_subcommand_reports_structured_json_status() {
     let out = scratch_wav();
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args([
             "mix",
@@ -151,7 +151,7 @@ fn cli_mix_subcommand_reports_structured_json_status() {
 #[test]
 fn cli_mix_rejects_zero_ticks() {
     let out = scratch_wav();
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args([
             "mix",
@@ -183,7 +183,7 @@ fn only_commands_that_play_sound_need_the_clips() {
     ));
     std::fs::create_dir_all(&empty).unwrap();
 
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(["run", MIX_SCENE, "--ticks", "10", "--format", "json"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -192,7 +192,7 @@ fn only_commands_that_play_sound_need_the_clips() {
         .stdout(predicates::str::contains("\"status\":\"ok\""));
 
     let out = scratch_wav();
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args([
             "mix",

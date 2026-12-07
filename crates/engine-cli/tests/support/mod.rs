@@ -4,7 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-/// A running `engine run --watch` subprocess with its stdout forwarded line
+/// A running `engine-testbed run --watch` subprocess with its stdout forwarded line
 /// by line over a channel, for tests that need to observe a long-running
 /// process reacting to file edits rather than a one-shot `assert_cmd` run.
 pub struct WatchProcess {
@@ -24,7 +24,7 @@ impl WatchProcess {
     /// portable way to widen a rerun's duration without relying on a
     /// sleep primitive, which sandboxed Lua scripts don't have).
     pub fn spawn_with_ticks(scene: &Path, ticks: u64) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_engine"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_engine-testbed"))
             .args([
                 "run",
                 &scene.display().to_string(),
@@ -37,7 +37,7 @@ impl WatchProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("failed to spawn `engine run --watch`");
+            .expect("failed to spawn `engine-testbed run --watch`");
 
         let stdout = child.stdout.take().expect("child stdout was not piped");
         let (tx, rx) = mpsc::channel();

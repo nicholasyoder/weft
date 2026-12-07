@@ -20,7 +20,7 @@ use assert_cmd::Command;
 fn json_error(args: &[&str]) -> serde_json::Value {
     let mut full_args: Vec<&str> = args.to_vec();
     full_args.extend(["--format", "json"]);
-    let output = Command::cargo_bin("engine")
+    let output = Command::cargo_bin("engine-testbed")
         .unwrap()
         // On machines where the Vulkan loader picks a real GPU driver that
         // isn't Khronos-conformant (e.g. Mesa's RADV), Mesa prints a
@@ -65,7 +65,7 @@ fn json_error_envelope_has_stable_code_and_message() {
 
 #[test]
 fn human_format_error_uses_error_code_prefix() {
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(["test", "--scenario", "does-not-exist"])
         .assert()
@@ -160,7 +160,7 @@ fn a_usage_error_is_a_structured_invalid_args_error() {
     assert_eq!(value["error"]["code"], "INVALID_ARGS", "{value}");
     assert_eq!(value["error"]["context"]["kind"], "unknown_argument");
     assert_eq!(value["error"]["context"]["argument"], "--bogus");
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(["run", "--bogus"])
         .assert()

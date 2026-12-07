@@ -5,9 +5,27 @@ const BASIC_SCENE: &str = "tests/fixtures/scenes/basic.toml";
 const BASIC_SCENE_MODIFIED: &str = "tests/fixtures/scenes/basic_modified.toml";
 const SCRIPTED_SCENE: &str = "tests/fixtures/scenes/scripted.toml";
 
+/// [`engine_cli::run_and_dump`] over the testbed's registry.
+fn run_and_dump(
+    source: SimSource,
+    seed: u64,
+    ticks: u64,
+) -> Result<serde_json::Value, engine_cli::diagnostics::CliError> {
+    engine_cli::testbed::game().run_and_dump(source, seed, ticks, "assets".as_ref())
+}
+
+/// [`engine_cli::verify_scenario_determinism`] over the testbed's registry.
+fn verify_determinism(
+    source: SimSource,
+    seed: u64,
+    ticks: u64,
+) -> Result<serde_json::Value, DeterminismResult> {
+    engine_cli::testbed::game().verify_determinism(source, seed, ticks, "assets".as_ref())
+}
+
 #[test]
 fn scene_loads_and_runs_with_scene_name_and_component_fields() {
-    let json = engine_cli::run_and_dump(SimSource::Scene(BASIC_SCENE.into()), 1, 60).unwrap();
+    let json = run_and_dump(SimSource::Scene(BASIC_SCENE.into()), 1, 60).unwrap();
     let entities = json["entities"].as_array().unwrap();
     assert_eq!(entities.len(), 3);
 
@@ -22,15 +40,12 @@ fn scene_loads_and_runs_with_scene_name_and_component_fields() {
 
 #[test]
 fn scene_is_deterministic() {
-    assert!(
-        engine_cli::verify_scenario_determinism(SimSource::Scene(BASIC_SCENE.into()), 42, 100)
-            .is_ok()
-    );
+    assert!(verify_determinism(SimSource::Scene(BASIC_SCENE.into()), 42, 100).is_ok());
 }
 
 #[test]
 fn unknown_scene_path_is_an_error_not_a_panic() {
-    match engine_cli::verify_scenario_determinism(
+    match verify_determinism(
         SimSource::Scene("tests/fixtures/scenes/does-not-exist.toml".into()),
         1,
         10,
@@ -45,9 +60,8 @@ fn unknown_scene_path_is_an_error_not_a_panic() {
 /// exactly that entity's slice of the JSON output — nothing else.
 #[test]
 fn editing_one_entity_field_only_changes_that_entitys_json_subtree() {
-    let before = engine_cli::run_and_dump(SimSource::Scene(BASIC_SCENE.into()), 1, 60).unwrap();
-    let after =
-        engine_cli::run_and_dump(SimSource::Scene(BASIC_SCENE_MODIFIED.into()), 1, 60).unwrap();
+    let before = run_and_dump(SimSource::Scene(BASIC_SCENE.into()), 1, 60).unwrap();
+    let after = run_and_dump(SimSource::Scene(BASIC_SCENE_MODIFIED.into()), 1, 60).unwrap();
 
     assert_eq!(before["tick"], after["tick"]);
     assert_eq!(before["seed"], after["seed"]);
@@ -70,7 +84,7 @@ fn editing_one_entity_field_only_changes_that_entitys_json_subtree() {
 
 #[test]
 fn cli_run_subcommand_loads_scene_and_exits_successfully() {
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(["run", BASIC_SCENE, "--ticks", "10", "--format", "json"])
         .assert()
@@ -80,7 +94,7 @@ fn cli_run_subcommand_loads_scene_and_exits_successfully() {
 
 #[test]
 fn cli_inspect_subcommand_supports_scene_flag() {
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(["inspect", "--scene", BASIC_SCENE, "--ticks", "10"])
         .assert()
@@ -90,7 +104,7 @@ fn cli_inspect_subcommand_supports_scene_flag() {
 
 #[test]
 fn cli_test_subcommand_supports_scene_flag() {
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args([
             "test",
@@ -112,7 +126,7 @@ fn cli_test_subcommand_supports_scene_flag() {
 /// same harness that already proves it for native systems.
 #[test]
 fn scripted_entity_updates_component_and_stays_deterministic() {
-    let json = engine_cli::run_and_dump(SimSource::Scene(SCRIPTED_SCENE.into()), 1, 5).unwrap();
+    let json = run_and_dump(SimSource::Scene(SCRIPTED_SCENE.into()), 1, 5).unwrap();
     let entities = json["entities"].as_array().unwrap();
     let mover = entities
         .iter()
@@ -120,17 +134,12 @@ fn scripted_entity_updates_component_and_stays_deterministic() {
         .unwrap();
     assert_eq!(mover["components"]["Position"]["x"], 5.0);
 
-    assert!(engine_cli::verify_scenario_determinism(
-        SimSource::Scene(SCRIPTED_SCENE.into()),
-        7,
-        20
-    )
-    .is_ok());
+    assert!(verify_determinism(SimSource::Scene(SCRIPTED_SCENE.into()), 7, 20).is_ok());
 }
 
 #[test]
 fn cli_rejects_scenario_and_scene_together() {
-    Command::cargo_bin("engine")
+    Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(["test", "--scenario", "basic", "--scene", BASIC_SCENE])
         .assert()

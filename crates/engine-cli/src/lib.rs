@@ -7,6 +7,7 @@ pub mod package;
 pub mod recording;
 pub mod registry;
 pub mod scenarios;
+pub mod testbed;
 pub mod watch;
 
 use std::path::{Path, PathBuf};

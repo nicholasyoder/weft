@@ -128,3 +128,13 @@ components.Script = { path = "chatty.lua", function = "on_tick" }
     assert_eq!(json["status"], "ok");
     assert!(String::from_utf8_lossy(&output.stderr).contains("hello\t1"));
 }
+
+#[test]
+fn the_shipped_engine_has_no_test_only_components() {
+    for name in ["Position", "Velocity", "DespawnAfter", "Fuse"] {
+        let dir = scratch_dir(name);
+        let scene = format!("[[entity]]\nname = \"thing\"\ncomponents.{name} = {{}}\n");
+        let error = error_of(&run(&dir, &scene));
+        assert_eq!(error["code"], "SCENE_UNKNOWN_COMPONENT", "{error}");
+    }
+}

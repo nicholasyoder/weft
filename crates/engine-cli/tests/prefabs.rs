@@ -27,7 +27,7 @@ fn write(dir: &Path, name: &str, contents: &str) -> PathBuf {
 }
 
 fn engine(args: &[&str]) -> Result<Value, Value> {
-    let output = Command::cargo_bin("engine")
+    let output = Command::cargo_bin("engine-testbed")
         .unwrap()
         .args(args)
         .args(["--format", "json"])

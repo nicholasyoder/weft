@@ -15,7 +15,7 @@ use rmcp::ServiceExt;
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
-const RUN_SCENE: &str = "../engine-cli/tests/fixtures/scenes/basic.toml";
+const RUN_SCENE: &str = "../engine-cli/tests/fixtures/scenes/physics_demo.toml";
 const RENDER_SCENE: &str = "../engine-cli/tests/fixtures/scenes/render_basic.toml";
 // Deliberately the no-`Script` mix fixture: `Script.path` has no
 // scene-relative resolution (it's resolved against the *process*'s CWD),
@@ -331,7 +331,7 @@ async fn structured_errors_survive_the_mcp_boundary() {
         "RECORDING_INVALID_SOURCE",
     )
     .await;
-    // `RUN_SCENE` (basic.toml) has no Camera entity — same fixture
+    // `RUN_SCENE` (physics_demo.toml) has no Camera entity — same fixture
     // `engine-cli/tests/render.rs`'s no-camera test uses.
     assert_tool_error(
         &client,

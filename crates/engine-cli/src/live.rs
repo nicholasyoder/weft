@@ -478,8 +478,8 @@ mod tests {
     /// `Resources` lookup after `build` returns.
     #[test]
     fn assets_dir_is_inserted() {
-        let components = crate::registry::components();
-        let systems = crate::registry::systems();
+        let components = crate::testbed::components();
+        let systems = crate::testbed::systems();
         let (sim, _dumpers, _host) = build(
             Path::new("tests/fixtures/scenes/basic.toml"),
             1,
@@ -497,8 +497,8 @@ mod tests {
     }
 
     fn basic_sim() -> Sim {
-        let components = crate::registry::components();
-        let systems = crate::registry::systems();
+        let components = crate::testbed::components();
+        let systems = crate::testbed::systems();
         build(
             Path::new("tests/fixtures/scenes/basic.toml"),
             1,

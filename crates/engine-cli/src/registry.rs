@@ -17,10 +17,6 @@ use engine_render::{
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::Script;
 
-use crate::scenarios::basic::{movement_system, Position, Velocity};
-use crate::scenarios::despawn_demo::{despawn_after_system, DespawnAfter};
-use crate::scenarios::scripted_demo::Fuse;
-
 /// Supplies a component type's scene-file name, so [`load`]/[`dump`] can be
 /// generic over `T` instead of every component needing its own hand-written
 /// `load_x`/`dump_x` pair (see `docs/roadmap/known-issues.md`'s
@@ -44,8 +40,7 @@ where
 /// Dumps any `Named` component to its scene-file JSON value. Bound on
 /// `Serialize` alone (not `Clone`) — `serde_json::to_value(&*c)` uses
 /// serde's blanket `impl Serialize for &T`, so this covers `Copy` types,
-/// `Clone`-only types, and types with neither (e.g. `Position`/`Velocity`)
-/// uniformly.
+/// `Clone`-only types, and types with neither, uniformly.
 pub fn dump<T>(e: &hecs::EntityRef) -> Option<(&'static str, serde_json::Value)>
 where
     T: Named + serde::Serialize + hecs::Component,
@@ -134,8 +129,6 @@ impl Named for Terrain {
 
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
-    registry.register("Position", load::<Position>, dump::<Position>);
-    registry.register("Velocity", load::<Velocity>, dump::<Velocity>);
     registry.register("Transform", load::<Transform>, dump::<Transform>);
     registry.register("Camera", load::<Camera>, dump::<Camera>);
     registry.register("MeshRef", load::<MeshRef>, dump::<MeshRef>);
@@ -151,8 +144,6 @@ pub fn components() -> ComponentRegistry {
     registry.register("Script", load::<Script>, dump::<Script>);
     registry.register("RigidBody", load::<RigidBody>, dump::<RigidBody>);
     registry.register("Collider", load::<Collider>, dump::<Collider>);
-    registry.register("DespawnAfter", load::<DespawnAfter>, dump::<DespawnAfter>);
-    registry.register("Fuse", load::<Fuse>, dump::<Fuse>);
     registry.register("Animator", load::<Animator>, dump::<Animator>);
     registry.register("JointPalette", load::<JointPalette>, dump::<JointPalette>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
@@ -190,9 +181,7 @@ pub fn components() -> ComponentRegistry {
 
 pub fn systems() -> SystemRegistry {
     let mut registry = SystemRegistry::new();
-    registry.register("movement", movement_system);
     registry.register("physics", physics_step);
-    registry.register("despawn-after", despawn_after_system);
     registry.register("animation", animation_step);
     registry.register("audio", audio_step);
     registry.register("particles", particles_step);
