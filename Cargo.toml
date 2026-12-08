@@ -18,6 +18,8 @@ members = [
     "games/alley",
     "games/trail",
 ]
+# hecs with change stamps (ADR-0077): vendored, patched below, not a member.
+exclude = ["vendor/hecs"]
 
 [workspace.package]
 edition = "2021"
@@ -70,3 +72,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 1
+
+# hecs 0.10.5 plus change stamps on archetypes and columns (ADR-0077), so the
+# renderer can skip what nothing wrote. See vendor/hecs/WEFT.md.
+[patch.crates-io]
+hecs = { path = "vendor/hecs" }

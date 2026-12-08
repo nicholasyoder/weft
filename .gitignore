@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 /.claude/
 /dist/
+/vendor/hecs/target/
+/vendor/hecs/Cargo.lock
