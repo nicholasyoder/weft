@@ -238,3 +238,21 @@ Three trail renders at once: all `ok` and byte-identical, `readback` 25–48 ms.
 - New GPU tests in `gpu/mod.rs`: a 20 MB texture written through the queue lands byte for byte in bounded submissions; a buffer made through it holds its contents padded to a word; the undrawn-frame check.
 - Renders of the campsite, the alley and the trail byte-identical to the previous binary's.
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
+
+## Phase 87 — One operations layer for CLI and MCP — **done** (2026-12-08)
+
+**Goal**: engine health after trail M2, "one operations layer for CLI and MCP" (review 1.7, 1.8, 1.10, §5.3). The CLI and MCP shared each operation's core but each applied its own defaults, checks and output JSON, and had drifted: `weft_render` needed a `scene` where `campsite render` didn't. Make the operation own all of it.
+
+- **`lib.rs` split** (a pure move, its own commit): `sim.rs` (`SimSource`, the script host, step and dispatch), `ops.rs` (the `Game` operations), `import/` (the import operation, and the fragment builders out of `commands/import.rs` into `import/fragment.rs`). `lib.rs` is the module list and re-exports. — **done**
+- **Requests and responses** (`ops.rs`): `Game::run_op(RunRequest)`, `test_op`, `inspect_op`, `replay_op`, `render_op`, `mix_op`, `import_op`. A request's optional arguments are `None` when omitted; the operation applies the engine's and the game's defaults, checks the arguments, and its response's `into_json` is both surfaces' output. `ticks = 0` is a request rule (`INVALID_TICKS`); the building blocks below accept it, for tick-0 dumps. — **done**
+- **The CLI only formats**: each command builds its request and hands the response to `commands::finish`. The requests derive `JsonSchema` and are the MCP tools' parameters, so each tool is one line. — **done**
+- **MCP's `scene`** is optional on `weft_run`, `weft_render` and `weft_mix`, defaulting to the game's scene; with none, `INVALID_PARAMS`. — **done**
+- **`--watch`**: `engine_scene::load_reaching` reports the prefab files a load reached even when it fails, the broken or missing one included, and the build adds the scripts before loading them. A failed reload watches what it reached; a scene broken at startup is reported and watched instead of ending the process; a file not written yet is watched by its directory and name. — **done**
+- **`play`** builds through `SimSource::build_with_scripts` like every batch command; `live::play` takes the `&Game`. — **done**
+
+**Definition of done**:
+- New `crates/engine-cli/tests/parity.rs`: 27 tool calls, every operation with a success and its errors, through an in-process MCP server and through `engine-testbed` with the command line derived from the same arguments by name; identical JSON but for `render`'s `stats.timing` and `import`'s `out`. A second test: MCP's `scene` falls back to the game's default scene, and without one is `INVALID_PARAMS`.
+- New tests: a scene broken at startup (a library not written yet) is watched and reruns when the library appears (`tests/watch.rs`); `load_reaching` reports a broken and a missing library (`engine-scene/tests/prefabs.rs`).
+- `engine-mcp`'s schema-rejection test now leaves out `weft_render`'s `to`, since `weft_run`'s `scene` is no longer required. Every other existing test passes unchanged.
+- ADR: [ADR-0081](../decisions/0081-one-operations-layer-for-cli-and-mcp.md).
+- Gate: `cargo nextest run --workspace` (on lavapipe), doc-tests, clippy `-D warnings` and fmt are clean.

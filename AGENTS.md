@@ -2,7 +2,7 @@
 
 This is the CLI/MCP contract for driving the engine — build it, run it, inspect it, diagnose it — without reading engine source. For *why* the engine is shaped this way, see [README.md](README.md), [ROADMAP.md](ROADMAP.md) (the plan, as a checklist), `docs/design/` (per-area approach), and `docs/decisions/` (ADRs).
 
-Two equivalent surfaces exist, both thin wrappers over the same `engine_cli` library code (see [ADR-0007](docs/decisions/0007-cli-mcp-code-sharing.md) — there is exactly one implementation of each operation):
+Two equivalent surfaces exist, both thin wrappers over the same `engine_cli` library code (see [ADR-0007](docs/decisions/0007-cli-mcp-code-sharing.md) — there is exactly one implementation of each operation). Each operation applies its defaults, checks its arguments and builds its JSON once, for both ([ADR-0081](docs/decisions/0081-one-operations-layer-for-cli-and-mcp.md)), and a parity test holds every operation's CLI and MCP answers identical:
 
 - **`engine`**, a CLI binary (`cargo run -p engine-cli --bin engine --`).
 - **`engine-mcp`**, an MCP server over stdio (`cargo run -p engine-mcp --bin engine-mcp`), exposing the same seven operations as typed tools for an MCP-aware agent runtime.
@@ -27,12 +27,12 @@ Each row: CLI subcommand, its args, and the equivalent MCP tool + params. Args n
 
 | CLI | Args | MCP tool | Params |
 |---|---|---|---|
-| `engine run <scene>` | `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--watch`, `--format human\|json` | `weft_run` | `scene` (required), `assets_dir`, `seed`, `ticks` |
+| `engine run <scene>` | `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--watch`, `--format human\|json` | `weft_run` | `scene` (required unless the game has a default scene), `assets_dir`, `seed`, `ticks` |
 | `engine test [--scenario \| --scene]` | `--scenario` (default `basic`) or `--scene`, `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--format` | `weft_test` | `scenario` or `scene` (at most one; defaults to `"basic"`), `assets_dir`, `seed`, `ticks` |
 | `engine inspect [--scenario \| --scene \| --recording]` | same as `test`, plus `--recording` | `weft_inspect` | `scenario`/`scene`/`recording` (at most one), `assets_dir`, `seed`, `ticks` |
 | `engine replay <recording>` | `--assets-dir assets`, `--format` | `weft_replay` | `recording` (required), `assets_dir` |
-| `engine render <scene> --to <file.png>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--width 256`, `--height 256`, `--frames 1`, `--moving`, `--no-gpu-times`, `--format` | `weft_render` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `width`, `height`, `frames`, `moving`, `gpu_times` (default `true`) |
-| `engine mix <scene> --to <file.wav>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--sample-rate 44100`, `--format` | `weft_mix` | `scene`, `to` (both required), `assets_dir`, `seed`, `ticks`, `sample_rate` |
+| `engine render <scene> --to <file.png>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--width 256`, `--height 256`, `--frames 1`, `--moving`, `--no-gpu-times`, `--format` | `weft_render` | `to` (required), `scene` (required unless the game has a default scene), `assets_dir`, `seed`, `ticks`, `width`, `height`, `frames`, `moving`, `gpu_times` (default `true`) |
+| `engine mix <scene> --to <file.wav>` | `--to` (required), `--assets-dir assets`, `--seed 1`, `--ticks 60`, `--sample-rate 44100`, `--format` | `weft_mix` | `to` (required), `scene` (required unless the game has a default scene), `assets_dir`, `seed`, `ticks`, `sample_rate` |
 | `engine import <file>` | `--assets-dir assets`, `--out <path>` (optional — writes the fragment to a file), `--prefab <name>`, `--kit`, `--lod` (glTF only; see below), `--heightmap` (see [terrain](#heightmap-terrain)), `--format` | `weft_import` | `input` (required), `assets_dir`, `prefab`, `kit`, `lod`, `heightmap` |
 
 Two deliberate differences, not omissions:
@@ -66,7 +66,7 @@ cargo run -p campsite                                   # no subcommand: play
 
 The first-person controller is not a game component: `FirstPerson` (on a kinematic capsule) and `FirstPersonCamera` (on the `Camera`), with the systems `first_person` (before `physics`) and `first_person_camera` (after it), are engine built-ins ([ADR-0046](docs/decisions/0046-shared-first-person-controller.md)), so `engine` loads a scene that only uses them. The games in `games/` (`campsite`, `alley`, `trail`) are listed in [`games/README.md`](games/README.md).
 
-A game binary's defaults can differ from `engine`'s. With a default scene, the positional `scene` is optional, `test`/`inspect` fall back to that scene instead of the `basic` scenario, and a bare invocation means `play`. `--assets-dir` and the `render`/`play` size can also have their own defaults. `<game> --help` shows them, and the MCP server's instructions name the default scene and assets dir.
+A game binary's defaults can differ from `engine`'s. With a default scene, the positional `scene` is optional (and so is MCP's `scene` on `weft_run`/`weft_render`/`weft_mix`; on a server with no default scene, leaving it out is `INVALID_PARAMS`), `test`/`inspect` fall back to that scene instead of the `basic` scenario, and a bare invocation means `play`. `--assets-dir` and the `render`/`play` size can also have their own defaults. `<game> --help` shows them, and the MCP server's instructions name the default scene and assets dir.
 
 To give a new game this surface ([ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md)), build an `engine_cli::Game` from `engine_cli::registry::components()`/`systems()` plus the game's own registrations, and make `main` one line:
 
@@ -81,7 +81,7 @@ pub fn game() -> engine_cli::Game {
 fn main() -> std::process::ExitCode { engine_cli::cli::main(&mygame::game()) }
 ```
 
-In Rust (tests, tools), the same operations are methods on the `Game`: `game.run_and_dump(..)`, `verify_determinism`, `render_scene`, `mix_scene`, `build_sim`, `play`. `engine_mcp::WeftServer::for_game(game)` is the MCP server. The engine-only free functions (`engine_cli::run_and_dump`, ...) are just `Game::engine()` versions of these. The stock `engine` binary has no MCP server built in, so `engine mcp` fails with `MCP_UNAVAILABLE`. Use `engine-mcp` there.
+In Rust (tests, tools), the same operations are methods on the `Game`. The seven take a request, as a tool call does, with the same defaults and checks: `game.run_op(RunRequest { scene: Some(..), ticks: Some(5), ..Default::default() })`, `test_op`, `inspect_op`, `replay_op`, `render_op`, `mix_op`, `import_op`, each giving a response whose `into_json()` is the CLI's and the tool's JSON. Below them are the building blocks, which take every argument and apply no defaults (0 ticks is a tick-0 dump, not `INVALID_TICKS`): `game.run_and_dump(..)`, `verify_determinism`, `render_scene`, `mix_scene`, `build_sim`, `play`. `engine_mcp::WeftServer::for_game(game)` is the MCP server. The engine-only free functions (`engine_cli::run_and_dump`, ...) are just `Game::engine()` versions of these. The stock `engine` binary has no MCP server built in, so `engine mcp` fails with `MCP_UNAVAILABLE`. Use `engine-mcp` there.
 
 ## Packaging a game (CLI-only)
 
@@ -350,7 +350,7 @@ Byte for byte means one binary on one platform (OS, CPU architecture and system 
 
 ## Watching a scene/script while iterating
 
-`engine run <scene> --watch` reruns the full `--ticks` budget from scratch on every save to the scene file or any `.lua` file it references (one file-watch mechanism for both), printing one JSON event per run/reload plus a `{"event": "watching"}` line once the watcher is actually armed. It never exits or crashes on a bad edit — a broken script produces the same structured `{status: "error", code, message, context}` shape and the process keeps watching. This is a CLI-only, long-running mode; there is no MCP equivalent (see above) — an agent that wants the same loop calls `weft_run` again after each edit.
+`engine run <scene> --watch` reruns the full `--ticks` budget from scratch on every save to the scene file, any prefab library it reaches or any `.lua` file it references (one file-watch mechanism for all), printing one JSON event per run/reload plus a `{"event": "watching", "paths"}` line once the watcher is actually armed. It never exits or crashes on a bad edit or a scene broken at startup — the failure is the same structured `{event, status: "error", code, message, context}` shape and the process keeps watching. Each run, a failed one too, watches the files it reached: a library or script an edit newly references, the broken one, and one not written yet, so fixing or creating it reruns ([ADR-0081](docs/decisions/0081-one-operations-layer-for-cli-and-mcp.md)). A bad argument (`--ticks 0`) still exits. This is a CLI-only, long-running mode; there is no MCP equivalent (see above) — an agent that wants the same loop calls `weft_run` again after each edit.
 
 ## Live windowed play (CLI-only)
 
