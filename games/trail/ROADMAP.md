@@ -69,7 +69,7 @@ Game-side: the haze a little stronger (P26: `density` 0.0008 → 0.0011, `sun_sc
 
 ### M3 — A bit of life
 
-Wind in the firs and the ferns, birdsong and a breeze placed in the wood (the campsite's birdsong, and spatial audio, [ADR-0062](../../docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md)), and something at the top worth the climb: a view out over the hill, a bench, a marker to reach.
+Wind in the firs and the ferns, birdsong and a breeze placed in the wood (the campsite's birdsong, and spatial audio, [ADR-0062](../../docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md)). (A feature at the top, a view, bench or marker, was cut on 2026-12-08: it pushes nothing in the engine; the top stays as it is.)
 
 Unblocked when (engine, provisional; `/ROADMAP.md`'s "Trail M3 blockers"):
 - [x] Wind sway for foliage (P17): `[environment.wind]` and `Sway` ([ADR-0082](../../docs/decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md); [`wind-before`](screenshots/2026-12-08-wind-before.jpg) → [`wind`](screenshots/2026-12-08-wind.jpg), [`wind-later`](screenshots/2026-12-08-wind-later.jpg) 1.5 s on, [`wind-moved`](screenshots/2026-12-08-wind-moved.jpg) what moved; the same for `-tread`)
