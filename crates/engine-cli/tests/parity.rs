@@ -140,8 +140,14 @@ fn cli(line: &[String]) -> (Value, bool) {
     } else {
         &output.stderr
     };
+    // A driver may warn on stderr first (radv: "not a conformant Vulkan
+    // implementation"): the answer is the JSON after it.
     let text = String::from_utf8_lossy(stream);
-    let json = serde_json::from_str(&text)
+    let text = text
+        .find("\n{")
+        .filter(|_| !text.starts_with('{'))
+        .map_or(&*text, |at| &text[at + 1..]);
+    let json = serde_json::from_str(text)
         .unwrap_or_else(|e| panic!("{line:?} printed no JSON ({e}): {text}"));
     (json, output.status.success())
 }

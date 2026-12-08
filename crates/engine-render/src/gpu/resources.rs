@@ -360,6 +360,19 @@ impl AssetCaches {
         )?;
         let (vertex, index, count, bounds, joints) =
             self.mesh_buffers_for(device, queue, &shared.joint_layout, drawable, asset_store)?;
+        // A swaying mesh (ADR-0082) is culled by its box grown by the
+        // most the strongest wind moves it, whatever the wind is now: it
+        // never leans out of what a view tests.
+        let bounds = bounds.map(|b| match &drawable.sway {
+            Some(s) => {
+                let reach = Vec3::splat(s.sway.reach(b.max.y));
+                Aabb {
+                    min: b.min - reach,
+                    max: b.max + reach,
+                }
+            }
+            None => b,
+        });
         let model = drawable.transform.to_matrix();
         let (bounds, placements) = match &drawable.cluster {
             // A scatter cell (ADR-0078): each placement's, and the box

@@ -20,12 +20,12 @@ use super::uniforms::{
 };
 use crate::components::{Camera, Light, LightKind, LightProbe, Material, Text};
 use crate::drawables::{
-    expand_levels, scatter_drawables, Drawable, DrawableCache, Item, INDEX_MASK,
+    expand_levels, scatter_drawables, Drawable, DrawableCache, Item, SwayParams, INDEX_MASK,
 };
 use crate::error::RenderError;
 use crate::particles::{ParticleEmitter, MAX_PARTICLES};
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries};
-use engine_core::{EnvironmentSettings, Transform};
+use engine_core::{EnvironmentSettings, Transform, Wind};
 
 /// Every live particle in the scene this frame (ADR-0039), evaluated on
 /// the CPU by `extract_scene`: one instance array, split into one batch per
@@ -62,6 +62,8 @@ pub(super) struct ExtractedScene {
     pub(super) msaa: u32,
     /// The scene's light probes (ADR-0054), validated, in entity order.
     pub(super) probes: Vec<ProbeVolume>,
+    /// The wind (ADR-0082), validated, when it blows (`strength > 0`).
+    pub(super) wind: Option<Wind>,
 }
 
 /// Packs a `Material`'s UV transform for the shader, rejecting values that
@@ -343,8 +345,8 @@ fn extract_by_id(
     // changed ones are built and validated, in entity order.
     let store = assets_dir.map(engine_assets::AssetStore::new);
     cache.sync(world, &mut |e, t, item| {
-        let (m, mat, palette, scatter) = match item {
-            Item::Mesh(m, mat, palette, scatter) => (m, mat, palette, scatter),
+        let (m, mat, palette, scatter, sway) = match item {
+            Item::Mesh(m, mat, palette, scatter, sway) => (m, mat, palette, scatter, sway),
             Item::Terrain(terrain) => {
                 // A terrain (ADR-0070): a drawable per chunk and level.
                 validate_terrain(e, t, terrain)?;
@@ -358,6 +360,18 @@ fn extract_by_id(
         };
         validate_drawable_transform(e, t)?;
         validate_material_factors(e, mat)?;
+        // Wind sway (ADR-0082): not on a skinned mesh, whose joints pose
+        // it.
+        if let Some(sway) = sway {
+            let invalid = |reason: String| RenderError::InvalidSway {
+                entity: format!("{e:?}"),
+                reason,
+            };
+            sway.validate().map_err(invalid)?;
+            if m.skin.is_some() {
+                return Err(invalid("a skinned mesh can't sway".to_string()));
+            }
+        }
         let base = Drawable {
             entity: e,
             transform: *t,
@@ -392,6 +406,7 @@ fn extract_by_id(
             impostor: None,
             terrain: None,
             cluster: None,
+            sway: sway.map(SwayParams::of),
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
         if let Some(lod) = &m.lod {
@@ -686,6 +701,13 @@ fn extract_by_id(
 
     let particles = extract_particles(world, view)?;
     let probes = extract_probes(world)?;
+    // Checked every frame, like the rest of the environment, since a
+    // system can write it (ADR-0082).
+    environment
+        .wind
+        .validate()
+        .map_err(RenderError::InvalidEnvironment)?;
+    let wind = (environment.wind.strength > 0.0).then(|| environment.wind.clone());
 
     Ok(ExtractedScene {
         view_proj,
@@ -704,6 +726,7 @@ fn extract_by_id(
         },
         msaa,
         probes,
+        wind,
     })
 }
 

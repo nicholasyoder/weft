@@ -9,7 +9,7 @@ use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlay
 use engine_controller::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
 };
-use engine_core::{Grounded, Scatter, Terrain, Transform};
+use engine_core::{Grounded, Scatter, Sway, Terrain, Transform};
 use engine_physics::{physics_step, physics_sync, Collider, RigidBody};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
@@ -135,6 +135,10 @@ impl Named for Grounded {
 impl Named for Scatter {
     const NAME: &'static str = "Scatter";
 }
+/// A mesh bent by the scene's wind (ADR-0082).
+impl Named for Sway {
+    const NAME: &'static str = "Sway";
+}
 
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
@@ -168,6 +172,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("Terrain", load::<Terrain>, dump::<Terrain>);
     registry.register("Grounded", load::<Grounded>, dump::<Grounded>);
     registry.register("Scatter", load::<Scatter>, dump::<Scatter>);
+    registry.register("Sway", load::<Sway>, dump::<Sway>);
 
     // What each built-in does nothing without (ADR-0064): the systems
     // that read these query for the whole set and skip an entity missing
@@ -192,6 +197,10 @@ pub fn components() -> ComponentRegistry {
     registry.require("Terrain", &["Transform"]);
     registry.require("Grounded", &["Transform"]);
     registry.require("Scatter", &["Transform", "MeshRef"]);
+    registry.require("Sway", &["Transform", "MeshRef"]);
+    // A skinned mesh is posed by its joints, which the wind's bend in the
+    // vertex stage doesn't compose with (ADR-0082).
+    registry.exclude("Sway", &["Animator"]);
     // A scatter draws its mesh at every placement (ADR-0078); these would
     // act once, at the entity, which a scene listing placements can't
     // mean. A script, a game's own component and `Grounded` (which

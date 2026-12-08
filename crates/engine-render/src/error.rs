@@ -64,6 +64,10 @@ pub enum RenderError {
     /// have failed to load, built in Rust, or on a skinned mesh.
     #[error("entity {entity} has an invalid Scatter: {reason}")]
     InvalidScatter { entity: String, reason: String },
+    /// A `Sway` that can't be drawn (ADR-0082): one a scene file would
+    /// have failed to load, built in Rust, or on a skinned mesh.
+    #[error("entity {entity} has an invalid Sway: {reason}")]
+    InvalidSway { entity: String, reason: String },
     /// More instances in one frame than a visible-list entry can index
     /// (ADR-0078): every drawable and every scatter placement at each of
     /// its levels of detail.
@@ -175,6 +179,7 @@ impl RenderError {
             | Self::InvalidMeshLod { entity, .. }
             | Self::InvalidTerrain { entity, .. }
             | Self::InvalidScatter { entity, .. }
+            | Self::InvalidSway { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
             Self::ShadowBudgetExceeded { casters, .. } => {
@@ -205,6 +210,7 @@ impl RenderError {
             Self::InvalidMeshLod { .. } => "RENDER_INVALID_MESH_LOD",
             Self::InvalidTerrain { .. } => "RENDER_INVALID_TERRAIN",
             Self::InvalidScatter { .. } => "RENDER_INVALID_SCATTER",
+            Self::InvalidSway { .. } => "RENDER_INVALID_SWAY",
             Self::TooManyInstances { .. } => "RENDER_TOO_MANY_INSTANCES",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",

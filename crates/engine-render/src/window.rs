@@ -107,6 +107,12 @@ impl WindowRenderer {
         self.ctx.set_gpu_timing(enabled);
     }
 
+    /// The time of the worlds the next frames draw, which the wind follows
+    /// ([`RenderContext::set_sim_time`]).
+    pub fn set_sim_time(&mut self, seconds: f64) {
+        self.ctx.set_sim_time(seconds);
+    }
+
     /// What GPU times come from ([`RenderContext::gpu_timestamps`]).
     pub fn gpu_timestamps(&self) -> Option<&'static str> {
         self.ctx.gpu_timestamps()

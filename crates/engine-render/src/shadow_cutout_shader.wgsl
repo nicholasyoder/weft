@@ -42,6 +42,12 @@ fn vs_main(
 ) -> CutoutVertex {
     var out: CutoutVertex;
     out.clip_position = view.view_proj * instance_model(instance) * vec4<f32>(position, 1.0);
+    // Bent by the wind (ADR-0082), in a pipeline built for it.
+    if (WIND) {
+        let model = instance_model(instance);
+        let world = (model * vec4<f32>(position, 1.0)).xyz + sway(model, position, true);
+        out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
+    }
     out.uv = material_uv(uv);
     return out;
 }
@@ -108,7 +114,11 @@ fn vs_impostor_shadow(
     let z_row = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
     let forward = select(z_row, w_row, dot(w_row, w_row) > 1e-12);
     let corner = uv * 2.0 - 1.0;
-    let card = impostor_card(model, -normalize(forward), corner);
+    var card = impostor_card(model, -normalize(forward), corner);
+    // The card bends as its mesh would (ADR-0082).
+    if (WIND) {
+        card.world += impostor_sway(model, card.world);
+    }
     var out: ImpostorShadowVertex;
     out.clip_position = view.view_proj * vec4<f32>(card.world, 1.0);
     out.corner = corner;

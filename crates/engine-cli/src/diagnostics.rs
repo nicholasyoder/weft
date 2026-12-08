@@ -523,6 +523,9 @@ impl CliError {
             engine_render::RenderError::InvalidScatter { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::InvalidSway { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
             engine_render::RenderError::TooManyInstances { instances, max } => {
                 error.with_context(serde_json::json!({ "instances": instances, "max": max }))
             }

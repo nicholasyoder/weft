@@ -96,6 +96,9 @@ pub struct RenderContext {
     main_draws: Option<DrawBuffers>,
     /// What the last frame drew.
     stats: RenderStats,
+    /// The sim's time, in seconds, of the world the next frame draws: what
+    /// the wind's motion follows (ADR-0082). 0 until set.
+    sim_time: f64,
     /// The last frame's times, offscreen (ADR-0075).
     last_timing: Option<FrameTiming>,
     /// How many shadow targets the last frame had, timed or not.
@@ -153,6 +156,7 @@ impl RenderContext {
             drawable_cache: DrawableCache::default(),
             main_draws: None,
             stats: RenderStats::default(),
+            sim_time: 0.0,
             last_timing: None,
             shadow_targets: 0,
             timer: GpuTimer::new(device, queue),
@@ -194,6 +198,14 @@ impl RenderContext {
     /// stops (ADR-0075). On by default, where the adapter can.
     pub fn set_gpu_timing(&mut self, enabled: bool) {
         self.timer.set_enabled(enabled);
+    }
+
+    /// Sets the sim's time, in seconds, of the worlds the next frames draw
+    /// (ADR-0082): the wind's motion follows it, so a frame is a pure
+    /// function of the world and its time. `tick × dt` of the `Sim` the
+    /// world is from; 0 until set.
+    pub fn set_sim_time(&mut self, seconds: f64) {
+        self.sim_time = seconds;
     }
 
     /// What this context's GPU times come from: `"passes"`, `"sections"`

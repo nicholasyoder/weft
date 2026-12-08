@@ -22,14 +22,23 @@ struct ImpostorVertex {
     @location(4) @interpolate(flat) z_axis: vec3<f32>,
     @location(5) @interpolate(flat) center: vec3<f32>,
     @location(6) @interpolate(flat) fade: u32,
+    // How far the wind moved the card here (ADR-0082), so its surface
+    // is lit and shadowed where it's drawn.
+    @location(7) sway: vec3<f32>,
 };
 
 @vertex
 fn vs_impostor(in: VertexInput) -> ImpostorVertex {
     let model = instance_model(in.instance);
     let corner = in.uv * 2.0 - 1.0;
-    let card = impostor_card(model, normalize(view.camera_pos.xyz - model[3].xyz), corner);
+    var card = impostor_card(model, normalize(view.camera_pos.xyz - model[3].xyz), corner);
     var out: ImpostorVertex;
+    out.sway = vec3<f32>(0.0);
+    // The card bends as its mesh would (ADR-0082).
+    if (WIND) {
+        out.sway = impostor_sway(model, card.world);
+        card.world += out.sway;
+    }
     out.clip_position = view.view_proj * vec4<f32>(card.world, 1.0);
     out.corner = corner;
     out.dir = card.dir;
@@ -87,7 +96,10 @@ fn fs_impostor(in: ImpostorVertex) -> CutoutOutput {
     albedo = albedo / alpha;
     let m = mat3x3<f32>(in.x_axis, in.y_axis, in.z_axis);
     let n_world = normalize(m * normalize(normal + d * 1e-4));
-    let world_position = in.center + m * (p + d * (depth / alpha));
+    var world_position = in.center + m * (p + d * (depth / alpha));
+    if (WIND) {
+        world_position += in.sway;
+    }
     var v_in: VertexOutput;
     v_in.clip_position = in.clip_position;
     v_in.world_normal = n_world;

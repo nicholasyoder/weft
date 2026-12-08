@@ -178,7 +178,11 @@ struct VertexInput {
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let model = instance_model(in.instance);
-    let world_pos = model * vec4<f32>(in.position, 1.0);
+    var world_pos = model * vec4<f32>(in.position, 1.0);
+    // Bent by the wind (ADR-0082), in a pipeline built for it.
+    if (WIND) {
+        world_pos = vec4<f32>(world_pos.xyz + sway(model, in.position, true), 1.0);
+    }
     out.clip_position = view.view_proj * world_pos;
     out.world_normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
     // Material UV transform (ADR-0028, ADR-0049): one place, so every map

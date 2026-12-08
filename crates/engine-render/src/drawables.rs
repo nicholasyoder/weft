@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use engine_core::{JointPalette, Scatter, Transform};
+use engine_core::{JointPalette, Scatter, Sway, Transform};
 use glam::{Mat4, Vec3};
 
 use crate::batch::{
@@ -128,6 +128,57 @@ pub(crate) struct Drawable {
     /// A scatter's cell at `level` (ADR-0078): drawn once per placement in
     /// it, each with its own model matrix, instead of once at `transform`.
     pub cluster: Option<Cluster>,
+    /// Its entity's `Sway` (ADR-0082), in this drawable's mesh's space:
+    /// bent by the scene's wind.
+    pub sway: Option<SwayParams>,
+}
+
+/// A drawable's `Sway` (ADR-0082) in its own mesh's space, and where its
+/// entity's origin is in that space over its model's scale: zero for a
+/// mesh, the level's sphere for an impostor's card (`impostor_drawable`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SwayParams {
+    pub sway: Sway,
+    pub origin: [f32; 3],
+}
+
+/// The sim's time is handed to the shaders modulo this many seconds
+/// (ADR-0082), so an `f32` keeps it to half a millisecond however long a
+/// game runs. Every sway frequency is rounded to a multiple of `8 /
+/// WIND_TIME_PERIOD` (1/512 Hz) and the shader's waves are at multiples of
+/// it by eighths, so each completes whole cycles in the period and the
+/// wrap is seamless.
+pub(crate) const WIND_TIME_PERIOD: f64 = 4096.0;
+
+/// `frequency` rounded to the nearest multiple of `8 / WIND_TIME_PERIOD`
+/// hertz (`WIND_TIME_PERIOD`), at least one.
+pub(crate) fn sway_frequency(frequency: f32) -> f32 {
+    let step = 8.0 / WIND_TIME_PERIOD;
+    ((f64::from(frequency) / step).round().max(1.0) * step) as f32
+}
+
+impl SwayParams {
+    /// A mesh's: its `Sway` as it is.
+    pub fn of(sway: &Sway) -> Self {
+        Self {
+            sway: *sway,
+            origin: [0.0; 3],
+        }
+    }
+
+    /// What the shaders read (`Material.sway`, `sway_origin`).
+    fn words(&self) -> ([f32; 4], [f32; 4]) {
+        let s = &self.sway;
+        (
+            [s.base, 1.0 / s.height, s.bend, s.flutter],
+            [
+                sway_frequency(s.frequency),
+                self.origin[0],
+                self.origin[1],
+                self.origin[2],
+            ],
+        )
+    }
 }
 
 /// A scatter cell's part number's flag, so a cell is never taken for a
@@ -352,6 +403,19 @@ fn impostor_drawable(
             ..band
         }),
         impostor: Some(impostor.views),
+        // The sway in the card's space, the unit sphere's (ADR-0082):
+        // heights from the sphere's centre over its radius, and the
+        // entity's origin from the card's. A card can't flutter.
+        sway: base.sway.map(|s| SwayParams {
+            sway: Sway {
+                base: (s.sway.base - center.y) / lod.radius,
+                height: s.sway.height / lod.radius,
+                bend: s.sway.bend / lod.radius,
+                flutter: 0.0,
+                frequency: s.sway.frequency,
+            },
+            origin: (center / lod.radius).to_array(),
+        }),
         ..base.clone()
     }
 }
@@ -360,7 +424,13 @@ impl Drawable {
     /// The material factors the shaders read (`draw_bindings.wgsl`'s
     /// `Material`), shared by every pass that draws this drawable. A
     /// cutout's shadow reads only its alpha, UV transform and cutoff.
-    pub fn material_uniform(&self) -> MaterialUniform {
+    pub fn material_uniform(&self, wind: bool) -> MaterialUniform {
+        // A sway's numbers only while the scene has wind (ADR-0082), so
+        // without it the drawable is the material it was before.
+        let (sway, sway_origin) = match (&self.sway, wind) {
+            (Some(sway), true) => sway.words(),
+            _ => ([0.0; 4], [0.0; 4]),
+        };
         MaterialUniform {
             color: [self.color[0], self.color[1], self.color[2], self.alpha],
             material: [
@@ -382,7 +452,14 @@ impl Drawable {
                 if self.double_sided { 1.0 } else { 0.0 },
                 0.0,
             ],
+            sway,
+            sway_origin,
         }
+    }
+
+    /// Whether the scene's wind bends it this frame (ADR-0082).
+    pub fn sways(&self, wind: bool) -> bool {
+        wind && self.sway.is_some()
     }
 }
 
@@ -425,6 +502,7 @@ enum SourceKind {
         material: Material,
         palette: Option<JointPalette>,
         scatter: Option<Scatter>,
+        sway: Option<Sway>,
     },
     Terrain(Terrain),
 }
@@ -437,6 +515,7 @@ type MeshQuery<'a> = (
     &'a Material,
     Option<&'a JointPalette>,
     Option<&'a Scatter>,
+    Option<&'a Sway>,
 );
 type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
 
@@ -448,9 +527,9 @@ type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
 struct ArchetypeStamps {
     structure: u64,
     len: u32,
-    /// Its `Transform`, then its `MeshRef`, `Material`, `JointPalette` and
-    /// `Scatter` (0 without one) or its `Terrain`.
-    columns: [u64; 5],
+    /// Its `Transform`, then its `MeshRef`, `Material`, `JointPalette`,
+    /// `Scatter` and `Sway` (0 without one) or its `Terrain`.
+    columns: [u64; 6],
 }
 
 /// Every archetype a sync reads, in the order the sync's queries visit
@@ -472,6 +551,7 @@ fn archetype_stamps(world: &hecs::World) -> Vec<ArchetypeStamps> {
                 stamp::<Material>(a),
                 stamp::<JointPalette>(a),
                 stamp::<Scatter>(a),
+                stamp::<Sway>(a),
             ],
         });
     let terrains = world
@@ -480,7 +560,7 @@ fn archetype_stamps(world: &hecs::World) -> Vec<ArchetypeStamps> {
         .map(|a| ArchetypeStamps {
             structure: a.structure_stamp(),
             len: a.len(),
-            columns: [stamp::<Transform>(a), stamp::<Terrain>(a), 0, 0, 0],
+            columns: [stamp::<Transform>(a), stamp::<Terrain>(a), 0, 0, 0, 0],
         });
     meshes.chain(terrains).collect()
 }
@@ -533,6 +613,7 @@ fn untouched_items(
                 (0, 2) => rows::<Material>(a, since, rows_of),
                 (0, 3) => rows::<JointPalette>(a, since, rows_of),
                 (0, 4) => rows::<Scatter>(a, since, rows_of),
+                (0, 5) => rows::<Sway>(a, since, rows_of),
                 (_, 1) => rows::<Terrain>(a, since, rows_of),
                 _ => {}
             }
@@ -562,6 +643,7 @@ pub(crate) enum Item<'a> {
         &'a Material,
         Option<&'a JointPalette>,
         Option<&'a Scatter>,
+        Option<&'a Sway>,
     ),
     Terrain(&'a Terrain),
 }
@@ -585,11 +667,12 @@ impl Source {
         Self {
             transform: *t,
             kind: match item {
-                Item::Mesh(m, mat, palette, scatter) => SourceKind::Mesh {
+                Item::Mesh(m, mat, palette, scatter, sway) => SourceKind::Mesh {
                     mesh: m.clone(),
                     material: mat.clone(),
                     palette: palette.cloned(),
                     scatter: scatter.cloned(),
+                    sway: sway.copied(),
                 },
                 Item::Terrain(terrain) => SourceKind::Terrain(terrain.clone()),
             },
@@ -607,12 +690,14 @@ impl Source {
                     material,
                     palette: kept,
                     scatter: kept_scatter,
+                    sway: kept_sway,
                 },
-                Item::Mesh(m, mat, palette, scatter),
+                Item::Mesh(m, mat, palette, scatter, sway),
             ) => {
                 same_mesh_ref(mesh, m)
                     && same_material(material, mat)
                     && same_scatter(kept_scatter.as_ref(), scatter)
+                    && same_sway(kept_sway.as_ref(), sway)
                     && match (kept, palette) {
                         (None, None) => true,
                         (Some(a), Some(b)) => {
@@ -645,6 +730,26 @@ fn same_scatter(a: Option<&Scatter>, b: Option<&Scatter>) -> bool {
             // comparison.
             let Scatter { placements, cell } = a;
             Arc::ptr_eq(placements, &b.placements) && cell.to_bits() == b.cell.to_bits()
+        }
+        _ => false,
+    }
+}
+
+fn same_sway(a: Option<&Sway>, b: Option<&Sway>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            // Destructured, so a new field can't be left out of the
+            // comparison.
+            let Sway {
+                base,
+                height,
+                bend,
+                flutter,
+                frequency,
+            } = a;
+            bits([*base, *height, *bend, *flutter, *frequency])
+                == bits([b.base, b.height, b.bend, b.flutter, b.frequency])
         }
         _ => false,
     }
@@ -940,7 +1045,9 @@ impl DrawableCache {
         let mut terrains = world.query::<TerrainQuery<'_>>();
         let items: Vec<(hecs::Entity, &Transform, Item<'_>)> = meshes
             .iter()
-            .map(|(e, (t, m, mat, palette, scatter))| (e, t, Item::Mesh(m, mat, palette, scatter)))
+            .map(|(e, (t, m, mat, palette, scatter, sway))| {
+                (e, t, Item::Mesh(m, mat, palette, scatter, sway))
+            })
             .chain(
                 terrains
                     .iter()
@@ -1163,16 +1270,17 @@ impl DrawableCache {
     /// drawables of one mesh could hold different buffers and batch apart.
     pub fn forget_prepared(&mut self) {
         self.prepared.iter_mut().for_each(|p| *p = None);
-        self.forget_ids((0, false));
+        self.forget_ids((0, false, false));
         self.list = fresh_generation();
         self.changed.rebuilt = None;
         self.unprepared = None;
     }
 
     /// Forgets every drawable's interned numbers and what they number,
-    /// which holds GPU handles; `pipelines` is the sample count and haze
-    /// (ADR-0071) of the main pipelines the new ones are for.
-    pub fn forget_ids(&mut self, pipelines: (u32, bool)) {
+    /// which holds GPU handles; `pipelines` is the sample count, haze
+    /// (ADR-0071) and wind (ADR-0082) of the main pipelines the new ones
+    /// are for.
+    pub fn forget_ids(&mut self, pipelines: (u32, bool, bool)) {
         self.ids.iter_mut().for_each(|i| *i = None);
         self.interned = Interned {
             pipelines,
@@ -1239,9 +1347,9 @@ impl<K: std::hash::Hash + Eq + Clone> Interner<K> {
 /// one a frame).
 #[derive(Default)]
 pub(crate) struct Interned {
-    /// The sample count, and whether there's haze (ADR-0071), that the
-    /// main keys' pipelines are for.
-    pub pipelines: (u32, bool),
+    /// The sample count, and whether there's haze (ADR-0071) and wind
+    /// (ADR-0082), that the main keys' pipelines are for.
+    pub pipelines: (u32, bool, bool),
     pub materials: Interner<[u32; MATERIAL_WORDS]>,
     pub main: Interner<DrawKey>,
     pub shadow: Interner<DrawKey>,
@@ -1271,8 +1379,8 @@ impl Interned {
 /// and in the shadow views, and its bounds. Rebuilt only when the list
 /// changes (ADR-0058).
 pub(crate) struct FrameTables {
-    /// `(DrawableCache::list, (msaa, haze))` it was built for.
-    pub key: (u64, (u32, bool)),
+    /// `(DrawableCache::list, (msaa, haze, wind))` it was built for.
+    pub key: (u64, (u32, bool, bool)),
     /// A generation of its own, which batches key on. Kept by a rebuild
     /// that leaves every class as it was (ADR-0065).
     pub id: u64,
@@ -1288,6 +1396,9 @@ pub(crate) struct FrameTables {
     pub shadow_keys: Vec<DrawKey>,
     /// `None` for a drawable that casts no shadow.
     pub shadow_class: Vec<Option<u32>>,
+    /// Whether each shadow class bends in the wind (ADR-0082): a layer
+    /// that draws one is drawn again whenever the wind moves.
+    pub shadow_sway: Vec<bool>,
     pub bounds: Vec<Option<WorldBounds>>,
     /// Each drawable's band of screen sizes in the world (ADR-0068), for
     /// an entity with levels of detail.

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use lru::LruCache;
 
 use super::frame::color_pass;
-use super::pipelines::build_pipeline;
+use super::pipelines::{build_pipeline, Overrides};
 use super::timing::{GpuTimer, Mark};
 use super::uniforms::ScreenUniform;
 use super::CACHE_CAPACITY;
@@ -124,7 +124,7 @@ impl UiResources {
                     None,
                     None,
                     1,
-                    false,
+                    Overrides::default(),
                 )
             })
             .clone()

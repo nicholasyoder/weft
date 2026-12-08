@@ -12,11 +12,11 @@ use super::shadows::{ShadowTarget, ShadowViewDraws};
 use super::timing::{lap, GpuTimer, Mark, Section};
 use super::RenderContext;
 use crate::batch::{
-    frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform,
+    frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform, WindFrame,
 };
 use crate::drawables::{
     count_view, fresh_generation, ClusterView, CullInput, DrawIds, DrawableCache, FrameTables,
-    LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod, NO_MATERIAL,
+    LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod, NO_MATERIAL, WIND_TIME_PERIOD,
 };
 use crate::error::RenderError;
 use crate::timing::CpuTimes;
@@ -77,6 +77,13 @@ impl RenderContext {
         let lights = &scene.lights;
         let msaa = scene.msaa;
         let haze = lights.haze.is_some();
+        // Wind (ADR-0082): the frame's, from the sim's time.
+        let wind = scene.wind.is_some();
+        let wind_frame = scene
+            .wind
+            .as_ref()
+            .map(|w| wind_frame(w, self.sim_time))
+            .unwrap_or_default();
         check_msaa_supported(msaa, &self.msaa_supported)?;
         let asset_store = engine_assets::AssetStore::new(assets_dir);
         let (drawables, terrain_chunks, scatter_cells) = cache.things();
@@ -106,7 +113,7 @@ impl RenderContext {
             device,
             &mut self.terrain,
             msaa,
-            haze,
+            (haze, wind),
             cache,
         );
         let ui_pipeline = self.ui.pipeline_for(device, color_format);
@@ -138,13 +145,13 @@ impl RenderContext {
         )?;
         frame_tables(
             cache,
-            (msaa, haze),
+            (msaa, haze, wind),
             &main_pipelines,
             &self.pipelines,
             self.shared.draw_stride,
         );
         cpu.prepare += lap(since);
-        let views = view_batches(cache, scene, &shadow_targets, &mut self.stats);
+        let views = view_batches(cache, scene, wind_frame, &shadow_targets, &mut self.stats);
         let tables = cache.tables.as_ref().expect("built by frame_tables");
         let draw_bind_group = DrawBuffers::upload(
             &mut self.main_draws,
@@ -282,6 +289,7 @@ struct ViewBatches {
 fn view_batches(
     cache: &mut DrawableCache,
     scene: &ExtractedScene,
+    wind: WindFrame,
     shadow_targets: &[ShadowTarget],
     stats: &mut RenderStats,
 ) -> ViewBatches {
@@ -299,6 +307,7 @@ fn view_batches(
     let main_view = frame.view(ViewUniform {
         view_proj: view_proj.to_cols_array_2d(),
         camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, scene.msaa as f32],
+        wind,
     });
     // Levels of detail (ADR-0068) are chosen from the camera: the
     // camera's view crossfades them, the shadow views switch outright
@@ -375,12 +384,24 @@ fn view_batches(
             has_lod: tables.has_lod,
             eye: &shadow_eye,
             receivers: &receivers,
+            wind,
         },
         shadow_targets,
         &mut frame,
         &mut stats.shadow,
         Some((memos, &shadow_input)),
     );
+    // A layer that draws a swaying caster holds this moment's bend
+    // (ADR-0082): it's drawn again when the wind or its time moves.
+    let mut shadow = shadow;
+    if scene.wind.is_some() {
+        let words: &[u32] = bytemuck::cast_slice(std::slice::from_ref(&wind));
+        for ((_, _, batches, _), stamps) in &mut shadow {
+            if batches.iter().any(|b| tables.shadow_sway[b.class as usize]) {
+                stamps.extend(words.iter().map(|&w| u64::from(w)));
+            }
+        }
+    }
     ViewBatches {
         frame,
         main_view,
@@ -488,7 +509,7 @@ fn encode_main_pass(
 /// tables' id.
 fn frame_tables(
     cache: &mut DrawableCache,
-    pipelines: (u32, bool),
+    pipelines: (u32, bool, bool),
     main_pipelines: &MainPipelines,
     pipeline_cache: &PipelineCache,
     draw_stride: usize,
@@ -505,7 +526,7 @@ fn frame_tables(
     }
     for i in 0..cache.drawables.len() {
         if cache.ids[i].is_none() {
-            intern(cache, i, main_pipelines, pipeline_cache);
+            intern(cache, i, pipelines.2, main_pipelines, pipeline_cache);
         }
     }
     build_tables(cache, key, draw_stride);
@@ -520,7 +541,7 @@ fn frame_tables(
 /// make. Returns whether it did.
 fn patch_tables(
     cache: &mut DrawableCache,
-    pipelines: (u32, bool),
+    pipelines: (u32, bool, bool),
     main_pipelines: &MainPipelines,
     pipeline_cache: &PipelineCache,
 ) -> bool {
@@ -538,7 +559,13 @@ fn patch_tables(
             .all(|&(i, _)| cache.drawables[i as usize].cluster.is_none());
     if same {
         for &(i, old) in &rebuilt {
-            let ids = intern(cache, i as usize, main_pipelines, pipeline_cache);
+            let ids = intern(
+                cache,
+                i as usize,
+                pipelines.2,
+                main_pipelines,
+                pipeline_cache,
+            );
             same &= old.is_some_and(|old| old == ids);
         }
     }
@@ -578,6 +605,7 @@ fn patch_tables(
 fn intern(
     cache: &mut DrawableCache,
     i: usize,
+    wind: bool,
     main_pipelines: &MainPipelines,
     pipeline_cache: &PipelineCache,
 ) -> DrawIds {
@@ -586,10 +614,12 @@ fn intern(
         .as_ref()
         .expect("prepared before the tables");
     let interned = &mut cache.interned;
-    let material = interned.materials.id(bytemuck::cast(d.material_uniform()));
+    let material = interned
+        .materials
+        .id(bytemuck::cast(d.material_uniform(wind)));
     let main = d.visible.then(|| {
         interned.main.id(DrawKey {
-            pipeline: main_pipeline(main_pipelines, d, p.joints.is_some()).clone(),
+            pipeline: main_pipeline(main_pipelines, d, p.joints.is_some(), wind).clone(),
             vertex: p.vertex.clone(),
             index: p.index.clone(),
             count: p.count,
@@ -602,7 +632,7 @@ fn intern(
     // through the dithered pipeline.
     let fade = (d.visible && d.lod.is_some()).then(|| {
         interned.main.id(DrawKey {
-            pipeline: faded_pipeline(main_pipelines, d).clone(),
+            pipeline: faded_pipeline(main_pipelines, d, wind).clone(),
             vertex: p.vertex.clone(),
             index: p.index.clone(),
             count: p.count,
@@ -612,7 +642,7 @@ fn intern(
         })
     });
     let shadow = pipeline_cache
-        .shadow_key(d, p, material, NO_MATERIAL)
+        .shadow_key(d, p, material, NO_MATERIAL, wind)
         .map(|key| interned.shadow.id(key));
     let ids = DrawIds {
         material,
@@ -625,7 +655,7 @@ fn intern(
 }
 
 /// Builds the frame's tables from every drawable's interned numbers.
-fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride: usize) {
+fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool, bool)), draw_stride: usize) {
     // Every drawable's model, then each scatter cell's placements'
     // (ADR-0078), which a visible-list entry names by their index.
     let mut models: Vec<[[f32; 4]; 4]> = cache
@@ -685,7 +715,7 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride:
         .collect();
     let mut shadow_number = vec![u32::MAX; interned.shadow.keys.len()];
     let mut shadow_keys = Vec::new();
-    let shadow_class = ids
+    let shadow_class: Vec<Option<u32>> = ids
         .iter()
         .map(|ids| {
             let id = ids.shadow? as usize;
@@ -704,6 +734,13 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride:
             Some(*class)
         })
         .collect();
+    // Which shadow classes bend in the wind (ADR-0082).
+    let mut shadow_sway = vec![false; shadow_keys.len()];
+    for (d, class) in cache.drawables.iter().zip(&shadow_class) {
+        if let Some(class) = class {
+            shadow_sway[*class as usize] |= d.sways(key.1 .2);
+        }
+    }
     let bounds = cache.prepared().map(|p| p.bounds).collect();
     // Levels of detail (ADR-0068): each level's band in the world. A
     // scatter cell's are its placements' (`ClusterView`).
@@ -753,6 +790,7 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride:
         fade_class,
         shadow_keys,
         shadow_class,
+        shadow_sway,
         bounds,
         lod,
         has_lod,
@@ -939,4 +977,35 @@ pub(super) fn candidates(classes: &[Option<u32>], level: &[u8]) -> u32 {
         .zip(level)
         .filter(|(class, &level)| class.is_some() && level == 0)
         .count() as u32
+}
+
+/// The frame's wind as the shaders read it (ADR-0082), at `time` seconds
+/// of the sim. The gusts' phases are taken modulo a cycle in `f64`, and
+/// the time modulo `WIND_TIME_PERIOD`, so both stay smooth and exact in
+/// an `f32` however long the sim has run.
+pub(super) fn wind_frame(wind: &engine_core::Wind, time: f64) -> WindFrame {
+    use std::f64::consts::TAU;
+    let [x, z] = wind.direction.map(f64::from);
+    let length = (x * x + z * z).sqrt();
+    let size = f64::from(wind.gust_size);
+    // Two gust waves, the second ~1.9 times as dense, so the pattern
+    // doesn't repeat every front.
+    let sizes = [size, size * 0.53];
+    let travelled = f64::from(wind.gust_speed) * time;
+    let phase = |s: f64| (TAU * (travelled / s).rem_euclid(1.0)) as f32;
+    WindFrame {
+        wind: [
+            (x / length) as f32,
+            (z / length) as f32,
+            wind.strength,
+            wind.gust,
+        ],
+        gusts: [
+            (TAU / sizes[0]) as f32,
+            (TAU / sizes[1]) as f32,
+            phase(sizes[0]),
+            phase(sizes[1]),
+        ],
+        time: [time.rem_euclid(WIND_TIME_PERIOD) as f32, 0.0, 0.0, 0.0],
+    }
 }

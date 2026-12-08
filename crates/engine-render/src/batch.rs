@@ -28,6 +28,27 @@ pub(crate) struct ViewUniform {
     pub view_proj: [[f32; 4]; 4],
     /// xyz: the shading view point. w: the pass's MSAA sample count.
     pub camera_pos: [f32; 4],
+    /// The wind (ADR-0082) this view's swaying draws bend in, all zero for
+    /// none: see `WindFrame`.
+    pub wind: WindFrame,
+}
+
+/// The frame's wind (ADR-0082) as the shaders read it (`View.wind*` in
+/// `draw_bindings.wgsl`), from `[environment.wind]` and the sim's time.
+/// Only pipelines built with the `WIND` override read it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct WindFrame {
+    /// `[x, z, strength, gust]`: the unit direction it blows toward, its
+    /// strength and its gust share.
+    pub wind: [f32; 4],
+    /// `[k1, k2, phase1, phase2]`: the two gust waves' spatial frequencies
+    /// (radians a metre downwind) and phases (radians, kept in `[0, 2π)`
+    /// on the CPU in `f64`, so they stay smooth however long it runs).
+    pub gusts: [f32; 4],
+    /// `[t, 0, 0, 0]`: the sim's time in seconds, modulo
+    /// `WIND_TIME_PERIOD`, which every sway's frequencies divide.
+    pub time: [f32; 4],
 }
 
 /// Group 0, binding 1: the material factors a batch's instances share.
@@ -46,6 +67,14 @@ pub(crate) struct MaterialUniform {
     pub emissive: [f32; 4],
     /// `[cos, sin, double_sided, 0]` (ADR-0049).
     pub uv_rotation: [f32; 4],
+    /// `[base, 1 / height, bend, flutter]` of a `Sway` (ADR-0082), in the
+    /// drawn mesh's space; all zero for none.
+    pub sway: [f32; 4],
+    /// `[frequency, offset]`: the sway's frequency (`sway_frequency`) and,
+    /// in the mesh's space over its model's scale, where its entity's
+    /// origin is (zero but for an impostor's card, whose model is moved
+    /// to its sphere).
+    pub sway_origin: [f32; 4],
 }
 
 pub(crate) const MATERIAL_WORDS: usize = std::mem::size_of::<MaterialUniform>() / 4;

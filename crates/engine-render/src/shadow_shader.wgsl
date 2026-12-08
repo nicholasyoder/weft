@@ -8,6 +8,13 @@ fn vs_main(
     @location(0) position: vec3<f32>,
     @builtin(instance_index) instance: u32,
 ) -> @builtin(position) vec4<f32> {
+    // Bent by the wind (ADR-0082), in a pipeline built for it, as the
+    // main pass bends it.
+    if (WIND) {
+        let model = instance_model(instance);
+        let world = (model * vec4<f32>(position, 1.0)).xyz + sway(model, position, true);
+        return view.view_proj * vec4<f32>(world, 1.0);
+    }
     return view.view_proj * instance_model(instance) * vec4<f32>(position, 1.0);
 }
 

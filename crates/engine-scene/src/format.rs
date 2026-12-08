@@ -112,6 +112,9 @@ pub(crate) struct EnvironmentMeta {
     /// Distance haze (ADR-0071), `[environment.haze]`: valid with or
     /// without a map, every key optional, off unless `density > 0`.
     pub haze: engine_core::Haze,
+    /// Wind (ADR-0082), `[environment.wind]`: every key optional, off
+    /// unless `strength > 0`.
+    pub wind: engine_core::Wind,
 }
 
 /// `[environment]` exactly as written, before defaults.
@@ -134,6 +137,7 @@ pub(crate) struct RawEnvironmentMeta {
     sun_disc_intensity: Option<f32>,
     ground_albedo: Option<[f32; 3]>,
     haze: Option<engine_core::Haze>,
+    wind: Option<engine_core::Wind>,
 }
 
 impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
@@ -203,6 +207,7 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
             sun_disc_intensity: raw.sun_disc_intensity.unwrap_or(1.0),
             ground_albedo: raw.ground_albedo,
             haze: raw.haze.unwrap_or_default(),
+            wind: raw.wind.unwrap_or_default(),
         })
     }
 }
@@ -235,6 +240,7 @@ impl Default for EnvironmentMeta {
             sun_disc_intensity: 1.0,
             ground_albedo: None,
             haze: engine_core::Haze::OFF,
+            wind: engine_core::Wind::OFF,
         }
     }
 }

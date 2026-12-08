@@ -39,6 +39,9 @@
 /// `haze` is aerial perspective (ADR-0071): exponential height fog that
 /// fades what's far toward the sky's color, off by default.
 ///
+/// `wind` (ADR-0082) bends what has a `Sway` component, in gusts that
+/// travel across the scene, off by default.
+///
 /// `engine inspect` dumps it whole, as the world's `environment` key
 /// (ADR-0041), field names as in `[environment]`, `null` for an absent
 /// map.
@@ -98,6 +101,99 @@ pub struct EnvironmentSettings {
     /// Distance haze (ADR-0071), `[environment.haze]`. Off at its default
     /// (`density = 0`).
     pub haze: Haze,
+    /// Wind (ADR-0082), `[environment.wind]`. Off at its default
+    /// (`strength = 0`).
+    pub wind: Wind,
+}
+
+/// The wind (ADR-0082), `[environment.wind]`: what bends every mesh with a
+/// `Sway`, and how hard.
+///
+/// It blows toward `direction` at `strength`, from 0 (still, the default:
+/// nothing sways and a frame is byte-identical to one without wind) to 1,
+/// the strongest wind a `Sway` describes (its `bend` and `flutter` are
+/// how far it moves at 1). Gusts come and go: a share `gust` of the
+/// strength rises and falls in fronts `gust_size` metres apart that
+/// travel downwind at `gust_speed`, so a gust is seen crossing the wood.
+/// Each swaying thing also rocks at its own `Sway.frequency`, its phase
+/// taken from where it stands.
+///
+/// The wind is part of the environment, so a system can write it (a
+/// storm rising) and every world dump shows it. The motion follows the
+/// sim's time, so a frame is a pure function of the world and the tick.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wind {
+    /// From 0 (off, the default) to 1, the strongest wind a `Sway` is
+    /// tuned for. A gentle breeze is ~0.3.
+    pub strength: f32,
+    /// The horizontal direction it blows toward, `[x, z]` in the world;
+    /// any length but zero. `[1, 0]` (toward +X) by default.
+    pub direction: [f32; 2],
+    /// How much of the strength comes and goes in gusts, from 0 (steady)
+    /// to 1 (calm between gusts). 0.5 by default.
+    pub gust: f32,
+    /// How far apart gust fronts are, in metres. 40 by default; 1 to
+    /// 10,000.
+    pub gust_size: f32,
+    /// How fast gusts travel downwind, in metres per second. 6 by
+    /// default; finite and non-negative.
+    pub gust_speed: f32,
+}
+
+impl Wind {
+    /// No wind: what every scene has unless it sets a `strength`.
+    pub const OFF: Wind = Wind {
+        strength: 0.0,
+        direction: [1.0, 0.0],
+        gust: 0.5,
+        gust_size: 40.0,
+        gust_speed: 6.0,
+    };
+
+    /// Whether these settings can be drawn: what the renderer checks every
+    /// frame, since a system can write them. The error names the field.
+    pub fn validate(&self) -> Result<(), String> {
+        let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+        if !unit(self.strength) {
+            return Err(format!(
+                "wind.strength must be a number from 0 to 1 (got {})",
+                self.strength
+            ));
+        }
+        let [x, z] = self.direction;
+        if !(x.is_finite() && z.is_finite() && (x != 0.0 || z != 0.0)) {
+            return Err(format!(
+                "wind.direction must be two finite numbers, not both 0 (got {:?})",
+                self.direction
+            ));
+        }
+        if !unit(self.gust) {
+            return Err(format!(
+                "wind.gust must be a number from 0 to 1 (got {})",
+                self.gust
+            ));
+        }
+        if !(self.gust_size.is_finite() && (1.0..=10_000.0).contains(&self.gust_size)) {
+            return Err(format!(
+                "wind.gust_size must be from 1 to 10000 metres (got {})",
+                self.gust_size
+            ));
+        }
+        if !(self.gust_speed.is_finite() && self.gust_speed >= 0.0) {
+            return Err(format!(
+                "wind.gust_speed must be a finite, non-negative speed (got {})",
+                self.gust_speed
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for Wind {
+    fn default() -> Self {
+        Self::OFF
+    }
 }
 
 /// Aerial perspective (ADR-0071): exponential height fog between the
@@ -225,6 +321,7 @@ impl Default for EnvironmentSettings {
             sun_disc_intensity: 1.0,
             ground_albedo: None,
             haze: Haze::OFF,
+            wind: Wind::OFF,
         }
     }
 }
@@ -262,8 +359,83 @@ mod tests {
                     sun_scatter: 0.0,
                     sun_anisotropy: 0.7,
                 },
+                wind: Wind {
+                    strength: 0.0,
+                    direction: [1.0, 0.0],
+                    gust: 0.5,
+                    gust_size: 40.0,
+                    gust_speed: 6.0,
+                },
             }
         );
+    }
+
+    #[test]
+    fn wind_defaults_off_and_refuses_unknown_keys_and_bad_values() {
+        let wind: Wind = serde_json::from_str(r#"{"strength": 0.3}"#).unwrap();
+        assert_eq!(
+            wind,
+            Wind {
+                strength: 0.3,
+                ..Wind::OFF
+            }
+        );
+        assert!(wind.validate().is_ok());
+        assert!(serde_json::from_str::<Wind>(r#"{"strenght": 0.3}"#).is_err());
+        for (bad, field) in [
+            (
+                Wind {
+                    strength: 1.5,
+                    ..Wind::OFF
+                },
+                "wind.strength",
+            ),
+            (
+                Wind {
+                    strength: f32::NAN,
+                    ..Wind::OFF
+                },
+                "wind.strength",
+            ),
+            (
+                Wind {
+                    direction: [0.0, 0.0],
+                    ..Wind::OFF
+                },
+                "wind.direction",
+            ),
+            (
+                Wind {
+                    direction: [f32::INFINITY, 0.0],
+                    ..Wind::OFF
+                },
+                "wind.direction",
+            ),
+            (
+                Wind {
+                    gust: -0.1,
+                    ..Wind::OFF
+                },
+                "wind.gust",
+            ),
+            (
+                Wind {
+                    gust_size: 0.5,
+                    ..Wind::OFF
+                },
+                "wind.gust_size",
+            ),
+            (
+                Wind {
+                    gust_speed: -1.0,
+                    ..Wind::OFF
+                },
+                "wind.gust_speed",
+            ),
+        ] {
+            let error = bad.validate().unwrap_err();
+            assert!(error.starts_with(field), "{error}");
+        }
     }
 
     #[test]

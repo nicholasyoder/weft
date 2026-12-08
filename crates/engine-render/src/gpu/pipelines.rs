@@ -23,6 +23,8 @@ pub(super) struct MainPipelines {
     /// Impostors (ADR-0069): a card facing the camera, coverage and
     /// crossfade as sample masks. Built on first use.
     impostor: Option<wgpu::RenderPipeline>,
+    /// A swaying impostor's (ADR-0082): the card bent by the wind.
+    impostor_sway: Option<wgpu::RenderPipeline>,
     /// Terrain chunks (ADR-0070), whole and crossfading. Built on first
     /// use.
     terrain: Option<wgpu::RenderPipeline>,
@@ -39,7 +41,7 @@ impl MainPipelines {
         let is = |p: &Option<wgpu::RenderPipeline>| p.as_ref() == Some(pipeline);
         if is(&self.terrain) || is(&self.terrain_faded) {
             Section::Terrain
-        } else if is(&self.impostor) {
+        } else if is(&self.impostor) || is(&self.impostor_sway) {
             Section::Impostors
         } else {
             Section::Meshes
@@ -60,26 +62,32 @@ struct MeshPipelineKey {
     /// A level of detail while it crossfades (ADR-0068): a dithered
     /// fragment entry point. Never skinned.
     faded: bool,
+    /// A `Sway`'s mesh while the scene has wind (ADR-0082): built with
+    /// the shaders' `WIND` override. Never skinned.
+    sway: bool,
 }
 
 /// The main pipelines drawables need beyond the plain ones: the
-/// double-sided (ADR-0049) and crossfading (ADR-0068) mesh pipelines,
-/// and whether any is an impostor (ADR-0069) or a terrain (ADR-0070).
+/// double-sided (ADR-0049), crossfading (ADR-0068) and swaying (ADR-0082)
+/// mesh pipelines, and whether any is an impostor (ADR-0069), swaying or
+/// not, or a terrain (ADR-0070).
 #[derive(Debug, Default)]
 pub(super) struct PipelineNeeds {
     meshes: Vec<MeshPipelineKey>,
     impostor: bool,
+    impostor_sway: bool,
     terrain: bool,
 }
 
 impl PipelineNeeds {
-    fn of(drawables: &[Drawable]) -> Self {
+    fn of(drawables: &[Drawable], wind: bool) -> Self {
         let mut needs = Self::default();
-        drawables.iter().for_each(|d| needs.add(d));
+        drawables.iter().for_each(|d| needs.add(d, wind));
         needs
     }
 
-    fn add(&mut self, drawable: &Drawable) {
+    fn add(&mut self, drawable: &Drawable, wind: bool) {
+        let sway = drawable.sways(wind);
         let mut mesh = |key| {
             if !self.meshes.contains(&key) {
                 self.meshes.push(key);
@@ -96,19 +104,33 @@ impl PipelineNeeds {
                 skinned,
                 two_sided: true,
                 faded: false,
+                sway: false,
+            });
+        }
+        let mesh_drawable = drawable.impostor.is_none() && drawable.terrain.is_none();
+        // A swaying mesh's pipeline (ADR-0082), never skinned (refused).
+        if sway && mesh_drawable {
+            mesh(MeshPipelineKey {
+                alpha_mode: drawable.alpha_mode,
+                skinned: false,
+                two_sided: drawable.double_sided,
+                faded: false,
+                sway: true,
             });
         }
         // The crossfade's dithered pipelines, for every alpha mode and
         // sidedness a level of detail needs.
-        if drawable.lod.is_some() && drawable.impostor.is_none() && drawable.terrain.is_none() {
+        if drawable.lod.is_some() && mesh_drawable {
             mesh(MeshPipelineKey {
                 alpha_mode: drawable.alpha_mode,
                 skinned: false,
                 two_sided: drawable.double_sided,
                 faded: true,
+                sway,
             });
         }
-        self.impostor |= drawable.impostor.is_some();
+        self.impostor |= drawable.impostor.is_some() && !sway;
+        self.impostor_sway |= drawable.impostor.is_some() && sway;
         self.terrain |= drawable.terrain.is_some();
     }
 }
@@ -127,6 +149,7 @@ impl MeshPipelineKey {
 
     fn label(self) -> &'static str {
         match self {
+            Self { sway: true, .. } => "weft-sway-pipeline",
             Self { faded: true, .. } => "weft-faded-pipeline",
             Self {
                 two_sided: true, ..
@@ -246,7 +269,8 @@ pub(super) fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// 3D pipelines (ADR-0048). Everything else (`write_mask`,
 /// `topology`/`front_face`, `depth_stencil.format`, `stencil`/`bias`
 /// defaults, `multiview_mask`/`cache`) is the same across every call
-/// site, and `compilation_options` differ only by `haze`.
+/// site, and `compilation_options` differ only by the shaders' overrides
+/// (`Overrides`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_pipeline(
     device: &wgpu::Device,
@@ -261,13 +285,11 @@ pub(super) fn build_pipeline(
     cull_mode: Option<wgpu::Face>,
     depth: Option<(bool, wgpu::CompareFunction)>,
     sample_count: u32,
-    haze: bool,
+    overrides: Overrides,
 ) -> wgpu::RenderPipeline {
-    // A main-pass pipeline that draws haze (ADR-0071) sets the shaders'
-    // `HAZE` override; without it they compile as if haze didn't exist.
-    let constants: &[(&str, f64)] = if haze { &[("HAZE", 1.0)] } else { &[] };
+    let constants = overrides.constants();
     let options = || wgpu::PipelineCompilationOptions {
-        constants,
+        constants: &constants,
         ..Default::default()
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -309,6 +331,30 @@ pub(super) fn build_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The shaders' pipeline-overridable constants a pipeline sets: without
+/// one, the shaders compile as if what it switches on didn't exist, so a
+/// frame without it is byte-identical to one from before it did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Overrides {
+    /// `HAZE` (ADR-0071): the main pass's pipelines when there's haze.
+    pub haze: bool,
+    /// `WIND` (ADR-0082): a `Sway`'s pipelines while there's wind.
+    pub wind: bool,
+}
+
+impl Overrides {
+    fn constants(self) -> Vec<(&'static str, f64)> {
+        let mut constants = Vec::new();
+        if self.haze {
+            constants.push(("HAZE", 1.0));
+        }
+        if self.wind {
+            constants.push(("WIND", 1.0));
+        }
+        constants
+    }
 }
 
 /// A fullscreen pass's pipeline (the sky, tone map and bloom): one
@@ -385,7 +431,13 @@ pub(super) fn build_shadow_pipeline(
     vertex_buffer_layout: wgpu::VertexBufferLayout,
     bias: wgpu::DepthBiasState,
     cull_mode: Option<wgpu::Face>,
+    overrides: Overrides,
 ) -> wgpu::RenderPipeline {
+    let constants = overrides.constants();
+    let options = || wgpu::PipelineCompilationOptions {
+        constants: &constants,
+        ..Default::default()
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -393,13 +445,13 @@ pub(super) fn build_shadow_pipeline(
             module: shader,
             entry_point: Some(entry_point),
             buffers: &[Some(vertex_buffer_layout)],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: options(),
         },
         fragment: fragment_entry_point.map(|entry_point| wgpu::FragmentState {
             module: shader,
             entry_point: Some(entry_point),
             targets: &[],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: options(),
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -440,7 +492,7 @@ pub(super) struct PipelineCache {
     main: HashMap<(u32, bool), MainPipelines>,
     /// What the drawables need beyond the plain mesh pipelines, for the
     /// drawable list (`DrawableCache::list`) it was found for.
-    needs: Option<(u64, PipelineNeeds)>,
+    needs: Option<(u64, bool, PipelineNeeds)>,
     // The shadow passes' pipelines (Phase 5): depth-only, built once here.
     // The shaders and layouts that build them aren't kept — nothing
     // rebuilds a shadow pipeline lazily, so once built there's no further
@@ -454,6 +506,13 @@ pub(super) struct PipelineCache {
     shadow: [[[wgpu::RenderPipeline; 2]; 2]; 2],
     /// Impostors' shadows (ADR-0069): their cards facing the light.
     impostor_shadow: wgpu::RenderPipeline,
+    /// What builds the swaying shadow pipelines (ADR-0082), kept for the
+    /// first frame with wind.
+    shadow_build: ShadowBuild,
+    /// The shadow pipelines of a `Sway`'s mesh while there's wind
+    /// (ADR-0082), built with `WIND` on the first frame that needs them:
+    /// indexed `[two_sided][cutout]` (never skinned), then an impostor's.
+    sway_shadow: Option<([[wgpu::RenderPipeline; 2]; 2], wgpu::RenderPipeline)>,
     // The light probe capture's pipelines (ADR-0054): the mesh shaders'
     // `fs_capture*` entry points into two `PROBE_FORMAT` targets, with
     // group 0 the main pass's (ADR-0055). Keyed by alpha mode, skinning and
@@ -462,6 +521,15 @@ pub(super) struct PipelineCache {
     capture_pipeline_layout: wgpu::PipelineLayout,
     skinned_capture_pipeline_layout: wgpu::PipelineLayout,
     capture: HashMap<(AlphaMode, bool, bool), wgpu::RenderPipeline>,
+}
+
+/// The shadow passes' shaders and layouts that build the swaying shadow
+/// pipelines (ADR-0082).
+struct ShadowBuild {
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    cutout_shader: wgpu::ShaderModule,
+    cutout_layout: wgpu::PipelineLayout,
 }
 
 impl PipelineCache {
@@ -626,6 +694,7 @@ impl PipelineCache {
                         vertex_layout,
                         shadow_bias,
                         (!two_sided).then_some(wgpu::Face::Back),
+                        Overrides::default(),
                     )
                 })
             })
@@ -640,6 +709,7 @@ impl PipelineCache {
             vertex_layout(),
             shadow_bias,
             None,
+            Overrides::default(),
         );
 
         // A probe's capture (ADR-0054) draws with the mesh shaders and the
@@ -700,6 +770,13 @@ impl PipelineCache {
             needs: None,
             shadow: shadow_pipelines,
             impostor_shadow: impostor_shadow_pipeline,
+            shadow_build: ShadowBuild {
+                shader: shadow_shader,
+                layout: shadow_pipeline_layout,
+                cutout_shader: shadow_cutout_shader,
+                cutout_layout: shadow_cutout_pipeline_layout,
+            },
+            sway_shadow: None,
             capture_pipeline_layout,
             skinned_capture_pipeline_layout,
             capture: HashMap::new(),
@@ -718,7 +795,7 @@ impl PipelineCache {
         fragment_entry_point: &str,
         cull_mode: Option<wgpu::Face>,
         samples: u32,
-        haze: bool,
+        overrides: Overrides,
     ) -> wgpu::RenderPipeline {
         let (layout, shader, vertex_layout) = if skinned {
             (
@@ -742,7 +819,7 @@ impl PipelineCache {
             cull_mode,
             Some((true, wgpu::CompareFunction::Less)),
             samples,
-            haze,
+            overrides,
         )
     }
 
@@ -762,7 +839,10 @@ impl PipelineCache {
             key.fragment_entry_point(),
             (!key.two_sided).then_some(wgpu::Face::Back),
             samples,
-            haze,
+            Overrides {
+                haze,
+                wind: key.sway,
+            },
         )
     }
 
@@ -786,53 +866,72 @@ impl PipelineCache {
 
     /// The main pass's pipelines for `samples` samples per pixel, with
     /// every double-sided (ADR-0049), crossfading (ADR-0068), impostor
-    /// (ADR-0069) and terrain (ADR-0070) pipeline `cache`'s drawables
-    /// need. Each is built on first use and kept; terrain's from
-    /// `terrain`'s shader. What the drawables need is kept with the list
-    /// it's for, and follows only the drawables the last sync rebuilt
-    /// (ADR-0077).
+    /// (ADR-0069), terrain (ADR-0070) and, with `wind`, swaying (ADR-0082)
+    /// pipeline `cache`'s drawables need. Each is built on first use and
+    /// kept; terrain's from `terrain`'s shader. What the drawables need is
+    /// kept with the list it's for, and follows only the drawables the
+    /// last sync rebuilt (ADR-0077).
     pub(super) fn main_pipelines_for_drawables(
         &mut self,
         device: &wgpu::Device,
         terrain: &mut TerrainGpu,
         samples: u32,
-        haze: bool,
+        (haze, wind): (bool, bool),
         cache: &DrawableCache,
     ) -> MainPipelines {
         let needs = match self.needs.take() {
-            Some((list, needs)) if list == cache.list => needs,
-            Some((list, mut needs)) if list == cache.changed.since => {
+            Some((list, kept_wind, needs)) if list == cache.list && kept_wind == wind => needs,
+            Some((list, kept_wind, mut needs))
+                if list == cache.changed.since && kept_wind == wind =>
+            {
                 match &cache.changed.rebuilt {
                     // A pipeline is never dropped once built, so what the
                     // drawables needed before may stay in.
                     Some(rebuilt) => {
                         for &(i, _) in rebuilt {
-                            needs.add(&cache.drawables[i as usize]);
+                            needs.add(&cache.drawables[i as usize], wind);
                         }
                         needs
                     }
-                    None => PipelineNeeds::of(&cache.drawables),
+                    None => PipelineNeeds::of(&cache.drawables, wind),
                 }
             }
-            _ => PipelineNeeds::of(&cache.drawables),
+            _ => PipelineNeeds::of(&cache.drawables, wind),
         };
+        if wind && self.sway_shadow.is_none() {
+            self.sway_shadow = Some(self.build_sway_shadows(device));
+        }
         let mut pipelines = self.main_pipelines_for(device, samples, haze);
         let mut built = false;
         for &key in &needs.meshes {
             built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, samples, haze);
         }
-        if pipelines.impostor.is_none() && needs.impostor {
-            pipelines.impostor = Some(self.build_mesh_pipeline(
+        for (sway, need, label) in [
+            (false, needs.impostor, "weft-impostor-pipeline"),
+            (true, needs.impostor_sway, "weft-impostor-sway-pipeline"),
+        ] {
+            let built_already = match sway {
+                false => pipelines.impostor.is_some(),
+                true => pipelines.impostor_sway.is_some(),
+            };
+            if built_already || !need {
+                continue;
+            }
+            let pipeline = self.build_mesh_pipeline(
                 device,
-                "weft-impostor-pipeline",
+                label,
                 false,
                 // An impostor's card (ADR-0069) has its own vertex stage.
                 "vs_impostor",
                 "fs_impostor",
                 None,
                 samples,
-                haze,
-            ));
+                Overrides { haze, wind: sway },
+            );
+            match sway {
+                false => pipelines.impostor = Some(pipeline),
+                true => pipelines.impostor_sway = Some(pipeline),
+            }
             built = true;
         }
         if pipelines.terrain.is_none() && needs.terrain {
@@ -852,7 +951,7 @@ impl PipelineCache {
                     Some(wgpu::Face::Back),
                     Some((true, wgpu::CompareFunction::Less)),
                     samples,
-                    haze,
+                    Overrides { haze, wind: false },
                 )
             };
             pipelines.terrain = Some(build("weft-terrain-pipeline", "fs_terrain"));
@@ -863,8 +962,54 @@ impl PipelineCache {
         if built {
             self.main.insert((samples, haze), pipelines.clone());
         }
-        self.needs = Some((cache.list, needs));
+        self.needs = Some((cache.list, wind, needs));
         pipelines
+    }
+
+    /// The swaying shadow pipelines (ADR-0082): every sidedness and cutout
+    /// of a mesh, and an impostor's, built with `WIND`.
+    fn build_sway_shadows(
+        &self,
+        device: &wgpu::Device,
+    ) -> ([[wgpu::RenderPipeline; 2]; 2], wgpu::RenderPipeline) {
+        let b = &self.shadow_build;
+        let wind = Overrides {
+            haze: false,
+            wind: true,
+        };
+        let meshes = [false, true].map(|two_sided| {
+            [false, true].map(|cutout| {
+                let (layout, shader, fragment) = match cutout {
+                    false => (&b.layout, &b.shader, None),
+                    true => (&b.cutout_layout, &b.cutout_shader, Some("fs_cutout")),
+                };
+                build_shadow_pipeline(
+                    device,
+                    "weft-sway-shadow-pipeline",
+                    layout,
+                    shader,
+                    "vs_main",
+                    fragment,
+                    vertex_layout(),
+                    wgpu::DepthBiasState::default(),
+                    (!two_sided).then_some(wgpu::Face::Back),
+                    wind,
+                )
+            })
+        });
+        let impostor = build_shadow_pipeline(
+            device,
+            "weft-impostor-sway-shadow-pipeline",
+            &b.cutout_layout,
+            &b.cutout_shader,
+            "vs_impostor_shadow",
+            Some("fs_impostor_shadow"),
+            vertex_layout(),
+            wgpu::DepthBiasState::default(),
+            None,
+            wind,
+        );
+        (meshes, impostor)
     }
 
     /// The mesh, sky, and particle pipelines for a main pass with
@@ -894,6 +1039,7 @@ impl PipelineCache {
                     skinned,
                     two_sided: false,
                     faded: false,
+                    sway: false,
                 };
                 meshes.insert(key, self.mesh_pipeline(device, key, samples, haze));
             }
@@ -943,11 +1089,12 @@ impl PipelineCache {
             None,
             Some((false, wgpu::CompareFunction::Less)),
             samples,
-            haze,
+            Overrides { haze, wind: false },
         );
         let pipelines = MainPipelines {
             meshes,
             impostor: None,
+            impostor_sway: None,
             terrain: None,
             terrain_faded: None,
             sky,
@@ -967,8 +1114,9 @@ impl PipelineCache {
     ) -> Vec<Option<u32>> {
         prepared
             .map(|(d, p)| {
-                let material = frame.material(d.material_uniform());
-                Some(classes.id(self.shadow_key(d, p, material, 0)?))
+                // Light probes see the world still (ADR-0082).
+                let material = frame.material(d.material_uniform(false));
+                Some(classes.id(self.shadow_key(d, p, material, 0, false)?))
             })
             .collect()
     }
@@ -977,23 +1125,31 @@ impl PipelineCache {
     /// `None` for one that casts no shadow: depth only (`depth_only` for
     /// its material), so every caster of a mesh is one class whatever its
     /// material, or a cutout's alpha test with its textures and `material`
-    /// (ADR-0048); unculled when two-sided (ADR-0049, ADR-0053).
+    /// (ADR-0048); unculled when two-sided (ADR-0049, ADR-0053). With
+    /// `wind`, a `Sway`'s mesh bends (ADR-0082), through the swaying
+    /// pipelines, which read its material for the sway, so it's never
+    /// depth only.
     pub(super) fn shadow_key(
         &self,
         d: &Drawable,
         p: &Prepared,
         material: u32,
         depth_only: u32,
+        wind: bool,
     ) -> Option<DrawKey> {
         if !d.casts_shadow {
             return None;
         }
         let cutout = d.alpha_mode == AlphaMode::Mask;
         let two_sided = d.double_sided || d.two_sided_shadow;
-        let sided = &self.shadow[two_sided as usize];
-        let pipeline = match d.impostor {
-            Some(_) => &self.impostor_shadow,
-            None => &sided[cutout as usize][p.joints.is_some() as usize],
+        let sway = d.sways(wind);
+        let pipeline = match (d.impostor, sway, &self.sway_shadow) {
+            (Some(_), true, Some((_, impostor))) => impostor,
+            (Some(_), _, _) => &self.impostor_shadow,
+            (None, true, Some((meshes, _))) => &meshes[two_sided as usize][cutout as usize],
+            (None, _, _) => {
+                &self.shadow[two_sided as usize][cutout as usize][p.joints.is_some() as usize]
+            }
         };
         Some(DrawKey {
             pipeline: pipeline.clone(),
@@ -1002,7 +1158,7 @@ impl PipelineCache {
             count: p.count,
             textures: cutout.then(|| p.textures.clone()),
             joints: p.joints.clone(),
-            material: if cutout { material } else { depth_only },
+            material: if cutout || sway { material } else { depth_only },
         })
     }
 
@@ -1047,23 +1203,36 @@ impl PipelineCache {
 
 /// Each prepared drawable's main-pass pipeline: its alpha mode's
 /// (ADR-0048), skinned or not, unculled for a double-sided material
-/// (ADR-0049), which `main_pipelines_for_drawables` built.
+/// (ADR-0049), bent by the wind for a `Sway` while there's `wind`
+/// (ADR-0082), which `main_pipelines_for_drawables` built.
 pub(super) fn main_pipeline<'p>(
     pipelines: &'p MainPipelines,
     drawable: &Drawable,
     skinned: bool,
+    wind: bool,
 ) -> &'p wgpu::RenderPipeline {
+    let sway = drawable.sways(wind);
     if drawable.impostor.is_some() {
-        return pipelines.impostor.as_ref().expect("built for impostors");
+        return impostor_pipeline(pipelines, sway);
     }
     if drawable.terrain.is_some() {
         return pipelines.terrain.as_ref().expect("built for terrain");
+    }
+    if sway {
+        return &pipelines.meshes[&MeshPipelineKey {
+            alpha_mode: drawable.alpha_mode,
+            skinned: false,
+            two_sided: drawable.double_sided,
+            faded: false,
+            sway: true,
+        }];
     }
     let key = MeshPipelineKey {
         alpha_mode: drawable.alpha_mode,
         skinned,
         two_sided: false,
         faded: false,
+        sway: false,
     };
     let two_sided = MeshPipelineKey {
         two_sided: true,
@@ -1082,9 +1251,11 @@ pub(super) fn main_pipeline<'p>(
 pub(super) fn faded_pipeline<'p>(
     pipelines: &'p MainPipelines,
     drawable: &Drawable,
+    wind: bool,
 ) -> &'p wgpu::RenderPipeline {
+    let sway = drawable.sways(wind);
     if drawable.impostor.is_some() {
-        return pipelines.impostor.as_ref().expect("built for impostors");
+        return impostor_pipeline(pipelines, sway);
     }
     if drawable.terrain.is_some() {
         return pipelines.terrain_faded.as_ref().expect("built for terrain");
@@ -1094,5 +1265,16 @@ pub(super) fn faded_pipeline<'p>(
         skinned: false,
         two_sided: drawable.double_sided,
         faded: true,
+        sway,
     }]
+}
+
+/// An impostor's pipeline (ADR-0069), its card bent by the wind when it
+/// sways (ADR-0082).
+fn impostor_pipeline(pipelines: &MainPipelines, sway: bool) -> &wgpu::RenderPipeline {
+    let pipeline = match sway {
+        true => &pipelines.impostor_sway,
+        false => &pipelines.impostor,
+    };
+    pipeline.as_ref().expect("built for impostors")
 }

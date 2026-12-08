@@ -141,6 +141,7 @@ mod tests {
                 "sky_color",
                 "sun_disc_intensity",
                 "sun_disc_size",
+                "wind",
             ]
         );
         assert_eq!(
@@ -171,6 +172,17 @@ mod tests {
         );
         assert_eq!(environment["haze"]["density"], 0.0);
         assert_eq!(environment["haze"]["color"], "sky");
+        // So is the wind (ADR-0082).
+        assert_eq!(
+            environment["wind"],
+            serde_json::json!({
+                "strength": 0.0,
+                "direction": [1.0, 0.0],
+                "gust": 0.5,
+                "gust_size": 40.0,
+                "gust_speed": 6.0,
+            })
+        );
         assert_eq!(
             dumped["audio"],
             serde_json::json!({ "master": 1.0, "music": 1.0, "sfx": 1.0 })

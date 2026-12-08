@@ -1,0 +1,53 @@
+# Wind sway (ADR-0082): three posts bend in a breeze blowing toward +x,
+# rooted at the ground, each on its own phase, and their shadows with
+# them; the stone beside them has no Sway and stays put. The built-in
+# cube runs from -0.5 to 0.5, so a post's Sway starts at its base (-0.5)
+# and reaches its top a metre (of the mesh's own space) above; the
+# Transform's scale stretches it to 3 m.
+
+[environment.wind]
+strength = 0.6
+direction = [1.0, 0.2]
+gust = 0.4
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 2.0, 7.0] }
+components.Camera = { target = [0.0, 1.5, 0.0], fov_y_degrees = 50.0 }
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.4, -1.0, -0.5], color = [1.0, 0.96, 0.9], intensity = 3.0, casts_shadow = true }
+
+[[entity]]
+name = "ground"
+components.Transform = { scale = [20.0, 1.0, 20.0] }
+components.MeshRef = { mesh = "plane" }
+components.Material = { color = [0.45, 0.5, 0.35], roughness = 0.9 }
+
+[prefab.post]
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.55, 0.35, 0.2], roughness = 0.8 }
+components.Sway = { base = -0.5, height = 1.0, bend = 0.25, flutter = 0.02, frequency = 0.6 }
+
+[[entity]]
+name = "post_a"
+prefab = "post"
+components.Transform = { position = [-2.0, 1.5, 0.0], scale = [0.3, 3.0, 0.3] }
+
+[[entity]]
+name = "post_b"
+prefab = "post"
+components.Transform = { position = [0.0, 1.5, -1.0], scale = [0.3, 3.0, 0.3] }
+
+[[entity]]
+name = "post_c"
+prefab = "post"
+components.Transform = { position = [2.0, 1.5, 0.5], scale = [0.3, 3.0, 0.3] }
+
+[[entity]]
+name = "stone"
+components.Transform = { position = [1.0, 0.3, 2.0], scale = [0.6, 0.6, 0.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.5, 0.5, 0.52], roughness = 0.9 }

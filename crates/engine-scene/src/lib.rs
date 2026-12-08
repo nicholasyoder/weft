@@ -118,6 +118,7 @@ pub fn load_reaching(
         sun_disc_intensity: scene.environment.sun_disc_intensity,
         ground_albedo: scene.environment.ground_albedo,
         haze: scene.environment.haze,
+        wind: scene.environment.wind,
     });
 
     for entity in entities {

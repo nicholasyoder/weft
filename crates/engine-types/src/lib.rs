@@ -18,6 +18,7 @@ pub mod input;
 pub mod joint_palette;
 pub mod mouse;
 pub mod scatter;
+pub mod sway;
 pub mod terrain;
 pub mod transform;
 
@@ -25,7 +26,7 @@ pub use assets_dir::AssetsDir;
 pub use audio_events::{SoundEvent, SoundEventQueue};
 pub use audio_settings::AudioSettings;
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
-pub use environment_settings::{EnvironmentSettings, Haze, HazeColor};
+pub use environment_settings::{EnvironmentSettings, Haze, HazeColor, Wind};
 pub use ground::{GroundAnchor, Grounded, MAX_GROUNDED_FEET};
 pub use input::{Input, KeyCode, MouseButton};
 pub use joint_palette::JointPalette;
@@ -33,5 +34,6 @@ pub use mouse::MouseDelta;
 pub use scatter::{
     Scatter, ScatterPlacement, ScatterSummary, DEFAULT_SCATTER_CELL, MAX_SCATTER_PLACEMENTS,
 };
+pub use sway::{Sway, MAX_SWAY_FREQUENCY, MIN_SWAY_FREQUENCY};
 pub use terrain::{Terrain, TerrainLayer, MAX_TERRAIN_LAYERS};
 pub use transform::Transform;

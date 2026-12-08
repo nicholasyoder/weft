@@ -739,6 +739,7 @@ impl Game {
             assets_dir,
             to,
             environment,
+            sim.tick as f64 * f64::from(sim.dt),
             repeat,
         )
         .map_err(|e| CliError::from_render_error(&e))

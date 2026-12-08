@@ -410,6 +410,7 @@ pub(crate) fn terrain_drawables(
                     chunk: chunk as u32,
                 }),
                 cluster: None,
+                sway: None,
             });
         }
     }

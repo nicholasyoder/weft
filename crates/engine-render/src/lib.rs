@@ -23,7 +23,7 @@ pub use components::{
     MeshLod, MeshRef, Text, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE,
     LOD_MIN_RATIO, MAX_IMPOSTOR_VIEWS, MAX_LOD_LEVELS,
 };
-pub use engine_core::{EnvironmentSettings, Haze, HazeColor};
+pub use engine_core::{EnvironmentSettings, Haze, HazeColor, Sway, Wind};
 pub use error::RenderError;
 pub use gpu::{
     render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE, MAX_LIGHT_PROBES,
@@ -74,6 +74,9 @@ pub struct RenderReport {
 /// inside this crate. `assets_dir` is where `MeshKind::Asset`/textured
 /// `Material` content hashes are resolved from. Renders `repeat.frames`
 /// frames (at least one); the image and the stats are the last one's.
+/// `sim_time` is the world's time in seconds (`tick × dt`), which the wind
+/// follows (ADR-0082).
+#[allow(clippy::too_many_arguments)]
 pub fn render_scene_to_png(
     world: &hecs::World,
     width: u32,
@@ -81,10 +84,12 @@ pub fn render_scene_to_png(
     assets_dir: &Path,
     path: &Path,
     environment: EnvironmentSettings,
+    sim_time: f64,
     repeat: FrameRepeat,
 ) -> Result<RenderReport, RenderError> {
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN)?;
     ctx.set_gpu_timing(repeat.gpu);
+    ctx.set_sim_time(sim_time);
     let mut timings = Vec::new();
     let mut image = None;
     for _ in 0..repeat.frames.max(1) {

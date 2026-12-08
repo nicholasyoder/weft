@@ -8,7 +8,7 @@ use super::lighting::{light_direction, LightingBindings, Lights, SpotCone};
 use super::uniforms::{GpuShadowView, LightingUniforms};
 use super::DEPTH_FORMAT;
 use crate::batch::{
-    frustum_planes, Batch, DrawKey, FrameDraws, PassStats, ViewUniform, WorldBounds,
+    frustum_planes, Batch, DrawKey, FrameDraws, PassStats, ViewUniform, WindFrame, WorldBounds,
 };
 use crate::components::{Light, LightKind};
 use crate::drawables::{
@@ -441,6 +441,8 @@ pub(super) struct ShadowCasters<'a> {
     /// seen (`cascade_receivers`, ADR-0076); empty to draw every caster in
     /// a cascade's frustum (a light probe's capture).
     pub(super) receivers: &'a [CascadeReceivers],
+    /// The wind its swaying casters bend in (ADR-0082); zero for none.
+    pub(super) wind: WindFrame,
 }
 
 /// Every shadow view's batches (ADR-0051, ADR-0052, ADR-0055): each
@@ -467,6 +469,7 @@ pub(super) fn shadow_view_batches(
             let view = frame.view(ViewUniform {
                 view_proj: view_proj.to_cols_array_2d(),
                 camera_pos: [0.0; 4],
+                wind: casters.wind,
             });
             let planes = frustum_planes(*view_proj);
             let receivers = match layer {

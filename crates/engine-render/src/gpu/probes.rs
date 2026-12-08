@@ -13,6 +13,7 @@ use super::uniforms::{GpuProbe, GpuShadowView, LightingUniforms};
 use super::{RenderContext, DEPTH_FORMAT};
 use crate::batch::{
     frustum_planes, Batch, Classes, DrawBuffers, DrawKey, FrameDraws, PassStats, ViewUniform,
+    WindFrame,
 };
 use crate::drawables::{
     count_view, encode_visible, part_numbers, Drawable, DrawableCache, LodEye, WorldLod, INDEX_MASK,
@@ -497,6 +498,7 @@ impl RenderContext {
                 has_lod: lod.iter().any(Option::is_some),
                 eye: &shadow_eye,
                 receivers: &[],
+                wind: WindFrame::default(),
             },
             &shadow_targets,
             &mut frame,
@@ -523,7 +525,7 @@ impl RenderContext {
                 count: p.count,
                 textures: Some(p.textures.clone()),
                 joints: p.joints.clone(),
-                material: frame.material(d.material_uniform()),
+                material: frame.material(d.material_uniform(false)),
             }));
         }
         let mut face_draws: Vec<(u32, Vec<Batch>)> = Vec::with_capacity(6 * probes.len());
@@ -536,6 +538,8 @@ impl RenderContext {
                 let view = frame.view(ViewUniform {
                     view_proj: view_proj.to_cols_array_2d(),
                     camera_pos: [probe.center.x, probe.center.y, probe.center.z, 1.0],
+                    // Light probes see the world still (ADR-0082).
+                    wind: WindFrame::default(),
                 });
                 let planes = frustum_planes(view_proj);
                 let visible: Vec<u32> = prepared
