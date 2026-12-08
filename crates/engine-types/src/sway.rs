@@ -20,9 +20,11 @@ pub const MAX_SWAY_FREQUENCY: f32 = 5.0;
 /// phase, growing with its height: needles and fronds. All in the mesh's
 /// metres, scaled with its `Transform`.
 ///
-/// The parts of one thing must sway alike, so give them the same `Sway`
-/// (on the part that places a kit's module, it reaches every mesh the
-/// module spawns). A collider-only part needs none.
+/// The parts of one thing must sway alike, so a `Sway` belongs to a
+/// placement, like `Scatter`: on a multi-part instance, or on the part
+/// that places a kit's module, it reaches every entity the placement
+/// spawns, and a part override can't set it. Put it where only meshes
+/// are spawned (a collider-only part can't have one).
 ///
 /// Fails to load (`SCENE_COMPONENT_ERROR`) with a `height` that isn't
 /// positive, a `bend` or `flutter` that's negative or more than

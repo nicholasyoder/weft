@@ -8,7 +8,7 @@ use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCac
 use super::post::FrameTargets;
 use super::resources::live_skinned;
 use super::shadows::{cascade_receivers, encode_shadow_passes, shadow_view_batches, ShadowCasters};
-use super::shadows::{ShadowTarget, ShadowViewDraws};
+use super::shadows::{ShadowLayer, ShadowTarget, ShadowViewDraws};
 use super::timing::{lap, GpuTimer, Mark, Section};
 use super::RenderContext;
 use crate::batch::{
@@ -151,7 +151,23 @@ impl RenderContext {
             self.shared.draw_stride,
         );
         cpu.prepare += lap(since);
-        let views = view_batches(cache, scene, wind_frame, &shadow_targets, &mut self.stats);
+        // Each shadow view's wind, its time stepped by its distance.
+        let shadow_winds: Vec<WindFrame> = match &scene.wind {
+            Some(w) => shadow_targets
+                .iter()
+                .map(|(_, _, _, layer)| {
+                    self::wind_frame(w, shadow_wind_time(self.sim_time, *layer))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let views = view_batches(
+            cache,
+            scene,
+            (wind_frame, &shadow_winds),
+            &shadow_targets,
+            &mut self.stats,
+        );
         let tables = cache.tables.as_ref().expect("built by frame_tables");
         let draw_bind_group = DrawBuffers::upload(
             &mut self.main_draws,
@@ -289,7 +305,7 @@ struct ViewBatches {
 fn view_batches(
     cache: &mut DrawableCache,
     scene: &ExtractedScene,
-    wind: WindFrame,
+    (wind, shadow_winds): (WindFrame, &[WindFrame]),
     shadow_targets: &[ShadowTarget],
     stats: &mut RenderStats,
 ) -> ViewBatches {
@@ -384,22 +400,20 @@ fn view_batches(
             has_lod: tables.has_lod,
             eye: &shadow_eye,
             receivers: &receivers,
-            wind,
+            winds: shadow_winds,
         },
         shadow_targets,
         &mut frame,
         &mut stats.shadow,
         Some((memos, &shadow_input)),
     );
-    // A layer that draws a swaying caster holds this moment's bend
+    // A layer that draws a swaying caster holds its moment's bend
     // (ADR-0082): it's drawn again when the wind or its time moves.
     let mut shadow = shadow;
-    if scene.wind.is_some() {
-        let words: &[u32] = bytemuck::cast_slice(std::slice::from_ref(&wind));
-        for ((_, _, batches, _), stamps) in &mut shadow {
-            if batches.iter().any(|b| tables.shadow_sway[b.class as usize]) {
-                stamps.extend(words.iter().map(|&w| u64::from(w)));
-            }
+    for (((_, _, batches, _), stamps), wind) in shadow.iter_mut().zip(shadow_winds) {
+        if batches.iter().any(|b| tables.shadow_sway[b.class as usize]) {
+            let words: &[u32] = bytemuck::cast_slice(std::slice::from_ref(wind));
+            stamps.extend(words.iter().map(|&w| u64::from(w)));
         }
     }
     ViewBatches {
@@ -979,6 +993,27 @@ pub(super) fn candidates(classes: &[Option<u32>], level: &[u8]) -> u32 {
         .count() as u32
 }
 
+/// The time a shadow view's swaying casters bend at (ADR-0082): the
+/// sim's, held for a step that doubles with each sun cascade out (1/60 s
+/// for the nearest and a local light's, then 1/30, 1/15 and 1/7.5 s), so
+/// a far cascade, whose texels hardly resolve the bend, is drawn again
+/// on one tick in 2, 4 or 8 rather than on every one. The steps are
+/// staggered so the cascades seldom redraw on the same tick. A function
+/// of the time alone, so a frame still is of its world and tick.
+fn shadow_wind_time(time: f64, layer: ShadowLayer) -> f64 {
+    const TICK: f64 = 1.0 / 60.0;
+    let (ticks, offset) = match layer {
+        ShadowLayer::Cascade(0) | ShadowLayer::Local(_) => return time,
+        ShadowLayer::Cascade(1) => (2.0, 0.0),
+        ShadowLayer::Cascade(2) => (4.0, 1.0),
+        ShadowLayer::Cascade(_) => (8.0, 3.0),
+    };
+    let step = TICK * ticks;
+    // A hair over each tick, so a time of `n × dt` in f32 lands in step.
+    let shifted = time / TICK + 1e-3 - offset;
+    (shifted / ticks).floor() * step + offset * TICK
+}
+
 /// The frame's wind as the shaders read it (ADR-0082), at `time` seconds
 /// of the sim. The gusts' phases are taken modulo a cycle in `f64`, and
 /// the time modulo `WIND_TIME_PERIOD`, so both stay smooth and exact in
@@ -1007,5 +1042,32 @@ pub(super) fn wind_frame(wind: &engine_core::Wind, time: f64) -> WindFrame {
             phase(sizes[1]),
         ],
         time: [time.rem_euclid(WIND_TIME_PERIOD) as f32, 0.0, 0.0, 0.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ticks on which each layer's wind time moves, over 16 ticks of a
+    /// 60 Hz sim (its `dt` an `f32`, as a `Sim`'s is).
+    fn moves(layer: ShadowLayer) -> Vec<u32> {
+        let time = |tick: u32| f64::from(tick) * f64::from(1.0f32 / 60.0);
+        (1..17)
+            .filter(|&t| shadow_wind_time(time(t), layer) != shadow_wind_time(time(t - 1), layer))
+            .collect()
+    }
+
+    #[test]
+    fn far_cascades_bend_in_staggered_steps() {
+        assert_eq!(moves(ShadowLayer::Cascade(0)), (1..17).collect::<Vec<_>>());
+        assert_eq!(moves(ShadowLayer::Local(3)), (1..17).collect::<Vec<_>>());
+        assert_eq!(moves(ShadowLayer::Cascade(1)), [2, 4, 6, 8, 10, 12, 14, 16]);
+        assert_eq!(moves(ShadowLayer::Cascade(2)), [1, 5, 9, 13]);
+        assert_eq!(moves(ShadowLayer::Cascade(3)), [3, 11]);
+        // Each step holds the time it started at.
+        let t = 7.0 / 60.0;
+        assert!((shadow_wind_time(t, ShadowLayer::Cascade(2)) - 5.0 / 60.0).abs() < 1e-9);
+        assert!((shadow_wind_time(t, ShadowLayer::Cascade(3)) - 3.0 / 60.0).abs() < 1e-9);
     }
 }

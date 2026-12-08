@@ -498,7 +498,7 @@ impl RenderContext {
                 has_lod: lod.iter().any(Option::is_some),
                 eye: &shadow_eye,
                 receivers: &[],
-                wind: WindFrame::default(),
+                winds: &[],
             },
             &shadow_targets,
             &mut frame,

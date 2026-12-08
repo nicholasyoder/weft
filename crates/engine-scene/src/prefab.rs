@@ -32,9 +32,15 @@ const GROUNDED: &str = "Grounded";
 /// prefab) can set it and every entity it spawns is scattered alike.
 const SCATTER: &str = "Scatter";
 
+/// Bends a placement in the wind (ADR-0082). Like `Scatter`, it belongs to
+/// a placement: the meshes of one thing sway alike, so a multi-part
+/// instance (or a part placing a kit's module) sets it for every entity
+/// it spawns.
+const SWAY: &str = "Sway";
+
 /// The components that belong to a placement rather than to one entity.
 fn placement(component: &str) -> bool {
-    component == TRANSFORM || component == GROUNDED || component == SCATTER
+    component == TRANSFORM || component == GROUNDED || component == SCATTER || component == SWAY
 }
 
 type Components = BTreeMap<String, toml::Value>;
@@ -688,6 +694,10 @@ fn layer(
     // an outer frame's fields winning; it has no anchor.
     if let Some(scatter) = merge_frames(frames, SCATTER) {
         components.insert(SCATTER.to_string(), scatter);
+    }
+    // So does `Sway` (ADR-0082).
+    if let Some(sway) = merge_frames(frames, SWAY) {
+        components.insert(SWAY.to_string(), sway);
     }
     let Some(innermost) = frames.iter().rposition(|f| f.contains_key(GROUNDED)) else {
         return Ok((components, None));

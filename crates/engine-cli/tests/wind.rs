@@ -248,3 +248,82 @@ fn bad_wind_or_sway_fails_with_stable_codes() {
     assert_eq!(error["code"], "SCENE_COMPONENT_CONFLICT", "{error}");
     assert_eq!(error["context"]["component"], "Sway", "{error}");
 }
+
+/// A `Sway` belongs to a placement, like `Scatter`: on a multi-part
+/// instance (or a part placing a kit's module) it reaches every entity
+/// the placement spawns, an instance's fields over the prefab's, and a
+/// part override can't set it.
+#[test]
+fn a_sway_reaches_every_part_of_its_placement() {
+    let prefab = "[[prefab.shrub.part]]\nname = \"stem\"\n\
+                  components.MeshRef = { mesh = \"cube\" }\n\
+                  components.Material = { color = [0.3, 0.2, 0.1] }\n\
+                  [[prefab.shrub.part]]\nname = \"leaves\"\n\
+                  components.Transform = { position = [0.0, 1.0, 0.0] }\n\
+                  components.MeshRef = { mesh = \"sphere\" }\n\
+                  components.Material = { color = [0.2, 0.5, 0.1] }\n\
+                  [prefab.bush]\ncomponents.Sway = { height = 2.0, bend = 0.2, frequency = 0.5 }\n\
+                  [[prefab.bush.part]]\nname = \"shrub\"\nprefab = \"shrub\"\n";
+    let write = |instance: &str| {
+        let path = scratch_dir().join("scene.toml");
+        std::fs::write(
+            &path,
+            format!("{prefab}\n[[entity]]\nname = \"b\"\nprefab = \"bush\"\n{instance}"),
+        )
+        .unwrap();
+        path
+    };
+    let path = write("components.Transform = {}\ncomponents.Sway = { bend = 0.4 }\n");
+    let output = engine()
+        .args([
+            "inspect",
+            "--scene",
+            path.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let sways: Vec<_> = json["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["components"]["SceneName"].clone(),
+                e["components"]["Sway"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(sways.len(), 2, "{sways:?}");
+    for (name, sway) in sways {
+        assert_eq!(
+            sway["bend"],
+            serde_json::json!(0.4000000059604645),
+            "{name}"
+        );
+        assert_eq!(sway["height"], 2.0, "{name}");
+        assert_eq!(sway["frequency"], 0.5, "{name}");
+    }
+    let path = write(
+        "components.Transform = {}\n[entity.parts.\"shrub/leaves\".components.Sway]\nheight = 1.0\nbend = 0.1\n",
+    );
+    let mut cmd = engine();
+    cmd.args([
+        "inspect",
+        "--scene",
+        path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    let error = error(cmd);
+    assert_eq!(error["code"], "SCENE_PREFAB_INSTANCE_ERROR", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("Sway"),
+        "{error}"
+    );
+}

@@ -441,8 +441,9 @@ pub(super) struct ShadowCasters<'a> {
     /// seen (`cascade_receivers`, ADR-0076); empty to draw every caster in
     /// a cascade's frustum (a light probe's capture).
     pub(super) receivers: &'a [CascadeReceivers],
-    /// The wind its swaying casters bend in (ADR-0082); zero for none.
-    pub(super) wind: WindFrame,
+    /// The wind each target's swaying casters bend in (ADR-0082), by
+    /// target; empty for none.
+    pub(super) winds: &'a [WindFrame],
 }
 
 /// Every shadow view's batches (ADR-0051, ADR-0052, ADR-0055): each
@@ -469,7 +470,7 @@ pub(super) fn shadow_view_batches(
             let view = frame.view(ViewUniform {
                 view_proj: view_proj.to_cols_array_2d(),
                 camera_pos: [0.0; 4],
-                wind: casters.wind,
+                wind: casters.winds.get(i).copied().unwrap_or_default(),
             });
             let planes = frustum_planes(*view_proj);
             let receivers = match layer {
