@@ -156,3 +156,34 @@ The GPU frame and the image don't change. The alley in `play`: extract 0.40 → 
 - `engine-render`'s `kept_drawables` test also writes through `query_mut`, an entity reference, a whole-component insert and a mutable column, and hands every `Transform` out without writing any; a reused context draws each frame as a fresh one does, with the same stats.
 - Renders of the campsite (ticks 60, 300), the alley (60, 720) and the trail (the start, three more cameras, and `--frames 10 --moving`) byte-identical to the previous binary's, with identical `stats`; `inspect` dumps of all three at tick 300 byte-identical.
 - Gate: `cargo nextest run` on `engine-core`, `engine-render`, `engine-cli`, `engine-mcp`, `campsite`, `alley`, `trail` and `sandbox`, doc-tests, clippy `-D warnings` and fmt are clean; hecs's own tests pass on the vendored copy.
+
+## Phase 83 — Instanced scatter — **done** (2026-12-07)
+
+**Goal**: the "Trail M2 blockers" item "Instanced scatter": placements of a mesh with no entity each, for foliage by the ten thousand, declared in a scene, Grounded on the terrain, culled and drawn as instances with levels of detail, costing CPU per batch rather than per placement; and the trail's 3,408 ferns moved onto it (*trail P9, P19*). See [ADR-0078](../decisions/0078-instanced-scatter-placements-without-entities-culled-by-cell.md).
+
+- **First, ground cover as entities again, on current main** (the parked branch `trail-p19-groundcover`, d1aa1f7, its scenes loaded by the current binary; the branch is untouched). Its 1,332 verge patches add ~0.1 ms of `cull` walking (2.19–2.27 → 2.28–2.38 ms), ~0.02 standing and 0.2–0.25 ms of GPU: since phase 82 they're no longer expensive. A covered floor, 10,902 patches (the branch's generator with the far floor kept: 3,218 grass, 7,548 moss, 136 branch piles), is 22,937 drawables and adds 1.1–1.2 ms of `cull` walking and 0.35 standing. — **measured**
+- **`Scatter { placements, cell }`** (`engine-types`): rows of `[x, y, z, yaw?, scale?]`; placement `p` draws the entity's `MeshRef` and `Material` at `p · Transform`. A placement in prefabs, like `Transform` and `Grounded`, so it reaches every part of a module. `Grounded` settles each placement (`context.placement` when one is off the terrain). Dumped as `{placements, cell, bounds, digest}`. `ComponentRegistry::exclude` and `SCENE_COMPONENT_CONFLICT` refuse what would act once at the entity (bodies, lights, sounds, cameras, ...). — **done**
+- **Cells**: the placements grouped into square cells on the world grid (64 m by default); each cell and level is one kept drawable whose matrices are appended to the model table, so a visible-list entry names a placement and the shaders are unchanged. A view culls a cell, then each placement in a cell it sees by its own bounds; a cell's screen-size bounds decide its level for every placement unless it straddles a switch. It draws exactly what entities at the placements would (pixels, levels, crossfades, shadows, impostors). — **done**
+- **Found on the way**: the memos kept visible entries across a rebuild that moved the appended matrices (a reused context panicked when a scatter's cells changed), so the tables now carry a layout generation that a memo checks. And the draw buffers copied and uploaded the whole model table every frame: it's now kept and uploaded only when it changes, the trail's standing `cull` 0.18 → 0.06 ms with or without a scatter (half of review 4.1's second item). — **done**
+- **The trail's ferns** are four scatters, one per variant, from the generator (`assets-src/hillside.py`), the rest of the scene regenerating byte for byte; `tests/ground.rs` checks every fern placement's feet on the ground. — **done**
+- **Not done**: the ground cover itself (the next step, on the parked branch's design); colliders on scatter placements; patching a changed cell in place. — **deferred**
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720, `render --frames 30`, five cameras: start, switchback, down, top, tread; milliseconds):
+
+| | drawables | `cull` walking | `cull` standing | GPU walking |
+|---|---|---|---|---|
+| trail, previous binary | 12,035 | 2.19–2.27 | 0.18–0.20 | 12.6–15.1 |
+| trail, this binary, ferns as entities | 12,035 | 2.08–2.16 | 0.06 | 12.6–15.1 |
+| trail, ferns as scatters | 8,771 | 1.59–1.81 | 0.04–0.06 | 12.6–15.1 |
+| + the 10,902-patch floor as entities | 22,937 | 2.87–2.93 | 0.09 | 13.1–15.4 |
+| + the same floor as four scatters (64 m) | 12,428 | 2.23–2.30 | 0.06 | 12.9–15.3 |
+
+With the ferns as scatters, main and shadow draws and instances are identical to the entities' at every camera, and each image differs in 0.02–0.18% of its pixels (the turns are now written as yaw to 5 decimals). `trail play`, standing at the start for 900 ticks in a window (vsync'd, 59.9 fps both): `cull` 2.05 → 1.65 ms, GPU 13.45 ms both. Cell size on the dense floor (walking `cull`, before the placements were tested one by one): 8 m 3.2–4.3, 16 m 2.7–3.1, 32 m 2.4–2.5, 64 m 2.25, 128 m 2.2–2.3, 512 m 2.3. Screenshots: `games/trail/screenshots/2026-12-07-scatter-before*.jpg` and `2026-12-07-scatter*.jpg`.
+
+**Definition of done**:
+- `engine-types`: rows, defaults and refusals; the summary's digest follows every bit. `engine-scene`: `first_conflict`.
+- New `crates/engine-render/tests/scatter.rs`: a scatter draws exactly what an entity at each placement draws, at 1 m, 12 m and 1,000 m cells (pixels, levels, crossfades, instances, shadow instances, `scatter_cells`); the entity's `Transform` poses the mesh in every placement; a reused context draws as a fresh one does as the camera walks and the placements change; bad scatters are `RENDER_INVALID_SCATTER`. `impostor.rs`: a scattered impostor draws as entities do. Unit tests: a cell's judgment against per-placement selection over 400 random cells and eyes; per-placement culling; cell order.
+- New `crates/engine-cli/tests/scatter.rs`: the dump's summary and digest, `engine test`, a prefab's parts, `Grounded` per placement and `SCENE_GROUND_OFF_TERRAIN`'s `placement`, `render`'s `scatter_cells`, `SCENE_COMPONENT_ERROR`, `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT`.
+- Renders of the campsite and the alley (ticks 60 and 720) byte-identical to the previous binary's, with identical `stats`; the trail's five cameras with its ferns as entities byte-identical too.
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
+
