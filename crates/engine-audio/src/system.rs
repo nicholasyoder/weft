@@ -8,7 +8,7 @@ use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, AudioSettings, Camera, SoundEventQueue, Transform};
 use glam::Vec3;
 use kira::sound::static_sound::StaticSoundData;
-use kira::{Frame, Tween};
+use kira::Frame;
 use lru::LruCache;
 
 /// Fixed capacity for `AudioCache::clips`, mirroring
@@ -18,7 +18,7 @@ use lru::LruCache;
 const CLIP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 use crate::backend::{AudioBackend, VoiceHandle};
-use crate::components::{AudioSource, AudioSpatial, SoundsPlayed};
+use crate::components::{AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use crate::error::AudioError;
 use crate::spatial::{hear, Listener};
 
@@ -37,12 +37,18 @@ fn audio_error_to_system_error(e: AudioError) -> SystemError {
     SystemError::new(e.code(), e.to_string())
 }
 
-/// A started `AudioSource`: its voice, if a backend is playing it, and the
-/// volume it started at (`AudioSource.volume` times its groups), which a
-/// placed voice keeps while its gain changes (ADR-0062).
+/// A started `AudioSource`: its voice, if a backend is playing it, and what
+/// it's playing, compared with the component every tick (ADR-0080).
 struct Started {
     voice: Option<VoiceHandle>,
+    /// `AudioSource.volume` times its groups. A placed voice keeps it while
+    /// its gain changes (ADR-0062).
     volume: f32,
+    clip: String,
+    looping: bool,
+    /// Whether it has an `AudioSpatial`: a placed voice plays a mono
+    /// mixdown of the clip, so it can't become unplaced in place.
+    placed: bool,
 }
 
 /// A placed one-shot still sounding: it stays where it fired, and is
@@ -132,18 +138,23 @@ impl AudioCache {
     }
 
     /// Mirrors `engine-physics`'s `evict_despawned`/ADR-0011: stops and
-    /// forgets any tracked entity no longer present in `world`, in
-    /// `Entity::to_bits()` order. Unlike the physics version, this also
-    /// needs `backend` — a `VoiceHandle::Mix` id only means something
-    /// through the live `Mixdown` it was issued from (the live backend's
-    /// `StaticSoundHandle` is self-contained and needs no such lookup).
-    /// Placed one-shots that have run out are forgotten too.
-    fn evict_despawned(&mut self, world: &hecs::World, backend: Option<&mut AudioBackend>) {
+    /// forgets any tracked entity no longer present in `world`, or that no
+    /// longer has an `AudioSource` (ADR-0080), in `Entity::to_bits()`
+    /// order. Returns the ones still in the world, whose `AudioHeard` goes
+    /// with their voice. Unlike the physics version, this also needs
+    /// `backend` — a `VoiceHandle::Mix` id only means something through the
+    /// live `Mixdown` it was issued from. Placed one-shots that have run
+    /// out are forgotten too.
+    fn evict_stale(
+        &mut self,
+        world: &hecs::World,
+        mut backend: Option<&mut AudioBackend>,
+    ) -> Vec<hecs::Entity> {
         let mut stale: Vec<hecs::Entity> = self
             .started
             .keys()
             .copied()
-            .filter(|e| !world.contains(*e))
+            .filter(|e| !world.satisfies::<&AudioSource>(*e).unwrap_or(false))
             .collect();
         stale.sort_by_key(|e| e.to_bits());
 
@@ -151,24 +162,23 @@ impl AudioCache {
             self.one_shots
                 .retain(|shot| backend.is_playing(&shot.voice));
         }
-        let mut mixdown = match backend {
-            Some(AudioBackend::Mix(mixdown)) => Some(mixdown),
-            _ => None,
-        };
-        for entity in stale {
-            if let Some(Started {
+        for &entity in &stale {
+            self.stop(entity, backend.as_deref_mut());
+        }
+        stale.retain(|e| world.contains(*e));
+        stale
+    }
+
+    /// Stops `entity`'s voice, if it has one, and forgets it.
+    fn stop(&mut self, entity: hecs::Entity, backend: Option<&mut AudioBackend>) {
+        if let (
+            Some(Started {
                 voice: Some(voice), ..
-            }) = self.started.remove(&entity)
-            {
-                match voice {
-                    VoiceHandle::Live(mut handle) => handle.stop(Tween::default()),
-                    VoiceHandle::Mix(id) => {
-                        if let Some(mixdown) = mixdown.as_deref_mut() {
-                            mixdown.stop_voice(id);
-                        }
-                    }
-                }
-            }
+            }),
+            Some(backend),
+        ) = (self.started.remove(&entity), backend)
+        {
+            backend.stop(voice);
         }
     }
 }
@@ -285,9 +295,9 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     let state = args.resources.get_or_insert_with(AudioState::default);
     let mut listener = ListenerLookup(None);
 
-    state
-        .cache
-        .evict_despawned(args.world, state.backend.as_mut());
+    for entity in state.cache.evict_stale(args.world, state.backend.as_mut()) {
+        let _ = args.world.remove_one::<AudioHeard>(entity);
+    }
 
     // With no backend (every batch command), audio is tracking-only, as
     // ADR-0016 describes: nothing plays, so no clip is read or decoded. A
@@ -351,6 +361,23 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         .collect();
     sources.sort_by_key(|(e, _, _)| e.to_bits());
     for (entity, source, spatial) in sources {
+        let placed = spatial.is_some();
+        let volume = source.volume * settings.music * settings.master;
+        // Stopped, or now a different sound (ADR-0080): the voice ends, and
+        // one with the new clip or placement starts below.
+        let restart = state
+            .cache
+            .started
+            .get(&entity)
+            .is_some_and(|s| !source.playing || s.clip != source.clip || s.placed != placed);
+        if restart {
+            state
+                .cache
+                .stop(entity, playing.as_mut().map(|(backend, _)| &mut **backend));
+            if !source.playing {
+                let _ = args.world.remove_one::<AudioHeard>(entity);
+            }
+        }
         let started = state.cache.started.contains_key(&entity);
         if !started && !source.playing {
             continue;
@@ -365,15 +392,24 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             None => None,
         };
         if started {
-            if let (Some(heard), Some((backend, _))) = (heard, &mut playing) {
-                let entry = state.cache.started.get_mut(&entity).expect("checked above");
-                if let Some(voice) = &mut entry.voice {
-                    backend.place(voice, entry.volume, heard, args.dt);
+            let entry = state.cache.started.get_mut(&entity).expect("checked above");
+            let backend = playing.as_mut().map(|(backend, _)| &mut **backend);
+            if let (Some(voice), Some(backend)) = (&mut entry.voice, backend) {
+                // A new volume or loop applies to the playing voice.
+                if entry.volume.to_bits() != volume.to_bits() {
+                    backend.set_volume(voice, volume, placed, args.dt);
+                }
+                if entry.looping != source.looping {
+                    backend.set_looping(voice, source.looping);
+                }
+                if let Some(heard) = heard {
+                    backend.place(voice, volume, heard, args.dt);
                 }
             }
+            entry.volume = volume;
+            entry.looping = source.looping;
             continue;
         }
-        let volume = source.volume * settings.music * settings.master;
         let voice = match &mut playing {
             Some((backend, store)) => {
                 let clip = state
@@ -393,10 +429,16 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             }
             None => None,
         };
-        state
-            .cache
-            .started
-            .insert(entity, Started { voice, volume });
+        state.cache.started.insert(
+            entity,
+            Started {
+                voice,
+                volume,
+                clip: source.clip.clone(),
+                looping: source.looping,
+                placed,
+            },
+        );
     }
 
     if let Some((backend, _)) = &mut playing {
@@ -482,5 +524,177 @@ mod tests {
         // Three one-shots, and the source once.
         assert_eq!(state.dropped_sounds(), 4);
         assert!(!state.cache.started.contains_key(&source));
+    }
+
+    /// A world with one source and a camera, mixing offline.
+    struct Mixing {
+        world: hecs::World,
+        resources: engine_core::Resources,
+        rng: engine_core::rng::EngineRng,
+        tick: u64,
+    }
+
+    impl Mixing {
+        fn new(source: AudioSource, spatial: bool) -> (Self, hecs::Entity) {
+            let mut world = hecs::World::new();
+            world.spawn((
+                Transform::default(),
+                serde_json::from_str::<Camera>(r#"{"target": [0, 0, -1]}"#).unwrap(),
+            ));
+            let entity = world.spawn((source, Transform::from_position(Vec3::new(2.0, 0.0, -3.0))));
+            if spatial {
+                world.insert_one(entity, AudioSpatial::default()).unwrap();
+            }
+            let mut resources = engine_core::Resources::new();
+            resources.insert(AssetsDir("../engine-cli/tests/fixtures/assets".into()));
+            resources.insert(AudioSettings::default());
+            resources.insert(AudioState::with_backend(AudioBackend::Mix(
+                crate::mixdown::Mixdown::new(8000),
+            )));
+            let mixing = Self {
+                world,
+                resources,
+                rng: engine_core::rng::seeded(1),
+                tick: 0,
+            };
+            (mixing, entity)
+        }
+
+        fn step(&mut self) {
+            audio_step(&mut SystemArgs {
+                world: &mut self.world,
+                rng: &mut self.rng,
+                resources: &mut self.resources,
+                tick: self.tick,
+                dt: 1.0 / 60.0,
+            })
+            .unwrap();
+            self.tick += 1;
+        }
+
+        fn state(&self) -> &AudioState {
+            self.resources.get::<AudioState>().unwrap()
+        }
+
+        /// The mixdown id of `entity`'s voice, if it's playing.
+        fn voice(&self, entity: hecs::Entity) -> Option<u64> {
+            match self.state().cache.started.get(&entity)?.voice {
+                Some(VoiceHandle::Mix(id)) => Some(id),
+                _ => None,
+            }
+        }
+
+        fn mixdown(&self) -> &crate::mixdown::Mixdown {
+            match &self.state().backend {
+                Some(AudioBackend::Mix(mixdown)) => mixdown,
+                _ => unreachable!(),
+            }
+        }
+
+        /// The loudest sample of the last tick's 133 or 134.
+        fn last_tick_peak(&self) -> f32 {
+            let samples = self.mixdown().samples();
+            samples[samples.len() - 133..]
+                .iter()
+                .map(|f| f.left.abs().max(f.right.abs()))
+                .fold(0.0, f32::max)
+        }
+
+        fn source(&mut self, entity: hecs::Entity) -> hecs::RefMut<'_, AudioSource> {
+            self.world.get::<&mut AudioSource>(entity).unwrap()
+        }
+    }
+
+    fn looping_source() -> AudioSource {
+        AudioSource {
+            clip: CLIP.to_string(),
+            looping: true,
+            volume: 1.0,
+            playing: true,
+        }
+    }
+
+    /// `playing = false` stops the voice and drops `AudioHeard`; `true`
+    /// again starts it from the beginning (ADR-0080).
+    #[test]
+    fn a_source_set_not_playing_stops_and_starts_again() {
+        let (mut mix, source) = Mixing::new(looping_source(), true);
+        mix.step();
+        let first = mix.voice(source).unwrap();
+        assert!(mix.world.get::<&AudioHeard>(source).is_ok());
+
+        mix.source(source).playing = false;
+        mix.step();
+        assert!(!mix.mixdown().is_playing(first));
+        assert!(mix.voice(source).is_none());
+        assert!(mix.world.get::<&AudioHeard>(source).is_err());
+        assert_eq!(mix.last_tick_peak(), 0.0);
+
+        mix.source(source).playing = true;
+        mix.step();
+        let second = mix.voice(source).unwrap();
+        assert!(second != first && mix.mixdown().is_playing(second));
+        assert!(mix.world.get::<&AudioHeard>(source).is_ok());
+    }
+
+    /// A new clip restarts the voice; removing the component, or adding an
+    /// `AudioSpatial`, stops or restarts it too.
+    #[test]
+    fn a_new_clip_placement_or_removal_replaces_the_voice() {
+        let (mut mix, source) = Mixing::new(looping_source(), false);
+        mix.step();
+        let first = mix.voice(source).unwrap();
+        mix.source(source).clip = CLIP.to_string(); // written again, unchanged
+        mix.step();
+        assert_eq!(mix.voice(source), Some(first));
+
+        mix.world
+            .insert_one(source, AudioSpatial::default())
+            .unwrap();
+        mix.step();
+        let placed = mix.voice(source).unwrap();
+        assert!(placed != first && !mix.mixdown().is_playing(first));
+
+        mix.world.remove_one::<AudioSource>(source).unwrap();
+        mix.step();
+        assert!(!mix.mixdown().is_playing(placed));
+        assert!(mix.state().cache.started.is_empty());
+        assert!(mix.world.get::<&AudioHeard>(source).is_err());
+    }
+
+    /// A volume written later, or a group's, changes the playing voice
+    /// without restarting it; so does turning its loop off.
+    #[test]
+    fn volume_and_looping_change_the_playing_voice() {
+        let (mut mix, source) = Mixing::new(looping_source(), false);
+        for _ in 0..5 {
+            mix.step();
+        }
+        let voice = mix.voice(source).unwrap();
+        let loud = mix.last_tick_peak();
+        assert!(loud > 0.0);
+
+        mix.source(source).volume = 0.0;
+        mix.step(); // ramps down across this tick
+        mix.step();
+        assert_eq!(mix.voice(source), Some(voice));
+        assert_eq!(mix.last_tick_peak(), 0.0);
+
+        mix.source(source).volume = 1.0;
+        mix.resources.required_mut::<AudioSettings>().music = 0.5;
+        mix.step();
+        mix.step();
+        let half = mix.last_tick_peak();
+        assert!(half > 0.0 && half < loud * 0.75, "{half} vs {loud}");
+
+        mix.source(source).looping = false;
+        for _ in 0..600 {
+            mix.step();
+        }
+        assert_eq!(mix.voice(source), Some(voice));
+        assert!(!mix.mixdown().is_playing(voice), "a loop turned off ends");
+        // Finished, it stays finished while nothing changes.
+        mix.step();
+        assert_eq!(mix.voice(source), Some(voice));
     }
 }

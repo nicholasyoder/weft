@@ -159,6 +159,56 @@ impl AudioBackend {
         }
     }
 
+    /// Stops a started voice now (ADR-0080): its source despawned, lost
+    /// its `AudioSource`, was set `playing = false`, or changed its clip.
+    pub(crate) fn stop(&mut self, voice: VoiceHandle) {
+        match (self, voice) {
+            (_, VoiceHandle::Live(mut handle)) => handle.stop(Tween::default()),
+            (AudioBackend::Mix(mixdown), VoiceHandle::Mix(id)) => mixdown.stop_voice(id),
+            _ => {}
+        }
+    }
+
+    /// Changes a playing voice's volume (its `AudioSource.volume` times
+    /// its groups, ADR-0080), ramped over the tick's `dt`. A placed live
+    /// voice takes it at its next [`Self::place`], which sets volume and
+    /// gain together.
+    pub(crate) fn set_volume(
+        &mut self,
+        voice: &mut VoiceHandle,
+        volume: f32,
+        placed: bool,
+        dt: f32,
+    ) {
+        match (self, voice) {
+            (AudioBackend::Live(_), VoiceHandle::Live(handle)) if !placed => {
+                let tween = Tween {
+                    duration: Duration::from_secs_f32(dt.max(0.0)),
+                    ..Tween::default()
+                };
+                handle.set_volume(linear_to_decibels(volume), tween);
+            }
+            (AudioBackend::Mix(mixdown), VoiceHandle::Mix(id)) => mixdown.set_volume(*id, volume),
+            _ => {}
+        }
+    }
+
+    /// Turns a playing voice's loop on or off (ADR-0080): off, the pass
+    /// it's in plays to its end.
+    pub(crate) fn set_looping(&mut self, voice: &mut VoiceHandle, looping: bool) {
+        match (self, voice) {
+            (AudioBackend::Live(_), VoiceHandle::Live(handle)) => {
+                if looping {
+                    handle.set_loop_region(..);
+                } else {
+                    handle.set_loop_region(None::<kira::sound::Region>);
+                }
+            }
+            (AudioBackend::Mix(mixdown), VoiceHandle::Mix(id)) => mixdown.set_looping(*id, looping),
+            _ => {}
+        }
+    }
+
     /// Whether a started voice is still sounding (a one-shot runs out).
     pub(crate) fn is_playing(&self, voice: &VoiceHandle) -> bool {
         match (self, voice) {

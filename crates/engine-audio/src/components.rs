@@ -9,11 +9,11 @@ fn default_volume() -> f32 {
 }
 
 /// Scene-authored, steady-state looping audio — typically background
-/// music. Mirrors `engine_anim::Animator`'s shape: started once per entity
-/// by `audio_step` (tracked internally, keyed by entity), stopped only when
-/// the entity despawns. `playing` is read once: `false` keeps a source from
-/// starting until it's set true, but changing it (or any other field) after
-/// the source has started does nothing (ADR-0016). One-shot SFX use
+/// music. Started by `audio_step` (tracked internally, keyed by entity)
+/// and followed every tick (ADR-0080): `playing = false`, removing it or
+/// despawning stops it, and setting `playing` back starts it from the
+/// beginning; a new `clip` (or an `AudioSpatial` added or removed) starts
+/// the new sound; `volume` and `looping` change the playing voice. One-shot SFX use
 /// `engine.play_sound` instead (see ADR-0016) — this component is
 /// deliberately not used for one-shots.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

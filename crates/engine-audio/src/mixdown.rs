@@ -26,7 +26,11 @@ struct Voice {
     /// this a linear-interpolation resampler rather than requiring every
     /// clip to already match the mixdown's output rate.
     pos: f64,
+    /// The volume at the end of the next rendered tick, ramped to from
+    /// `volume_from` across its samples (ADR-0080), as the live backend's
+    /// tween does.
     volume: f32,
+    volume_from: f32,
     looping: bool,
     /// `Some` for a placed voice (ADR-0062), whose clip `audio_step` has
     /// already mixed down to mono.
@@ -94,6 +98,7 @@ impl Mixdown {
             clip_rate,
             pos: 0.0,
             volume,
+            volume_from: volume,
             looping,
             placement: None,
         });
@@ -139,6 +144,22 @@ impl Mixdown {
         }
     }
 
+    /// Sets a voice's volume by the end of the next rendered tick, ramped
+    /// across its samples (ADR-0080). A no-op for a finished voice.
+    pub fn set_volume(&mut self, id: u64, volume: f32) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            voice.volume = volume;
+        }
+    }
+
+    /// Turns a voice's loop on or off (ADR-0080): off, the pass it's in
+    /// plays to its end. A no-op for a finished voice.
+    pub fn set_looping(&mut self, id: u64, looping: bool) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            voice.looping = looping;
+        }
+    }
+
     /// Whether voice `id` is still sounding: `false` once a one-shot has
     /// run out or the voice was stopped.
     pub fn is_playing(&self, id: u64) -> bool {
@@ -174,7 +195,8 @@ impl Mixdown {
             let mut mixed = Frame::ZERO;
             self.voices.retain_mut(|voice| {
                 let mut sample = sample_at(&voice.frames, voice.pos);
-                let mut volume = voice.volume;
+                // Exactly `volume` when it hasn't changed.
+                let mut volume = voice.volume_from + (voice.volume - voice.volume_from) * t;
                 if let Some(p) = voice.placement {
                     let db = p.from_db + (p.to_db - p.from_db) * t;
                     let pan = p.from_pan + (p.to_pan - p.from_pan) * t;
@@ -206,9 +228,12 @@ impl Mixdown {
             ));
         }
         if frame_count > 0 {
-            for p in self.voices.iter_mut().filter_map(|v| v.placement.as_mut()) {
-                p.from_db = p.to_db;
-                p.from_pan = p.to_pan;
+            for voice in &mut self.voices {
+                voice.volume_from = voice.volume;
+                if let Some(p) = voice.placement.as_mut() {
+                    p.from_db = p.to_db;
+                    p.from_pan = p.to_pan;
+                }
             }
         }
     }
