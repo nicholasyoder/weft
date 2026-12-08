@@ -124,3 +124,31 @@ out = "../scenes/kit/stump.toml"
 
 lod = true
 arm_occlusion = true
+
+# Ground cover (P19), between the ferns. Each is a set of small pieces
+# that Poly Haven scatters into a clump in Blender (the 1.6 million
+# triangles its catalogue gives grass_medium_01 are that clump), so the
+# generator composes them into patches of its own (assets-src/hillside.py)
+# and imports those with levels of detail; these entries only fetch them.
+# Grass tufts (17, 15-30 cm), cut-out blades.
+[[asset]]
+id = "grass_medium_01"
+kind = "model"
+
+# Moss: tiny cushions (1-4 cm) that build moss mounds under the firs.
+[[asset]]
+id = "moss_01"
+kind = "model"
+
+# Dead twigs and branches lying on the floor, three, 0.8-1.3 m long.
+# Flat on the ground, so they cast no sun shadow.
+[[asset]]
+id = "dry_branches_medium_01"
+kind = "model"
+[asset.kit]
+out = "../scenes/kit/branches.toml"
+
+lod = true
+arm_occlusion = true
+[asset.kit.components.MeshRef]
+casts_shadow = false

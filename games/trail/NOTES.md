@@ -31,5 +31,6 @@ Most are from Poly Haven's "Pine Forest" collection.
 - [Fern 02](https://polyhaven.com/a/fern_02) by Rob Tuytel and Rico Cilliers
 - [Rock Moss Set 01](https://polyhaven.com/a/rock_moss_set_01) and [Rock Moss Set 02](https://polyhaven.com/a/rock_moss_set_02) by Kless Gyzen
 - [Dead Tree Trunk](https://polyhaven.com/a/dead_tree_trunk) and [Tree Stump 01](https://polyhaven.com/a/tree_stump_01) by Rob Tuytel
+- Ground cover: [Grass Medium 01](https://polyhaven.com/a/grass_medium_01) by Rob Tuytel and Rico Cilliers, [Moss 01](https://polyhaven.com/a/moss_01) by Rob Tuytel, and [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01) by Rico Cilliers
 
-The models and textures are re-encoded into the engine's asset store, and the hill itself is generated: its ground and the path are meshes textured with the two ground scans above. None of that changes their licence.
+The models and textures are re-encoded into the engine's asset store, and the hill itself is generated: its ground is a heightmap painted with the ground scans above, and its grass and moss patches are composed from the grass and moss pieces. None of that changes their licence.

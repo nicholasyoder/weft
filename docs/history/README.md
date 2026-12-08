@@ -114,3 +114,4 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 81 — Faster frames on the trail: the sun's cascades — done; 60 Hz not yet steady (2026-12-07)](phases-77-96.md#phase-81--faster-frames-on-the-trail-the-suns-cascades--done-60-hz-not-yet-steady-2026-12-07)
 - [Phase 82 — Only sync what changed — done (2026-12-07)](phases-77-96.md#phase-82--only-sync-what-changed--done-2026-12-07)
 - [Phase 83 — Instanced scatter — done (2026-12-07)](phases-77-96.md#phase-83--instanced-scatter--done-2026-12-07)
+- [Phase 84 — Trail: ground cover between the ferns — done; to judge in play (2026-12-07)](phases-77-96.md#phase-84--trail-ground-cover-between-the-ferns--done-to-judge-in-play-2026-12-07)

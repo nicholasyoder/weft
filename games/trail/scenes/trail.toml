@@ -123,6 +123,11 @@ name = "deadwood"
 prefab = "deadwood"
 components.Transform = {}
 
+[[entity]]
+name = "groundcover"
+prefab = "groundcover"
+components.Transform = {}
+
 [[system]]
 name = "first_person"
 [[system]]

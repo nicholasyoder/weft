@@ -187,3 +187,27 @@ With the ferns as scatters, main and shadow draws and instances are identical to
 - Renders of the campsite and the alley (ticks 60 and 720) byte-identical to the previous binary's, with identical `stats`; the trail's five cameras with its ferns as entities byte-identical too.
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
 
+
+## Phase 84 — Trail: ground cover between the ferns — **done; to judge in play** (2026-12-07)
+
+**Goal**: game-side trail M2, "ground cover between the ferns" (*trail P19*): the covered forest floor M2 calls for, on the instanced scatter of phase 83, within about a millisecond of frame time.
+
+- **The parked branch's generator, ported** (`trail-p19-groundcover`, d1aa1f7): `grass_medium_01`'s tufts and `moss_01`'s cushions composed into patches of their own by `assets-src/hillside.py`, imported with levels of detail, no sun shadow and an empty last level; `dry_branches_medium_01`'s kit as branch piles; everything Grounded by its pieces' bases and laid on the slope. The fetch entries and credits come with it. — **done**
+- **As scatters**: `groundcover` is one `Scatter` per variant, 13 in all (6 grass, 4 moss, 3 branch piles), each placement a row Grounded on the variant's feet, the same shape as the ferns. A branch pile is a multi-part module, so its scatter reaches the entity it spawns. — **done**
+- **Denser than the branch**: grass patches 1.4 m in radius instead of 2 (the same triangle budget, so twice as thick), 2.6 m apart instead of 3.6, drifts over more of the hill, over the whole floor rather than within 12 m of the trail, drawn to 45 m (grass) and 30 m (moss) instead of 32 and 22. 7,748 grass patches, 5,880 moss, 144 branch piles. — **done**
+- `tests/ground.rs` checks every ground-cover placement's feet on the terrain, through its scatter. — **done**
+- **Not done**: the floor past 30–45 m is still the terrain's texture (softened by the haze), and the moss reads as pale strips at a grazing angle in the middle distance; both to judge in play. — **open**
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720, `render --frames 30`, the five cameras of phase 83; milliseconds):
+
+| | drawables | scatter cells | GPU walking | `cull` walking | GPU standing | `cull` standing |
+|---|---|---|---|---|---|---|
+| before | 8,771 | 144 | 12.59–15.12 | 1.65–1.78 | 6.36–9.19 | 0.04–0.05 |
+| with the ground cover | 9,165 | 538 | 12.94–15.47 | 1.79–2.06 | 6.64–9.44 | 0.05–0.06 |
+
+Per camera the GPU frame rises 0.24–0.35 ms walking and 0.25–0.33 standing (all in the main pass's meshes), and walking `cull` 0.12–0.36 (most at the start and the top, which look over the most floor). In a window (`trail play --frame-times`, a scripted camera walking the whole trail at 4 m/s for 140 s, vsync'd), no second fell under 59.5 fps before or after; the GPU median went 16.8 → 17.2 ms (meshes 7.98 → 8.44) and `cull` 1.66 → 1.80.
+
+**Definition of done**:
+- `scenes/hillside.toml` regenerates byte for byte; the rest of the wood is unchanged.
+- Screenshots: [`ground-cover-before`](../../games/trail/screenshots/2026-12-07-ground-cover-before.jpg) → [`ground-cover`](../../games/trail/screenshots/2026-12-07-ground-cover.jpg), and `-switchback`, `-down`, `-top`, `-tread` of each, the same cameras and build.
+- The trail's tests (with the release-only whole-trail walk and `play`), clippy and fmt are clean.

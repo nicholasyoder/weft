@@ -14,9 +14,10 @@ terrain's layers are the fetched ground textures. It writes
   terrain's layers over the forest floor, every 0.25 m, imported as
   textures;
 - `scenes/hillside.toml`, a generated prefab library: `terrain` (drawn
-  and solid), `bounds`, `firs`, `understorey`, `ferns`, `rocks` and
-  `deadwood`,
-  which `scenes/trail.toml` places, each once;
+  and solid), `bounds`, `firs`, `understorey`, `ferns`, `rocks`,
+  `deadwood` and `groundcover`, which `scenes/trail.toml` places, each
+  once (the ground cover's grass and moss patches composed and imported
+  from `.cache/hillside/{grass,moss}<n>.gltf`);
 - `trail.json`, the trail's centre line every 5 m (x, y, z) from the
   bottom to the top, which the walk tests follow.
 
@@ -107,7 +108,8 @@ SAPLING_FOOT = 0.1
 FERN_FOOT = 0.15
 # The kits whose meshes' undersides are the feet of what's placed from
 # them (ADR-0074): Poly Haven ids, fetched to .cache/<id>/1k/<id>.gltf.
-FEET_FROM = ["fir_tree_01", "tree_stump_01", "dead_tree_trunk", "rock_moss_set_01", "rock_moss_set_02"]
+FEET_FROM = ["fir_tree_01", "tree_stump_01", "dead_tree_trunk", "rock_moss_set_01", "rock_moss_set_02",
+             "dry_branches_medium_01"]
 # (prefab, bounds min, bounds max) from the kit libraries' comments.
 ROCKS = [
     ("rock_moss_set_01_rock01", (-1.1140, -0.6566, -1.7010), (1.1236, 0.8161, 1.6678)),
@@ -125,6 +127,41 @@ ROCKS = [
 ]
 LOG = ("dead_tree_trunk", (-1.5391, -0.0277, -0.1708), (1.5119, 0.2627, 0.1067))
 STUMP = ("tree_stump_01", 0.45, 0.38)  # radius, height (m)
+
+# Ground cover between the ferns (P19). Poly Haven's grass and moss are
+# sets of small pieces (17 grass tufts 15-30 cm across, 12 moss cushions
+# of 1-4 cm) that it scatters into clumps in Blender, so this composes
+# them into patches of its own, a few variants of each, written as glTFs
+# with the fetched textures and imported with levels of detail. Each
+# variant is an instanced scatter (ADR-0078), its placements Grounded by
+# the patch's pieces' bases and tilted to the slope. None casts a sun
+# shadow, and each stops drawing *_CULL metres away (an empty
+# last level), with the variants' pieces chosen to stay under the
+# importer's impostor threshold.
+GRASS = "grass_medium_01"
+GRASS_VARIANTS = 6
+GRASS_RADIUS = 1.4       # a patch's tufts within this of its centre (before scale)
+GRASS_TRIANGLES = 19900  # per patch, at its own level
+GRASS_CULL = 45.0        # metres: nothing drawn further (at scale 1)
+# The importer picks a patch's levels for a 1,080-pixel view at the
+# simplified cards' error; the cards are blades seen side on, so each
+# level switches this many times sooner (nearer): ~9, 18 and 36 m.
+GRASS_SOONER = 8.0
+MOSS = "moss_01"
+MOSS_VARIANTS = 4
+MOSS_RADIUS = 1.0
+MOSS_TRIANGLES = 19900
+MOSS_CULL = 30.0
+MOSS_SOONER = 4.0
+# Dead branches on the floor: dry_branches_medium_01's kit (0.8-1.3 m).
+BRANCHES = ["dry_branches_medium_01_a", "dry_branches_medium_01_b", "dry_branches_medium_01_c"]
+BRANCH_CULL = 20.0
+TREAD_CLEAR = 0.95       # no grass within this of the trail's centre line
+COVER_NEAR = 12.0        # full density within this of the trail
+COVER_FAR = 1.0          # and this much of it further out
+GRASS_SPACING, MOSS_SPACING, BRANCH_SPACING = 2.6, 2.4, 7.0
+GRASS_TRIES, MOSS_TRIES, BRANCH_TRIES = 300000, 100000, 20000
+COVER_SEED = SEED + 1    # its own stream, so the wood above is unchanged
 
 # The terrain's layers, bottom first (ADR-0070): (texture set, the size
 # of its scan in metres, its mask, height_blend, tint). The forest floor
@@ -479,6 +516,184 @@ def ring(radius):
     return [[radius, 0.0, 0.0], [-radius, 0.0, 0.0], [0.0, 0.0, radius], [0.0, 0.0, -radius]]
 
 
+# ---------------------------------------------------------------- ground cover
+
+
+def gltf_pieces(asset):
+    """A fetched glTF's mesh nodes as pieces, each in its own space (the
+    node's placement in the file isn't applied): name -> (positions,
+    normals, uvs, triangle indices). Also the glTF itself and its path,
+    for the material. The alpha-restored copy when the fetch made one."""
+    folder = os.path.join(CACHE, asset, "1k")
+    path = os.path.join(folder, f"{asset}.alpha.gltf")
+    if not os.path.exists(path):
+        path = os.path.join(folder, f"{asset}.gltf")
+    if not os.path.exists(path):
+        sys.exit(f"error: {path} is missing; run the Poly Haven fetch first")
+    g = json.load(open(path))
+    buf = open(os.path.join(folder, g["buffers"][0]["uri"]), "rb").read()
+    kinds = {5126: np.float32, 5123: np.uint16, 5125: np.uint32}
+    widths = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}
+
+    def read(i):
+        a = g["accessors"][i]
+        view = g["bufferViews"][a["bufferView"]]
+        assert "byteStride" not in view, path
+        n = widths[a["type"]]
+        data = np.frombuffer(buf, kinds[a["componentType"]], a["count"] * n,
+                             view.get("byteOffset", 0) + a.get("byteOffset", 0))
+        return data.reshape(-1, n) if n > 1 else data
+
+    pieces = {}
+    for node in g["nodes"]:
+        if "mesh" not in node:
+            continue
+        (prim,) = g["meshes"][node["mesh"]]["primitives"]
+        at = prim["attributes"]
+        pieces[node["name"]] = (read(at["POSITION"]), read(at["NORMAL"]), read(at["TEXCOORD_0"]),
+                                read(prim["indices"]).astype(np.uint32))
+    return g, path, pieces
+
+
+def write_patch(asset, layout, name):
+    """Writes `layout`, a list of (piece, x, z, yaw, scale), as one glTF
+    mesh of one primitive with the asset's material, cut out at 0.5 (the
+    engine draws blend as an opaque stand-in, ADR-0048), its textures
+    referenced where the fetch put them. Returns its path."""
+    g, src, pieces = gltf_pieces(asset)
+    P, N, U, I = [], [], [], []
+    base = 0
+    for piece, x, z, yaw, scale in layout:
+        p, n, uv, idx = pieces[piece]
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        rot = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]], np.float64)
+        P.append(p.astype(np.float64) @ rot.T * scale + (x, 0.0, z))
+        N.append(n.astype(np.float64) @ rot.T)
+        U.append(uv)
+        I.append(idx + base)
+        base += len(p)
+    P = np.concatenate(P).astype(np.float32)
+    N = np.concatenate(N).astype(np.float32)
+    U = np.concatenate(U).astype(np.float32)
+    I = np.concatenate(I).astype(np.uint32)
+    chunks = [P.tobytes(), N.tobytes(), U.tobytes(), I.tobytes()]
+    offsets = np.concatenate([[0], np.cumsum([len(c) for c in chunks])]).tolist()
+    material = {k: v for k, v in g["materials"][0].items() if k != "extensions"}
+    material.update(alphaMode="MASK", alphaCutoff=0.5)
+    src_dir = os.path.dirname(src)
+    images = [dict(im, uri=os.path.relpath(os.path.join(src_dir, im["uri"]), OUT_DIR)) for im in g["images"]]
+    doc = {
+        "asset": {"version": "2.0", "generator": "games/trail/assets-src/hillside.py"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": name, "mesh": 0}],
+        "meshes": [{"name": name, "primitives": [{
+            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}]}],
+        "materials": [material],
+        "textures": g["textures"],
+        "images": images,
+        "samplers": g.get("samplers", []),
+        "buffers": [{"uri": f"{name}.bin", "byteLength": offsets[-1]}],
+        "bufferViews": [{"buffer": 0, "byteOffset": offsets[i], "byteLength": len(chunks[i])} for i in range(4)],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(P), "type": "VEC3",
+             "min": [float(v) for v in P.min(axis=0)], "max": [float(v) for v in P.max(axis=0)]},
+            {"bufferView": 1, "componentType": 5126, "count": len(N), "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": len(U), "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5125, "count": len(I), "type": "SCALAR"},
+        ],
+    }
+    with open(os.path.join(OUT_DIR, f"{name}.bin"), "wb") as out:
+        out.write(b"".join(chunks))
+    path = os.path.join(OUT_DIR, f"{name}.gltf")
+    with open(path, "w") as out:
+        json.dump(doc, out, indent=1)
+    return path, len(I) // 3
+
+
+def patch_layout(r, pieces, weights, radius, triangles, spacing, scale):
+    """Dart-thrown pieces in a disc, thicker toward its middle, until the
+    patch holds `triangles`: (piece, x, z, yaw, scale) each."""
+    names = list(weights)
+    total = sum(weights.values())
+    layout, used = [], 0
+    for _ in range(20000):
+        u = r.random() * total
+        for piece in names:
+            u -= weights[piece]
+            if u <= 0:
+                break
+        k = r.uniform(*scale)
+        a, d = r.uniform(0, 2 * math.pi), radius * r.random() ** 0.65
+        x, z = d * math.cos(a), d * math.sin(a)
+        if any((x - px) ** 2 + (z - pz) ** 2 < (spacing * min(k, ks)) ** 2 for _, px, pz, _, ks in layout):
+            continue
+        cost = len(pieces[piece][3]) // 3
+        if used + cost > triangles:
+            break
+        layout.append((piece, x, z, r.uniform(0, 2 * math.pi), k))
+        used += cost
+    return layout
+
+
+# The trail's camera is 60 degrees high: a screen size is a sphere's
+# radius over this times its distance (ADR-0068).
+TAN_HALF_FOV = math.tan(math.radians(30.0))
+
+
+def cull_lod(lod, metres, sooner=1.0):
+    """`lod` (a MeshRef's levels of detail) ending in an empty level at the
+    screen size its sphere has `metres` away: the levels finer than it, at
+    most three, each at most 0.8 of the one before (ADR-0068), each
+    switched to `sooner` times the screen size the importer chose."""
+    cull = round(lod["radius"] / (metres * TAN_HALF_FOV), 6)
+    levels = [dict(l, below=round(l["below"] * sooner, 6)) for l in lod.get("levels", []) if "impostor" not in l]
+    levels = [l for l in levels if l["below"] * 0.8 >= cull][:3]
+    levels.append({"below": cull})
+    return dict(lod, levels=levels)
+
+
+def toml_inline(value):
+    """A TOML value on one line, keeping ints and full-precision floats as
+    the importer wrote them."""
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_inline(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{k} = {toml_inline(v)}" for k, v in value.items()) + " }"
+    return toml_value(value)
+
+
+def cover_prefab(engine, assets_dir, asset, layout, name, cull, sooner, sink, align):
+    """Imports a composed patch with levels of detail and returns its
+    prefab's lines: the mesh with an empty last level at `cull`, no sun
+    shadow, the material's ARM map as occlusion too, and Grounded by its
+    pieces' bases."""
+    path, triangles = write_patch(asset, layout, name)
+    imported = engine_import(engine, assets_dir, path, "--prefab", name, "--lod")
+    body = tomllib.loads(imported["fragment"])["prefab"][name]
+    (part,) = body["part"] if "part" in body else [body]
+    mesh = dict(part["components"]["MeshRef"], casts_shadow=False)
+    mesh["lod"] = cull_lod(mesh["lod"], cull, sooner)
+    material = dict(part["components"]["Material"])
+    material.setdefault("occlusion_texture", material["metallic_roughness_texture"])
+    feet = [[round(x, 3), 0.0, round(z, 3)] for _, x, z, _, _ in layout]
+    if len(feet) > 64:
+        feet = feet[:: math.ceil(len(feet) / 64)]
+    lines = [
+        f"# {name}: {len(layout)} pieces, {triangles} triangles"
+        + "".join(f", {l['below']:.3f}" for l in mesh["lod"]["levels"]) + " (levels' screen sizes)",
+        f"[prefab.{name}]",
+        f"components.MeshRef = {toml_inline(mesh)}",
+        f"components.Material = {toml_inline(material)}",
+        f"components.Grounded = {{ feet = {toml_value(feet)}, sink = {f(sink)}, align = {f(align, 2)} }}",
+    ]
+    return lines, triangles
+
+
 # ---------------------------------------------------------------- output
 
 
@@ -604,7 +819,7 @@ def main():
         f" {len(rocks.points)} rocks, {len(logs.points)} fallen trunks, {len(stumps.points)} stumps.",
         "",
         'prefab_files = ["kit/firs.toml", "kit/saplings.toml", "kit/ferns.toml", "kit/rocks_01.toml",',
-        '                "kit/rocks_02.toml", "kit/deadwood.toml", "kit/stump.toml"]',
+        '                "kit/rocks_02.toml", "kit/deadwood.toml", "kit/stump.toml", "kit/branches.toml"]',
         "",
         "# The terrain (ADR-0070): the heightmap drawn and collided with, painted",
         "# with the forest floor, then needle litter, stony ground and the worn",
@@ -852,6 +1067,117 @@ def main():
         )
     L.append("]")
 
+    # Ground cover (P19), from its own random stream: grass patches in
+    # clumps where the canopy opens, thickest along the trail's verges
+    # and thinning out past COVER_NEAR; moss under the firs and against
+    # rocks, logs and stumps; dead branches, most of them near the firs.
+    cover = Scatter(COVER_SEED)
+    grass_pieces = gltf_pieces(GRASS)[2]
+    # The tiny tufts: cut-out cards of whole clumps, which read as grass
+    # scaled up 4-7 times, at ~50 triangles each. (The others are
+    # single blades modelled, hundreds to thousands of triangles a tuft.)
+    grass_weights = {n: 1.0 for n in grass_pieces if "_tiny_" in n}
+    moss_pieces = gltf_pieces(MOSS)[2]
+    moss_weights = {n: 1.0 for n in moss_pieces}
+    cover_lines, cover_triangles = [], {}
+    for i in range(GRASS_VARIANTS):
+        layout = patch_layout(cover.r, grass_pieces, grass_weights, GRASS_RADIUS, GRASS_TRIANGLES,
+                              spacing=0.015, scale=(4.0, 7.0))
+        lines, cover_triangles[f"grass{i}"] = cover_prefab(
+            args.engine, args.assets_dir, GRASS, layout, f"grass{i}", GRASS_CULL, GRASS_SOONER, sink=0.03, align=1.0)
+        cover_lines += [""] + lines
+    for i in range(MOSS_VARIANTS):
+        layout = patch_layout(cover.r, moss_pieces, moss_weights, MOSS_RADIUS, MOSS_TRIANGLES,
+                              spacing=0.008, scale=(3.0, 5.0))
+        lines, cover_triangles[f"moss{i}"] = cover_prefab(
+            args.engine, args.assets_dir, MOSS, layout, f"moss{i}", MOSS_CULL, MOSS_SOONER, sink=0.01, align=1.0)
+        cover_lines += [""] + lines
+    branch_kit = tomllib.loads(open(os.path.join(GAME, "scenes", "kit", "branches.toml")).read())["prefab"]
+    for name in BRANCHES:
+        short = "branch_" + name.rsplit("_", 1)[1]
+        lod = cull_lod(branch_kit[name]["components"]["MeshRef"]["lod"], BRANCH_CULL)
+        feet = underside(kit[name], cell=0.3, reach=0.7, depth=0.03)
+        cover_lines += [
+            "",
+            f"[prefab.{short}]",
+            f"components.Grounded = {{ feet = {toml_value(feet)}, sink = 0.0, align = 1.0 }}",
+            f"[[prefab.{short}.part]]",
+            'name = "branch"',
+            f'prefab = "{name}"',
+            f"components.MeshRef = {{ lod = {toml_inline(lod)} }}",
+        ]
+
+    def clumps(x, z):
+        """0 to 1: where grass grows, in drifts tens of metres across."""
+        n = value_noise(np.array([x]), np.array([z]), 17.0, 21)[0] * 0.75 + value_noise(np.array([x]), np.array([z]), 6.0, 22)[0] * 0.25
+        return float(smoothstep(-0.4, 0.3, n))
+
+    def grass_ok(x, z):
+        d = hill.distance_to_trail(x, z)
+        if d < TREAD_CLEAR + GRASS_RADIUS * 1.2 or slope(x, z) > 32.0:
+            return False
+        p = clumps(x, z) * (1.0 if d < COVER_NEAR else COVER_FAR)
+        if d < 4.5:
+            p = max(p, 0.6)             # the verges
+        if firs.near(x, z, 1.8):
+            p *= 0.35                   # the shade at a fir's foot is needles and moss
+        return cover.r.random() < p
+
+    def moss_ok(x, z):
+        if hill.distance_to_trail(x, z) < TREAD_CLEAR + MOSS_RADIUS * 1.2:
+            return False
+        at_foot = firs.near(x, z, 3.2) or rocks.near(x, z, 2.4) or logs.near(x, z, 2.2) or stumps.near(x, z, 1.8)
+        p = 0.7 if at_foot else 0.3 * (1.0 - clumps(x, z))   # and in the grass's gaps
+        return cover.r.random() < p * (1.0 if hill.distance_to_trail(x, z) < COVER_NEAR else COVER_FAR)
+
+    def branch_ok(x, z):
+        d = hill.distance_to_trail(x, z)
+        if d < 1.3 or d > COVER_NEAR:
+            return False
+        return cover.r.random() < (0.3 if firs.near(x, z, 8.0) else 0.08)
+
+    grass = cover.poisson(GRASS_TRIES, GRASS_SPACING, grass_ok, [(rocks, 1.8), (logs, 1.4), (stumps, 1.2), (firs, 1.0)])
+    moss = cover.poisson(MOSS_TRIES, MOSS_SPACING, moss_ok, [(firs, 0.5), (rocks, 1.1), (logs, 0.7), (stumps, 0.7), (grass, 1.5)])
+    branches = cover.poisson(BRANCH_TRIES, BRANCH_SPACING, branch_ok, [(firs, 0.8), (rocks, 1.5), (logs, 1.5), (stumps, 1.0)])
+
+    woodland = next(i for i, line in enumerate(L) if line.startswith("# Woodland:"))
+    L.insert(woodland + 2, f"# Ground cover: {len(grass.points)} grass patches, {len(moss.points)} moss patches,"
+             f" {len(branches.points)} dead branches.")
+    L += [
+        "",
+        "# Ground cover between the ferns (P19): patches composed here from",
+        f"# {GRASS}'s grass tufts and {MOSS}'s moss cushions, and",
+        "# dry_branches_medium_01's dead branches. No sun shadows, and nothing",
+        "# drawn past a few tens of metres.",
+    ] + cover_lines + [
+        "",
+        "# Placed turned and scaled 0.85-1.2 (grass, moss) and 0.8-1.4",
+        "# (branches), Grounded by their pieces' bases and tilted to the slope:",
+        "# an instanced scatter per variant (ADR-0078), each placement",
+        "# [x, y, z, yaw, scale] settled on its own.",
+        "[prefab.groundcover]",
+    ]
+    for kind, points, variants, scales in (
+        ("grass", grass, [f"grass{i}" for i in range(GRASS_VARIANTS)], (0.85, 1.2)),
+        ("moss", moss, [f"moss{i}" for i in range(MOSS_VARIANTS)], (0.85, 1.2)),
+        ("branch", branches, ["branch_" + n.rsplit("_", 1)[1] for n in BRANCHES], (0.8, 1.4)),
+    ):
+        rows = {variant: [] for variant in variants}
+        for (x, z) in points.points:
+            variant = cover.pick(variants)
+            scale = cover.uniform(*scales)
+            yaw = cover.uniform(0, 2 * math.pi)
+            rows[variant].append(f"  [{f(x)}, 0.0, {f(z)}, {f(yaw, 5)}, {f(scale)}],")
+        for variant in variants:
+            L += [
+                "[[prefab.groundcover.part]]",
+                f'name = "{variant}"',
+                f'prefab = "{variant}"',
+                "components.Scatter = { placements = [",
+                *rows[variant],
+                "] }",
+            ]
+
     with open(LIBRARY, "w") as out:
         out.write("\n".join(L) + "\n")
 
@@ -872,6 +1198,8 @@ def main():
         "height_range": [hill.lo, hill.hi],
         "firs": len(firs.points), "saplings": len(saplings.points), "ferns": len(ferns),
         "rocks": len(rocks.points), "logs": len(logs.points), "stumps": len(stumps.points),
+        "grass": len(grass.points), "moss": len(moss.points), "branches": len(branches.points),
+        "cover_triangles": cover_triangles,
         "start": [round(float(v), 3) for v in (hill.trail[2][0], hill.height(*hill.trail[2]), hill.trail[2][1])],
         "start_toward": [round(float(v), 3) for v in hill.trail[8]],
     }))

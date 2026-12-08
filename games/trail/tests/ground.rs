@@ -1,8 +1,8 @@
 //! Things sit on the ground (trail P8, ADR-0074): every tree, rock, log,
-//! stump, sapling and fern in the wood is `Grounded`, settled on the
+//! stump, sapling, fern and ground-cover patch in the wood is `Grounded`, settled on the
 //! terrain when the scene loads, so none floats and none is buried deeper
-//! than it asks. The ferns are instanced scatters (ADR-0078), each of
-//! their placements settled on its own. Headless, like `walk.rs`: the heightmap comes from the
+//! than it asks. The ferns and the ground cover are instanced scatters
+//! (ADR-0078), each of their placements settled on its own. Headless, like `walk.rs`: the heightmap comes from the
 //! committed `assets-src/hillside-height.png`, imported into a store of
 //! the test's own.
 //!
@@ -60,7 +60,14 @@ fn placements() -> BTreeMap<String, Feet> {
             .unwrap_or_default()
     };
     let mut out = BTreeMap::new();
-    for group in ["firs", "understorey", "ferns", "rocks", "deadwood"] {
+    for group in [
+        "firs",
+        "understorey",
+        "ferns",
+        "rocks",
+        "deadwood",
+        "groundcover",
+    ] {
         for part in prefabs[group]["part"].as_array().unwrap() {
             let name = part["name"].as_str().unwrap();
             let prefab = part["prefab"].as_str().unwrap();
@@ -127,10 +134,13 @@ fn every_placement_in_the_wood_sits_on_the_ground() {
         };
         placed.entry(format!("{group}/{placement}")).or_insert(*t);
     }
-    // A scatter's placements are its, each a placement of the same feet.
+    // A scatter's placements are its, each a placement of the same feet,
+    // by `<group>/<placement>` (a multi-part module's scatter reaches each
+    // entity it spawns, all with the same placements).
     let mut scattered = BTreeMap::new();
     for (_, (name, scatter)) in sim.world.query::<(&SceneName, &Scatter)>().iter() {
-        scattered.insert(name.0.clone(), scatter.clone());
+        let key: Vec<&str> = name.0.splitn(3, '/').take(2).collect();
+        scattered.insert(key.join("/"), scatter.clone());
     }
     let placements = placements();
     let mut checked = BTreeMap::<&str, usize>::new();
@@ -177,7 +187,11 @@ fn every_placement_in_the_wood_sits_on_the_ground() {
         .filter(|(n, _)| n.starts_with("firs/"))
         .all(|(_, f)| f.feet.len() >= 12));
     assert!(checked["understorey"] > 1000 && checked["rocks"] > 300 && checked["deadwood"] > 200);
-    // Every fern, through the four scatters.
-    assert_eq!(scattered.len(), 4, "{:?}", scattered.keys());
+    // Every fern, through the four scatters, and the ground cover's
+    // grass, moss and branches, a scatter per variant.
+    let groups = |prefix: &str| scattered.keys().filter(|k| k.starts_with(prefix)).count();
+    assert_eq!(groups("ferns/"), 4, "{:?}", scattered.keys());
+    assert_eq!(groups("groundcover/"), 13, "{:?}", scattered.keys());
     assert!(checked["ferns"] > 3000, "{checked:?}");
+    assert!(checked["groundcover"] > 10000, "{checked:?}");
 }
