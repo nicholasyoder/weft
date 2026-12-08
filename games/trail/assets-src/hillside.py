@@ -14,7 +14,8 @@ terrain's layers are the fetched ground textures. It writes
   terrain's layers over the forest floor, every 0.25 m, imported as
   textures;
 - `scenes/hillside.toml`, a generated prefab library: `terrain` (drawn
-  and solid), `bounds`, `firs`, `understorey`, `rocks` and `deadwood`,
+  and solid), `bounds`, `firs`, `understorey`, `ferns`, `rocks` and
+  `deadwood`,
   which `scenes/trail.toml` places, each once;
 - `trail.json`, the trail's centre line every 5 m (x, y, z) from the
   bottom to the top, which the walk tests follow.
@@ -707,7 +708,7 @@ def main():
 
     L += [
         "",
-        "# The understorey: fir saplings (0.7-2.5 m) and ferns, no colliders,",
+        "# The understorey: fir saplings (0.7-2.5 m), no colliders,",
         "# Grounded on a ring of feet a little way out from the stem.",
         "[prefab.understorey]",
         "part = [",
@@ -721,16 +722,31 @@ def main():
             f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
             f"components.Grounded = {{ feet = {toml_value(ring(SAPLING_FOOT))}, sink = 0.02 }} }},"
         )
-    for i, (x, z) in enumerate(ferns):
+    L.append("]")
+    # The ferns, one instanced scatter per variant (ADR-0078): thousands
+    # of placements cost the renderer per cell, not per fern.
+    fern_rows = {variant: [] for variant in FERNS}
+    for (x, z) in ferns:
         variant = scatter.pick(FERNS)
         scale = scatter.uniform(1.6, 2.6)
         yaw = scatter.uniform(0, 2 * math.pi)
-        L.append(
-            f'  {{ name = "fern{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, 0.0, z))}, '
-            f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
-            f"components.Grounded = {{ feet = {toml_value(ring(FERN_FOOT))}, sink = 0.02 }} }},"
-        )
-    L.append("]")
+        fern_rows[variant].append(f"  [{f(x)}, 0.0, {f(z)}, {f(yaw, 5)}, {f(scale)}],")
+    L += [
+        "",
+        "# The ferns, an instanced scatter per variant (ADR-0078), each",
+        "# placement [x, y, z, yaw, scale] Grounded on the same ring of feet.",
+        "[prefab.ferns]",
+        f"components.Grounded = {{ feet = {toml_value(ring(FERN_FOOT))}, sink = 0.02 }}",
+    ]
+    for variant in FERNS:
+        L += [
+            "[[prefab.ferns.part]]",
+            f'name = "{variant}"',
+            f'prefab = "{variant}"',
+            "components.Scatter = { placements = [",
+            *fern_rows[variant],
+            "] }",
+        ]
 
     L += [
         "",

@@ -1,7 +1,8 @@
 //! Things sit on the ground (trail P8, ADR-0074): every tree, rock, log,
 //! stump, sapling and fern in the wood is `Grounded`, settled on the
 //! terrain when the scene loads, so none floats and none is buried deeper
-//! than it asks. Headless, like `walk.rs`: the heightmap comes from the
+//! than it asks. The ferns are instanced scatters (ADR-0078), each of
+//! their placements settled on its own. Headless, like `walk.rs`: the heightmap comes from the
 //! committed `assets-src/hillside-height.png`, imported into a store of
 //! the test's own.
 //!
@@ -14,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use engine_core::{SceneName, Terrain, Transform};
+use engine_core::{Scatter, SceneName, Terrain, Transform};
 use glam::{Quat, Vec3};
 
 /// The scene, loaded and settled as the CLI does.
@@ -59,11 +60,14 @@ fn placements() -> BTreeMap<String, Feet> {
             .unwrap_or_default()
     };
     let mut out = BTreeMap::new();
-    for group in ["firs", "understorey", "rocks", "deadwood"] {
+    for group in ["firs", "understorey", "ferns", "rocks", "deadwood"] {
         for part in prefabs[group]["part"].as_array().unwrap() {
             let name = part["name"].as_str().unwrap();
             let prefab = part["prefab"].as_str().unwrap();
-            let mut fields = grounded(prefabs.get(prefab));
+            // The group's own (a scatter's placements), the module's, the
+            // part's.
+            let mut fields = grounded(prefabs.get(group));
+            fields.extend(grounded(prefabs.get(prefab)));
             fields.extend(grounded(Some(part)));
             assert!(!fields.is_empty(), "{group}/{name} isn't Grounded");
             let num = |v: &toml::Value| v.as_float().unwrap() as f32;
@@ -123,12 +127,28 @@ fn every_placement_in_the_wood_sits_on_the_ground() {
         };
         placed.entry(format!("{group}/{placement}")).or_insert(*t);
     }
+    // A scatter's placements are its, each a placement of the same feet.
+    let mut scattered = BTreeMap::new();
+    for (_, (name, scatter)) in sim.world.query::<(&SceneName, &Scatter)>().iter() {
+        scattered.insert(name.0.clone(), scatter.clone());
+    }
     let placements = placements();
     let mut checked = BTreeMap::<&str, usize>::new();
+    let mut each = Vec::new();
     for (name, feet) in &placements {
-        let t = placed
-            .get(name)
-            .unwrap_or_else(|| panic!("no mesh placed for {name}"));
+        if let Some(scatter) = scattered.get(name) {
+            for p in scatter.placements.iter() {
+                each.push((name, feet, p.transform()));
+            }
+        } else {
+            let t = placed
+                .get(name)
+                .unwrap_or_else(|| panic!("no mesh placed for {name}"));
+            each.push((name, feet, *t));
+        }
+    }
+    for (name, feet, t) in each {
+        let t = &t;
         // Only what's laid on the slope is turned off upright.
         if feet.align == 0.0 {
             assert!((t.rotation * Vec3::Y - Vec3::Y).length() < 1e-4, "{name}");
@@ -156,5 +176,8 @@ fn every_placement_in_the_wood_sits_on_the_ground() {
         .iter()
         .filter(|(n, _)| n.starts_with("firs/"))
         .all(|(_, f)| f.feet.len() >= 12));
-    assert!(checked["understorey"] > 3000 && checked["rocks"] > 300 && checked["deadwood"] > 200);
+    assert!(checked["understorey"] > 1000 && checked["rocks"] > 300 && checked["deadwood"] > 200);
+    // Every fern, through the four scatters.
+    assert_eq!(scattered.len(), 4, "{:?}", scattered.keys());
+    assert!(checked["ferns"] > 3000, "{checked:?}");
 }

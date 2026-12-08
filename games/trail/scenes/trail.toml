@@ -109,6 +109,11 @@ prefab = "understorey"
 components.Transform = {}
 
 [[entity]]
+name = "ferns"
+prefab = "ferns"
+components.Transform = {}
+
+[[entity]]
 name = "rocks"
 prefab = "rocks"
 components.Transform = {}
