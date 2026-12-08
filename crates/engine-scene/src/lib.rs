@@ -146,6 +146,19 @@ pub fn load_with_files(
                 missing: missing.into_iter().map(String::from).collect(),
             });
         }
+        // A component with one it can't be combined with (ADR-0078), after
+        // what's missing, by name.
+        if let Some((component, conflicts)) =
+            components.first_conflict(|name| names.iter().any(|n| n == name))
+        {
+            return Err(SceneError::ComponentConflict {
+                path: path_str.clone(),
+                entity: entity.name.clone(),
+                prefab: entity.prefab.clone(),
+                component: component.to_string(),
+                conflicts: conflicts.into_iter().map(String::from).collect(),
+            });
+        }
         sim.world.spawn(builder.build());
     }
 

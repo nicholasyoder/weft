@@ -9,7 +9,7 @@ use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlay
 use engine_controller::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
 };
-use engine_core::{Grounded, Terrain, Transform};
+use engine_core::{Grounded, Scatter, Terrain, Transform};
 use engine_physics::{physics_step, Collider, RigidBody};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
@@ -130,6 +130,11 @@ impl Named for Terrain {
 impl Named for Grounded {
     const NAME: &'static str = "Grounded";
 }
+/// A mesh drawn at many placements without an entity each (ADR-0078). Its
+/// dump is a summary, not the placements.
+impl Named for Scatter {
+    const NAME: &'static str = "Scatter";
+}
 
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
@@ -162,6 +167,7 @@ pub fn components() -> ComponentRegistry {
     );
     registry.register("Terrain", load::<Terrain>, dump::<Terrain>);
     registry.register("Grounded", load::<Grounded>, dump::<Grounded>);
+    registry.register("Scatter", load::<Scatter>, dump::<Scatter>);
 
     // What each built-in does nothing without (ADR-0064): the systems
     // that read these query for the whole set and skip an entity missing
@@ -182,6 +188,29 @@ pub fn components() -> ComponentRegistry {
     registry.require("FirstPersonCamera", &["Transform", "Camera"]);
     registry.require("Terrain", &["Transform"]);
     registry.require("Grounded", &["Transform"]);
+    registry.require("Scatter", &["Transform", "MeshRef"]);
+    // A scatter draws its mesh at every placement (ADR-0078); these would
+    // act once, at the entity, which a scene listing placements can't
+    // mean. A script, a game's own component and `Grounded` (which
+    // settles each placement) can go with one.
+    registry.exclude(
+        "Scatter",
+        &[
+            "RigidBody",
+            "Collider",
+            "Animator",
+            "Camera",
+            "Light",
+            "LightProbe",
+            "ParticleEmitter",
+            "AudioSource",
+            "AudioSpatial",
+            "Text",
+            "Terrain",
+            "FirstPerson",
+            "FirstPersonCamera",
+        ],
+    );
     registry
 }
 

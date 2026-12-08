@@ -15,8 +15,8 @@ use crate::batch::{
     frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform,
 };
 use crate::drawables::{
-    count_view, fresh_generation, CullInput, DrawIds, DrawableCache, FrameTables, LodEye, ViewKey,
-    ViewMemo, ViewSlot, WorldLod, NO_MATERIAL,
+    count_view, fresh_generation, ClusterView, CullInput, DrawIds, DrawableCache, FrameTables,
+    LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod, NO_MATERIAL,
 };
 use crate::error::RenderError;
 use crate::timing::CpuTimes;
@@ -79,10 +79,11 @@ impl RenderContext {
         let haze = lights.haze.is_some();
         check_msaa_supported(msaa, &self.msaa_supported)?;
         let asset_store = engine_assets::AssetStore::new(assets_dir);
-        let (drawables, terrain_chunks) = cache.things();
+        let (drawables, terrain_chunks, scatter_cells) = cache.things();
         self.stats = RenderStats {
             drawables,
             terrain_chunks,
+            scatter_cells,
             ..RenderStats::default()
         };
         // Reset here, not in `prepare_cached`: a probe capture below
@@ -328,6 +329,7 @@ fn view_batches(
         select: &main_select,
         class: &main_class,
         class_count: tables.main_keys.len(),
+        eye: &main_eye,
     };
     let shadow_select = |i: usize| {
         tables.shadow_class[i]?;
@@ -338,6 +340,7 @@ fn view_batches(
         select: &shadow_select,
         class: &shadow_class,
         class_count: tables.shadow_keys.len(),
+        eye: &shadow_eye,
         ..main_input
     };
     let planes = frustum_planes(view_proj);
@@ -352,7 +355,7 @@ fn view_batches(
     // Hidden drawables (ADR-0060) aren't candidates, so aren't culled;
     // an entity is one candidate whatever its levels.
     let shown = candidates(&tables.main_class, &tables.level);
-    let count = count_view(&main_memo.seen, &tables.level, &tables.span);
+    let count = count_view(&main_memo.seen, &tables.level, &tables.span, &tables.owners);
     stats.main.add_view(&main_batches, shown, count);
     // The sun's casters, each cascade's culled to what the camera sees of
     // its shadow (ADR-0076).
@@ -368,6 +371,8 @@ fn view_batches(
             lod: &tables.lod,
             level: &tables.level,
             span: &tables.span,
+            owners: &tables.owners,
+            has_lod: tables.has_lod,
             eye: &shadow_eye,
             receivers: &receivers,
         },
@@ -525,8 +530,13 @@ fn patch_tables(
     let patchable = cache.tables.as_ref().is_some_and(|t| {
         t.key == (cache.changed.since, pipelines) && cache.interned.pipelines == pipelines
     }) && !cache.interned.is_bloated(cache.drawables.len());
-    let mut same = patchable;
-    if patchable {
+    // A scatter cell's instances are laid out after every drawable's own
+    // model (ADR-0078): rebuilt, they may not fit where they were.
+    let mut same = patchable
+        && rebuilt
+            .iter()
+            .all(|&(i, _)| cache.drawables[i as usize].cluster.is_none());
+    if same {
         for &(i, old) in &rebuilt {
             let ids = intern(cache, i as usize, main_pipelines, pipeline_cache);
             same &= old.is_some_and(|old| old == ids);
@@ -545,10 +555,14 @@ fn patch_tables(
         ..
     } = cache;
     let tables = tables.as_mut().expect("checked above");
+    // A frame's copy of the models is gone by now, so this doesn't copy
+    // them; the draw buffers upload them again.
+    let models = std::sync::Arc::make_mut(&mut tables.template.models);
+    tables.template.models_id = fresh_generation();
     for &(i, _) in changed.rebuilt.iter().flatten() {
         let i = i as usize;
         let p = prepared[i].as_ref().expect("prepared before the tables");
-        tables.template.models[i] = p.model.to_cols_array_2d();
+        models[i] = p.model.to_cols_array_2d();
         tables.bounds[i] = p.bounds;
         tables.lod[i] = drawables[i]
             .lod
@@ -612,8 +626,32 @@ fn intern(
 
 /// Builds the frame's tables from every drawable's interned numbers.
 fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride: usize) {
-    let models = cache.prepared().map(|p| p.model.to_cols_array_2d());
-    let mut template = FrameDraws::new(draw_stride, models.collect());
+    // Every drawable's model, then each scatter cell's placements'
+    // (ADR-0078), which a visible-list entry names by their index.
+    let mut models: Vec<[[f32; 4]; 4]> = cache
+        .prepared()
+        .map(|p| p.model.to_cols_array_2d())
+        .collect();
+    let mut owners = Vec::new();
+    let cluster: Vec<Option<ClusterView>> = cache
+        .drawables
+        .iter()
+        .zip(cache.prepared())
+        .enumerate()
+        .map(|(i, (d, p))| {
+            let c = d.cluster.as_ref()?;
+            let first = models.len() as u32;
+            models.extend_from_slice(&c.data.models);
+            owners.resize(owners.len() + c.data.models.len(), i as u32);
+            Some(ClusterView {
+                first,
+                data: c.data.clone(),
+                band: d.lod.as_ref().map(|b| (b.lo, b.hi)),
+                bounds: p.placements.clone(),
+            })
+        })
+        .collect();
+    let mut template = FrameDraws::new(draw_stride, models);
     let interned = &cache.interned;
     let ids: Vec<DrawIds> = cache.ids.iter().map(|ids| ids.unwrap()).collect();
     let mut offsets = vec![u32::MAX; interned.materials.keys.len()];
@@ -667,15 +705,20 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride:
         })
         .collect();
     let bounds = cache.prepared().map(|p| p.bounds).collect();
-    // Levels of detail (ADR-0068): each level's band in the world.
+    // Levels of detail (ADR-0068): each level's band in the world. A
+    // scatter cell's are its placements' (`ClusterView`).
     let lod: Vec<Option<WorldLod>> = cache
         .drawables
         .iter()
         .zip(cache.prepared())
-        .map(|(d, p)| d.lod.as_ref().map(|band| WorldLod::new(band, p.model)))
+        .map(|(d, p)| match d.cluster {
+            Some(_) => None,
+            None => d.lod.as_ref().map(|band| WorldLod::new(band, p.model)),
+        })
         .collect();
-    let has_lod = lod.iter().any(Option::is_some);
-    let level = cache.drawables.iter().map(|d| d.level).collect();
+    let has_lod =
+        lod.iter().any(Option::is_some) || cluster.iter().flatten().any(|c| c.band.is_some());
+    let level: Vec<_> = cache.drawables.iter().map(|d| d.level).collect();
     // What the stats count as one thing: an entity's mesh, or a
     // terrain's chunk (ADR-0070).
     let span = cache.parts();
@@ -694,9 +737,16 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride:
         }
         _ => fresh_generation(),
     };
+    // The instances' places (ADR-0078), kept while every model is where
+    // it was.
+    let layout = match &cache.tables {
+        Some(old) if old.owners == owners && old.level.len() == level.len() => old.layout,
+        _ => fresh_generation(),
+    };
     cache.tables = Some(FrameTables {
         key,
         id,
+        layout,
         template,
         main_keys,
         main_class,
@@ -708,6 +758,8 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride:
         has_lod,
         level,
         span,
+        cluster,
+        owners,
     });
 }
 

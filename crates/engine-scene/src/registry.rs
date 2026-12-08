@@ -13,6 +13,9 @@ pub struct ComponentRegistry {
     /// Component -> the components an entity with it must also have
     /// (ADR-0064), in declaration order.
     requires: Vec<(&'static str, &'static [&'static str])>,
+    /// Component -> the components an entity with it must not also have
+    /// (ADR-0078), in declaration order.
+    excludes: Vec<(&'static str, &'static [&'static str])>,
 }
 
 impl ComponentRegistry {
@@ -53,6 +56,50 @@ impl ComponentRegistry {
     ) -> &mut Self {
         self.requires.push((component, needs));
         self
+    }
+
+    /// Declares that an entity with `component` must not also have any of
+    /// `others` (ADR-0078): a scene entity with both fails to load with
+    /// `SCENE_COMPONENT_CONFLICT`. Declare it for pairs that would load
+    /// and run but do something other than the scene says (a collider on
+    /// a `Scatter`, which collides once, at the entity, not at every
+    /// placement). Calling it again for the same component adds to its
+    /// list.
+    pub fn exclude(
+        &mut self,
+        component: &'static str,
+        others: &'static [&'static str],
+    ) -> &mut Self {
+        self.excludes.push((component, others));
+        self
+    }
+
+    /// The first component `has` reports present (in declaration order)
+    /// with any of its excluded components (see [`Self::exclude`]) also
+    /// present, with those in declaration order.
+    pub(crate) fn first_conflict(
+        &self,
+        has: impl Fn(&str) -> bool,
+    ) -> Option<(&'static str, Vec<&'static str>)> {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for &(component, _) in &self.excludes {
+            if seen.contains(&component) || !has(component) {
+                continue;
+            }
+            seen.push(component);
+            let mut found: Vec<&'static str> = Vec::new();
+            for &(_, others) in self.excludes.iter().filter(|(c, _)| *c == component) {
+                for &other in others {
+                    if has(other) && !found.contains(&other) {
+                        found.push(other);
+                    }
+                }
+            }
+            if !found.is_empty() {
+                return Some((component, found));
+            }
+        }
+        None
     }
 
     /// The first component `has` reports present whose declared companions
@@ -141,6 +188,21 @@ mod tests {
         assert_eq!(
             registry.first_missing(has(&["Body", "Door", "Transform"])),
             Some(("Body", vec!["Shape"]))
+        );
+    }
+
+    #[test]
+    fn first_conflict_names_every_excluded_component_present() {
+        let mut registry = ComponentRegistry::new();
+        registry
+            .exclude("Spread", &["Body", "Light"])
+            .exclude("Spread", &["Sound", "Body"]);
+        let has = |present: &'static [&'static str]| move |name: &str| present.contains(&name);
+        assert_eq!(registry.first_conflict(has(&["Spread", "Mesh"])), None);
+        assert_eq!(registry.first_conflict(has(&["Body", "Light"])), None);
+        assert_eq!(
+            registry.first_conflict(has(&["Sound", "Body", "Spread"])),
+            Some(("Spread", vec!["Body", "Sound"]))
         );
     }
 }

@@ -491,6 +491,9 @@ impl RenderContext {
                 lod: &lod,
                 level: &level,
                 span: &span,
+                // A capture sees no scatter (ADR-0078).
+                owners: &[],
+                has_lod: lod.iter().any(Option::is_some),
                 eye: &shadow_eye,
                 receivers: &[],
             },
@@ -547,7 +550,7 @@ impl RenderContext {
                     .iter()
                     .map(|&v| (v, class[(v & INDEX_MASK) as usize]));
                 let batches = frame.batch(classes.keys.len(), items);
-                stats.add_view(&batches, entities, count_view(&visible, &level, &span));
+                stats.add_view(&batches, entities, count_view(&visible, &level, &span, &[]));
                 face_draws.push((view, batches));
             }
         }

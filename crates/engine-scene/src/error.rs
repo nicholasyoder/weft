@@ -107,6 +107,20 @@ pub enum SceneError {
         component: String,
         missing: Vec<String>,
     },
+    /// An entity with a component and one it can't be combined with
+    /// (ADR-0078): a `Scatter` draws its mesh at every placement, but a
+    /// collider, a light or a sound would act once, at the entity.
+    #[error(
+        "scene '{path}': entity '{entity}' has {component} and {}, which can't go together: {component} draws its mesh at every placement, but {} would act once, at the entity",
+        .conflicts.join(" and "), .conflicts.join(" and ")
+    )]
+    ComponentConflict {
+        path: String,
+        entity: String,
+        prefab: Option<String>,
+        component: String,
+        conflicts: Vec<String>,
+    },
     #[error("scene '{path}': references unknown system '{system}'")]
     UnknownSystem { path: String, system: String },
     /// A `prefab_files` entry that can't be read. `file` is the resolved
@@ -202,14 +216,16 @@ pub enum SceneError {
     )]
     GroundNoTerrain { path: String, entity: String },
     /// A `Grounded` placement with a foot (or, without feet, its origin)
-    /// past every terrain's edge. `point` is the foot's world x and z.
+    /// past every terrain's edge. `point` is the foot's world x and z;
+    /// `placement` the scatter placement's index (ADR-0078), for one.
     #[error(
-        "scene '{path}': entity '{entity}' is Grounded, but its foot at x = {}, z = {} is off every terrain",
-        .point[0], .point[1]
+        "scene '{path}': entity '{entity}'{} is Grounded, but its foot at x = {}, z = {} is off every terrain",
+        .placement.map(|i| format!("'s placement {i}")).unwrap_or_default(), .point[0], .point[1]
     )]
     GroundOffTerrain {
         path: String,
         entity: String,
+        placement: Option<usize>,
         point: [f32; 2],
     },
     /// A terrain's heightmap that can't be read while settling `Grounded`
@@ -241,6 +257,7 @@ impl SceneError {
             Self::UnknownComponent { .. } => "SCENE_UNKNOWN_COMPONENT",
             Self::ComponentDeserializeFailed { .. } => "SCENE_COMPONENT_ERROR",
             Self::MissingComponent { .. } => "SCENE_MISSING_COMPONENT",
+            Self::ComponentConflict { .. } => "SCENE_COMPONENT_CONFLICT",
             Self::UnknownSystem { .. } => "SCENE_UNKNOWN_SYSTEM",
             Self::PrefabReadFailed { .. } => "SCENE_PREFAB_READ_ERROR",
             Self::PrefabParseFailed { .. } => "SCENE_PREFAB_PARSE_ERROR",

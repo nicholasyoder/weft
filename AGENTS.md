@@ -106,7 +106,7 @@ dist/campsite/campsite render --to shot.png               # every headless subco
 ```json
 {"status": "ok", "scene": "...", "seed": 1, "ticks": 60, "world": {"tick": 60, "seed": 1, "entities": [...]}}
 ```
-`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass. Each pass also has `levels` (instances drawn at each level of detail, `[0]` being meshes' own, every mesh without levels included, an impostor at its level's index) and `faded` (instances drawn dithered in a crossfade, both sides counted); `drawables` and `culled` count entities, whatever their levels. `terrain_chunks` counts the chunks of every terrain; each chunk counts in `drawables` and in every pass like one more entity ([ADR-0070](docs/decisions/0070-heightmap-terrain-with-blended-ground-layers.md)).
+`inspect` and `replay` print the world/recording dump directly, with no `status` wrapper. `render` (and `weft_render`) also returns `stats`, what the frame drew ([ADR-0055](docs/decisions/0055-frustum-culling-and-instanced-batches.md)): `drawables`, then `main`, `shadow` and `probes`, each `{views, draws, instances, culled}`. They count mesh draw calls only, `probes` only on a frame that captured them. A hidden mesh (`MeshRef.visible = false`, [ADR-0060](docs/decisions/0060-a-visibility-switch-for-drawables.md)) counts in `drawables` and in no pass. Each pass also has `levels` (instances drawn at each level of detail, `[0]` being meshes' own, every mesh without levels included, an impostor at its level's index) and `faded` (instances drawn dithered in a crossfade, both sides counted); `drawables` and `culled` count entities, whatever their levels. `terrain_chunks` counts the chunks of every terrain; each chunk counts in `drawables` and in every pass like one more entity ([ADR-0070](docs/decisions/0070-heightmap-terrain-with-blended-ground-layers.md)). `scatter_cells` counts the cells of every scatter, one per cell and level of detail, each counting the same way ([below](#instanced-scatter)); a scatter's placements count in `instances`, `levels` and `faded` like entities.
 
 **Frame time** ([ADR-0075](docs/decisions/0075-frame-time-from-timestamp-queries-and-repeated-frames.md)): `stats.timing` is how long the frame took, in milliseconds rounded to the microsecond. It's measured, so it differs run to run and is never in a world dump; compare `stats` without it. `--frames N` (1–1,000, else `INVALID_FRAMES` with `context.frames`, `max`) renders the final world N times on one context: the image and the counts are the last frame's (identical to one frame's), and each time is the median over the frames after the first, since the first creates pipelines and uploads every asset. `--moving` makes each frame forget what the views saw, as a moving camera does: every view is culled and every shadow view drawn again (still, a shadow layer already holding its depth isn't redrawn). Measure the trail with `--frames 30`, standing and with `--moving`.
 
@@ -270,6 +270,32 @@ components.Grounded = { sink = 0.05 }           # overrides the prefab's field b
 - A foot is grounded on the highest `Terrain` under it, moved and turned with its `Transform`. Settling happens after loading and before the first tick, in every command and `play`, reading the heightmap from `--assets-dir`. It consumes `Grounded`: `inspect` shows the settled `Transform` only. A scene loaded in Rust with `engine_scene::load` settles with `engine_scene::settle_on_ground(&mut sim, path)` once its `AssetsDir` is in.
 - The engine doesn't read meshes for this: the feet come from whoever writes the scene. The trail's generator takes them from the glTFs (`games/trail/assets-src/hillside.py`, `underside`).
 - Failures: `SCENE_GROUND_NO_TERRAIN` (`context.entity`), `SCENE_GROUND_OFF_TERRAIN` (`context.entity`, `point`: the foot's x and z), `SCENE_GROUND_HEIGHTMAP_ERROR` (`context.terrain`, `hash`, `cause`), `SCENE_GROUND_NO_ASSET_STORE` (Rust, without an `AssetsDir`), `SCENE_COMPONENT_ERROR` at load (no feet or more than 64, a non-finite foot or `sink`, an `align` outside [0, 1], an unknown key), and `SCENE_MISSING_COMPONENT` without a `Transform`.
+
+## Instanced scatter
+
+One entity's mesh drawn at many placements that have no entities of their own, for foliage by the thousand ([ADR-0078](docs/decisions/0078-instanced-scatter-placements-without-entities-culled-by-cell.md)):
+
+```toml
+[[entity]]
+name = "ferns"
+components.Transform = {}                       # the mesh's pose inside each placement
+components.MeshRef = { mesh = { asset = "<hash>" }, lod = { ... } }
+components.Material = { ... }
+components.Grounded = { feet = [[0.15, 0.0, 0.0], [-0.15, 0.0, 0.0]], sink = 0.02 }   # optional
+components.Scatter = { cell = 64.0, placements = [
+  [12.0, 0.0, -40.0],                           # [x, y, z]
+  [13.5, 0.0, -41.2, 1.57],                     # [x, y, z, yaw]: radians about +Y, 0 by default
+  [15.1, 0.0, -38.9, 4.71, 1.8],                # [x, y, z, yaw, scale]: uniform, 1 by default
+] }
+```
+
+- Placement `p` draws the `MeshRef` and `Material` at `p · Transform`. It's an ordinary mesh at every placement: levels of detail and impostors chosen per placement, crossfades, shadows, haze and `visible`/`casts_shadow` as on one entity. It draws exactly what an entity at each placement would: the same pixels and the same `stats` counts.
+- The placements are grouped into square cells `cell` metres on a side (64 by default, 1–10,000), on the world grid along x and z. Each cell is culled as one, then each of its placements by its own bounds and level, so a view costs CPU per cell, not per placement. A cell counts in `stats.drawables` and `stats.scatter_cells` once per level of detail.
+- A scatter isn't seen by light probes (`in_light_probes` is ignored).
+- With `Grounded` on the same entity, each placement is settled on the terrain at load ([above](#things-on-the-ground)): its feet are in the placement's space, and its height and (with `align`) tilt become the settled ones. The entity's own `Transform` isn't settled.
+- In a prefab, `Scatter` is a placement, like `Transform` and `Grounded`: on an instance or on a part that places a prefab, it reaches every entity the placement spawns, so a multi-part module is scattered whole (one scatter per part). A part override can't set it.
+- `inspect` and every world dump show a summary, not the rows: `{placements, cell, bounds: {min, max}, digest}`, `bounds` around the positions and `digest` a 64-bit FNV-1a (16 hex digits) of every placement's bits and the cell, so `engine test` diffs every placement. A script sees the summary; it can replace a scatter by returning one with `placements`, not edit it.
+- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `Animator`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `AudioSource`, `AudioSpatial`, `Text`, `Terrain`, `FirstPerson` or `FirstPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
 
 ## Distance haze
 

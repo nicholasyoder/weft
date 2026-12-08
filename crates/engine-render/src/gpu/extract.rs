@@ -19,7 +19,9 @@ use super::uniforms::{
     HAZE_SKY_VEC4S, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
 };
 use crate::components::{Camera, Light, LightKind, LightProbe, Material, Text};
-use crate::drawables::{expand_levels, Drawable, DrawableCache, Item};
+use crate::drawables::{
+    expand_levels, scatter_drawables, Drawable, DrawableCache, Item, INDEX_MASK,
+};
 use crate::error::RenderError;
 use crate::particles::{ParticleEmitter, MAX_PARTICLES};
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries};
@@ -341,8 +343,8 @@ fn extract_by_id(
     // changed ones are built and validated, in entity order.
     let store = assets_dir.map(engine_assets::AssetStore::new);
     cache.sync(world, &mut |e, t, item| {
-        let (m, mat, palette) = match item {
-            Item::Mesh(m, mat, palette) => (m, mat, palette),
+        let (m, mat, palette, scatter) = match item {
+            Item::Mesh(m, mat, palette, scatter) => (m, mat, palette, scatter),
             Item::Terrain(terrain) => {
                 // A terrain (ADR-0070): a drawable per chunk and level.
                 validate_terrain(e, t, terrain)?;
@@ -389,6 +391,7 @@ fn extract_by_id(
             lod: None,
             impostor: None,
             terrain: None,
+            cluster: None,
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
         if let Some(lod) = &m.lod {
@@ -403,8 +406,40 @@ fn extract_by_id(
                 ));
             }
         }
-        Ok(expand_levels(base, m.lod.as_ref()))
+        let levels = expand_levels(base, m.lod.as_ref());
+        let Some(scatter) = scatter else {
+            return Ok(levels);
+        };
+        // A scatter (ADR-0078): every level at every placement, cell by
+        // cell.
+        let invalid = |reason: String| RenderError::InvalidScatter {
+            entity: format!("{e:?}"),
+            reason,
+        };
+        scatter.validate().map_err(invalid)?;
+        if m.skin.is_some() {
+            return Err(invalid("a skinned mesh can't be scattered".to_string()));
+        }
+        Ok(scatter_drawables(&levels, scatter))
     })?;
+    // Every instance must fit a visible-list entry's index (ADR-0078),
+    // looked at again only when something changed (ADR-0077).
+    if cache.changed.rebuilt.as_ref().is_none_or(|r| !r.is_empty()) {
+        let instances = cache.drawables.len()
+            + cache
+                .drawables
+                .iter()
+                .filter_map(|d| d.cluster.as_ref())
+                .map(|c| c.data.models.len())
+                .sum::<usize>();
+        if instances > INDEX_MASK as usize + 1 {
+            *cache = DrawableCache::default();
+            return Err(RenderError::TooManyInstances {
+                instances,
+                max: INDEX_MASK as usize + 1,
+            });
+        }
+    }
 
     let mut texts: Vec<_> = world
         .query::<&Text>()

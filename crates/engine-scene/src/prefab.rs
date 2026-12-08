@@ -27,9 +27,14 @@ const TRANSFORM: &str = "Transform";
 /// layers through the placement frames rather than the part overrides.
 const GROUNDED: &str = "Grounded";
 
+/// Draws a placement at many placements (ADR-0078). Like `Grounded`, it
+/// belongs to a placement, so a multi-part instance (or a part placing a
+/// prefab) can set it and every entity it spawns is scattered alike.
+const SCATTER: &str = "Scatter";
+
 /// The components that belong to a placement rather than to one entity.
 fn placement(component: &str) -> bool {
-    component == TRANSFORM || component == GROUNDED
+    component == TRANSFORM || component == GROUNDED || component == SCATTER
 }
 
 type Components = BTreeMap<String, toml::Value>;
@@ -672,19 +677,15 @@ fn layer(
         }
     }
 
+    // `Scatter` (ADR-0078) merges through the frames as `Grounded` does,
+    // an outer frame's fields winning; it has no anchor.
+    if let Some(scatter) = merge_frames(frames, SCATTER) {
+        components.insert(SCATTER.to_string(), scatter);
+    }
     let Some(innermost) = frames.iter().rposition(|f| f.contains_key(GROUNDED)) else {
         return Ok((components, None));
     };
-    let mut grounded = Value::Object(serde_json::Map::new());
-    for frame in frames.iter().rev() {
-        let Some(value) = frame.get(GROUNDED) else {
-            continue;
-        };
-        match (&mut grounded, to_json(value)) {
-            (Value::Object(inner), Value::Object(outer)) => inner.extend(outer),
-            (_, value) => grounded = value,
-        }
-    }
+    let grounded = merge_frames(frames, GROUNDED).expect("a frame sets it");
     components.insert(GROUNDED.to_string(), grounded);
     let mut anchor = Transform::default();
     for frame in &frames[..=innermost] {
@@ -693,6 +694,22 @@ fn layer(
         }
     }
     Ok((components, Some(anchor)))
+}
+
+/// `component` merged field by field through `frames` (outermost first),
+/// an outer frame's fields winning; `None` when no frame sets it.
+fn merge_frames(frames: &[&BTreeMap<String, toml::Value>], component: &str) -> Option<Value> {
+    let mut merged: Option<Value> = None;
+    for frame in frames.iter().rev() {
+        let Some(value) = frame.get(component) else {
+            continue;
+        };
+        match (&mut merged, to_json(value)) {
+            (Some(Value::Object(inner)), Value::Object(outer)) => inner.extend(outer),
+            (_, value) => merged = Some(value),
+        }
+    }
+    merged
 }
 
 fn parse_transform(v: &toml::Value) -> Result<Transform, LayerError> {

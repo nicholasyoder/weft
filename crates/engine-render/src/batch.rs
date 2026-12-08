@@ -375,13 +375,18 @@ impl PassStats {
 /// are a few fixed draws of their own): `engine render`'s `stats`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct RenderStats {
-    /// Entities with a `MeshRef`, and terrain chunks (ADR-0070), before
-    /// culling, hidden ones (ADR-0060) included; `main`'s candidates leave
-    /// those out.
+    /// Entities with a `MeshRef`, terrain chunks (ADR-0070) and scatter
+    /// cells (ADR-0078), before culling, hidden ones (ADR-0060) included;
+    /// `main`'s candidates leave those out.
     pub drawables: u32,
     /// The terrains' chunks among `drawables` (ADR-0070). Each is counted
     /// in a pass like an entity, its levels of detail like a mesh's.
     pub terrain_chunks: u32,
+    /// The scatters' cells among `drawables` (ADR-0078), in place of
+    /// their entities. Each is counted in a pass like an entity (culled
+    /// when it draws no placement), and each placement drawn at a level
+    /// as an instance at that level.
+    pub scatter_cells: u32,
     /// The camera's view.
     pub main: PassStats,
     /// The sun's cascades and every local light's views (ADR-0051,
@@ -402,7 +407,14 @@ pub(crate) struct FrameDraws {
     pub views: Vec<u8>,
     pub materials: Vec<u8>,
     material_offsets: HashMap<[u32; MATERIAL_WORDS], u32>,
-    pub models: Vec<[[f32; 4]; 4]>,
+    /// Shared, so a frame copied from the kept tables (ADR-0058) doesn't
+    /// copy every model: with scatters (ADR-0078) there can be tens of
+    /// thousands.
+    pub models: std::sync::Arc<Vec<[[f32; 4]; 4]>>,
+    /// A generation (`fresh_generation`) for `models`' contents, replaced
+    /// whenever they change: draw buffers that last uploaded these models
+    /// don't upload them again.
+    pub models_id: u64,
     pub visible: Vec<u32>,
 }
 
@@ -416,7 +428,8 @@ impl FrameDraws {
             views: Vec::new(),
             materials: Vec::new(),
             material_offsets: HashMap::new(),
-            models,
+            models: std::sync::Arc::new(models),
+            models_id: crate::drawables::fresh_generation(),
             visible: Vec::new(),
         };
         frame.material(bytemuck::Zeroable::zeroed());
@@ -508,6 +521,8 @@ fn push_padded(bytes: &mut Vec<u8>, data: &[u8], stride: usize) -> u32 {
 pub(crate) struct DrawBuffers {
     buffers: [(wgpu::Buffer, u64); 4],
     bind_group: wgpu::BindGroup,
+    /// The `FrameDraws::models_id` whose models the models buffer holds.
+    models_id: u64,
 }
 
 impl DrawBuffers {
@@ -589,14 +604,18 @@ impl DrawBuffers {
             *slot = Some(DrawBuffers {
                 buffers,
                 bind_group,
+                models_id: 0,
             });
         }
-        let buffers = slot.as_ref().unwrap();
-        for (bytes, (buffer, _)) in data.iter().zip(&buffers.buffers) {
-            if !bytes.is_empty() {
+        let buffers = slot.as_mut().unwrap();
+        for (i, (bytes, (buffer, _))) in data.iter().zip(&buffers.buffers).enumerate() {
+            // The models only when they changed (ADR-0078).
+            let kept = i == 2 && buffers.models_id == frame.models_id;
+            if !bytes.is_empty() && !kept {
                 queue.write_buffer(buffer, 0, bytes);
             }
         }
+        buffers.models_id = frame.models_id;
         buffers.bind_group.clone()
     }
 }

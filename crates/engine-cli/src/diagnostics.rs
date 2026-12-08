@@ -361,6 +361,20 @@ impl CliError {
                     context["prefab"] = prefab.as_str().into();
                 }
             }
+            SceneError::ComponentConflict {
+                entity,
+                prefab,
+                component,
+                conflicts,
+                ..
+            } => {
+                context["entity"] = entity.as_str().into();
+                context["component"] = component.as_str().into();
+                context["conflicts"] = serde_json::json!(conflicts);
+                if let Some(prefab) = prefab {
+                    context["prefab"] = prefab.as_str().into();
+                }
+            }
             SceneError::UnknownSystem { system, .. } => {
                 context["system"] = system.as_str().into();
             }
@@ -433,9 +447,17 @@ impl CliError {
             SceneError::GroundNoTerrain { entity, .. } => {
                 context["entity"] = entity.as_str().into();
             }
-            SceneError::GroundOffTerrain { entity, point, .. } => {
+            SceneError::GroundOffTerrain {
+                entity,
+                placement,
+                point,
+                ..
+            } => {
                 context["entity"] = entity.as_str().into();
                 context["point"] = serde_json::json!(point);
+                if let Some(placement) = placement {
+                    context["placement"] = (*placement).into();
+                }
             }
             SceneError::GroundHeightmap {
                 terrain,
@@ -497,6 +519,12 @@ impl CliError {
             }
             engine_render::RenderError::InvalidTerrain { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
+            }
+            engine_render::RenderError::InvalidScatter { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
+            engine_render::RenderError::TooManyInstances { instances, max } => {
+                error.with_context(serde_json::json!({ "instances": instances, "max": max }))
             }
             engine_render::RenderError::InvalidLightProbe { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))

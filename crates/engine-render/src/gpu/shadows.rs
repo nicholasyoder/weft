@@ -430,6 +430,11 @@ pub(super) struct ShadowCasters<'a> {
     pub(super) lod: &'a [Option<WorldLod>],
     pub(super) level: &'a [u8],
     pub(super) span: &'a [u32],
+    /// The drawable each scatter instance is of (`owner_of`, ADR-0078).
+    pub(super) owners: &'a [u32],
+    /// Whether any caster has levels of detail, a scatter's included: only
+    /// then does a view's culling depend on its eye.
+    pub(super) has_lod: bool,
     pub(super) eye: &'a LodEye,
     /// For each sun cascade, what its casters' shadows must reach to be
     /// seen (`cascade_receivers`, ADR-0076); empty to draw every caster in
@@ -453,7 +458,7 @@ pub(super) fn shadow_view_batches(
     mut memo: Option<(&mut HashMap<ViewSlot, ViewMemo>, &CullInput)>,
 ) -> Vec<(ShadowViewDraws, Vec<u64>)> {
     let candidates = candidates(casters.classes, casters.level);
-    let has_lod = casters.lod.iter().any(Option::is_some);
+    let has_lod = casters.has_lod;
     targets
         .iter()
         .enumerate()
@@ -487,11 +492,12 @@ pub(super) fn shadow_view_batches(
                         .with_region(receivers.map(CascadeReceivers::words));
                     let input = CullInput {
                         select: &select,
+                        eye: &eye,
                         ..**input
                     };
                     let (batches, memo) =
                         ViewMemo::batches(memos, ViewSlot::Shadow(i), key, &input, test, frame);
-                    let count = count_view(&memo.seen, casters.level, casters.span);
+                    let count = count_view(&memo.seen, casters.level, casters.span, casters.owners);
                     (batches, memo.stamps.clone(), count)
                 }
                 None => {
@@ -507,7 +513,7 @@ pub(super) fn shadow_view_batches(
                         (v, class.expect("selected only when cast"))
                     });
                     let batches = frame.batch(casters.class_count, items);
-                    let count = count_view(&seen, casters.level, casters.span);
+                    let count = count_view(&seen, casters.level, casters.span, casters.owners);
                     (batches, Vec::new(), count)
                 }
             };

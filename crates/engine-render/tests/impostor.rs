@@ -2,14 +2,15 @@
 //! baked from many directions (`engine_assets::impostor`), drawn on one
 //! card facing the camera. It looks like the mesh it stands in for, casts
 //! a shadow, crossfades in like a mesh level, and a reused context draws
-//! it as a fresh one does.
+//! it as a fresh one does. Scattered (ADR-0078), it draws as boxes placed
+//! one by one do.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_assets::mesh::MeshData;
 use engine_assets::AssetStore;
-use engine_core::Transform;
+use engine_core::{Scatter, ScatterPlacement, Transform};
 use engine_render::{
     render_scene_with_context, Camera, EnvironmentSettings, Impostor, Light, LightKind, LodLevel,
     Material, MeshKind, MeshLod, MeshRef, RenderContext, RenderStats,
@@ -363,4 +364,56 @@ fn an_impostor_that_cant_be_drawn_is_an_error() {
         .unwrap_err();
         assert_eq!(err.code(), "RENDER_INVALID_MESH_LOD", "{what}: {err:?}");
     }
+}
+
+/// Boxes from in front of the switch to well past it, placed as entities
+/// or as one scatter, draw the same: meshes, crossfades and impostors,
+/// shadows included.
+#[test]
+fn a_scattered_impostor_draws_as_entities_do() {
+    let store = store();
+    let d = distance(BELOW);
+    let away = eye(d).normalize();
+    let side = away.cross(Vec3::Y).normalize();
+    let placements: Vec<ScatterPlacement> = (0..16)
+        .map(|k| ScatterPlacement {
+            position: -away * (k as f32 * 0.6 - 2.0) + side * ((k % 4) as f32 - 1.5) * 1.3,
+            rotation: glam::Quat::from_rotation_y(k as f32 * 0.4),
+            scale: 1.0,
+        })
+        .collect();
+    let world = |scattered: bool| {
+        let mut world = scene(&store, d, true);
+        let the_box = world
+            .query::<&MeshRef>()
+            .iter()
+            .find(|(_, m)| matches!(m.mesh, MeshKind::Asset(_)))
+            .map(|(e, _)| e)
+            .unwrap();
+        let (mesh, material) = world.remove::<(MeshRef, Material)>(the_box).unwrap();
+        world.despawn(the_box).unwrap();
+        if scattered {
+            let scatter = Scatter {
+                placements: placements.clone().into(),
+                cell: 2.0,
+            };
+            world.spawn((Transform::default(), mesh, material, scatter));
+        } else {
+            for p in &placements {
+                world.spawn((p.transform(), mesh.clone(), material.clone()));
+            }
+        }
+        world
+    };
+    let (expected, by_entity) = render(&store, &world(false));
+    assert!(by_entity.main.levels[0] > 1, "{:?}", by_entity.main);
+    assert!(by_entity.main.levels[1] > 0, "{:?}", by_entity.main);
+    assert!(by_entity.main.faded > 0, "{:?}", by_entity.main);
+    let (image, stats) = render(&store, &world(true));
+    assert!(image == expected, "the scatter drew other pixels");
+    assert_eq!(stats.main.levels, by_entity.main.levels);
+    assert_eq!(stats.main.faded, by_entity.main.faded);
+    assert_eq!(stats.main.instances, by_entity.main.instances);
+    assert_eq!(stats.shadow.levels, by_entity.shadow.levels);
+    assert_eq!(stats.shadow.instances, by_entity.shadow.instances);
 }

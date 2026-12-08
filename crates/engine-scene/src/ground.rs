@@ -7,7 +7,9 @@ use std::path::Path;
 
 use engine_assets::{AssetStore, TerrainGrid};
 use engine_core::sim::Sim;
-use engine_core::{AssetsDir, GroundAnchor, Grounded, SceneName, Terrain, Transform};
+use engine_core::{
+    AssetsDir, GroundAnchor, Grounded, Scatter, ScatterPlacement, SceneName, Terrain, Transform,
+};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::error::SceneError;
@@ -75,11 +77,22 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
             .unwrap_or_else(|_| format!("{e:?}"))
     };
 
-    let mut placed: Vec<(hecs::Entity, Grounded, Transform, Transform)> = sim
+    let mut placed: Vec<(
+        hecs::Entity,
+        Grounded,
+        Transform,
+        Transform,
+        Option<Scatter>,
+    )> = sim
         .world
-        .query::<(&Grounded, &Transform, Option<&GroundAnchor>)>()
+        .query::<(
+            &Grounded,
+            &Transform,
+            Option<&GroundAnchor>,
+            Option<&Scatter>,
+        )>()
         .iter()
-        .map(|(e, (g, t, a))| (e, g.clone(), *t, a.map_or(*t, |a| a.0)))
+        .map(|(e, (g, t, a, scatter))| (e, g.clone(), *t, a.map_or(*t, |a| a.0), scatter.cloned()))
         .collect();
     if placed.is_empty() {
         return Ok(());
@@ -139,37 +152,41 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
     }
 
     let mut settled = Vec::with_capacity(placed.len());
-    for (e, grounded, transform, anchor) in placed {
-        let off = |at: Vec2| SceneError::GroundOffTerrain {
+    for (e, grounded, transform, anchor, scatter) in placed {
+        let off = |placement: Option<usize>, at: Vec2| SceneError::GroundOffTerrain {
             path: path_str.clone(),
             entity: name(e, sim),
+            placement,
             point: at.to_array(),
         };
-        let feet: Vec<Vec3> = grounded.feet.iter().map(|f| Vec3::from(*f)).collect();
-        let offset = |rotation: Quat, foot: Vec3| rotation * (anchor.scale * foot);
-        let xz = |v: Vec3| Vec2::new(anchor.position.x + v.x, anchor.position.z + v.z);
-
-        let mut rotation = anchor.rotation;
-        if grounded.align > 0.0 {
-            let mut sum = Vec3::ZERO;
-            for &foot in &feet {
-                let at = xz(offset(rotation, foot));
-                sum += ground_under(&grounds, at).ok_or_else(|| off(at))?.1;
-            }
-            let normal = sum.normalize_or(Vec3::Y);
-            let tilt =
-                Quat::IDENTITY.slerp(Quat::from_rotation_arc(Vec3::Y, normal), grounded.align);
-            rotation = tilt * rotation;
+        if let Some(scatter) = scatter {
+            // A scatter (ADR-0078): each placement settles on its own, its
+            // feet in its own space; the entity's Transform, the pose inside
+            // every placement, stays.
+            let placements = scatter
+                .placements
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let (rotation, y) = settle(&grounds, &grounded, &p.transform())
+                        .map_err(|at| off(Some(i), at))?;
+                    Ok(ScatterPlacement {
+                        position: Vec3::new(p.position.x, y, p.position.z),
+                        rotation,
+                        scale: p.scale,
+                    })
+                })
+                .collect::<Result<Vec<_>, SceneError>>()?;
+            settled.push((
+                e,
+                Settled::Scatter(Scatter {
+                    placements: placements.into(),
+                    ..scatter
+                }),
+            ));
+            continue;
         }
-        let mut y = f32::INFINITY;
-        for &foot in &feet {
-            let v = offset(rotation, foot);
-            let at = xz(v);
-            let (ground, _) = ground_under(&grounds, at).ok_or_else(|| off(at))?;
-            y = y.min(ground - v.y);
-        }
-        let y = y - grounded.sink;
-
+        let (rotation, y) = settle(&grounds, &grounded, &anchor).map_err(|at| off(None, at))?;
         let moved = if rotation == anchor.rotation {
             Transform {
                 position: transform.position + Vec3::Y * (y - anchor.position.y),
@@ -183,16 +200,67 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
             };
             reanchor(&transform, &anchor, &to)
         };
-        settled.push((e, moved));
+        settled.push((e, Settled::Transform(moved)));
     }
-    for (e, moved) in settled {
-        *sim.world
-            .get::<&mut Transform>(e)
-            .expect("queried with a Transform") = moved;
+    for (e, settled) in settled {
+        match settled {
+            Settled::Transform(moved) => {
+                *sim.world
+                    .get::<&mut Transform>(e)
+                    .expect("queried with a Transform") = moved;
+            }
+            Settled::Scatter(scatter) => {
+                *sim.world
+                    .get::<&mut Scatter>(e)
+                    .expect("queried with a Scatter") = scatter;
+            }
+        }
         let _ = sim.world.remove_one::<GroundAnchor>(e);
         let _ = sim.world.remove_one::<Grounded>(e);
     }
     Ok(())
+}
+
+/// What settling one `Grounded` entity changes: its `Transform`, or a
+/// scatter's placements.
+enum Settled {
+    Transform(Transform),
+    Scatter(Scatter),
+}
+
+/// Settles one placement, `anchor` (ADR-0075): its rotation tilted `align`
+/// of the way toward the ground's normal under its feet, and the height
+/// at which every foot is at or below the ground and the one that would
+/// float most is `sink` below it. Fails with the world x and z of a foot
+/// off every terrain.
+fn settle(
+    grounds: &[Ground],
+    grounded: &Grounded,
+    anchor: &Transform,
+) -> Result<(Quat, f32), Vec2> {
+    let feet: Vec<Vec3> = grounded.feet.iter().map(|f| Vec3::from(*f)).collect();
+    let offset = |rotation: Quat, foot: Vec3| rotation * (anchor.scale * foot);
+    let xz = |v: Vec3| Vec2::new(anchor.position.x + v.x, anchor.position.z + v.z);
+
+    let mut rotation = anchor.rotation;
+    if grounded.align > 0.0 {
+        let mut sum = Vec3::ZERO;
+        for &foot in &feet {
+            let at = xz(offset(rotation, foot));
+            sum += ground_under(grounds, at).ok_or(at)?.1;
+        }
+        let normal = sum.normalize_or(Vec3::Y);
+        let tilt = Quat::IDENTITY.slerp(Quat::from_rotation_arc(Vec3::Y, normal), grounded.align);
+        rotation = tilt * rotation;
+    }
+    let mut y = f32::INFINITY;
+    for &foot in &feet {
+        let v = offset(rotation, foot);
+        let at = xz(v);
+        let (ground, _) = ground_under(grounds, at).ok_or(at)?;
+        y = y.min(ground - v.y);
+    }
+    Ok((rotation, y - grounded.sink))
 }
 
 /// `transform`, which sat in `from`'s frame, moved with it to `to`: the

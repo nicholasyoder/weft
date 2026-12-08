@@ -60,6 +60,15 @@ pub enum RenderError {
     /// of scale 1.
     #[error("entity {entity} has an invalid Terrain: {reason}")]
     InvalidTerrain { entity: String, reason: String },
+    /// A `Scatter` that can't be drawn (ADR-0078): one a scene file would
+    /// have failed to load, built in Rust, or on a skinned mesh.
+    #[error("entity {entity} has an invalid Scatter: {reason}")]
+    InvalidScatter { entity: String, reason: String },
+    /// More instances in one frame than a visible-list entry can index
+    /// (ADR-0078): every drawable and every scatter placement at each of
+    /// its levels of detail.
+    #[error("the scene has {instances} drawable instances (each scatter placement at each of its levels counts); at most {max} can be drawn")]
+    TooManyInstances { instances: usize, max: usize },
     #[error("entity {entity} has an invalid LightProbe: {reason}")]
     InvalidLightProbe { entity: String, reason: String },
     #[error(
@@ -165,6 +174,7 @@ impl RenderError {
             | Self::InvalidLight { entity, .. }
             | Self::InvalidMeshLod { entity, .. }
             | Self::InvalidTerrain { entity, .. }
+            | Self::InvalidScatter { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
             Self::ShadowBudgetExceeded { casters, .. } => {
@@ -194,6 +204,8 @@ impl RenderError {
             Self::InvalidLight { .. } => "RENDER_INVALID_LIGHT",
             Self::InvalidMeshLod { .. } => "RENDER_INVALID_MESH_LOD",
             Self::InvalidTerrain { .. } => "RENDER_INVALID_TERRAIN",
+            Self::InvalidScatter { .. } => "RENDER_INVALID_SCATTER",
+            Self::TooManyInstances { .. } => "RENDER_TOO_MANY_INSTANCES",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",

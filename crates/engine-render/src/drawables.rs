@@ -16,11 +16,12 @@
 //! ([`fresh_generation`]) and replaced whenever what they stand for
 //! changes, so equal keys mean equal inputs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use engine_core::{JointPalette, Transform};
-use glam::Mat4;
+use engine_core::{JointPalette, Scatter, Transform};
+use glam::{Mat4, Vec3};
 
 use crate::batch::{
     Batch, DrawKey, FrameDraws, MaterialUniform, ViewCount, WorldBounds, MATERIAL_WORDS,
@@ -124,14 +125,117 @@ pub(crate) struct Drawable {
     /// A terrain's chunk at `level` (ADR-0070): drawn with its own mesh,
     /// textures and pipelines, which the chunk names.
     pub terrain: Option<TerrainChunk>,
+    /// A scatter's cell at `level` (ADR-0078): drawn once per placement in
+    /// it, each with its own model matrix, instead of once at `transform`.
+    pub cluster: Option<Cluster>,
 }
+
+/// A scatter cell's part number's flag, so a cell is never taken for a
+/// terrain chunk of the same entity.
+const CELL_PART: u32 = 0x8000_0000;
 
 impl Drawable {
     /// Which part of its entity this is, for counting what a view drew:
-    /// a terrain's chunk, or `u32::MAX` for its mesh.
+    /// a terrain's chunk, a scatter's cell, or `u32::MAX` for its mesh.
     pub fn part(&self) -> u32 {
-        self.terrain.as_ref().map_or(u32::MAX, |t| t.chunk)
+        match (&self.terrain, &self.cluster) {
+            (Some(t), _) => t.chunk,
+            (None, Some(c)) => c.cell | CELL_PART,
+            (None, None) => u32::MAX,
+        }
     }
+}
+
+/// One cell of a scatter at one level of detail (ADR-0078).
+#[derive(Clone)]
+pub(crate) struct Cluster {
+    /// Its number among its scatter's cells, which are in z, then x order.
+    pub cell: u32,
+    pub data: Arc<ClusterData>,
+}
+
+/// What a scatter cell draws at one level (ADR-0078), found when it's
+/// built.
+pub(crate) struct ClusterData {
+    /// Each placement's model matrix at this level, in placement order:
+    /// the placement's, then the level's transform.
+    pub models: Vec<[[f32; 4]; 4]>,
+    /// With levels of detail, each placement's sphere in the world, as an
+    /// entity at its model matrix would have it (`WorldLod::new`).
+    pub spheres: Vec<(Vec3, f32)>,
+    /// The box around the spheres' centres, and their smallest and largest
+    /// radius: what bounds the cell's screen sizes from any eye.
+    pub centers: (Vec3, Vec3),
+    pub radii: (f32, f32),
+}
+
+/// A scatter's cells (ADR-0078): its placements' indices grouped by the
+/// square `cell` metres on a side, aligned to the world's x and z, that
+/// their positions fall in. Cells in z, then x order; a cell's placements
+/// in their order.
+pub(crate) fn scatter_cells(scatter: &Scatter) -> Vec<Vec<u32>> {
+    let mut cells: BTreeMap<(i64, i64), Vec<u32>> = BTreeMap::new();
+    for (j, p) in scatter.placements.iter().enumerate() {
+        let at = |v: f32| (v / scatter.cell).floor() as i64;
+        cells
+            .entry((at(p.position.z), at(p.position.x)))
+            .or_default()
+            .push(j as u32);
+    }
+    cells.into_values().collect()
+}
+
+/// An entity's drawables (`levels`, one per level of detail) drawn at
+/// each of `scatter`'s placements (ADR-0078): for each cell, in order,
+/// one drawable per level. A cell's levels are side by side, so a view
+/// counts the cell as one thing. Light probes don't see a scatter.
+pub(crate) fn scatter_drawables(levels: &[Drawable], scatter: &Scatter) -> Vec<Drawable> {
+    let placements: Vec<Mat4> = scatter
+        .placements
+        .iter()
+        .map(|p| p.transform().to_matrix())
+        .collect();
+    let cells = scatter_cells(scatter);
+    let mut out = Vec::with_capacity(cells.len() * levels.len());
+    for (cell, members) in cells.iter().enumerate() {
+        for level in levels {
+            let model = level.transform.to_matrix();
+            let models: Vec<Mat4> = members
+                .iter()
+                .map(|&j| placements[j as usize] * model)
+                .collect();
+            let spheres: Vec<(Vec3, f32)> = match &level.lod {
+                Some(band) => models
+                    .iter()
+                    .map(|m| crate::batch::world_sphere(*m, (band.center, band.radius)))
+                    .collect(),
+                None => Vec::new(),
+            };
+            let centers = spheres.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(min, max), (c, _)| (min.min(*c), max.max(*c)),
+            );
+            let radii = spheres
+                .iter()
+                .fold((f32::INFINITY, 0.0f32), |(lo, hi), (_, r)| {
+                    (lo.min(*r), hi.max(*r))
+                });
+            out.push(Drawable {
+                in_light_probes: false,
+                cluster: Some(Cluster {
+                    cell: cell as u32,
+                    data: Arc::new(ClusterData {
+                        models: models.iter().map(|m| m.to_cols_array_2d()).collect(),
+                        spheres,
+                        centers,
+                        radii,
+                    }),
+                }),
+                ..level.clone()
+            });
+        }
+    }
+    out
 }
 
 /// The screen sizes one level of detail is drawn at (ADR-0068): from `lo`
@@ -297,6 +401,10 @@ pub(crate) struct Prepared {
     /// Its bounds in the world; `None` (skinned, whose bind-pose bounds
     /// don't hold its animation) is never culled.
     pub bounds: Option<WorldBounds>,
+    /// A scatter cell's placements' bounds in the world (ADR-0078), each
+    /// what an entity at the placement would have: a view culls them one
+    /// by one inside a cell it sees.
+    pub placements: Option<Arc<[WorldBounds]>>,
 }
 
 /// The components an entity's drawables were built from, compared bit
@@ -316,6 +424,7 @@ enum SourceKind {
         mesh: MeshRef,
         material: Material,
         palette: Option<JointPalette>,
+        scatter: Option<Scatter>,
     },
     Terrain(Terrain),
 }
@@ -327,6 +436,7 @@ type MeshQuery<'a> = (
     &'a MeshRef,
     &'a Material,
     Option<&'a JointPalette>,
+    Option<&'a Scatter>,
 );
 type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
 
@@ -338,9 +448,9 @@ type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
 struct ArchetypeStamps {
     structure: u64,
     len: u32,
-    /// Its `Transform`, then its `MeshRef`, `Material` and `JointPalette`
-    /// (0 without one) or its `Terrain`.
-    columns: [u64; 4],
+    /// Its `Transform`, then its `MeshRef`, `Material`, `JointPalette` and
+    /// `Scatter` (0 without one) or its `Terrain`.
+    columns: [u64; 5],
 }
 
 /// Every archetype a sync reads, in the order the sync's queries visit
@@ -361,6 +471,7 @@ fn archetype_stamps(world: &hecs::World) -> Vec<ArchetypeStamps> {
                 stamp::<MeshRef>(a),
                 stamp::<Material>(a),
                 stamp::<JointPalette>(a),
+                stamp::<Scatter>(a),
             ],
         });
     let terrains = world
@@ -369,7 +480,7 @@ fn archetype_stamps(world: &hecs::World) -> Vec<ArchetypeStamps> {
         .map(|a| ArchetypeStamps {
             structure: a.structure_stamp(),
             len: a.len(),
-            columns: [stamp::<Transform>(a), stamp::<Terrain>(a), 0, 0],
+            columns: [stamp::<Transform>(a), stamp::<Terrain>(a), 0, 0, 0],
         });
     meshes.chain(terrains).collect()
 }
@@ -421,6 +532,7 @@ fn untouched_items(
                 (0, 1) => rows::<MeshRef>(a, since, rows_of),
                 (0, 2) => rows::<Material>(a, since, rows_of),
                 (0, 3) => rows::<JointPalette>(a, since, rows_of),
+                (0, 4) => rows::<Scatter>(a, since, rows_of),
                 (_, 1) => rows::<Terrain>(a, since, rows_of),
                 _ => {}
             }
@@ -445,7 +557,12 @@ pub(crate) struct Changed {
 /// a span for each.
 #[derive(Clone, Copy)]
 pub(crate) enum Item<'a> {
-    Mesh(&'a MeshRef, &'a Material, Option<&'a JointPalette>),
+    Mesh(
+        &'a MeshRef,
+        &'a Material,
+        Option<&'a JointPalette>,
+        Option<&'a Scatter>,
+    ),
     Terrain(&'a Terrain),
 }
 
@@ -468,10 +585,11 @@ impl Source {
         Self {
             transform: *t,
             kind: match item {
-                Item::Mesh(m, mat, palette) => SourceKind::Mesh {
+                Item::Mesh(m, mat, palette, scatter) => SourceKind::Mesh {
                     mesh: m.clone(),
                     material: mat.clone(),
                     palette: palette.cloned(),
+                    scatter: scatter.cloned(),
                 },
                 Item::Terrain(terrain) => SourceKind::Terrain(terrain.clone()),
             },
@@ -488,11 +606,13 @@ impl Source {
                     mesh,
                     material,
                     palette: kept,
+                    scatter: kept_scatter,
                 },
-                Item::Mesh(m, mat, palette),
+                Item::Mesh(m, mat, palette, scatter),
             ) => {
                 same_mesh_ref(mesh, m)
                     && same_material(material, mat)
+                    && same_scatter(kept_scatter.as_ref(), scatter)
                     && match (kept, palette) {
                         (None, None) => true,
                         (Some(a), Some(b)) => {
@@ -512,6 +632,22 @@ impl Source {
 /// 0; compared in place, with no copies.
 fn palette_words(p: &JointPalette) -> impl Iterator<Item = u32> + '_ {
     p.matrices.iter().flatten().flatten().map(|v| v.to_bits())
+}
+
+/// Placements are shared and never written in place (`Scatter`), so the
+/// same allocation means the same placements; a scatter written whole is
+/// a new one, and rebuilt.
+fn same_scatter(a: Option<&Scatter>, b: Option<&Scatter>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            // Destructured, so a new field can't be left out of the
+            // comparison.
+            let Scatter { placements, cell } = a;
+            Arc::ptr_eq(placements, &b.placements) && cell.to_bits() == b.cell.to_bits()
+        }
+        _ => false,
+    }
 }
 
 fn same_terrain(a: &Terrain, b: &Terrain) -> bool {
@@ -714,6 +850,8 @@ pub(crate) struct DrawableCache {
     /// The drawables that may lack their GPU state (`prepared`), or
     /// `None` for any of them: what preparing has to look at.
     pub unprepared: Option<Vec<u32>>,
+    /// `things()`, with the `structure` it was counted for.
+    things: Option<(u64, (u32, u32, u32))>,
 }
 
 impl Default for DrawableCache {
@@ -736,6 +874,7 @@ impl Default for DrawableCache {
             synced_at: 0,
             changed: Changed::default(),
             unprepared: Some(Vec::new()),
+            things: None,
         }
     }
 }
@@ -801,7 +940,7 @@ impl DrawableCache {
         let mut terrains = world.query::<TerrainQuery<'_>>();
         let items: Vec<(hecs::Entity, &Transform, Item<'_>)> = meshes
             .iter()
-            .map(|(e, (t, m, mat, palette))| (e, t, Item::Mesh(m, mat, palette)))
+            .map(|(e, (t, m, mat, palette, scatter))| (e, t, Item::Mesh(m, mat, palette, scatter)))
             .chain(
                 terrains
                     .iter()
@@ -990,20 +1129,33 @@ impl DrawableCache {
     }
 
     /// How many things the frame could draw: an entity's mesh is one, and
-    /// each of a terrain's chunks.
-    pub fn things(&self) -> (u32, u32) {
-        let mut chunks = 0;
+    /// each of a terrain's chunks and of a scatter's cells (ADR-0078).
+    /// Returns them all, the chunks, and the cells. Counted again only
+    /// when the entities change (`structure`).
+    pub fn things(&mut self) -> (u32, u32, u32) {
+        if let Some((structure, things)) = self.things {
+            if structure == self.structure {
+                return things;
+            }
+        }
+        let (mut meshes, mut chunks, mut cells) = (0, 0, 0);
         for span in &self.spans {
+            let first = &self.drawables[span.first as usize];
             if span.kind == 1 {
-                let first = &self.drawables[span.first as usize];
                 chunks += first
                     .terrain
                     .as_ref()
                     .map_or(0, |t| t.geometry.chunks.len() as u32);
+            } else if first.cluster.is_some() {
+                let drawables = &self.drawables[span.first as usize..][..span.count as usize];
+                cells += drawables.iter().filter(|d| d.level == 0).count() as u32;
+            } else {
+                meshes += 1;
             }
         }
-        let meshes = self.spans.iter().filter(|s| s.kind == 0).count() as u32;
-        (meshes + chunks, chunks)
+        let things = (meshes + chunks + cells, chunks, cells);
+        self.things = Some((self.structure, things));
+        things
     }
 
     /// Forgets every drawable's GPU state, for when a mesh or texture it
@@ -1147,6 +1299,127 @@ pub(crate) struct FrameTables {
     /// for the stats.
     pub level: Vec<u8>,
     pub span: Vec<u32>,
+    /// Each scatter cell's instances (ADR-0078), by drawable; `None` for
+    /// every other drawable.
+    pub cluster: Vec<Option<ClusterView>>,
+    /// Which drawable each model past the drawables' own is an instance
+    /// of: `template.models` holds a matrix per drawable, then every
+    /// scatter cell's placements.
+    pub owners: Vec<u32>,
+    /// A generation for `owners`, kept by a rebuild that leaves it as it
+    /// was: a view's kept entries name the same instances only while it
+    /// holds.
+    pub layout: u64,
+}
+
+impl FrameTables {
+    /// The drawable a visible-list entry's model is (or is an instance
+    /// of, for a scatter's).
+    pub fn owner(&self, entry: u32) -> usize {
+        owner_of(entry, self.level.len(), &self.owners)
+    }
+}
+
+/// The drawable a visible-list entry's model belongs to, with `drawables`
+/// models of their own first and then the instances `owners` lists.
+pub(crate) fn owner_of(entry: u32, drawables: usize, owners: &[u32]) -> usize {
+    let model = (entry & INDEX_MASK) as usize;
+    match model.checked_sub(drawables) {
+        None => model,
+        Some(k) => owners[k] as usize,
+    }
+}
+
+/// A scatter cell at one level in the frame's tables (ADR-0078): its
+/// instances' models from `first` in `template.models`, and the band of
+/// screen sizes its level is drawn at.
+#[derive(Clone)]
+pub(crate) struct ClusterView {
+    pub first: u32,
+    pub data: Arc<ClusterData>,
+    /// `lo` and `hi` of the level's `LodBand`; `None` without levels.
+    pub band: Option<(f32, f32)>,
+    /// Each placement's bounds (`Prepared::placements`); `None` culls none.
+    pub bounds: Option<Arc<[WorldBounds]>>,
+}
+
+/// How much of a scatter cell an eye draws at a level, judged from the
+/// cell's bounds alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellLevel {
+    /// Every placement, whole: none is near a switch.
+    All,
+    /// No placement.
+    None,
+    /// Some may be, or crossfade: each placement is chosen alone.
+    Each,
+}
+
+impl ClusterView {
+    /// Appends the visible-list entries `eye` draws of this cell: every
+    /// placement whose bounds pass `test` and whose sphere's screen size
+    /// falls in the band, each with its fade code, exactly as culling and
+    /// `WorldLod::select` decide an entity's. A cell far from every switch
+    /// is decided from its bounds, without choosing each placement's level.
+    pub fn expand(&self, eye: &LodEye, test: &dyn Fn(&WorldBounds) -> bool, out: &mut Vec<u32>) {
+        let seen = |k: usize| self.bounds.as_ref().is_none_or(|b| test(&b[k]));
+        let n = self.data.models.len();
+        let entry = |k: usize, fade: u8| encode_visible(self.first as usize + k, fade);
+        let all = |out: &mut Vec<u32>| out.extend((0..n).filter(|&k| seen(k)).map(|k| entry(k, 0)));
+        let Some((lo, hi)) = self.band else {
+            return all(out);
+        };
+        match self.judge(eye, lo, hi) {
+            CellLevel::All => all(out),
+            CellLevel::None => {}
+            CellLevel::Each => {
+                for (k, &(center, radius)) in self.data.spheres.iter().enumerate() {
+                    let lod = WorldLod {
+                        center,
+                        radius,
+                        lo,
+                        hi,
+                    };
+                    if let Some(fade) = lod.select(eye).filter(|_| seen(k)) {
+                        out.push(entry(k, fade));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `eye` draws all, none or some of the cell at the band
+    /// `lo`..`hi`, from bounds on its placements' screen sizes: a sphere
+    /// whose centre is in the box `centers` and whose radius is within
+    /// `radii` covers, seen from each eye point, between its radius over
+    /// the box's farthest point and over its nearest. The bounds are
+    /// widened by a little, so rounding can't decide a placement the
+    /// placement itself wouldn't.
+    fn judge(&self, eye: &LodEye, lo: f32, hi: f32) -> CellLevel {
+        let (min, max) = self.data.centers;
+        let (r_lo, r_hi) = self.data.radii;
+        let mut s_lo: f32 = 0.0;
+        let mut s_hi: f32 = 0.0;
+        for p in &eye.points {
+            let near = p.clamp(min, max).distance(*p).max(1e-6);
+            let far = (*p - min).abs().max((*p - max).abs()).length().max(1e-6);
+            s_lo = s_lo.max(r_lo * eye.scale / far);
+            s_hi = s_hi.max(r_hi * eye.scale / near);
+        }
+        let s_lo = s_lo.min(r_lo * eye.limit) * (1.0 - 1e-4);
+        let s_hi = s_hi.min(r_hi * eye.limit) * (1.0 + 1e-4);
+        let (draw_lo, draw_hi, whole_lo, whole_hi) = match eye.fade {
+            true => (lo / LOD_FADE, hi * LOD_FADE, lo * LOD_FADE, hi / LOD_FADE),
+            false => (lo, hi, lo, hi),
+        };
+        if s_lo >= draw_hi || s_hi < draw_lo {
+            CellLevel::None
+        } else if (lo == 0.0 || s_lo >= whole_lo) && (hi.is_infinite() || s_hi < whole_hi) {
+            CellLevel::All
+        } else {
+            CellLevel::Each
+        }
+    }
 }
 
 /// A level of detail's band (`LodBand`) with its sphere in the world.
@@ -1329,6 +1602,9 @@ pub(crate) struct ViewMemo {
     view: ViewKey,
     /// `DrawableCache::structure` when `seen` was culled whole.
     structure: u64,
+    /// `FrameTables::layout` when `seen` was last brought up to date: its
+    /// entries name instances by their place in it (ADR-0078).
+    layout: u64,
     /// `DrawableCache::list` when `seen` was last brought up to date.
     current: u64,
     /// The drawables that pass, in drawable order, as visible-list
@@ -1364,6 +1640,9 @@ pub(crate) struct CullInput<'a> {
     /// A drawn drawable's class, faded or not.
     pub class: &'a dyn Fn(usize, bool) -> u32,
     pub class_count: usize,
+    /// Where the view's levels of detail are chosen from, for a scatter
+    /// cell's placements (ADR-0078): the eye `select` chooses from.
+    pub eye: &'a LodEye,
 }
 
 impl ViewMemo {
@@ -1380,24 +1659,43 @@ impl ViewMemo {
         test: impl Fn(&WorldBounds) -> bool,
         frame: &mut FrameDraws,
     ) -> (Vec<Batch>, &'m ViewMemo) {
-        let pick = |i: usize| -> Option<u32> {
-            let fade = (input.select)(i)?;
-            let shown = input.tables.bounds[i].is_none_or(|b| test(&b));
-            shown.then(|| encode_visible(i, fade))
+        // What the view draws of drawable `i`: its entry, or a scatter
+        // cell's placements' (ADR-0078).
+        let tables = input.tables;
+        let pick = |i: usize, out: &mut Vec<u32>| {
+            let Some(fade) = (input.select)(i) else {
+                return;
+            };
+            if !tables.bounds[i].is_none_or(|b| test(&b)) {
+                return;
+            }
+            match &tables.cluster[i] {
+                None => out.push(encode_visible(i, fade)),
+                Some(cluster) => cluster.expand(input.eye, &test, out),
+            }
         };
+        let order = |v: &u32| (tables.owner(*v), *v & INDEX_MASK);
         let memo = memos.entry(slot).or_insert_with(|| ViewMemo {
             view: key.clone(),
             structure: 0,
+            layout: 0,
             current: 0,
             seen: Vec::new(),
             stamps: Vec::new(),
             batched: None,
         });
-        if memo.view != key || memo.structure != input.cache_structure {
-            // A new view, or the indices moved: cull it whole.
+        if memo.view != key
+            || memo.structure != input.cache_structure
+            || memo.layout != tables.layout
+        {
+            // A new view, or the indices moved (a drawable's, or a
+            // scatter's instances'): cull it whole.
             memo.view = key;
             memo.structure = input.cache_structure;
-            memo.seen = (0..input.stamps.len()).filter_map(pick).collect();
+            memo.layout = tables.layout;
+            let mut seen = Vec::new();
+            (0..input.stamps.len()).for_each(|i| pick(i, &mut seen));
+            memo.seen = seen;
             memo.current = 0;
             memo.batched = None;
         } else if memo.current != input.cache_list {
@@ -1407,14 +1705,14 @@ impl ViewMemo {
                 .map(|i| i as u32)
                 .collect();
             if !rebuilt.is_empty() {
-                let kept = memo
+                let mut seen: Vec<u32> = memo
                     .seen
                     .iter()
                     .copied()
-                    .filter(|v| rebuilt.binary_search(&(v & INDEX_MASK)).is_err());
-                let now = rebuilt.iter().filter_map(|&i| pick(i as usize));
-                let mut seen: Vec<u32> = kept.chain(now).collect();
-                seen.sort_unstable_by_key(|v| v & INDEX_MASK);
+                    .filter(|&v| rebuilt.binary_search(&(tables.owner(v) as u32)).is_err())
+                    .collect();
+                rebuilt.iter().for_each(|&i| pick(i as usize, &mut seen));
+                seen.sort_unstable_by_key(order);
                 if seen != memo.seen {
                     memo.seen = seen;
                     memo.batched = None;
@@ -1426,7 +1724,7 @@ impl ViewMemo {
             memo.stamps = memo
                 .seen
                 .iter()
-                .map(|&v| input.stamps[(v & INDEX_MASK) as usize])
+                .map(|&v| input.stamps[tables.owner(v)])
                 .collect();
         }
         let batches = match &memo.batched {
@@ -1438,7 +1736,7 @@ impl ViewMemo {
                 let items = memo
                     .seen
                     .iter()
-                    .map(|&v| (v, (input.class)((v & INDEX_MASK) as usize, v > INDEX_MASK)));
+                    .map(|&v| (v, (input.class)(tables.owner(v), v > INDEX_MASK)));
                 let batches = frame.batch(input.class_count, items);
                 memo.batched = Some(Batched {
                     tables: input.tables.id,
@@ -1475,12 +1773,13 @@ pub(crate) fn part_numbers(drawables: &[&Drawable]) -> Vec<u32> {
 /// the entities it drew at least one level of, the instances at each
 /// level, and those that crossfade. `seen` is the view's visible-list
 /// entries in drawable order.
-/// `level` and `span` are each drawable's level and entity.
-pub(crate) fn count_view(seen: &[u32], level: &[u8], span: &[u32]) -> ViewCount {
+/// `level` and `span` are each drawable's level and entity; `owners` the
+/// drawable each scatter instance's model is of (`owner_of`).
+pub(crate) fn count_view(seen: &[u32], level: &[u8], span: &[u32], owners: &[u32]) -> ViewCount {
     let mut count = ViewCount::default();
     let mut last_span = u32::MAX;
     for &v in seen {
-        let i = (v & INDEX_MASK) as usize;
+        let i = owner_of(v, level.len(), owners);
         if span[i] != last_span {
             count.entities += 1;
             last_span = span[i];
@@ -1490,4 +1789,172 @@ pub(crate) fn count_view(seen: &[u32], level: &[u8], span: &[u32]) -> ViewCount 
         count.faded += u32::from(v > INDEX_MASK);
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tiny deterministic generator, for scattering test spheres.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn unit(&mut self) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+    }
+
+    fn cell(rng: &mut Lcg, at: Vec3, extent: f32, n: usize) -> ClusterData {
+        let spheres: Vec<(Vec3, f32)> = (0..n)
+            .map(|_| {
+                let offset = Vec3::new(rng.unit(), rng.unit() * 0.2, rng.unit()) * extent;
+                (at + offset, 0.5 + rng.unit() * 2.0)
+            })
+            .collect();
+        let centers = spheres.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(min, max), (c, _)| (min.min(*c), max.max(*c)),
+        );
+        let radii = spheres
+            .iter()
+            .fold((f32::INFINITY, 0.0f32), |(lo, hi), (_, r)| {
+                (lo.min(*r), hi.max(*r))
+            });
+        ClusterData {
+            models: vec![Mat4::IDENTITY.to_cols_array_2d(); n],
+            spheres,
+            centers,
+            radii,
+        }
+    }
+
+    /// Whatever a cell's bounds decide, it draws exactly the placements,
+    /// at exactly the fade codes, that choosing each alone gives: with
+    /// crossfades and without, with a capped eye, near and far, every
+    /// level's band.
+    #[test]
+    fn a_cell_draws_exactly_what_each_placement_would() {
+        let mut rng = Lcg(7);
+        let bands = [
+            (0.4, f32::INFINITY),
+            (0.1, 0.4),
+            (0.0, 0.1),
+            (0.0, f32::INFINITY),
+        ];
+        let mut judged = [0; 3];
+        for trial in 0..400 {
+            let extent = [1.0, 8.0, 64.0][trial % 3];
+            let at = Vec3::new(rng.unit() - 0.5, 0.0, rng.unit() - 0.5) * 400.0;
+            let data = Arc::new(cell(&mut rng, at, extent, 1 + trial % 40));
+            let eye = LodEye {
+                points: match trial % 4 {
+                    0 => vec![Vec3::new(0.0, 1.7, 0.0), Vec3::new(30.0, 1.7, 5.0)],
+                    _ => vec![Vec3::new(rng.unit(), 0.1, rng.unit()) * 50.0],
+                },
+                scale: 1.0 + rng.unit() * 2.0,
+                fade: trial % 2 == 0,
+                limit: match trial % 5 {
+                    0 => 0.05,
+                    _ => f32::INFINITY,
+                },
+            };
+            for &(lo, hi) in &bands {
+                let view = ClusterView {
+                    first: 100,
+                    data: data.clone(),
+                    band: Some((lo, hi)),
+                    bounds: None,
+                };
+                let mut drawn = Vec::new();
+                view.expand(&eye, &|_| true, &mut drawn);
+                let each: Vec<u32> = data
+                    .spheres
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, &(center, radius))| {
+                        let lod = WorldLod {
+                            center,
+                            radius,
+                            lo,
+                            hi,
+                        };
+                        Some(encode_visible(100 + k, lod.select(&eye)?))
+                    })
+                    .collect();
+                assert_eq!(drawn, each, "trial {trial}, band {lo}..{hi}");
+                judged[match view.judge(&eye, lo, hi) {
+                    CellLevel::All => 0,
+                    CellLevel::None => 1,
+                    CellLevel::Each => 2,
+                }] += 1;
+            }
+        }
+        // Every way of deciding was exercised.
+        assert!(judged.iter().all(|&n| n > 50), "{judged:?}");
+    }
+
+    #[test]
+    fn a_cell_without_levels_draws_every_placement() {
+        let data = Arc::new(cell(&mut Lcg(3), Vec3::ZERO, 4.0, 5));
+        let mut view = ClusterView {
+            first: 10,
+            data,
+            band: None,
+            bounds: None,
+        };
+        let eye = LodEye {
+            points: vec![Vec3::new(1000.0, 0.0, 0.0)],
+            scale: 1.0,
+            fade: true,
+            limit: f32::INFINITY,
+        };
+        let mut drawn = Vec::new();
+        view.expand(&eye, &|_| true, &mut drawn);
+        assert_eq!(drawn, vec![10, 11, 12, 13, 14]);
+        // With bounds, a view culls each placement as it would an entity.
+        view.bounds = Some(
+            (0..5)
+                .map(|k| WorldBounds {
+                    sphere: (Vec3::new(k as f32, 0.0, 0.0), 0.5),
+                    center: Vec3::new(k as f32, 0.0, 0.0),
+                    extents: Vec3::splat(0.5),
+                })
+                .collect(),
+        );
+        drawn.clear();
+        view.expand(&eye, &|b| b.center.x != 2.0, &mut drawn);
+        assert_eq!(drawn, vec![10, 11, 13, 14]);
+    }
+
+    #[test]
+    fn placements_group_into_cells_in_z_then_x_order() {
+        let scatter = Scatter {
+            placements: [
+                [5.0, 0.0, 5.0],
+                [-1.0, 0.0, 5.0],
+                [6.0, 0.0, -3.0],
+                [7.0, 9.0, 6.0],
+                [-0.5, 0.0, -0.5],
+            ]
+            .iter()
+            .map(|p| engine_core::ScatterPlacement {
+                position: Vec3::from(*p),
+                rotation: glam::Quat::IDENTITY,
+                scale: 1.0,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+            cell: 4.0,
+        };
+        // Cells (z, x): (-1, -1) holds 4; (-1, 1) holds 2; (1, -1) holds
+        // 1; (1, 1) holds 0 and 3.
+        assert_eq!(
+            scatter_cells(&scatter),
+            vec![vec![4], vec![2], vec![1], vec![0, 3]]
+        );
+    }
 }

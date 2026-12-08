@@ -408,6 +408,7 @@ pub(crate) fn terrain_drawables(
                     terrain: shared.clone(),
                     chunk: chunk as u32,
                 }),
+                cluster: None,
             });
         }
     }

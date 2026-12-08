@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use lru::LruCache;
 use wgpu::util::DeviceExt;
 
 use super::CACHE_CAPACITY;
 use crate::batch::{draw_bind_group_layout, MaterialUniform, ViewUniform};
-use crate::batch::{Aabb, SkinBounds};
+use crate::batch::{Aabb, SkinBounds, WorldBounds};
 use crate::components::{AlphaMode, MeshKind};
 use crate::drawables::Drawable;
 use crate::drawables::{DrawableCache, Prepared};
@@ -342,6 +342,7 @@ impl AssetCaches {
                 textures,
                 joints: None,
                 bounds: bounds.map(|b| b.to_world(model)),
+                placements: None,
             });
         }
         let textures = material_bind_group(
@@ -360,6 +361,18 @@ impl AssetCaches {
         let (vertex, index, count, bounds, joints) =
             self.mesh_buffers_for(device, queue, &shared.joint_layout, drawable, asset_store)?;
         let model = drawable.transform.to_matrix();
+        let (bounds, placements) = match &drawable.cluster {
+            // A scatter cell (ADR-0078): each placement's, and the box
+            // around them all.
+            Some(cluster) => match bounds {
+                Some(b) => {
+                    let each = placement_bounds(b, &cluster.data.models);
+                    (cluster_bounds(&each), Some(each))
+                }
+                None => (None, None),
+            },
+            None => (bounds.map(|b| b.to_world(model)), None),
+        };
         Ok(Prepared {
             model,
             vertex,
@@ -367,7 +380,8 @@ impl AssetCaches {
             count,
             textures,
             joints,
-            bounds: bounds.map(|b| b.to_world(model)),
+            bounds,
+            placements,
         })
     }
 
@@ -522,6 +536,31 @@ impl AssetCaches {
             },
         )
     }
+}
+
+/// Each scatter placement's bounds in the world (ADR-0078): the mesh's
+/// box at the placement's model, as an entity there would have.
+pub(crate) fn placement_bounds(mesh: Aabb, models: &[[[f32; 4]; 4]]) -> Arc<[WorldBounds]> {
+    models
+        .iter()
+        .map(|m| mesh.to_world(Mat4::from_cols_array_2d(m)))
+        .collect()
+}
+
+/// The bounds around every one of `each`: a box, and the sphere around it.
+/// `None` when one isn't finite.
+pub(crate) fn cluster_bounds(each: &[WorldBounds]) -> Option<WorldBounds> {
+    let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for world in each {
+        min = min.min(world.center - world.extents);
+        max = max.max(world.center + world.extents);
+    }
+    let all = Aabb { min, max };
+    (min.is_finite() && max.is_finite()).then(|| WorldBounds {
+        sphere: all.sphere(),
+        center: (min + max) * 0.5,
+        extents: (max - min) * 0.5,
+    })
 }
 
 pub(super) fn upload_mesh(device: &wgpu::Device, data: &mesh::MeshData) -> MeshBuffers {
