@@ -177,6 +177,12 @@ SWAY = {
     "fern_02_d": (0.0, 0.2, 0.05, 0.02, 0.95),
     "grass": (0.0, 0.3, 0.08, 0.02, 1.1),
 }
+# Where birds sing from (src/birdsong.rs): a `Perch` on each fir's trunk
+# entity, whose origin is TRUNK_UP up the tree, over this share of the
+# fir's height (SWAY's, the crown's top), lowest to highest. The trail
+# picks the perch nearest a point around the walker for each call.
+PERCH = (0.3, 0.85)
+TRUNK_UP = 1.5
 TREAD_CLEAR = 0.95       # no grass within this of the trail's centre line
 COVER_NEAR = 12.0        # full density within this of the trail
 COVER_FAR = 1.0          # and this much of it further out
@@ -537,6 +543,13 @@ def sway(name):
     base, height, bend, flutter, frequency = SWAY[name]
     return (f"components.Sway = {{ base = {f(base, 2)}, height = {f(height, 2)}, bend = {f(bend, 3)}, "
             f"flutter = {f(flutter, 3)}, frequency = {f(frequency, 2)} }}")
+
+
+def perch(name):
+    """The `Perch` component for fir `name`'s trunk (PERCH)."""
+    height = SWAY[name][1]
+    low, high = (share * height - TRUNK_UP for share in PERCH)
+    return f"components.Perch = {{ height = [{f(low, 2)}, {f(high, 2)}] }}"
 
 
 def ring(radius):
@@ -927,6 +940,7 @@ def main():
             "components.Transform = { position = [0.0, 1.5, 0.0] }",
             fixed,
             f'components.Collider = {{ shape = {{ kind = "cylinder", half_height = 1.5, radius = {f(TRUNK_RADIUS)} }} }}',
+            perch(name),
         ]
     L += [
         "",

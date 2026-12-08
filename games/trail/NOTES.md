@@ -33,4 +33,11 @@ Most are from Poly Haven's "Pine Forest" collection.
 - [Dead Tree Trunk](https://polyhaven.com/a/dead_tree_trunk) and [Tree Stump 01](https://polyhaven.com/a/tree_stump_01) by Rob Tuytel
 - Ground cover: [Grass Medium 01](https://polyhaven.com/a/grass_medium_01) by Rob Tuytel and Rico Cilliers, [Moss 01](https://polyhaven.com/a/moss_01) by Rob Tuytel, and [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01) by Rico Cilliers
 
-The models and textures are re-encoded into the engine's asset store, and the hill itself is generated: its ground is a heightmap painted with the ground scans above, and its grass and moss patches are composed from the grass and moss pieces. None of that changes their licence.
+### Sounds: [Freesound](https://freesound.org) (CC0)
+
+- Wind: [Forest, close up of trees rustling in the wind](https://freesound.org/people/Anya_Media/sounds/523389/) by Anya_Media
+- Great tit: [great_tit.wav](https://freesound.org/people/isbeorn/sounds/429156/) by isbeorn
+- Chaffinch: [Birdsong Singleshot Denoised Wakeup Alarm](https://freesound.org/people/unfa/sounds/186024/) by unfa
+- Blackbird: [Turdus_merula_32.wav](https://freesound.org/people/tinga/sounds/189553/) by tinga
+
+The sounds are Freesound's public preview encodings, the wind cut into a seamless loop and levelled. The models and textures are re-encoded into the engine's asset store, and the hill itself is generated: its ground is a heightmap painted with the ground scans above, and its grass and moss patches are composed from the grass and moss pieces. None of that changes their licence.

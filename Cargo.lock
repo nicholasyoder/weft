@@ -3915,6 +3915,7 @@ version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "engine-assets",
+ "engine-audio",
  "engine-cli",
  "engine-controller",
  "engine-core",
@@ -3924,7 +3925,9 @@ dependencies = [
  "engine-scene",
  "glam 0.33.6",
  "hecs",
+ "rand",
  "rmcp",
+ "serde",
  "serde_json",
  "tokio",
  "toml",

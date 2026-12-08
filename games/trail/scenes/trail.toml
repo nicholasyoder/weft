@@ -11,7 +11,9 @@
 # constants, not that file.
 #
 # System order: "first_person" stages the character move that "physics"
-# consumes; "first_person_camera" reads the post-physics position.
+# consumes; "first_person_camera" reads the post-physics position, which
+# "birdsong" places its calls around; "birdsong" queues them and "breeze"
+# sets the wind's volume for "audio" to play the same tick.
 
 prefab_files = ["hillside.toml"]
 
@@ -108,6 +110,51 @@ far = 500.0
 exposure = -0.9
 [entity.components.FirstPersonCamera]
 
+# Ambience (assets-src/audio.toml, the campsite's recordings). The wind
+# in the trees under everything: a 135 s loop that peaks at -3 dBFS and
+# sits around -32 dBFS (RMS), not placed (it's everywhere), so it goes
+# through [audio] music. Its volume follows [environment.wind]'s strength
+# (src/breeze.rs): 0.65 in still air to 1.1 at full strength (peaking at
+# -2.2 dBFS, room left for a near bird), 0.785 in the trail's breeze of
+# 0.3, about the campsite's 0.8.
+[[entity]]
+name = "wind"
+[entity.components.AudioSource]
+clip = "dcc7cbabbdd8e5f09193b350d287194cdbd44451b5a00c7e450c69cf96f74f31"
+volume = 0.785
+[entity.components.Breeze]
+still = 0.65
+strong = 1.1
+
+# Birds calling from the firs around the walker (src/birdsong.rs), every
+# 3-10 s: each call is aimed 5-35 m away at a random bearing and comes
+# from the fir nearest that point (within 8 m), 3-13 m up its crown
+# (hillside.py's Perch). Placed one-shots (ADR-0062) through [audio] sfx,
+# at full volume within 8 m and fading out by 120 m: a bird 8 m up is
+# about -1.5 dB 5 m off, -10 dB 20 m off, -15.5 dB 35 m off. The calls' volumes are
+# the campsite's, set so each peaks near -15 dBFS from a bird 8 m away;
+# a singer is also 0.75-1 of that, at random.
+[[entity]]
+name = "birds"
+[entity.components.Transform]
+[entity.components.AudioSpatial]
+min_distance = 8.0
+max_distance = 120.0
+[entity.components.Birdsong]
+min_gap = 3.0
+max_gap = 10.0
+quietest = 0.75
+distance = [5.0, 35.0]
+reach = 8.0
+calls = [
+    # great tit, peaks at -7 dBFS
+    { clip = "507ac61105d7b6b8c601c57fbf520e11639d5033b93b03b310de2a2aefc6a810", volume = 0.35 },
+    # chaffinch, peaks at +3 dBFS (the preview is clipped)
+    { clip = "0edce18e2773b2c260f9d2e2adfa93f60b6bbf2c874cd745fe57c09f97295083", volume = 0.12 },
+    # blackbird, peaks at -9 dBFS
+    { clip = "c0d6905181081b2f37f5ab9928c0907f8c80f24afb16259735de1d6ecbc1d086", volume = 0.45 },
+]
+
 # The hillside, from hillside.toml. Each prefab is in world coordinates.
 [[entity]]
 name = "terrain"
@@ -155,3 +202,9 @@ name = "first_person"
 name = "physics"
 [[system]]
 name = "first_person_camera"
+[[system]]
+name = "birdsong"
+[[system]]
+name = "breeze"
+[[system]]
+name = "audio"

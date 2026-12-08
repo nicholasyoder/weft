@@ -15,15 +15,18 @@ path = "src/main.rs"
 engine-scene = { path = "../../crates/engine-scene" }
 engine-cli = { path = "../../crates/engine-cli" }
 engine-mcp = { path = "../../crates/engine-mcp" }
+engine-core = { path = "../../crates/engine-core" }
+engine-audio = { path = "../../crates/engine-audio" }
+glam.workspace = true
+hecs.workspace = true
+rand.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
-engine-core = { path = "../../crates/engine-core" }
 engine-physics = { path = "../../crates/engine-physics" }
 engine-assets = { path = "../../crates/engine-assets" }
 engine-render = { path = "../../crates/engine-render" }
 engine-controller = { path = "../../crates/engine-controller" }
-glam.workspace = true
-hecs.workspace = true
 assert_cmd.workspace = true
 serde_json.workspace = true
 toml.workspace = true
