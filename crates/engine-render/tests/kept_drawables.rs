@@ -244,6 +244,45 @@ fn a_reused_context_draws_every_changed_frame_as_a_fresh_one_does() {
                 }
             }),
         ),
+        // Every way of writing a component replaces its column's change
+        // stamp (ADR-0077), so each is seen.
+        (
+            "every transform handed out, none written",
+            Box::new(|w| w.query_mut::<&mut Transform>().into_iter().for_each(|_| ())),
+        ),
+        (
+            "a cube moved through a query",
+            Box::new(move |w| {
+                for (e, t) in w.query_mut::<&mut Transform>() {
+                    if e == cube(3) {
+                        t.position.z += 0.5;
+                    }
+                }
+            }),
+        ),
+        (
+            "a cube moved through its entity",
+            Box::new(move |w| {
+                let e = w.entity(cube(4)).unwrap();
+                e.get::<&mut Transform>().unwrap().position.x -= 0.3;
+            }),
+        ),
+        (
+            "a cube's material replaced whole",
+            Box::new(move |w| {
+                w.insert_one(cube(1), material([0.9, 0.2, 0.2])).unwrap();
+            }),
+        ),
+        (
+            "every mesh in an archetype changed through its column",
+            Box::new(move |w| {
+                for archetype in w.archetypes() {
+                    if let Some(mut meshes) = archetype.get::<&mut MeshRef>() {
+                        meshes.iter_mut().for_each(|m| m.casts_shadow = true);
+                    }
+                }
+            }),
+        ),
         ("nothing changed again", Box::new(|_| {})),
     ];
     for (what, step) in steps {

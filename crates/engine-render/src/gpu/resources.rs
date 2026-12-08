@@ -386,7 +386,12 @@ impl AssetCaches {
         cache: &mut DrawableCache,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<(), RenderError> {
-        for i in 0..cache.drawables.len() {
+        // Only the drawables that may lack it (ADR-0077).
+        let candidates: Vec<usize> = match cache.unprepared.take() {
+            Some(unprepared) => unprepared.into_iter().map(|i| i as usize).collect(),
+            None => (0..cache.drawables.len()).collect(),
+        };
+        for i in candidates {
             if cache.prepared[i].is_none() {
                 cache.prepared[i] = Some(self.prepare_one(
                     device,
@@ -411,6 +416,7 @@ impl AssetCaches {
                 )?);
             }
         }
+        cache.unprepared = Some(Vec::new());
         Ok(())
     }
 
@@ -418,17 +424,12 @@ impl AssetCaches {
     /// (Phase 6): an entity despawned since the last frame shouldn't keep
     /// its GPU buffer alive forever.
     pub(super) fn forget_unused_joints(&mut self, drawables: &[Drawable]) {
-        let live_skinned: std::collections::HashSet<hecs::Entity> = drawables
+        let live: std::collections::HashSet<hecs::Entity> = drawables
             .iter()
-            .filter(|d| {
-                matches!(
-                    (&d.mesh, &d.skin, &d.joint_matrices),
-                    (MeshKind::Asset(_), Some(_), Some(_))
-                )
-            })
+            .filter(|d| live_skinned(d))
             .map(|d| d.entity)
             .collect();
-        self.joint_pool.retain(|e, _| live_skinned.contains(e));
+        self.joint_pool.retain(|e, _| live.contains(e));
     }
 
     /// A drawable's vertex and index buffers, index count and bounds in its
@@ -1167,6 +1168,14 @@ impl Readback {
         image::RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| RenderError::ReadbackFailed("pixel buffer size mismatch".to_string()))
     }
+}
+
+/// Whether a drawable draws skinned, holding a joint buffer in the pool.
+pub(super) fn live_skinned(d: &Drawable) -> bool {
+    matches!(
+        (&d.mesh, &d.skin, &d.joint_matrices),
+        (MeshKind::Asset(_), Some(_), Some(_))
+    )
 }
 
 #[cfg(test)]

@@ -6,10 +6,13 @@
 //! class and material tables ([`FrameTables`]) and each view's culled
 //! batches ([`ViewMemo`]).
 //!
-//! Nothing is marked dirty. Each frame every drawable's components are
-//! compared, bit for bit, with the copy the cache took of them, so a
-//! cache can't go stale whatever changed them. What's derived is keyed on
-//! *generations*, numbers handed out once per process
+//! The world's archetypes carry change stamps (ADR-0077): an archetype
+//! whose entities and drawn columns nothing has touched since the last
+//! frame is skipped whole, so a still world costs nothing to sync. In an
+//! archetype something touched, every drawable's components are compared,
+//! bit for bit, with the copy the cache took of them (ADR-0058), since a
+//! column handed out mutably may not have been written at all. What's
+//! derived is keyed on *generations*, numbers handed out once per process
 //! ([`fresh_generation`]) and replaced whenever what they stand for
 //! changes, so equal keys mean equal inputs.
 
@@ -317,6 +320,126 @@ enum SourceKind {
     Terrain(Terrain),
 }
 
+/// The query whose items are drawn meshes, and the one whose items are
+/// terrains (ADR-0070), in that order.
+type MeshQuery<'a> = (
+    &'a Transform,
+    &'a MeshRef,
+    &'a Material,
+    Option<&'a JointPalette>,
+);
+type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
+
+/// One archetype a sync reads drawables from, with its change stamps
+/// (ADR-0077): equal to the last sync's means none of its drawables can
+/// have changed. A structure stamp is never shared by two archetypes, so
+/// it identifies the archetype too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArchetypeStamps {
+    structure: u64,
+    len: u32,
+    /// Its `Transform`, then its `MeshRef`, `Material` and `JointPalette`
+    /// (0 without one) or its `Terrain`.
+    columns: [u64; 4],
+}
+
+/// Every archetype a sync reads, in the order the sync's queries visit
+/// them (the world's archetype order, meshes then terrains), skipping
+/// empty ones, which add no items.
+fn archetype_stamps(world: &hecs::World) -> Vec<ArchetypeStamps> {
+    fn stamp<T: hecs::Component>(a: &hecs::Archetype) -> u64 {
+        a.change_stamp::<T>().unwrap_or(0)
+    }
+    let meshes = world
+        .archetypes()
+        .filter(|a| !a.is_empty() && a.satisfies::<MeshQuery<'_>>())
+        .map(|a| ArchetypeStamps {
+            structure: a.structure_stamp(),
+            len: a.len(),
+            columns: [
+                stamp::<Transform>(a),
+                stamp::<MeshRef>(a),
+                stamp::<Material>(a),
+                stamp::<JointPalette>(a),
+            ],
+        });
+    let terrains = world
+        .archetypes()
+        .filter(|a| !a.is_empty() && a.satisfies::<TerrainQuery<'_>>())
+        .map(|a| ArchetypeStamps {
+            structure: a.structure_stamp(),
+            len: a.len(),
+            columns: [stamp::<Transform>(a), stamp::<Terrain>(a), 0, 0],
+        });
+    meshes.chain(terrains).collect()
+}
+
+/// Whether each item of the sync's queries, in their order, is untouched
+/// since the last sync (ADR-0077), given its archetypes' stamps then
+/// (`old`, by structure stamp) and now (`now`, as `archetype_stamps` read
+/// them), and a change stamp taken when that sync began. An item is
+/// untouched when its archetype is the same one with the same rows, and
+/// each of its drawn columns either wasn't handed out mutably since, or
+/// was but not its row. Its components are then what the cache copied.
+fn untouched_items(
+    world: &hecs::World,
+    old: &[ArchetypeStamps],
+    now: &[ArchetypeStamps],
+    since: u64,
+) -> Vec<bool> {
+    let old: HashMap<u64, ArchetypeStamps> = old.iter().map(|a| (a.structure, *a)).collect();
+    fn rows<T: hecs::Component>(a: &hecs::Archetype, since: u64, clean: &mut [bool]) {
+        if let Some(stamps) = a.row_change_stamps::<T>() {
+            for (clean, stamp) in clean.iter_mut().zip(stamps) {
+                *clean &= stamp <= since;
+            }
+        }
+    }
+    let meshes = world
+        .archetypes()
+        .filter(|a| !a.is_empty() && a.satisfies::<MeshQuery<'_>>())
+        .map(|a| (a, 0));
+    let terrains = world
+        .archetypes()
+        .filter(|a| !a.is_empty() && a.satisfies::<TerrainQuery<'_>>())
+        .map(|a| (a, 1));
+    let mut clean = Vec::new();
+    for ((a, kind), stamps) in meshes.chain(terrains).zip(now) {
+        let start = clean.len();
+        let Some(before) = old.get(&stamps.structure) else {
+            clean.resize(start + a.len() as usize, false);
+            continue;
+        };
+        clean.resize(start + a.len() as usize, true);
+        let rows_of = &mut clean[start..];
+        for (c, (&then, &now)) in before.columns.iter().zip(&stamps.columns).enumerate() {
+            if then == now {
+                continue;
+            }
+            match (kind, c) {
+                (_, 0) => rows::<Transform>(a, since, rows_of),
+                (0, 1) => rows::<MeshRef>(a, since, rows_of),
+                (0, 2) => rows::<Material>(a, since, rows_of),
+                (0, 3) => rows::<JointPalette>(a, since, rows_of),
+                (_, 1) => rows::<Terrain>(a, since, rows_of),
+                _ => {}
+            }
+        }
+    }
+    clean
+}
+
+/// What the last sync changed (ADR-0077), so what's derived from the
+/// drawables can follow only that: the list it started from, and the
+/// drawables it rebuilt in place, each with the interned numbers it had.
+/// `rebuilt` is `None` when anything else changed (an entity added,
+/// removed or reordered, or every drawable's GPU state forgotten).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Changed {
+    pub since: u64,
+    pub rebuilt: Option<Vec<(u32, Option<DrawIds>)>>,
+}
+
 /// What one of the world's drawn entities is, as the sync reads it: its
 /// mesh and material, or its terrain (ADR-0070). An entity with both has
 /// a span for each.
@@ -580,6 +703,17 @@ pub(crate) struct DrawableCache {
     pub tables: Option<FrameTables>,
     /// What each view saw, kept up to date by `ViewMemo::batches`.
     pub views: HashMap<ViewSlot, ViewMemo>,
+    /// The archetypes the last sync read, with their change stamps
+    /// (ADR-0077).
+    archetypes: Vec<ArchetypeStamps>,
+    /// A change stamp taken as the last sync that read the world began:
+    /// a row written since has a newer one.
+    synced_at: u64,
+    /// What the last sync changed.
+    pub changed: Changed,
+    /// The drawables that may lack their GPU state (`prepared`), or
+    /// `None` for any of them: what preparing has to look at.
+    pub unprepared: Option<Vec<u32>>,
 }
 
 impl Default for DrawableCache {
@@ -598,6 +732,10 @@ impl Default for DrawableCache {
             probe_seen: fresh_generation(),
             tables: None,
             views: HashMap::new(),
+            archetypes: Vec::new(),
+            synced_at: 0,
+            changed: Changed::default(),
+            unprepared: Some(Vec::new()),
         }
     }
 }
@@ -647,8 +785,20 @@ impl DrawableCache {
         world: &hecs::World,
         build: &mut BuildDrawable<'_>,
     ) -> Result<(), RenderError> {
-        let mut meshes = world.query::<(&Transform, &MeshRef, &Material, Option<&JointPalette>)>();
-        let mut terrains = world.query::<(&Transform, &Terrain)>();
+        // Nothing touched any archetype drawn from (ADR-0077): nothing to
+        // compare, and nothing changed.
+        let since = self.list;
+        let synced_at = hecs::fresh_change_stamp();
+        let stamps = archetype_stamps(world);
+        if stamps == self.archetypes {
+            self.changed = Changed {
+                since,
+                rebuilt: Some(Vec::new()),
+            };
+            return Ok(());
+        }
+        let mut meshes = world.query::<MeshQuery<'_>>();
+        let mut terrains = world.query::<TerrainQuery<'_>>();
         let items: Vec<(hecs::Entity, &Transform, Item<'_>)> = meshes
             .iter()
             .map(|(e, (t, m, mat, palette))| (e, t, Item::Mesh(m, mat, palette)))
@@ -658,13 +808,21 @@ impl DrawableCache {
                     .map(|(e, (t, terrain))| (e, t, Item::Terrain(terrain))),
             )
             .collect();
+        // Only what's been handed out mutably since the last sync is
+        // compared.
+        let mut clean = untouched_items(world, &self.archetypes, &stamps, self.synced_at);
+        if clean.len() != items.len() {
+            // The queries didn't visit the archetypes as read: compare all.
+            clean = vec![false; items.len()];
+        }
         let mut changes = Changes::default();
+        let mut rebuilt = Vec::new();
         // The common case: the same entities in the same order. Compared
         // in place, and a changed entity rebuilt in place while it keeps
         // its number of drawables; nothing else moves.
         let mut count = 0;
         let mut same_entities = true;
-        for &(e, t, item) in &items {
+        for (&(e, t, item), &clean) in items.iter().zip(&clean) {
             let Some(&n) = self.query_order.get(count) else {
                 same_entities = false;
                 break;
@@ -676,7 +834,7 @@ impl DrawableCache {
                 same_entities = false;
                 break;
             }
-            if !self.sources[n].same(t, item) {
+            if !clean && !self.sources[n].same(t, item) {
                 let built = build(e, t, item)?;
                 if built.len() != span.count as usize {
                     same_entities = false;
@@ -686,6 +844,7 @@ impl DrawableCache {
                     let i = span.first as usize + k;
                     changes.touched(&self.drawables[i]);
                     changes.touched(&drawable);
+                    rebuilt.push((i as u32, self.ids[i]));
                     self.drawables[i] = drawable;
                     self.prepared[i] = None;
                     self.ids[i] = None;
@@ -694,9 +853,20 @@ impl DrawableCache {
                 self.sources[n] = Source::of(t, item);
             }
         }
+        let mut rebuilt = Some(rebuilt);
         if !(same_entities && count == self.spans.len()) {
-            self.rebuild(&items, build, &mut changes)?;
+            self.rebuild(&items, &clean, build, &mut changes)?;
+            rebuilt = None;
         }
+        match (&rebuilt, &mut self.unprepared) {
+            (Some(rebuilt), Some(unprepared)) => {
+                unprepared.extend(rebuilt.iter().map(|&(i, _)| i));
+            }
+            _ => self.unprepared = None,
+        }
+        self.archetypes = stamps;
+        self.synced_at = synced_at;
+        self.changed = Changed { since, rebuilt };
         if changes.list {
             self.list = fresh_generation();
         }
@@ -712,6 +882,7 @@ impl DrawableCache {
     fn rebuild(
         &mut self,
         items: &[(hecs::Entity, &Transform, Item<'_>)],
+        clean: &[bool],
         build: &mut BuildDrawable<'_>,
         changes: &mut Changes,
     ) -> Result<(), RenderError> {
@@ -744,10 +915,10 @@ impl DrawableCache {
             })
             .collect();
         let mut entries: Vec<Entry> = Vec::with_capacity(old.len());
-        for &(e, t, item) in items {
+        for (&(e, t, item), &clean) in items.iter().zip(clean) {
             let key = (e, item.kind());
             let slot = index.get(&key).map(|&n| &mut old[n]);
-            let kept = slot.and_then(|s| s.take_if(|entry| entry.1.same(t, item)));
+            let kept = slot.and_then(|s| s.take_if(|entry| clean || entry.1.same(t, item)));
             match kept {
                 Some(entry) => entries.push(entry),
                 None => {
@@ -842,6 +1013,8 @@ impl DrawableCache {
         self.prepared.iter_mut().for_each(|p| *p = None);
         self.forget_ids((0, false));
         self.list = fresh_generation();
+        self.changed.rebuilt = None;
+        self.unprepared = None;
     }
 
     /// Forgets every drawable's interned numbers and what they number,
@@ -866,7 +1039,7 @@ impl DrawableCache {
 /// A drawable's material and its classes in the main pass and the shadow
 /// views, as numbers into `Interned`, so the frame's tables can be
 /// renumbered in first-use order without hashing anything (ADR-0058).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DrawIds {
     pub material: u32,
     /// `None` for a hidden drawable (ADR-0060).

@@ -7,7 +7,7 @@ use super::uniforms::ParticleInstance;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
 use crate::batch::{Classes, DrawKey, FrameDraws};
 use crate::components::{AlphaMode, MeshKind};
-use crate::drawables::{Drawable, Prepared};
+use crate::drawables::{Drawable, DrawableCache, Prepared};
 use crate::mesh::{SkinnedVertex, Vertex};
 use crate::terrain::TerrainGpu;
 
@@ -60,6 +60,57 @@ struct MeshPipelineKey {
     /// A level of detail while it crossfades (ADR-0068): a dithered
     /// fragment entry point. Never skinned.
     faded: bool,
+}
+
+/// The main pipelines drawables need beyond the plain ones: the
+/// double-sided (ADR-0049) and crossfading (ADR-0068) mesh pipelines,
+/// and whether any is an impostor (ADR-0069) or a terrain (ADR-0070).
+#[derive(Debug, Default)]
+pub(super) struct PipelineNeeds {
+    meshes: Vec<MeshPipelineKey>,
+    impostor: bool,
+    terrain: bool,
+}
+
+impl PipelineNeeds {
+    fn of(drawables: &[Drawable]) -> Self {
+        let mut needs = Self::default();
+        drawables.iter().for_each(|d| needs.add(d));
+        needs
+    }
+
+    fn add(&mut self, drawable: &Drawable) {
+        let mut mesh = |key| {
+            if !self.meshes.contains(&key) {
+                self.meshes.push(key);
+            }
+        };
+        if drawable.double_sided {
+            // Skinned exactly when the draw takes the skinned path.
+            let skinned = matches!(
+                (&drawable.mesh, &drawable.skin, &drawable.joint_matrices),
+                (MeshKind::Asset(_), Some(_), Some(_))
+            );
+            mesh(MeshPipelineKey {
+                alpha_mode: drawable.alpha_mode,
+                skinned,
+                two_sided: true,
+                faded: false,
+            });
+        }
+        // The crossfade's dithered pipelines, for every alpha mode and
+        // sidedness a level of detail needs.
+        if drawable.lod.is_some() && drawable.impostor.is_none() && drawable.terrain.is_none() {
+            mesh(MeshPipelineKey {
+                alpha_mode: drawable.alpha_mode,
+                skinned: false,
+                two_sided: drawable.double_sided,
+                faded: true,
+            });
+        }
+        self.impostor |= drawable.impostor.is_some();
+        self.terrain |= drawable.terrain.is_some();
+    }
 }
 
 impl MeshPipelineKey {
@@ -387,6 +438,9 @@ pub(super) struct PipelineCache {
     particle_shader: wgpu::ShaderModule,
     particle_pipeline_layout: wgpu::PipelineLayout,
     main: HashMap<(u32, bool), MainPipelines>,
+    /// What the drawables need beyond the plain mesh pipelines, for the
+    /// drawable list (`DrawableCache::list`) it was found for.
+    needs: Option<(u64, PipelineNeeds)>,
     // The shadow passes' pipelines (Phase 5): depth-only, built once here.
     // The shaders and layouts that build them aren't kept — nothing
     // rebuilds a shadow pipeline lazily, so once built there's no further
@@ -643,6 +697,7 @@ impl PipelineCache {
             particle_shader,
             particle_pipeline_layout,
             main: HashMap::new(),
+            needs: None,
             shadow: shadow_pipelines,
             impostor_shadow: impostor_shadow_pipeline,
             capture_pipeline_layout,
@@ -731,47 +786,42 @@ impl PipelineCache {
 
     /// The main pass's pipelines for `samples` samples per pixel, with
     /// every double-sided (ADR-0049), crossfading (ADR-0068), impostor
-    /// (ADR-0069) and terrain (ADR-0070) pipeline `drawables` need. Each
-    /// is built on first use and kept; terrain's from `terrain`'s shader.
+    /// (ADR-0069) and terrain (ADR-0070) pipeline `cache`'s drawables
+    /// need. Each is built on first use and kept; terrain's from
+    /// `terrain`'s shader. What the drawables need is kept with the list
+    /// it's for, and follows only the drawables the last sync rebuilt
+    /// (ADR-0077).
     pub(super) fn main_pipelines_for_drawables(
         &mut self,
         device: &wgpu::Device,
         terrain: &mut TerrainGpu,
         samples: u32,
         haze: bool,
-        drawables: &[Drawable],
+        cache: &DrawableCache,
     ) -> MainPipelines {
+        let needs = match self.needs.take() {
+            Some((list, needs)) if list == cache.list => needs,
+            Some((list, mut needs)) if list == cache.changed.since => {
+                match &cache.changed.rebuilt {
+                    // A pipeline is never dropped once built, so what the
+                    // drawables needed before may stay in.
+                    Some(rebuilt) => {
+                        for &(i, _) in rebuilt {
+                            needs.add(&cache.drawables[i as usize]);
+                        }
+                        needs
+                    }
+                    None => PipelineNeeds::of(&cache.drawables),
+                }
+            }
+            _ => PipelineNeeds::of(&cache.drawables),
+        };
         let mut pipelines = self.main_pipelines_for(device, samples, haze);
         let mut built = false;
-        for drawable in drawables.iter().filter(|d| d.double_sided) {
-            // Skinned exactly when the draw below takes the skinned path.
-            let skinned = matches!(
-                (&drawable.mesh, &drawable.skin, &drawable.joint_matrices),
-                (MeshKind::Asset(_), Some(_), Some(_))
-            );
-            let key = MeshPipelineKey {
-                alpha_mode: drawable.alpha_mode,
-                skinned,
-                two_sided: true,
-                faded: false,
-            };
+        for &key in &needs.meshes {
             built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, samples, haze);
         }
-        // The crossfade's dithered pipelines (ADR-0068), for every alpha
-        // mode and sidedness a level of detail needs.
-        for drawable in drawables
-            .iter()
-            .filter(|d| d.lod.is_some() && d.impostor.is_none() && d.terrain.is_none())
-        {
-            let key = MeshPipelineKey {
-                alpha_mode: drawable.alpha_mode,
-                skinned: false,
-                two_sided: drawable.double_sided,
-                faded: true,
-            };
-            built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, samples, haze);
-        }
-        if pipelines.impostor.is_none() && drawables.iter().any(|d| d.impostor.is_some()) {
+        if pipelines.impostor.is_none() && needs.impostor {
             pipelines.impostor = Some(self.build_mesh_pipeline(
                 device,
                 "weft-impostor-pipeline",
@@ -785,7 +835,7 @@ impl PipelineCache {
             ));
             built = true;
         }
-        if pipelines.terrain.is_none() && drawables.iter().any(|d| d.terrain.is_some()) {
+        if pipelines.terrain.is_none() && needs.terrain {
             let shader = terrain.shader(device).clone();
             let layout = &terrain.pipeline_layout;
             let build = |label, entry_point| {
@@ -813,6 +863,7 @@ impl PipelineCache {
         if built {
             self.main.insert((samples, haze), pipelines.clone());
         }
+        self.needs = Some((cache.list, needs));
         pipelines
     }
 

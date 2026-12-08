@@ -6,6 +6,7 @@ use super::extract::ExtractedScene;
 use super::particles_gpu::ParticleDraws;
 use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCache};
 use super::post::FrameTargets;
+use super::resources::live_skinned;
 use super::shadows::{cascade_receivers, encode_shadow_passes, shadow_view_batches, ShadowCasters};
 use super::shadows::{ShadowTarget, ShadowViewDraws};
 use super::timing::{lap, GpuTimer, Mark, Section};
@@ -105,7 +106,7 @@ impl RenderContext {
             &mut self.terrain,
             msaa,
             haze,
-            &cache.drawables,
+            cache,
         );
         let ui_pipeline = self.ui.pipeline_for(device, color_format);
         let tonemap_pipeline = self.post.tonemap_pipeline_for(device, color_format);
@@ -239,13 +240,22 @@ impl RenderContext {
         // Drop what entities no longer drawn held: their joint buffers
         // (every other per-draw value is in the frame's draw buffers,
         // ADR-0055), and the terrains no longer drawn (ADR-0070).
-        self.assets.forget_unused_joints(&cache.drawables);
-        let terrains: Vec<_> = cache
-            .spans
-            .iter()
-            .filter_map(|s| cache.drawables.get(s.first as usize)?.terrain.as_ref())
-            .collect();
-        self.terrain.forget_unused(&terrains);
+        // Only after a sync that could have dropped one (ADR-0077): an
+        // animated skinned mesh, rebuilt every frame, keeps its buffer.
+        let kept = cache.changed.rebuilt.as_ref().is_some_and(|rebuilt| {
+            rebuilt
+                .iter()
+                .all(|&(i, _)| live_skinned(&cache.drawables[i as usize]))
+        });
+        if !kept {
+            self.assets.forget_unused_joints(&cache.drawables);
+            let terrains: Vec<_> = cache
+                .spans
+                .iter()
+                .filter_map(|s| cache.drawables.get(s.first as usize)?.terrain.as_ref())
+                .collect();
+            self.terrain.forget_unused(&terrains);
+        }
 
         // The frame is encoded: the layers it draws hold its views' depth.
         self.shadows.remember(drawn_layers);
@@ -482,54 +492,126 @@ fn frame_tables(
     if cache.tables.as_ref().is_some_and(|t| t.key == key) {
         return;
     }
+    if patch_tables(cache, pipelines, main_pipelines, pipeline_cache) {
+        return;
+    }
     if cache.interned.pipelines != pipelines || cache.interned.is_bloated(cache.drawables.len()) {
         cache.forget_ids(pipelines);
     }
     for i in 0..cache.drawables.len() {
-        if cache.ids[i].is_some() {
-            continue;
+        if cache.ids[i].is_none() {
+            intern(cache, i, main_pipelines, pipeline_cache);
         }
-        let d = &cache.drawables[i];
-        let p = cache.prepared[i]
-            .as_ref()
-            .expect("prepared before the tables");
-        let interned = &mut cache.interned;
-        let material = interned.materials.id(bytemuck::cast(d.material_uniform()));
-        let main = d.visible.then(|| {
-            interned.main.id(DrawKey {
-                pipeline: main_pipeline(main_pipelines, d, p.joints.is_some()).clone(),
-                vertex: p.vertex.clone(),
-                index: p.index.clone(),
-                count: p.count,
-                textures: Some(p.textures.clone()),
-                joints: p.joints.clone(),
-                material,
-            })
-        });
-        // A level of detail's crossfading draw (ADR-0068): the same,
-        // through the dithered pipeline.
-        let fade = (d.visible && d.lod.is_some()).then(|| {
-            interned.main.id(DrawKey {
-                pipeline: faded_pipeline(main_pipelines, d).clone(),
-                vertex: p.vertex.clone(),
-                index: p.index.clone(),
-                count: p.count,
-                textures: Some(p.textures.clone()),
-                joints: None,
-                material,
-            })
-        });
-        let shadow = pipeline_cache
-            .shadow_key(d, p, material, NO_MATERIAL)
-            .map(|key| interned.shadow.id(key));
-        cache.ids[i] = Some(DrawIds {
-            material,
-            main,
-            fade,
-            shadow,
-        });
     }
+    build_tables(cache, key, draw_stride);
+}
 
+/// Patches the frame's tables in place for the drawables the last sync
+/// rebuilt (ADR-0077), when the tables are the ones that sync started from
+/// and each rebuilt drawable keeps its interned material and classes (a
+/// mover, or anything else whose draw is the same): only its model
+/// matrix, bounds and band of screen sizes change, so every class and
+/// material keeps its number, and the tables are what a rebuild would
+/// make. Returns whether it did.
+fn patch_tables(
+    cache: &mut DrawableCache,
+    pipelines: (u32, bool),
+    main_pipelines: &MainPipelines,
+    pipeline_cache: &PipelineCache,
+) -> bool {
+    let Some(rebuilt) = cache.changed.rebuilt.take() else {
+        return false;
+    };
+    let patchable = cache.tables.as_ref().is_some_and(|t| {
+        t.key == (cache.changed.since, pipelines) && cache.interned.pipelines == pipelines
+    }) && !cache.interned.is_bloated(cache.drawables.len());
+    let mut same = patchable;
+    if patchable {
+        for &(i, old) in &rebuilt {
+            let ids = intern(cache, i as usize, main_pipelines, pipeline_cache);
+            same &= old.is_some_and(|old| old == ids);
+        }
+    }
+    cache.changed.rebuilt = Some(rebuilt);
+    if !same {
+        return false;
+    }
+    let DrawableCache {
+        tables,
+        changed,
+        drawables,
+        prepared,
+        list,
+        ..
+    } = cache;
+    let tables = tables.as_mut().expect("checked above");
+    for &(i, _) in changed.rebuilt.iter().flatten() {
+        let i = i as usize;
+        let p = prepared[i].as_ref().expect("prepared before the tables");
+        tables.template.models[i] = p.model.to_cols_array_2d();
+        tables.bounds[i] = p.bounds;
+        tables.lod[i] = drawables[i]
+            .lod
+            .as_ref()
+            .map(|band| WorldLod::new(band, p.model));
+    }
+    tables.key.0 = *list;
+    true
+}
+
+/// Interns drawable `i`'s material and classes (`DrawIds`), and returns
+/// them.
+fn intern(
+    cache: &mut DrawableCache,
+    i: usize,
+    main_pipelines: &MainPipelines,
+    pipeline_cache: &PipelineCache,
+) -> DrawIds {
+    let d = &cache.drawables[i];
+    let p = cache.prepared[i]
+        .as_ref()
+        .expect("prepared before the tables");
+    let interned = &mut cache.interned;
+    let material = interned.materials.id(bytemuck::cast(d.material_uniform()));
+    let main = d.visible.then(|| {
+        interned.main.id(DrawKey {
+            pipeline: main_pipeline(main_pipelines, d, p.joints.is_some()).clone(),
+            vertex: p.vertex.clone(),
+            index: p.index.clone(),
+            count: p.count,
+            textures: Some(p.textures.clone()),
+            joints: p.joints.clone(),
+            material,
+        })
+    });
+    // A level of detail's crossfading draw (ADR-0068): the same,
+    // through the dithered pipeline.
+    let fade = (d.visible && d.lod.is_some()).then(|| {
+        interned.main.id(DrawKey {
+            pipeline: faded_pipeline(main_pipelines, d).clone(),
+            vertex: p.vertex.clone(),
+            index: p.index.clone(),
+            count: p.count,
+            textures: Some(p.textures.clone()),
+            joints: None,
+            material,
+        })
+    });
+    let shadow = pipeline_cache
+        .shadow_key(d, p, material, NO_MATERIAL)
+        .map(|key| interned.shadow.id(key));
+    let ids = DrawIds {
+        material,
+        main,
+        fade,
+        shadow,
+    };
+    cache.ids[i] = Some(ids);
+    ids
+}
+
+/// Builds the frame's tables from every drawable's interned numbers.
+fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool)), draw_stride: usize) {
     let models = cache.prepared().map(|p| p.model.to_cols_array_2d());
     let mut template = FrameDraws::new(draw_stride, models.collect());
     let interned = &cache.interned;
