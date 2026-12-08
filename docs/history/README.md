@@ -116,4 +116,5 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 83 — Instanced scatter — done (2026-12-07)](phases-77-96.md#phase-83--instanced-scatter--done-2026-12-07)
 - [Phase 84 — Trail: ground cover between the ferns — done; to judge in play (2026-12-07)](phases-77-96.md#phase-84--trail-ground-cover-between-the-ferns--done-to-judge-in-play-2026-12-07)
 - [Phase 85 — Uploads in bounded submissions — done (2026-12-08)](phases-77-96.md#phase-85--uploads-in-bounded-submissions--done-2026-12-08)
+- [Phase 86 — Live component edits — done (2026-12-08)](phases-77-96.md#phase-86--live-component-edits--done-2026-12-08)
 - [Phase 87 — One operations layer for CLI and MCP — done (2026-12-08)](phases-77-96.md#phase-87--one-operations-layer-for-cli-and-mcp--done-2026-12-08)

@@ -55,7 +55,7 @@ This is a deliberate change from the plan approved before the spike (which expec
 - New `crates/engine-audio` crate (mirrors `engine-physics`/`engine-anim`'s "dedicated crate off `engine-core`/`engine-assets`" shape); `engine-core` gained `AudioSettings`/`SoundEvent`/`SoundEventQueue`; `engine-scene`'s format gained its first non-`meta` global table; `engine-script::DispatchCtx` gained a `resources` field, touching every existing direct construction site (three test files) even though only one new binding needed it.
 - `engine mix`/`weft_mix` is the 7th CLI/MCP operation — `AGENTS.md`'s "six operations" table and `engine-mcp`'s tool-count doc comments both updated.
 - This sandbox needed `sudo apt-get install -y libasound2-dev` for `cpal`'s ALSA backend to even *compile* (a real system-dependency environment note, same category as the `mesa-vulkan-drivers`/`xvfb`/Blender-`numpy` notes from earlier phases) — but explicitly did **not** need `libdbus-1-dev`/RTKit, since kira's default `cpal-realtime`/`cpal-realtime-dbus` features (real-time thread-priority negotiation, not needed here) were disabled via `default-features = false` in the workspace dependency.
-- `AudioSource.playing` only gates the *initial* start, not pause/resume after — a real but narrow, documented scope limit (see "Alternatives considered").
+- `AudioSource.playing` only gates the *initial* start, not pause/resume after — a real but narrow, documented scope limit (see "Alternatives considered"). *Superseded by [ADR-0080](0080-live-component-edits-rebuilt-in-place.md): every field is followed, and `playing = false` stops the voice.*
 
 ## Revisit when
 

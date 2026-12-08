@@ -239,6 +239,24 @@ Three trail renders at once: all `ok` and byte-identical, `readback` 25–48 ms.
 - Renders of the campsite, the alley and the trail byte-identical to the previous binary's.
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
 
+## Phase 86 — Live component edits — **done** (2026-12-08)
+
+**Goal**: engine health after trail M2, "Live component edits": a component changed after its entity's first tick takes effect or fails loudly, never silently ([review](../reviews/2026-12-05-engine-review.md) 1.1–1.3, 1.15). See [ADR-0080](../decisions/0080-live-component-edits-rebuilt-in-place.md).
+
+- **Physics rebuilds in place.** `PhysicsState` keeps what each body was built from and compares it every sync. A changed `RigidBody` (type, damping), `Collider` (shape, offset, friction, restitution, sensor, groups) or terrain (heightmap, size, height range) is checked like a new body and applied with rapier's setters, keeping handles, contacts and velocity; touching bodies are woken. Nothing needed refusing, so there's no `PHYSICS_COMPONENT_CHANGED`. — **done**
+- **Bodies registered at tick start.** `physics_sync` runs before every system as a tick-start hook (`Scheduler::add_tick_start`, `SystemRegistry::tick_start`), and again in `physics_step`. A body not yet stepped starts at a written `Transform`. Every `PhysicsState` call naming an entity returns `Result`: `PHYSICS_UNKNOWN_BODY` (new), `PHYSICS_BODY_NOT_DYNAMIC` (new, `apply_force`), `PHYSICS_BODY_NOT_KINEMATIC` (kinematic targets), `PHYSICS_POSE_CONFLICT` (a second target in a tick). — **done**
+- **Audio follows its component.** `playing = false` or removing the `AudioSource` stops the voice (and its `AudioHeard`); setting it back restarts it. A new `clip`, or an `AudioSpatial` added or removed, starts the new sound; `volume` (and `[audio]` `master`/`music`) and `looping` change the playing voice, the volume ramped over the tick in `mix`. — **done**
+- **Script write-back merges.** A returned component is merged over the current dump one field deep, like a prefab override; `Scatter` is `written_whole`. The resulting set is checked against `require`/`exclude`: `SCRIPT_MISSING_COMPONENT`, `SCRIPT_COMPONENT_CONFLICT` (new). `engine.overlapping`/`engine.raycast` pass physics errors on. — **done**
+- **Sync cost.** The first version sorted every body and looked each up, twice a tick: a trail tick (release, 2,130 bodies) went from 0.347 to 0.87 ms. One archetype-order query that diffs and finds new bodies, and a count that skips the id-ordered completeness walk unless something is incomplete, brought it to 0.369 ms. — **done**
+
+**Changed outputs**: the first-person body moves in its first tick, so a standing player rests 0.1 mm lower (the campsite, the alley, the trail, the `first_person` fixture; in the alley what the camera hears moves with it). The other 58 fixture scenes inspect byte-identically, and the `mix_demo` golden WAV is unchanged. The alley's `the_props_stop_the_player_at_their_sides` slid round a round bin for 120 ticks and was already 0.4 mm inside its 4 cm tolerance; it now stops at 80 ticks, after arriving, with 4.5 cm.
+
+**Definition of done**:
+- Physics unit tests: a system before `physics` reaches a body in its first tick; a `Transform` written before the first step is the start; a collider made a sensor drops what rests on it; shape and offset, body type and damping, and a terrain's heightmap rebuilt in place; an invalid change fails the tick; all six entity calls on an unregistered entity give `PHYSICS_UNKNOWN_BODY`; a second move or rotation conflicts.
+- Audio unit tests: stop and restart, a new clip, placement or removal replaces the voice, volume and looping change the playing one.
+- `crates/engine-cli/tests/live_edits.rs`: a partial `Transform` keeps rotation and scale, a trapdoor made a sensor by `{Collider = {sensor = true}}` drops the crate, a hum switched off loses its `AudioHeard`, the scene is deterministic, `SCRIPT_MISSING_COMPONENT`, and every component in the fixture scenes (plus `Terrain` and `Grounded`) loads back from its own dump.
+- Gate: `cargo nextest run --workspace` (1,039 tests), doc-tests, clippy `-D warnings` and fmt are clean.
+
 ## Phase 87 — One operations layer for CLI and MCP — **done** (2026-12-08)
 
 **Goal**: engine health after trail M2, "one operations layer for CLI and MCP" (review 1.7, 1.8, 1.10, §5.3). The CLI and MCP shared each operation's core but each applied its own defaults, checks and output JSON, and had drifted: `weft_render` needed a `scene` where `campsite render` didn't. Make the operation own all of it.
