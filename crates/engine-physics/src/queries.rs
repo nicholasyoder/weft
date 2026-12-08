@@ -8,6 +8,7 @@
 
 use rapier3d::prelude as rp;
 
+use crate::error::PhysicsError;
 use crate::system::PhysicsState;
 
 /// One narrow, engine-native raycast result — never leaks rapier's own
@@ -39,10 +40,8 @@ impl PhysicsState {
     /// up for tracked-but-not-touching pairs, so skipping this filter would
     /// report false positives.
     ///
-    /// Returns an empty `Vec` (never panics) if `entity` has no registered
-    /// collider yet — e.g. its very first tick, before `physics_step` has
-    /// lazily registered it — mirroring `apply_force`'s silent-no-op
-    /// convention. Result is sorted by `Entity::to_bits()` (ADR-0002) for
+    /// Fails with `PHYSICS_UNKNOWN_BODY` if `entity` has no registered body
+    /// (ADR-0080). Result is sorted by `Entity::to_bits()` (ADR-0002) for
     /// deterministic order, matching every other multi-entity iteration in
     /// this crate (`evict_despawned`, `physics_step`'s pose write-back).
     ///
@@ -53,10 +52,8 @@ impl PhysicsState {
     /// fresh `set_kinematic_translation` call, or ordinary dynamic motion)
     /// won't show up in `overlapping()` results until the *following*
     /// tick's collision detection catches up to its new position.
-    pub fn overlapping(&self, entity: hecs::Entity) -> Vec<hecs::Entity> {
-        let Some(&handle) = self.colliders.get(&entity) else {
-            return Vec::new();
-        };
+    pub fn overlapping(&self, entity: hecs::Entity) -> Result<Vec<hecs::Entity>, PhysicsError> {
+        let (_, handle) = self.body(entity)?;
         let mut hits: Vec<hecs::Entity> = self
             .world
             .intersection_pairs_with(handle)
@@ -69,7 +66,7 @@ impl PhysicsState {
             })
             .collect();
         hits.sort_by_key(|e| e.to_bits());
-        hits
+        Ok(hits)
     }
 
     /// Casts a ray from `origin` along `direction` (need not be normalized;
@@ -83,34 +80,35 @@ impl PhysicsState {
     /// passing through to what's behind it. No concrete need yet for the
     /// hollow-shape variant, so it isn't exposed as a parameter.
     ///
-    /// Returns `None` on a miss, or if `exclude` names an entity with no
-    /// registered body yet — that's a silent no-op (the filter is simply
-    /// left unrestricted), matching `overlapping`/`apply_force`'s convention
-    /// for unregistered entities rather than treating it as an error.
+    /// Returns `Ok(None)` on a miss. Fails with `PHYSICS_UNKNOWN_BODY` if
+    /// `exclude` names an entity with no registered body (ADR-0080), rather
+    /// than casting a ray that could hit the body it was meant to skip.
     pub fn cast_ray(
         &self,
         origin: glam::Vec3,
         direction: glam::Vec3,
         max_toi: f32,
         exclude: Option<hecs::Entity>,
-    ) -> Option<RaycastHit> {
+    ) -> Result<Option<RaycastHit>, PhysicsError> {
         let ray = rp::Ray::new(origin, direction);
         let mut filter = rp::QueryFilter::default();
         if let Some(entity) = exclude {
-            if let Some(&handle) = self.bodies.get(&entity) {
-                filter = filter.exclude_rigid_body(handle);
-            }
+            let (handle, _) = self.body(entity)?;
+            filter = filter.exclude_rigid_body(handle);
         }
-        let (collider_handle, hit) = self
+        let Some((collider_handle, hit)) = self
             .world
-            .cast_ray_and_get_normal(&ray, max_toi, true, filter)?;
-        let entity = *self.entity_by_collider.get(&collider_handle)?;
-        Some(RaycastHit {
+            .cast_ray_and_get_normal(&ray, max_toi, true, filter)
+        else {
+            return Ok(None);
+        };
+        let entity = self.entity_by_collider[&collider_handle];
+        Ok(Some(RaycastHit {
             entity,
             distance: hit.time_of_impact,
             point: ray.point_at(hit.time_of_impact),
             normal: hit.normal,
-        })
+        }))
     }
 }
 
@@ -166,7 +164,11 @@ mod tests {
         sim.step().unwrap(); // registers both bodies + computes narrow phase at these positions
 
         let overlaps_of = |sim: &Sim, e: hecs::Entity| {
-            sim.resources.get::<PhysicsState>().unwrap().overlapping(e)
+            sim.resources
+                .get::<PhysicsState>()
+                .unwrap()
+                .overlapping(e)
+                .unwrap()
         };
 
         assert_eq!(
@@ -193,7 +195,8 @@ mod tests {
         sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .set_kinematic_translation(mover, Vec3::new(100.0, 0.0, 0.0));
+            .set_kinematic_translation(mover, Vec3::new(100.0, 0.0, 0.0))
+            .unwrap();
         sim.step().unwrap();
         sim.step().unwrap();
 
@@ -243,6 +246,7 @@ mod tests {
                 100.0,
                 None,
             )
+            .unwrap()
             .expect("expected the downward ray to hit the box");
 
         assert_eq!(hit.entity, target);
@@ -277,7 +281,10 @@ mod tests {
             100.0,
             None,
         );
-        assert!(hit.is_none(), "expected a ray far from the box to miss");
+        assert!(
+            hit.unwrap().is_none(),
+            "expected a ray far from the box to miss"
+        );
     }
 
     #[test]
@@ -293,40 +300,59 @@ mod tests {
         let state = sim.resources.get::<PhysicsState>().unwrap();
 
         assert!(
-            state.cast_ray(origin, direction, 100.0, None).is_some(),
+            state
+                .cast_ray(origin, direction, 100.0, None)
+                .unwrap()
+                .is_some(),
             "sanity check: the ray hits the box when nothing is excluded"
         );
         assert!(
             state
                 .cast_ray(origin, direction, 100.0, Some(target))
+                .unwrap()
                 .is_none(),
             "expected excluding the only collider in the ray's path to produce a miss"
         );
     }
 
     #[test]
-    fn cast_ray_exclude_of_an_unregistered_entity_is_a_silent_noop() {
+    fn calls_naming_an_entity_without_a_body_fail() {
         let mut sim = Sim::new(0, 1.0 / 60.0);
         sim.scheduler_mut()
             .add_system("physics", crate::system::physics_step);
         let target = spawn_box(&mut sim, Vec3::ZERO);
         sim.step().unwrap(); // registers `target` only
 
-        // Never given a RigidBody/Collider, so it has no entry in `bodies` —
-        // `cast_ray` must not panic and must leave the filter unrestricted.
+        // Never given a RigidBody/Collider (ADR-0080): a ray told to skip
+        // it would skip nothing, so it fails rather than hit what it was
+        // meant to ignore.
         let unregistered = sim.world.spawn((Transform::from_position(Vec3::ZERO),));
-
-        let hit = sim
-            .resources
-            .get::<PhysicsState>()
-            .unwrap()
-            .cast_ray(
-                Vec3::new(0.0, 5.0, 0.0),
-                Vec3::new(0.0, -1.0, 0.0),
-                100.0,
-                Some(unregistered),
-            )
-            .expect("expected the ray to still hit the box despite the no-op exclude");
-        assert_eq!(hit.entity, target);
+        let state = sim.resources.get_mut::<PhysicsState>().unwrap();
+        let codes = [
+            state
+                .cast_ray(Vec3::Y * 5.0, Vec3::NEG_Y, 100.0, Some(unregistered))
+                .unwrap_err(),
+            state.overlapping(unregistered).unwrap_err(),
+            state.apply_force(unregistered, Vec3::X, true).unwrap_err(),
+            state
+                .set_kinematic_translation(unregistered, Vec3::X)
+                .unwrap_err(),
+            state
+                .set_character_rotation(unregistered, glam::Quat::IDENTITY)
+                .unwrap_err(),
+            state.move_character(unregistered, Vec3::X).unwrap_err(),
+        ]
+        .map(|e| e.code());
+        assert_eq!(codes, ["PHYSICS_UNKNOWN_BODY"; 6]);
+        assert!(state.has_body(target) && !state.has_body(unregistered));
+        // The calls that move a body by kind refuse the wrong kind.
+        assert_eq!(
+            state.apply_force(target, Vec3::X, true).unwrap_err().code(),
+            "PHYSICS_BODY_NOT_DYNAMIC"
+        );
+        assert_eq!(
+            state.move_character(target, Vec3::X).unwrap_err().code(),
+            "PHYSICS_BODY_NOT_KINEMATIC"
+        );
     }
 }

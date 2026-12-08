@@ -65,7 +65,9 @@ pub fn moving_platform_system(args: &mut SystemArgs) -> Result<(), SystemError> 
     for (entity, platform) in targets {
         let phase = TAU * elapsed / platform.period;
         let offset = platform.axis.normalize_or_zero() * platform.amplitude * phase.sin();
-        state.set_kinematic_translation(entity, platform.origin + offset);
+        state
+            .set_kinematic_translation(entity, platform.origin + offset)
+            .map_err(|e| e.named(args.world, entity))?;
     }
     Ok(())
 }

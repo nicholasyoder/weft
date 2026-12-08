@@ -212,6 +212,7 @@ fn e_picks_up_the_log_in_view_once_per_press() {
     let state = sim.resources.get::<PhysicsState>().unwrap();
     let hit = state
         .cast_ray(eye, (log - eye).normalize(), 3.0, Some(player(&sim)))
+        .unwrap()
         .expect("the ray hit nothing");
     assert!(hit.entity != first && hit.point.y.abs() < 1e-3, "{hit:?}");
 }

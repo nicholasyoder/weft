@@ -61,6 +61,34 @@ pub enum ScriptError {
         #[source]
         source: serde_json::Error,
     },
+    /// What a script returned would leave the entity with a component
+    /// without what it needs (ADR-0064, ADR-0080): a `MeshRef` without a
+    /// `Material`, say. Nothing is written.
+    #[error(
+        "script '{path}' function '{function}' would leave entity '{entity}' with a {component} but no {}",
+        .missing.join(" or ")
+    )]
+    MissingComponent {
+        path: String,
+        function: String,
+        entity: String,
+        component: String,
+        missing: Vec<String>,
+    },
+    /// What a script returned would leave the entity with components that
+    /// can't go together (ADR-0078, ADR-0080): a `Collider` on a
+    /// `Scatter`, say. Nothing is written.
+    #[error(
+        "script '{path}' function '{function}' would leave entity '{entity}' with a {component} and a {}, which can't go together",
+        .conflicts.join(" and a ")
+    )]
+    ComponentConflict {
+        path: String,
+        function: String,
+        entity: String,
+        component: String,
+        conflicts: Vec<String>,
+    },
 }
 
 impl ScriptError {
@@ -74,6 +102,8 @@ impl ScriptError {
             Self::ResultDecodeFailed { .. } => "SCRIPT_RESULT_ERROR",
             Self::UnknownComponent { .. } => "SCRIPT_UNKNOWN_COMPONENT",
             Self::ComponentDeserializeFailed { .. } => "SCRIPT_COMPONENT_ERROR",
+            Self::MissingComponent { .. } => "SCRIPT_MISSING_COMPONENT",
+            Self::ComponentConflict { .. } => "SCRIPT_COMPONENT_CONFLICT",
         }
     }
 }

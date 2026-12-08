@@ -10,7 +10,7 @@ use engine_controller::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
 };
 use engine_core::{Grounded, Scatter, Terrain, Transform};
-use engine_physics::{physics_step, Collider, RigidBody};
+use engine_physics::{physics_step, physics_sync, Collider, RigidBody};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
 };
@@ -175,6 +175,9 @@ pub fn components() -> ComponentRegistry {
     // (SCENE_MISSING_COMPONENT). A `Material` alone, a `Transform` alone
     // and a looping `AudioSource` alone are complete; a prefab's shared
     // components reach collider-only parts too.
+    // A script writing a Scatter replaces it: its dump is a summary (ADR-0080).
+    registry.written_whole("Scatter");
+
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
     registry.require("MeshRef", &["Transform", "Material"]);
@@ -217,6 +220,8 @@ pub fn components() -> ComponentRegistry {
 pub fn systems() -> SystemRegistry {
     let mut registry = SystemRegistry::new();
     registry.register("physics", physics_step);
+    // Bodies registered before any system runs (ADR-0080).
+    registry.tick_start("physics", physics_sync);
     registry.register("animation", animation_step);
     registry.register("audio", audio_step);
     registry.register("particles", particles_step);

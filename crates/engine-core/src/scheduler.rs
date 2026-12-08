@@ -56,6 +56,11 @@ pub type System = fn(&mut SystemArgs) -> Result<(), SystemError>;
 #[derive(Default)]
 pub struct Scheduler {
     systems: Vec<(String, System)>,
+    /// Run at the start of every tick, before any system (ADR-0080): work
+    /// a system's state must have done before anything else in the tick
+    /// asks it, like physics registering the bodies spawned since its last
+    /// step.
+    tick_start: Vec<(String, System)>,
 }
 
 impl Scheduler {
@@ -68,7 +73,21 @@ impl Scheduler {
         self
     }
 
-    /// Runs every registered system in registration order, stopping at the
+    /// Adds a hook that runs at the start of every tick, before every
+    /// system, in the order hooks were added (ADR-0080). A failing hook
+    /// fails the tick under its `name`, like a system. A second hook under
+    /// a name already added is ignored, so a system scheduled twice still
+    /// has its hook run once.
+    pub fn add_tick_start(&mut self, name: impl Into<String>, f: System) -> &mut Self {
+        let name = name.into();
+        if !self.tick_start.iter().any(|(n, _)| *n == name) {
+            self.tick_start.push((name, f));
+        }
+        self
+    }
+
+    /// Runs every tick-start hook, then every registered system, in
+    /// registration order, stopping at the
     /// first one that fails — the same "fail loud, no partial application"
     /// posture `engine-script`'s dispatch error handling already
     /// established, rather than silently continuing with some systems
@@ -82,7 +101,7 @@ impl Scheduler {
         tick: u64,
         dt: f32,
     ) -> Result<(), (String, SystemError)> {
-        for (name, sys) in &self.systems {
+        for (name, sys) in self.tick_start.iter().chain(&self.systems) {
             let mut args = SystemArgs {
                 world,
                 rng,
@@ -141,6 +160,23 @@ mod tests {
             .tick(&mut world, &mut rng, &mut resources, 0, 1.0 / 60.0)
             .unwrap();
 
+        assert_eq!(world.get::<&Marker>(entity).unwrap().0, 2.0);
+    }
+
+    #[test]
+    fn tick_start_hooks_run_before_every_system_once_per_name() {
+        let mut world = hecs::World::new();
+        let entity = world.spawn((Marker(0.0),));
+        let mut rng = rng::seeded(0);
+        let mut resources = Resources::new();
+        let mut scheduler = Scheduler::new();
+        scheduler
+            .add_system("double", double)
+            .add_tick_start("set_to_one", set_to_one)
+            .add_tick_start("set_to_one", double);
+        scheduler
+            .tick(&mut world, &mut rng, &mut resources, 0, 1.0 / 60.0)
+            .unwrap();
         assert_eq!(world.get::<&Marker>(entity).unwrap().0, 2.0);
     }
 

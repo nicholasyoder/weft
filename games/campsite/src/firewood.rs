@@ -127,21 +127,27 @@ pub(crate) fn view_ray(world: &hecs::World) -> Option<(glam::Vec3, glam::Vec3)> 
 }
 
 /// The entity the view ray from the eye hits first within `reach`, if
-/// any, skipping the player's own body. Sensors are hit too.
+/// any, skipping the player's own body. Sensors are hit too. Fails if the
+/// player has no physics body (ADR-0080).
 pub(crate) fn looked_at(
     world: &hecs::World,
     resources: &Resources,
     player: hecs::Entity,
     reach: f32,
-) -> Option<hecs::Entity> {
-    let (origin, direction) = view_ray(world)?;
+) -> Result<Option<hecs::Entity>, SystemError> {
+    let Some((origin, direction)) = view_ray(world) else {
+        return Ok(None);
+    };
     if direction == glam::Vec3::ZERO {
-        return None;
+        return Ok(None);
     }
-    resources
-        .get::<PhysicsState>()?
+    let Some(physics) = resources.get::<PhysicsState>() else {
+        return Ok(None);
+    };
+    let hit = physics
         .cast_ray(origin, direction, reach, Some(player))
-        .map(|hit| hit.entity)
+        .map_err(|e| e.named(world, player))?;
+    Ok(hit.map(|hit| hit.entity))
 }
 
 /// Whether E (use) is held this tick. Batch commands have no `Input`.
@@ -160,7 +166,7 @@ pub fn firewood_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let Some((player, mut gatherer)) = player(args.world) else {
         return Ok(());
     };
-    let in_view = looked_at(args.world, args.resources, player, gatherer.reach)
+    let in_view = looked_at(args.world, args.resources, player, gatherer.reach)?
         .filter(|&e| args.world.get::<&Firewood>(e).is_ok());
     let pressed = use_pressed(args.resources);
     let fresh = pressed && !gatherer.use_held;

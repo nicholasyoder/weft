@@ -370,25 +370,34 @@ fn view_ray(world: &hecs::World) -> Option<(Vec3, Vec3)> {
 }
 
 /// The first thing the view's ray hits within `reach` (sensors too),
-/// skipping the player's own body: the entity and the point hit.
+/// skipping the player's own body: the entity and the point hit. Fails if
+/// the player has no physics body (ADR-0080).
 fn looked_at(
     world: &hecs::World,
     resources: &Resources,
     player: hecs::Entity,
     reach: f32,
-) -> Option<(hecs::Entity, Vec3)> {
-    let (origin, direction) = view_ray(world)?;
+) -> Result<Option<(hecs::Entity, Vec3)>, SystemError> {
+    let Some((origin, direction)) = view_ray(world) else {
+        return Ok(None);
+    };
     if direction == Vec3::ZERO {
-        return None;
+        return Ok(None);
     }
-    let physics = resources.get::<PhysicsState>()?;
+    let Some(physics) = resources.get::<PhysicsState>() else {
+        return Ok(None);
+    };
+    let named = |e: engine_physics::PhysicsError| SystemError::from(e.named(world, player));
     let hit = physics
         .cast_ray(origin, direction, reach, Some(player))
+        .map_err(named)?
         .map(|hit| (hit.entity, hit.point));
     if hit.is_some_and(|(entity, _)| is_usable(world, entity)) {
-        return hit;
+        return Ok(hit);
     }
-    near_key(world, physics, player, origin, direction, reach).or(hit)
+    Ok(near_key(world, physics, player, origin, direction, reach)
+        .map_err(named)?
+        .or(hit))
 }
 
 /// Whether the view can use `entity`: a key not yet taken, or a door.
@@ -411,7 +420,7 @@ fn near_key(
     origin: Vec3,
     direction: Vec3,
     reach: f32,
-) -> Option<(hecs::Entity, Vec3)> {
+) -> Result<Option<(hecs::Entity, Vec3)>, engine_physics::PhysicsError> {
     let mut keys: Vec<(f32, hecs::Entity, Vec3)> = world
         .query::<(&ErrandKey, &Transform, &Collider)>()
         .iter()
@@ -424,12 +433,13 @@ fn near_key(
         })
         .collect();
     keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.to_bits().cmp(&b.1.to_bits())));
-    keys.into_iter().find_map(|(_, entity, centre)| {
-        physics
-            .cast_ray(origin, (centre - origin).normalize(), reach, Some(player))
-            .filter(|hit| hit.entity == entity)
-            .map(|hit| (hit.entity, hit.point))
-    })
+    for (_, entity, centre) in keys {
+        let hit = physics.cast_ray(origin, (centre - origin).normalize(), reach, Some(player))?;
+        if let Some(hit) = hit.filter(|hit| hit.entity == entity) {
+            return Ok(Some((hit.entity, hit.point)));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the left button is held this tick. Batch commands have no
@@ -592,7 +602,7 @@ pub fn errand_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let Some((player, mut errand)) = player(args.world) else {
         return Ok(());
     };
-    let hit = looked_at(args.world, args.resources, player, errand.reach);
+    let hit = looked_at(args.world, args.resources, player, errand.reach)?;
     let in_view = target(args.world, hit);
     let pressed = click_held(args.resources);
     let fresh = pressed && !errand.click_held;

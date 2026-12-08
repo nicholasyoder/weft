@@ -48,7 +48,7 @@ pub enum BodyType {
 /// Both dampings must be finite and non-negative ([`RigidBody::validate`]):
 /// a scene file fails to load otherwise (`SCENE_COMPONENT_ERROR`), and
 /// `physics_step` re-checks a body built in Rust (`PHYSICS_INVALID_BODY`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "RigidBodyFields")]
 pub struct RigidBody {
     pub body_type: BodyType,
@@ -112,7 +112,7 @@ impl RigidBody {
 /// Every dimension is in world units (meters) and must be finite and
 /// positive (`Capsule.half_height` may be `0`, which is a sphere); see
 /// [`Collider::validate`]. `Transform.scale` never scales a collider.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ColliderShape {
     Box {
@@ -173,7 +173,7 @@ impl ColliderShape {
 /// collider at the origin. `physics_step` re-checks [`Collider::validate`]
 /// when it registers a body, which covers colliders built in Rust
 /// (`PHYSICS_INVALID_COLLIDER`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ColliderFields")]
 pub struct Collider {
     pub shape: ColliderShape,

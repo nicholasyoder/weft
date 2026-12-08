@@ -371,9 +371,10 @@ pub fn fire_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let gatherer = player(args.world);
     let gathered = gatherer.map_or(0, |(_, g)| g.gathered);
     let ready = gatherer.is_some_and(|(_, g)| g.all_gathered());
-    let in_view = gatherer.is_some_and(|(player, g)| {
-        looked_at(args.world, args.resources, player, g.reach) == Some(pit)
-    });
+    let in_view = match gatherer {
+        Some((player, g)) => looked_at(args.world, args.resources, player, g.reach)? == Some(pit),
+        None => false,
+    };
 
     let pressed = use_pressed(args.resources);
     let fresh = pressed && !fire.use_held;

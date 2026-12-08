@@ -1,0 +1,41 @@
+# Live component edits (ADR-0080): scripts write part of a component after
+# its entity's first tick, and the write takes effect. A turned, scaled
+# marker is moved by a script that returns only its position. A trapdoor
+# is made a sensor at tick 30, by a script returning only `sensor`, and
+# the crate resting on it falls through. A placed hum is switched off at
+# tick 30 and its `AudioHeard` goes.
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.5, 6.0] }
+components.Camera = { target = [0.0, 1.0, 0.0] }
+
+[[entity]]
+name = "marker"
+components.Transform = { position = [0.0, 0.0, 0.0], rotation = [0.0, 0.38268343, 0.0, 0.9238795], scale = [2.0, 2.0, 2.0] }
+components.Script = { path = "tests/fixtures/scripts/slide_marker.lua", function = "on_tick" }
+
+[[entity]]
+name = "trapdoor"
+components.Transform = {}
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [1.0, 0.1, 1.0] }, friction = 0.8 }
+components.Script = { path = "tests/fixtures/scripts/open_trapdoor.lua", function = "on_tick" }
+
+[[entity]]
+name = "crate"
+components.Transform = { position = [0.0, 0.6, 0.0] }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.5, 0.5] } }
+
+[[entity]]
+name = "hum"
+components.Transform = { position = [2.0, 1.0, 0.0] }
+components.AudioSource = { clip = "8177c945026317eac5e844ce58204a1e81037b48f8d709a5f3c4ab94cd01b917", volume = 0.5 }
+components.AudioSpatial = { min_distance = 1.0, max_distance = 20.0 }
+components.Script = { path = "tests/fixtures/scripts/switch_off.lua", function = "on_tick" }
+
+[[system]]
+name = "physics"
+[[system]]
+name = "audio"

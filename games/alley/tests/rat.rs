@@ -141,8 +141,9 @@ fn the_rats_path_is_clear() {
                     Vec3::new(q.x, y, q.y)
                 };
                 for (from, to) in [(at(a), at(b)), (at(b), at(a))] {
-                    let hit =
-                        physics.cast_ray(from, (to - from).normalize(), from.distance(to), None);
+                    let hit = physics
+                        .cast_ray(from, (to - from).normalize(), from.distance(to), None)
+                        .unwrap();
                     assert!(
                         hit.is_none(),
                         "leg {a} -> {b}, {lateral} m aside, {y} m up: hits {:?} at {}",

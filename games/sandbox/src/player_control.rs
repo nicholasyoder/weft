@@ -147,13 +147,16 @@ pub fn player_control_system(args: &mut SystemArgs) -> Result<(), SystemError> {
 
             let desired =
                 glam::Vec3::new(dir.x * pc.speed * dt, vertical * dt, dir.z * pc.speed * dt);
-            if let Some(result) = state.move_character(entity, desired) {
-                if result.grounded && vertical < 0.0 {
-                    vertical = 0.0;
-                }
+            let result = state
+                .move_character(entity, desired)
+                .map_err(|e| e.named(args.world, entity))?;
+            if result.grounded && vertical < 0.0 {
+                vertical = 0.0;
             }
             if let Some(facing) = facing {
-                state.set_character_rotation(entity, facing);
+                state
+                    .set_character_rotation(entity, facing)
+                    .map_err(|e| e.named(args.world, entity))?;
             }
             updates.push((entity, vertical));
         }

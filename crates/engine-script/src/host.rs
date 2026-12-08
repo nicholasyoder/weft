@@ -334,16 +334,14 @@ impl ScriptHost {
                     None => entity,
                     Some(id) => decode_entity_id(id, "engine.overlapping")?,
                 };
+                let resources = resources_cell.borrow();
+                let physics = physics_of(&resources, "engine.overlapping")?;
+                let overlaps = physics.overlapping(target).map_err(|e| {
+                    physics_error("engine.overlapping", e.named(&world_cell.borrow(), target))
+                })?;
                 let results = lua_ctx.create_table()?;
-                let mut i = 1i64;
-                if let Some(physics) = resources_cell
-                    .borrow()
-                    .get::<engine_physics::PhysicsState>()
-                {
-                    for other in physics.overlapping(target) {
-                        results.set(i, other.to_bits().get() as f64)?;
-                        i += 1;
-                    }
+                for (i, other) in overlaps.into_iter().enumerate() {
+                    results.set(i + 1, other.to_bits().get() as f64)?;
                 }
                 Ok(results)
             })?;
@@ -354,10 +352,12 @@ impl ScriptHost {
                     let origin: glam::Vec3 = lua_ctx.from_value(origin)?;
                     let direction: glam::Vec3 = lua_ctx.from_value(direction)?;
                     let resources = resources_cell.borrow();
-                    let Some(physics) = resources.get::<engine_physics::PhysicsState>() else {
-                        return Ok(mlua::Value::Nil);
-                    };
-                    let Some(hit) = physics.cast_ray(origin, direction, max_distance, Some(entity))
+                    let physics = physics_of(&resources, "engine.raycast")?;
+                    // The calling entity is skipped when it's a body.
+                    let exclude = physics.has_body(entity).then_some(entity);
+                    let Some(hit) = physics
+                        .cast_ray(origin, direction, max_distance, exclude)
+                        .map_err(|e| physics_error("engine.raycast", e))?
                     else {
                         return Ok(mlua::Value::Nil);
                     };
@@ -467,8 +467,27 @@ impl ScriptHost {
             }
         };
 
+        // Merged over what the entity has (ADR-0080): each returned field
+        // replaces that field whole, the rest keep their values, as a
+        // prefab instance's overrides do. A component whose dump isn't
+        // what its loader reads (a summary) is replaced whole.
+        let serde_json::Value::Object(current) = &input else {
+            unreachable!("dump_entity builds an object")
+        };
         let mut builder = hecs::EntityBuilder::new();
+        let mut written: Vec<String> = Vec::with_capacity(fields.len());
         for (name, value) in fields {
+            let value = match (current.get(&name), value) {
+                (Some(serde_json::Value::Object(now)), serde_json::Value::Object(fields))
+                    if !ctx.components.is_written_whole(&name) =>
+                {
+                    let mut merged = now.clone();
+                    merged.extend(fields);
+                    serde_json::Value::Object(merged)
+                }
+                (_, value) => value,
+            };
+            written.push(name.clone());
             let loader =
                 ctx.components
                     .loader(&name)
@@ -485,6 +504,28 @@ impl ScriptHost {
                 component: name.clone(),
                 source: e,
             })?;
+        }
+        // What the entity would have, checked against the registry as a
+        // scene's entities are (ADR-0064, ADR-0078) before anything is
+        // written.
+        let has = |name: &str| current.contains_key(name) || written.iter().any(|w| w == name);
+        if let Some((component, missing)) = ctx.components.first_missing(has) {
+            return Err(ScriptError::MissingComponent {
+                path: script.path.clone(),
+                function: script.function.clone(),
+                entity: entity_label,
+                component: component.to_string(),
+                missing: missing.into_iter().map(String::from).collect(),
+            });
+        }
+        if let Some((component, conflicts)) = ctx.components.first_conflict(has) {
+            return Err(ScriptError::ComponentConflict {
+                path: script.path.clone(),
+                function: script.function.clone(),
+                entity: entity_label,
+                component: component.to_string(),
+                conflicts: conflicts.into_iter().map(String::from).collect(),
+            });
         }
         ctx.world
             .insert(entity, builder.build())
@@ -537,6 +578,27 @@ fn dump_entity(
         }
     }
     map
+}
+
+/// The scene's physics, for `engine.overlapping`/`engine.raycast`: an error
+/// in a scene without the `physics` system (ADR-0080), which would answer
+/// every query with nothing.
+fn physics_of<'a>(
+    resources: &'a Resources,
+    context: &str,
+) -> mlua::Result<&'a engine_physics::PhysicsState> {
+    resources
+        .get::<engine_physics::PhysicsState>()
+        .ok_or_else(|| {
+            mlua::Error::RuntimeError(format!(
+                "{context}: the scene has no physics (add the \"physics\" system)"
+            ))
+        })
+}
+
+/// A physics call's failure as the script's runtime error, its code first.
+fn physics_error(context: &str, error: engine_physics::PhysicsError) -> mlua::Error {
+    mlua::Error::RuntimeError(format!("{context}: [{}] {error}", error.code()))
 }
 
 /// Decodes a Lua-side entity id (an `Entity::to_bits()` `NonZeroU64`, passed

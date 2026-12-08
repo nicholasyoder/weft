@@ -187,6 +187,10 @@ pub fn load_reaching(
                 system: system.name.clone(),
             })?;
         sim.scheduler_mut().add_system(system.name.clone(), f);
+        if let Some(hook) = systems.find_tick_start(&system.name) {
+            sim.scheduler_mut()
+                .add_tick_start(system.name.clone(), hook);
+        }
     }
 
     let mut dumpers = vec![

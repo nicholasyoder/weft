@@ -17,26 +17,170 @@ use crate::error::PhysicsError;
 pub struct PhysicsState {
     pub world: rp::PhysicsWorld,
     pub(crate) bodies: HashMap<hecs::Entity, rp::RigidBodyHandle>,
-    /// Entity -> its collider's rapier handle. Alongside `entity_by_collider`
-    /// below, lets later queries (overlap/raycast/character-controller
-    /// mechanisms) translate between an entity and the collider rapier's
-    /// narrow-phase/query-pipeline results are actually keyed on. Unused by
-    /// this phase's own logic — populated and evicted here so those don't
-    /// need a second bookkeeping pass.
+    /// Entity -> its collider's rapier handle, which rapier's queries and
+    /// narrow phase are keyed on. Registered and evicted with `bodies`.
     pub(crate) colliders: HashMap<hecs::Entity, rp::ColliderHandle>,
     /// The reverse of `colliders` — a raycast/overlap hit only gives back a
     /// `ColliderHandle`; this is what resolves it to the owning `Entity`.
     pub(crate) entity_by_collider: HashMap<rp::ColliderHandle, hecs::Entity>,
+    /// What each registered body was built from, compared with its
+    /// entity's components at every sync: a difference is rebuilt in
+    /// place (ADR-0080).
+    built: HashMap<hecs::Entity, Built>,
+    /// Bodies registered since the last step. A `Transform` written before
+    /// a body's first step is where it starts, whatever its type
+    /// (ADR-0080), as it was when bodies were only registered inside
+    /// `physics_step`.
+    unstepped: HashSet<hecs::Entity>,
     /// Kinematic bodies given a target through this API
     /// (`set_kinematic_translation`, `set_character_rotation`,
-    /// `move_character*`) since the last step. A body in here whose
-    /// `Transform` was also written is two writers disagreeing about one
-    /// pose: `physics_step` fails with `PHYSICS_POSE_CONFLICT` (ADR-0059).
-    /// Only membership is read, so its iteration order never matters.
-    pub(crate) staged: HashSet<hecs::Entity>,
+    /// `move_character*`) since the last step, and which part of the pose.
+    /// A body in here whose `Transform` was also written is two writers
+    /// disagreeing about one pose: `physics_step` fails with
+    /// `PHYSICS_POSE_CONFLICT` (ADR-0059), and so does a second target for
+    /// the same part (ADR-0080). Only looked up, so its iteration order
+    /// never matters.
+    pub(crate) staged: HashMap<hecs::Entity, Staged>,
+}
+
+/// Which parts of a kinematic body's next pose were set this tick.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Staged {
+    pub(crate) translation: bool,
+    pub(crate) rotation: bool,
+}
+
+/// The components a rapier body and collider were built from (ADR-0080).
+#[derive(Debug, Clone, PartialEq)]
+struct Built {
+    body: RigidBody,
+    collider: Collider,
+    /// For a terrain collider: what of its entity's `Terrain` (and
+    /// `Transform`) shapes it. `None` for any other shape, and for a
+    /// terrain collider whose entity has no `Terrain` (which fails).
+    terrain: Option<TerrainSource>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TerrainSource {
+    heightmap: String,
+    size: [f32; 2],
+    height_range: [f32; 2],
+    /// Checked to be 1 whenever it changes: a heightfield doesn't scale.
+    scale: glam::Vec3,
+}
+
+impl Built {
+    /// What `entity` would be built from now.
+    fn of(
+        world: &hecs::World,
+        entity: hecs::Entity,
+        body: RigidBody,
+        collider: Collider,
+        transform: &Transform,
+    ) -> Self {
+        let terrain = match collider.shape {
+            ColliderShape::Terrain {} => {
+                world
+                    .get::<&engine_core::Terrain>(entity)
+                    .ok()
+                    .map(|t| TerrainSource {
+                        heightmap: t.heightmap.clone(),
+                        size: t.size,
+                        height_range: t.height_range,
+                        scale: transform.scale,
+                    })
+            }
+            _ => None,
+        };
+        Self {
+            body,
+            collider,
+            terrain,
+        }
+    }
+
+    fn same_shape(&self, other: &Built) -> bool {
+        self.collider.shape == other.collider.shape && self.terrain == other.terrain
+    }
 }
 
 impl PhysicsState {
+    /// `entity`'s rapier body and collider, or `PHYSICS_UNKNOWN_BODY`
+    /// (ADR-0080): bodies are registered at the start of every tick and
+    /// by `physics_step`, so this fails for an entity that isn't a body or
+    /// one spawned since. The error names the raw id; a caller with the
+    /// world can relabel it by the entity's scene name.
+    pub(crate) fn body(
+        &self,
+        entity: hecs::Entity,
+    ) -> Result<(rp::RigidBodyHandle, rp::ColliderHandle), PhysicsError> {
+        match (self.bodies.get(&entity), self.colliders.get(&entity)) {
+            (Some(&body), Some(&collider)) if self.world.bodies.contains(body) => {
+                Ok((body, collider))
+            }
+            _ => Err(PhysicsError::UnknownBody {
+                entity: format!("{entity:?}"),
+            }),
+        }
+    }
+
+    /// Whether `entity` has a registered body (see [`Self::body`]).
+    pub fn has_body(&self, entity: hecs::Entity) -> bool {
+        self.body(entity).is_ok()
+    }
+
+    /// `entity`'s body, failing with `PHYSICS_BODY_NOT_KINEMATIC` unless
+    /// it's `kinematic_position_based`: rapier ignores a kinematic target
+    /// on any other body.
+    pub(crate) fn kinematic_body(
+        &self,
+        entity: hecs::Entity,
+    ) -> Result<(rp::RigidBodyHandle, rp::ColliderHandle), PhysicsError> {
+        let handles = self.body(entity)?;
+        let body = &self.world.bodies[handles.0];
+        if !body.is_kinematic() {
+            return Err(PhysicsError::BodyNotKinematic {
+                entity: format!("{entity:?}"),
+                body_type: body_type_name(body).to_string(),
+                action: "it was given a kinematic target".to_string(),
+            });
+        }
+        Ok(handles)
+    }
+
+    /// Records that `entity`'s next translation and/or rotation was set
+    /// this tick, failing with `PHYSICS_POSE_CONFLICT` if either part
+    /// already was (ADR-0080): the second target would silently replace
+    /// the first.
+    pub(crate) fn stage(
+        &mut self,
+        entity: hecs::Entity,
+        translation: bool,
+        rotation: bool,
+    ) -> Result<(), PhysicsError> {
+        let staged = self.staged.entry(entity).or_default();
+        let twice = match (
+            translation && staged.translation,
+            rotation && staged.rotation,
+        ) {
+            (true, _) => Some("translation"),
+            (_, true) => Some("rotation"),
+            _ => None,
+        };
+        if let Some(part) = twice {
+            return Err(PhysicsError::PoseConflict {
+                entity: format!("{entity:?}"),
+                reason: format!(
+                    "it was given a second {part} target through PhysicsState in one tick"
+                ),
+            });
+        }
+        staged.translation |= translation;
+        staged.rotation |= rotation;
+        Ok(())
+    }
+
     /// Applies a force to `entity`'s dynamic rigid body for this tick only.
     /// Call this from a system registered *before* "physics" in scene order
     /// so the force is still pending when `physics_step` steps the world.
@@ -50,47 +194,283 @@ impl PhysicsState {
     /// force should be active — there's no other mechanism keeping it
     /// applied.
     ///
-    /// Returns `false` (silent no-op, never a panic) if `entity` has no
-    /// registered body yet — e.g. its very first tick, before
-    /// `physics_step` has run once and lazily registered it.
-    pub fn apply_force(&mut self, entity: hecs::Entity, force: glam::Vec3, wake_up: bool) -> bool {
-        let Some(&handle) = self.bodies.get(&entity) else {
-            return false;
-        };
-        let Some(body) = self.world.bodies.get_mut(handle) else {
-            return false;
-        };
+    /// Fails with `PHYSICS_UNKNOWN_BODY` if `entity` has no registered
+    /// body, and `PHYSICS_BODY_NOT_DYNAMIC` if it isn't dynamic (rapier
+    /// would ignore the force) (ADR-0080).
+    pub fn apply_force(
+        &mut self,
+        entity: hecs::Entity,
+        force: glam::Vec3,
+        wake_up: bool,
+    ) -> Result<(), PhysicsError> {
+        let (handle, _) = self.body(entity)?;
+        let body = &mut self.world.bodies[handle];
+        if !body.is_dynamic() {
+            return Err(PhysicsError::BodyNotDynamic {
+                entity: format!("{entity:?}"),
+                body_type: body_type_name(body).to_string(),
+            });
+        }
         body.add_force(force, wake_up);
-        true
+        Ok(())
     }
 
     /// Sets a `KinematicPositionBased` body's target translation for the
     /// next physics step. Rapier computes the velocity needed to reach it
     /// and applies it exactly — nothing else in the solver ever touches a
-    /// kinematic body's pose (gravity/forces are gated to dynamic bodies
-    /// only; see `RigidBody::add_force`'s own guard), so whatever was set
-    /// here is exactly what `physics_step`'s pose write-back copies into
-    /// `Transform` next tick.
+    /// kinematic body's pose, so whatever was set here is exactly what
+    /// `physics_step`'s pose write-back copies into `Transform` next tick.
     ///
-    /// Returns `false` (silent no-op, never a panic) if `entity` has no
-    /// registered body yet, mirroring `apply_force`. Also a harmless no-op
-    /// — via rapier's own internal `is_kinematic()` guard — if `entity`'s
-    /// body exists but isn't actually `KinematicPositionBased`.
+    /// Fails with `PHYSICS_UNKNOWN_BODY` for an entity without a body,
+    /// `PHYSICS_BODY_NOT_KINEMATIC` for a body that isn't kinematic, and
+    /// `PHYSICS_POSE_CONFLICT` for a second translation target in a tick
+    /// (ADR-0080).
     pub fn set_kinematic_translation(
         &mut self,
         entity: hecs::Entity,
         translation: glam::Vec3,
-    ) -> bool {
-        let Some(&handle) = self.bodies.get(&entity) else {
-            return false;
-        };
-        let Some(body) = self.world.bodies.get_mut(handle) else {
-            return false;
-        };
-        body.set_next_kinematic_translation(translation);
-        self.staged.insert(entity);
-        true
+    ) -> Result<(), PhysicsError> {
+        let (handle, _) = self.kinematic_body(entity)?;
+        self.stage(entity, true, false)?;
+        self.world.bodies[handle].set_next_kinematic_translation(translation);
+        Ok(())
     }
+
+    /// Registers, rebuilds and evicts bodies to match the world (ADR-0080):
+    /// evicts despawned entities' bodies, fails on an incomplete body,
+    /// rebuilds in place every registered body whose `RigidBody`,
+    /// `Collider` or terrain changed, and registers every new complete
+    /// body. Every change is checked before any is made, so a failing sync
+    /// leaves rapier as it was. Runs at the start of every tick
+    /// ([`physics_sync`]) and again at the start of [`physics_step`].
+    fn sync(
+        &mut self,
+        world: &hecs::World,
+        assets_dir: Option<&std::path::Path>,
+    ) -> Result<(), PhysicsError> {
+        evict_despawned(self, world);
+
+        // One pass over every complete body: the registered ones whose
+        // components changed, and the new ones, in the world's order (as
+        // they always were, so the handles rapier hands out are what they
+        // were). The changed ones are then put in id order.
+        let mut changed: Vec<(hecs::Entity, Built)> = Vec::new();
+        let mut new_entities = Vec::new();
+        let mut complete = 0;
+        let mut registered = 0;
+        for (entity, (rb, col, transform)) in
+            world.query::<(&RigidBody, &Collider, &Transform)>().iter()
+        {
+            complete += 1;
+            match self.built.get(&entity) {
+                Some(built) => {
+                    registered += 1;
+                    if built.body != *rb
+                        || built.collider != *col
+                        || built.terrain.is_some()
+                        || matches!(col.shape, ColliderShape::Terrain {})
+                    {
+                        let now = Built::of(world, entity, *rb, *col, transform);
+                        if *built != now {
+                            changed.push((entity, now));
+                        }
+                    }
+                }
+                None => new_entities.push((
+                    entity,
+                    Built::of(world, entity, *rb, *col, transform),
+                    *transform,
+                )),
+            }
+        }
+        // Every entity with a RigidBody or a Collider has all three, and
+        // every registered body still does: nothing to report. Otherwise
+        // find the first, in id order.
+        let partial = world
+            .query::<hecs::Or<&RigidBody, &Collider>>()
+            .iter()
+            .count();
+        if partial != complete || registered != self.built.len() {
+            check_complete_bodies(self, world)?;
+        }
+        changed.sort_by_key(|(e, _)| e.to_bits());
+
+        // Scene loading already rejects most of these
+        // (SCENE_COMPONENT_ERROR); this catches components built in Rust or
+        // written later, before rapier silently accepts a negative radius
+        // or a NaN offset. Everything is checked before anything changes.
+        let mut terrains: HashMap<hecs::Entity, engine_assets::TerrainGrid> = HashMap::new();
+        for (entity, now, transform) in new_entities.iter() {
+            check_built(world, *entity, now)?;
+            // Checked, not normalized: a fixed body's Transform must keep
+            // its exact bits, or the next tick would see it as moved.
+            check_pose(world, *entity, transform)?;
+            if matches!(now.collider.shape, ColliderShape::Terrain {}) {
+                let grid = terrain_grid(world, *entity, transform, assets_dir)?;
+                terrains.insert(*entity, grid);
+            }
+        }
+        for (entity, now) in &changed {
+            check_built(world, *entity, now)?;
+            let old = &self.built[entity];
+            if matches!(now.collider.shape, ColliderShape::Terrain {}) && !old.same_shape(now) {
+                let transform = world
+                    .get::<&Transform>(*entity)
+                    .expect("checked complete above");
+                let grid = terrain_grid(world, *entity, &transform, assets_dir)?;
+                terrains.insert(*entity, grid);
+            }
+        }
+
+        for (entity, now) in changed {
+            self.rebuild(entity, now, terrains.get(&entity));
+        }
+        for (entity, now, transform) in new_entities {
+            let pose = rp::Pose::from_parts(transform.position, transform.rotation);
+            let body_builder = match now.body.body_type {
+                BodyType::Dynamic => rp::RigidBodyBuilder::dynamic(),
+                BodyType::Fixed => rp::RigidBodyBuilder::fixed(),
+                BodyType::KinematicPositionBased => {
+                    rp::RigidBodyBuilder::kinematic_position_based()
+                }
+            }
+            .pose(pose)
+            .linear_damping(now.body.linear_damping)
+            .angular_damping(now.body.angular_damping);
+            let collider = build_collider(&now.collider, terrains.get(&entity));
+            let (body_handle, collider_handle) = self.world.insert(body_builder, collider);
+            self.bodies.insert(entity, body_handle);
+            self.colliders.insert(entity, collider_handle);
+            self.entity_by_collider.insert(collider_handle, entity);
+            self.built.insert(entity, now);
+            self.unstepped.insert(entity);
+        }
+        Ok(())
+    }
+
+    /// Applies a registered body's changed components to its rapier body
+    /// and collider in place (ADR-0080), keeping their handles, contacts
+    /// and velocity. `grid` is the terrain's heights when its shape is a
+    /// changed terrain.
+    fn rebuild(
+        &mut self,
+        entity: hecs::Entity,
+        now: Built,
+        grid: Option<&engine_assets::TerrainGrid>,
+    ) {
+        let old = self
+            .built
+            .insert(entity, now.clone())
+            .expect("only registered bodies are rebuilt");
+        let (body_handle, collider_handle) = (self.bodies[&entity], self.colliders[&entity]);
+
+        if old.body != now.body {
+            let body = &mut self.world.bodies[body_handle];
+            if old.body.body_type != now.body.body_type {
+                body.set_body_type(rapier_body_type(now.body.body_type), true);
+                if body.is_kinematic() {
+                    // Held where it is until something moves it.
+                    let pose = *body.position();
+                    body.set_next_kinematic_position(pose);
+                }
+            }
+            body.set_linear_damping(now.body.linear_damping);
+            body.set_angular_damping(now.body.angular_damping);
+        }
+
+        if old.collider != now.collider || old.terrain != now.terrain {
+            let built = build_collider(&now.collider, grid).build();
+            let collider = &mut self.world.colliders[collider_handle];
+            if !old.same_shape(&now) {
+                collider.set_shape(built.shared_shape().clone());
+            }
+            collider.set_translation_wrt_parent(now.collider.offset);
+            collider.set_restitution(now.collider.restitution);
+            collider.set_friction(now.collider.friction);
+            collider.set_sensor(now.collider.sensor);
+            collider.set_collision_groups(built.collision_groups());
+            // What rests on it, or in it, reacts: a floor made a sensor
+            // drops what sleeps on it.
+            let touching: Vec<rp::RigidBodyHandle> = self
+                .world
+                .contact_pairs_with(collider_handle)
+                .map(|pair| {
+                    if pair.collider1 == collider_handle {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    }
+                })
+                .chain(
+                    self.world
+                        .intersection_pairs_with(collider_handle)
+                        .map(|(h1, _, h2, _, _)| if h1 == collider_handle { h2 } else { h1 }),
+                )
+                .filter_map(|other| self.world.colliders.get(other)?.parent())
+                .chain([body_handle])
+                .collect();
+            for handle in touching {
+                if let Some(body) = self.world.bodies.get_mut(handle) {
+                    if !body.is_fixed() {
+                        body.wake_up(true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rapier_body_type(body_type: BodyType) -> rp::RigidBodyType {
+    match body_type {
+        BodyType::Dynamic => rp::RigidBodyType::Dynamic,
+        BodyType::Fixed => rp::RigidBodyType::Fixed,
+        BodyType::KinematicPositionBased => rp::RigidBodyType::KinematicPositionBased,
+    }
+}
+
+/// A body's type as a scene file spells it.
+pub(crate) fn body_type_name(body: &rp::RigidBody) -> &'static str {
+    if body.is_fixed() {
+        "fixed"
+    } else if body.is_dynamic() {
+        "dynamic"
+    } else {
+        "kinematic_position_based"
+    }
+}
+
+/// Checks a body's components as rapier would take them: a valid
+/// `Collider` (`PHYSICS_INVALID_COLLIDER`), an infinite or terrain shape
+/// only on a fixed body, and a valid `RigidBody` (`PHYSICS_INVALID_BODY`).
+fn check_built(
+    world: &hecs::World,
+    entity: hecs::Entity,
+    built: &Built,
+) -> Result<(), PhysicsError> {
+    let (rb, col) = (&built.body, &built.collider);
+    let infinite_on_a_moving_body = || -> Result<(), String> {
+        if col.shape.needs_fixed_body() && rb.body_type != BodyType::Fixed {
+            let kind = match col.shape {
+                ColliderShape::Terrain {} => "a terrain collider is ground",
+                _ => "a half_space collider is infinite",
+            };
+            return Err(format!(
+                "{kind}, so it needs a fixed body (got {:?})",
+                rb.body_type
+            ));
+        }
+        Ok(())
+    };
+    col.validate()
+        .and_then(|()| infinite_on_a_moving_body())
+        .map_err(|reason| PhysicsError::InvalidCollider {
+            entity: entity_label(world, entity),
+            reason,
+        })?;
+    rb.validate().map_err(|reason| PhysicsError::InvalidBody {
+        entity: entity_label(world, entity),
+        reason,
+    })
 }
 
 /// A terrain collider's heights (ADR-0070), loaded before it's built.
@@ -228,6 +608,9 @@ fn evict_despawned(state: &mut PhysicsState, world: &hecs::World) {
         if let Some(collider_handle) = state.colliders.remove(&entity) {
             state.entity_by_collider.remove(&collider_handle);
         }
+        state.built.remove(&entity);
+        state.unstepped.remove(&entity);
+        state.staged.remove(&entity);
     }
 }
 
@@ -329,7 +712,9 @@ fn check_pose(
 /// Fails, before changing anything, when a written pose is invalid
 /// (`PHYSICS_INVALID_POSE`), when the body is fixed or dynamic
 /// (`PHYSICS_BODY_NOT_KINEMATIC`), or when the same body was also given a
-/// target through `PhysicsState` this tick (`PHYSICS_POSE_CONFLICT`).
+/// target through `PhysicsState` this tick (`PHYSICS_POSE_CONFLICT`). A
+/// body not yet stepped starts at its written pose instead, whatever its
+/// type (ADR-0080).
 fn follow_written_transforms(
     state: &mut PhysicsState,
     world: &hecs::World,
@@ -356,112 +741,94 @@ fn follow_written_transforms(
             continue;
         }
         let label = entity_label(world, entity);
-        if !body.is_kinematic() {
+        let unstepped = state.unstepped.contains(&entity);
+        if !unstepped && !body.is_kinematic() {
             return Err(PhysicsError::BodyNotKinematic {
                 entity: label,
-                body_type: if body.is_fixed() { "fixed" } else { "dynamic" }.to_string(),
+                body_type: body_type_name(body).to_string(),
+                action: "its Transform was moved".to_string(),
             });
         }
-        if state.staged.contains(&entity) {
-            return Err(PhysicsError::PoseConflict { entity: label });
+        if state.staged.contains_key(&entity) {
+            return Err(PhysicsError::PoseConflict {
+                entity: label,
+                reason: "its Transform was written and it was also moved through \
+                         PhysicsState in the same tick: use one or the other"
+                    .to_string(),
+            });
         }
         let length = check_pose(world, entity, &transform)?;
-        targets.push((
-            handle,
-            rp::Pose::from_parts(transform.position, transform.rotation / length),
-        ));
+        let target = if unstepped {
+            // Exactly as registration takes it: a fixed body's rotation
+            // keeps its bits.
+            Target::Start(rp::Pose::from_parts(transform.position, transform.rotation))
+        } else {
+            Target::Next(rp::Pose::from_parts(
+                transform.position,
+                transform.rotation / length,
+            ))
+        };
+        targets.push((handle, target));
     }
-    for (handle, pose) in targets {
+    for (handle, target) in targets {
         if let Some(body) = state.world.bodies.get_mut(handle) {
-            body.set_next_kinematic_position(pose);
+            match target {
+                Target::Start(pose) => body.set_position(pose, true),
+                Target::Next(pose) => body.set_next_kinematic_position(pose),
+            }
         }
     }
     Ok(())
 }
 
-/// Steps physics by one tick: evicts any despawned entity's body first
-/// (see `evict_despawned`/ADR-0011), validates and lazily registers
-/// newly-spawned `(RigidBody, Collider, Transform)` entities into the
-/// rapier world (an invalid `Collider` fails the tick with
-/// `PHYSICS_INVALID_COLLIDER`, and an entity with only some of the three
-/// with `PHYSICS_BODY_INCOMPLETE`, ADR-0064),
-/// advances the simulation by `args.dt`, then writes each non-fixed body's
-/// updated pose back to its `Transform`. Registered into `SystemRegistry`
-/// as `"physics"`.
-pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
-    let assets_dir = args
-        .resources
+/// Where a written `Transform` puts a body: a new body starts there, a
+/// kinematic one moves there over the step.
+enum Target {
+    Start(rp::Pose),
+    Next(rp::Pose),
+}
+
+fn assets_dir(args: &SystemArgs) -> Option<std::path::PathBuf> {
+    args.resources
         .get::<engine_core::AssetsDir>()
-        .map(|a| a.0.clone());
+        .map(|a| a.0.clone())
+}
+
+/// Brings the rapier world up to date with the entities (ADR-0080): evicts
+/// despawned bodies, rebuilds in place every body whose `RigidBody`,
+/// `Collider` or terrain changed, and registers every new
+/// `(RigidBody, Collider, Transform)` entity. An invalid component fails
+/// the tick (`PHYSICS_INVALID_COLLIDER`, `PHYSICS_INVALID_BODY`,
+/// `PHYSICS_INVALID_POSE`), as does an entity with only some of the three
+/// (`PHYSICS_BODY_INCOMPLETE`, ADR-0064).
+///
+/// Runs at the start of every tick, before any system: a scene that
+/// schedules `"physics"` gets it as a tick-start hook
+/// (`SystemRegistry::tick_start`), and a `Sim` built in Rust adds it with
+/// `Scheduler::add_tick_start("physics", physics_sync)`. So every body that
+/// existed when the tick began is registered before any system asks
+/// `PhysicsState` about it.
+pub fn physics_sync(args: &mut SystemArgs) -> Result<(), SystemError> {
+    let assets_dir = assets_dir(args);
     let state = args.resources.get_or_insert_with(PhysicsState::default);
-    evict_despawned(state, args.world);
-    check_complete_bodies(state, args.world)?;
+    state.sync(args.world, assets_dir.as_deref())?;
+    Ok(())
+}
 
-    let new_entities: Vec<_> = args
-        .world
-        .query::<(&RigidBody, &Collider, &Transform)>()
-        .iter()
-        .filter(|(entity, _)| !state.bodies.contains_key(entity))
-        .map(|(entity, (rb, col, transform))| (entity, *rb, *col, *transform))
-        .collect();
-
-    // Scene loading already rejects these (SCENE_COMPONENT_ERROR); this
-    // catches colliders built in Rust, before rapier silently accepts a
-    // negative radius or a NaN offset. All are checked before any is
-    // registered, so a failing tick leaves the rapier world untouched.
-    let mut terrains: HashMap<hecs::Entity, engine_assets::TerrainGrid> = HashMap::new();
-    for (entity, rb, col, transform) in &new_entities {
-        let infinite_on_a_moving_body = || -> Result<(), String> {
-            if col.shape.needs_fixed_body() && rb.body_type != BodyType::Fixed {
-                let kind = match col.shape {
-                    ColliderShape::Terrain {} => "a terrain collider is ground",
-                    _ => "a half_space collider is infinite",
-                };
-                return Err(format!(
-                    "{kind}, so it needs a fixed body (got {:?})",
-                    rb.body_type
-                ));
-            }
-            Ok(())
-        };
-        let invalid = |reason| PhysicsError::InvalidCollider {
-            entity: entity_label(args.world, *entity),
-            reason,
-        };
-        col.validate()
-            .and_then(|()| infinite_on_a_moving_body())
-            .map_err(invalid)?;
-        rb.validate().map_err(|reason| PhysicsError::InvalidBody {
-            entity: entity_label(args.world, *entity),
-            reason,
-        })?;
-        // Checked, not normalized: a fixed body's Transform must keep its
-        // exact bits, or the next tick would see it as moved.
-        check_pose(args.world, *entity, transform)?;
-        if matches!(col.shape, ColliderShape::Terrain {}) {
-            let grid = terrain_grid(args.world, *entity, transform, assets_dir.as_deref())?;
-            terrains.insert(*entity, grid);
-        }
-    }
-    for (entity, rb, col, transform) in new_entities {
-        let pose = rp::Pose::from_parts(transform.position, transform.rotation);
-        let body_builder = match rb.body_type {
-            BodyType::Dynamic => rp::RigidBodyBuilder::dynamic(),
-            BodyType::Fixed => rp::RigidBodyBuilder::fixed(),
-            BodyType::KinematicPositionBased => rp::RigidBodyBuilder::kinematic_position_based(),
-        }
-        .pose(pose)
-        .linear_damping(rb.linear_damping)
-        .angular_damping(rb.angular_damping);
-        let collider = build_collider(&col, terrains.get(&entity));
-        let (body_handle, collider_handle) = state.world.insert(body_builder, collider);
-        state.bodies.insert(entity, body_handle);
-        state.colliders.insert(entity, collider_handle);
-        state.entity_by_collider.insert(collider_handle, entity);
-    }
+/// Steps physics by one tick: syncs bodies first (as [`physics_sync`]
+/// does, for anything spawned or changed since the tick began), makes
+/// written `Transform`s kinematic targets (ADR-0059), advances the
+/// simulation by `args.dt`, then writes each non-fixed body's updated pose
+/// back to its `Transform`. Registered into `SystemRegistry` as
+/// `"physics"`.
+pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
+    let assets_dir = assets_dir(args);
+    let state = args.resources.get_or_insert_with(PhysicsState::default);
+    state.sync(args.world, assets_dir.as_deref())?;
 
     follow_written_transforms(state, args.world)?;
     state.staged.clear();
+    state.unstepped.clear();
 
     state.world.integration_parameters.dt = args.dt;
     state.world.step();
@@ -664,6 +1031,7 @@ mod tests {
                     100.0,
                     Some(ball),
                 )
+                .unwrap()
                 .expect("the terrain is under every point");
             assert_eq!(hit.entity, ground);
             let expected = origin.y + grid.height_at(x, z);
@@ -1167,15 +1535,11 @@ mod tests {
         // Drive it externally; the next tick's Transform must equal EXACTLY
         // what was commanded, not something the solver derived independently.
         let target = Vec3::new(2.0, 9.0, -3.0);
-        let moved = sim
-            .resources
+        sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .set_kinematic_translation(platform, target);
-        assert!(
-            moved,
-            "expected set_kinematic_translation to find the registered body"
-        );
+            .set_kinematic_translation(platform, target)
+            .expect("expected set_kinematic_translation to find the registered body");
 
         sim.step().unwrap();
         let position = sim.world.get::<&Transform>(platform).unwrap().position;
@@ -1267,15 +1631,11 @@ mod tests {
         // happened before it can find a handle for `ball`.
         sim.step().unwrap();
 
-        let applied = sim
-            .resources
+        sim.resources
             .get_mut::<PhysicsState>()
             .expect("physics_step should have inserted PhysicsState by now")
-            .apply_force(ball, Vec3::new(50.0, 0.0, 0.0), true);
-        assert!(
-            applied,
-            "expected apply_force to find the now-registered body"
-        );
+            .apply_force(ball, Vec3::new(50.0, 0.0, 0.0), true)
+            .expect("expected apply_force to find the now-registered body");
 
         sim.step().unwrap();
         let x = sim.world.get::<&Transform>(ball).unwrap().position.x;
@@ -1286,7 +1646,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_force_on_unregistered_entity_is_a_silent_no_op() {
+    fn apply_force_on_an_unregistered_entity_fails() {
         let mut sim = Sim::new(0, 1.0 / 60.0);
         let ball = sim.world.spawn((
             RigidBody {
@@ -1308,11 +1668,10 @@ mod tests {
 
         // No `physics_step` has run, so nothing is registered yet.
         let mut state = PhysicsState::default();
-        let applied = state.apply_force(ball, Vec3::new(1.0, 0.0, 0.0), true);
-        assert!(
-            !applied,
-            "expected apply_force to no-op before physics_step registers the entity"
-        );
+        let error = state
+            .apply_force(ball, Vec3::new(1.0, 0.0, 0.0), true)
+            .unwrap_err();
+        assert_eq!(error.code(), "PHYSICS_UNKNOWN_BODY");
     }
 
     #[test]
@@ -1352,7 +1711,8 @@ mod tests {
         sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .apply_force(ball, Vec3::new(200.0, 0.0, 0.0), true);
+            .apply_force(ball, Vec3::new(200.0, 0.0, 0.0), true)
+            .unwrap();
         sim.step().unwrap(); // consumes the force for exactly this tick
 
         let linvel_x = |sim: &Sim| {
@@ -1409,7 +1769,8 @@ mod tests {
         sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .apply_force(ball, Vec3::new(200.0, 0.0, 0.0), true);
+            .apply_force(ball, Vec3::new(200.0, 0.0, 0.0), true)
+            .unwrap();
         sim.step().unwrap();
 
         let linvel_x = |sim: &Sim| {
@@ -1620,7 +1981,8 @@ mod tests {
         sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .set_kinematic_translation(mover, Vec3::new(1.0, 2.0, 0.0));
+            .set_kinematic_translation(mover, Vec3::new(1.0, 2.0, 0.0))
+            .unwrap();
         sim.step().unwrap();
         sim.world.get::<&mut Transform>(mover).unwrap().position.x = 2.0;
         sim.step().unwrap();
@@ -1633,7 +1995,8 @@ mod tests {
         sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .set_kinematic_translation(mover, Vec3::new(4.0, 2.0, 0.0));
+            .set_kinematic_translation(mover, Vec3::new(4.0, 2.0, 0.0))
+            .unwrap();
         let (_, error) = sim.step().unwrap_err();
         assert_eq!(error.code, "PHYSICS_POSE_CONFLICT");
     }
@@ -1710,5 +2073,280 @@ mod tests {
             (door.rotation.to_array(), ball.position.to_array())
         };
         assert_eq!(run(), run());
+    }
+
+    /// A sim scheduling physics as a scene does (ADR-0080): its sync as a
+    /// tick-start hook, then `before` ahead of the step.
+    fn hooked_sim(before: Option<engine_core::scheduler::System>) -> Sim {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_tick_start("physics", physics_sync);
+        if let Some(system) = before {
+            sim.scheduler_mut().add_system("before", system);
+        }
+        sim.scheduler_mut().add_system("physics", physics_step);
+        sim
+    }
+
+    #[derive(Clone, Copy)]
+    struct Pushed;
+
+    fn push_every_pushed_body(args: &mut SystemArgs) -> Result<(), SystemError> {
+        let pushed: Vec<hecs::Entity> = args
+            .world
+            .query::<&Pushed>()
+            .iter()
+            .map(|(e, _)| e)
+            .collect();
+        let state = args.resources.required_mut::<PhysicsState>();
+        for entity in pushed {
+            state
+                .apply_force(entity, Vec3::new(600.0, 0.0, 0.0), true)
+                .map_err(|e| e.named(args.world, entity))?;
+        }
+        Ok(())
+    }
+
+    /// The tick-start hook registers bodies before any system runs, so a
+    /// system ahead of physics reaches a body in its very first tick.
+    #[test]
+    fn a_system_before_physics_reaches_a_body_in_its_first_tick() {
+        let mut sim = hooked_sim(Some(push_every_pushed_body));
+        let ball = spawn_ball(&mut sim, 10.0);
+        sim.world.insert_one(ball, Pushed).unwrap();
+        sim.step().unwrap();
+        assert!(sim.world.get::<&Transform>(ball).unwrap().position.x > 0.0);
+
+        // Without the hook the same system misses it, and says so.
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.resources.insert(PhysicsState::default());
+        sim.scheduler_mut()
+            .add_system("before", push_every_pushed_body)
+            .add_system("physics", physics_step);
+        let ball = spawn_ball(&mut sim, 10.0);
+        sim.world.insert_one(ball, Pushed).unwrap();
+        let (system, error) = sim.step().unwrap_err();
+        assert_eq!(
+            (system.as_str(), error.code),
+            ("before", "PHYSICS_UNKNOWN_BODY")
+        );
+    }
+
+    fn put_every_fixed_body_at_x_3(args: &mut SystemArgs) -> Result<(), SystemError> {
+        if args.tick == 0 {
+            for (_, (body, transform)) in args.world.query_mut::<(&RigidBody, &mut Transform)>() {
+                if body.body_type == BodyType::Fixed {
+                    transform.position.x = 3.0;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Registered at the tick's start, a body still takes a `Transform`
+    /// written before its first step as where it starts, whatever its type.
+    #[test]
+    fn a_transform_written_before_a_bodys_first_step_is_where_it_starts() {
+        let mut sim = hooked_sim(Some(put_every_fixed_body_at_x_3));
+        let wall = spawn_fixed(
+            &mut sim,
+            Collider::new(ColliderShape::Box {
+                half_extents: Vec3::ONE,
+            }),
+            Transform::default(),
+        );
+        sim.run(3).unwrap();
+        let state = sim.resources.required::<PhysicsState>();
+        assert_eq!(
+            collider_world_translation(&sim, wall),
+            Vec3::new(3.0, 0.0, 0.0)
+        );
+        let hit = state
+            .cast_ray(Vec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y, 10.0, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.entity, wall);
+    }
+
+    /// Making a floor a sensor drops the ball resting (asleep) on it;
+    /// making it solid again stops the next one (ADR-0080).
+    #[test]
+    fn a_collider_made_a_sensor_stops_holding_what_rests_on_it() {
+        let mut sim = hooked_sim(None);
+        spawn_ground(&mut sim);
+        let ball = spawn_ball(&mut sim, 0.7);
+        sim.run(300).unwrap();
+        let resting = sim.world.get::<&Transform>(ball).unwrap().position.y;
+        assert!((resting - 0.6).abs() < 0.05, "{resting}");
+
+        let ground = sim
+            .world
+            .query::<&RigidBody>()
+            .iter()
+            .find(|(_, b)| b.body_type == BodyType::Fixed)
+            .unwrap()
+            .0;
+        sim.world.get::<&mut Collider>(ground).unwrap().sensor = true;
+        sim.run(30).unwrap();
+        assert!(sim.world.get::<&Transform>(ball).unwrap().position.y < 0.0);
+
+        sim.world.get::<&mut Collider>(ground).unwrap().sensor = false;
+        let second = spawn_ball(&mut sim, 2.0);
+        sim.run(200).unwrap();
+        let y = sim.world.get::<&Transform>(second).unwrap().position.y;
+        assert!((y - 0.6).abs() < 0.05, "{y}");
+    }
+
+    /// A shape, an offset or a friction written later is the collider's
+    /// from the next tick, on the same rapier collider.
+    #[test]
+    fn a_changed_shape_and_offset_are_rebuilt_in_place() {
+        let mut sim = hooked_sim(None);
+        let wall = spawn_fixed(
+            &mut sim,
+            Collider::new(ColliderShape::Sphere { radius: 0.5 }),
+            Transform::default(),
+        );
+        sim.step().unwrap();
+        let handle = sim.resources.required::<PhysicsState>().colliders[&wall];
+        {
+            let mut collider = sim.world.get::<&mut Collider>(wall).unwrap();
+            collider.shape = ColliderShape::Box {
+                half_extents: Vec3::new(2.0, 1.0, 1.0),
+            };
+            collider.offset = Vec3::new(0.0, 4.0, 0.0);
+            collider.friction = 0.9;
+        }
+        sim.step().unwrap();
+        let state = sim.resources.required::<PhysicsState>();
+        assert_eq!(state.colliders[&wall], handle);
+        let rapier = &state.world.colliders[handle];
+        assert!(rapier.shape().as_cuboid().is_some());
+        assert_eq!(rapier.friction(), 0.9);
+        assert_eq!(
+            collider_world_translation(&sim, wall),
+            Vec3::new(0.0, 4.0, 0.0)
+        );
+        let hit = state
+            .cast_ray(Vec3::new(1.5, 10.0, 0.0), Vec3::NEG_Y, 20.0, None)
+            .unwrap()
+            .unwrap();
+        assert!((hit.point.y - 5.0).abs() < 1e-4, "{}", hit.point);
+    }
+
+    /// A door retyped from fixed to kinematic follows its written
+    /// `Transform` from then on, and back to fixed it refuses to again.
+    #[test]
+    fn a_retyped_body_moves_as_its_new_type() {
+        let mut sim = hooked_sim(None);
+        let door = spawn_fixed(
+            &mut sim,
+            Collider::new(ColliderShape::Box {
+                half_extents: Vec3::ONE,
+            }),
+            Transform::default(),
+        );
+        sim.step().unwrap();
+        sim.world.get::<&mut RigidBody>(door).unwrap().body_type = BodyType::KinematicPositionBased;
+        sim.step().unwrap();
+        // Held where it was.
+        assert_eq!(
+            sim.world.get::<&Transform>(door).unwrap().position,
+            Vec3::ZERO
+        );
+        sim.world.get::<&mut Transform>(door).unwrap().position.x = 1.0;
+        sim.step().unwrap();
+        assert_eq!(collider_world_translation(&sim, door), Vec3::X);
+
+        sim.world.get::<&mut RigidBody>(door).unwrap().body_type = BodyType::Fixed;
+        sim.step().unwrap();
+        sim.world.get::<&mut Transform>(door).unwrap().position.x = 2.0;
+        let (_, error) = sim.step().unwrap_err();
+        assert_eq!(error.code, "PHYSICS_BODY_NOT_KINEMATIC");
+        assert!(error.message.contains("is fixed"), "{}", error.message);
+    }
+
+    /// A damping written later slows the body from then on.
+    #[test]
+    fn a_changed_damping_takes_effect() {
+        let mut sim = hooked_sim(None);
+        let ball = spawn_ball(&mut sim, 100.0);
+        sim.run(10).unwrap();
+        sim.world
+            .get::<&mut RigidBody>(ball)
+            .unwrap()
+            .linear_damping = 50.0;
+        sim.run(30).unwrap();
+        let state = sim.resources.required::<PhysicsState>();
+        let speed = state.world.bodies[state.bodies[&ball]].linvel().length();
+        assert!(speed < 1.0, "{speed}");
+    }
+
+    /// A change rapier can't take fails like a new body would, and changes
+    /// nothing.
+    #[test]
+    fn an_invalid_change_fails_the_tick() {
+        let mut sim = hooked_sim(None);
+        let ball = spawn_ball(&mut sim, 10.0);
+        sim.step().unwrap();
+        sim.world.get::<&mut Collider>(ball).unwrap().shape = ColliderShape::HalfSpace {};
+        let (system, error) = sim.step().unwrap_err();
+        assert_eq!(
+            (system.as_str(), error.code),
+            ("physics", "PHYSICS_INVALID_COLLIDER")
+        );
+        sim.world.get::<&mut Collider>(ball).unwrap().shape =
+            ColliderShape::Sphere { radius: -1.0 };
+        assert_eq!(sim.step().unwrap_err().1.code, "PHYSICS_INVALID_COLLIDER");
+        sim.world
+            .get::<&mut RigidBody>(ball)
+            .unwrap()
+            .angular_damping = -1.0;
+        sim.world.get::<&mut Collider>(ball).unwrap().shape = ColliderShape::Sphere { radius: 1.0 };
+        assert_eq!(sim.step().unwrap_err().1.code, "PHYSICS_INVALID_BODY");
+    }
+
+    /// A terrain collider follows its `Terrain`: a new height range is a
+    /// new heightfield, and losing the `Terrain` or scaling it fails.
+    #[test]
+    fn a_terrain_collider_follows_its_terrain() {
+        let (dir, terrain) = terrain_store("edits");
+        let mut sim = hooked_sim(None);
+        sim.resources
+            .insert(engine_core::AssetsDir(dir.to_path_buf()));
+        let ground = spawn_terrain(&mut sim, terrain, BodyType::Fixed, Vec3::ZERO);
+        sim.step().unwrap();
+        let top = |sim: &Sim| {
+            sim.resources
+                .required::<PhysicsState>()
+                .cast_ray(Vec3::new(0.0, 100.0, 0.0), Vec3::NEG_Y, 200.0, None)
+                .unwrap()
+                .unwrap()
+                .point
+                .y
+        };
+        let before = top(&sim);
+        {
+            let mut t = sim.world.get::<&mut engine_core::Terrain>(ground).unwrap();
+            t.height_range = [10.0, 18.0];
+            t.macro_variation = 0.9; // drawn only: physics ignores it
+        }
+        sim.step().unwrap();
+        assert!((top(&sim) - (before + 10.0)).abs() < 1e-3);
+
+        sim.world.get::<&mut Transform>(ground).unwrap().scale = Vec3::splat(2.0);
+        let error = sim.step().unwrap_err().1;
+        assert_eq!(error.code, "PHYSICS_INVALID_COLLIDER");
+        assert!(error.message.contains("scale"), "{}", error.message);
+        sim.world.get::<&mut Transform>(ground).unwrap().scale = Vec3::ONE;
+        sim.world
+            .remove_one::<engine_core::Terrain>(ground)
+            .unwrap();
+        let error = sim.step().unwrap_err().1;
+        assert!(
+            error.message.contains("needs a Terrain"),
+            "{}",
+            error.message
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

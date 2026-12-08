@@ -102,6 +102,7 @@ fn ground_below(sim: &Sim) -> f32 {
     let physics = sim.resources.required::<PhysicsState>();
     physics
         .cast_ray(body(sim), Vec3::NEG_Y, 50.0, Some(player(sim)))
+        .unwrap()
         .expect("nothing under the player")
         .distance
 }

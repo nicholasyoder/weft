@@ -1,0 +1,7 @@
+# ADR-0080: a script that would leave its entity with a MeshRef but no
+# Material fails with SCRIPT_MISSING_COMPONENT, and nothing is written.
+
+[[entity]]
+name = "prop"
+components.Transform = {}
+components.Script = { path = "tests/fixtures/scripts/add_mesh.lua", function = "on_tick" }

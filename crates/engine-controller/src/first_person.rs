@@ -45,7 +45,7 @@
 
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{Camera, Input, KeyCode, Transform};
-use engine_physics::{CharacterSettings, PhysicsState};
+use engine_physics::{CharacterSettings, PhysicsError, PhysicsState};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -380,8 +380,16 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     bodies.sort_by_key(|(e, _)| e.to_bits());
 
     {
-        let Some(state) = args.resources.get_mut::<PhysicsState>() else {
+        let Some(&(first, _)) = bodies.first() else {
             return Ok(());
+        };
+        // No physics in the scene: nothing can move the body (ADR-0080).
+        let Some(state) = args.resources.get_mut::<PhysicsState>() else {
+            return Err(PhysicsError::UnknownBody {
+                entity: String::new(),
+            }
+            .named(args.world, first)
+            .into());
         };
         for (entity, fp) in &mut bodies {
             fp.look(&controls, dt);
@@ -395,11 +403,9 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             fp.vertical -= fp.gravity * dt;
 
             let desired = Vec3::new(fp.velocity.x * dt, fp.vertical * dt, fp.velocity.y * dt);
-            let Some(result) =
-                state.move_character_with(*entity, desired, &fp.character_settings())
-            else {
-                continue;
-            };
+            let result = state
+                .move_character_with(*entity, desired, &fp.character_settings())
+                .map_err(|e| e.named(args.world, *entity))?;
             fp.grounded = result.grounded;
             if fp.grounded && fp.vertical < 0.0 {
                 fp.vertical = 0.0;

@@ -8,7 +8,7 @@
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
 use engine_core::Transform;
-use engine_physics::{physics_step, BodyType, Collider, ColliderShape, RigidBody};
+use engine_physics::{physics_step, physics_sync, BodyType, Collider, ColliderShape, RigidBody};
 use glam::Vec3;
 
 use crate::registry::dump;
@@ -51,7 +51,9 @@ pub fn build(seed: u64) -> Sim {
             offset: Vec3::ZERO,
         },
     ));
-    sim.scheduler_mut().add_system("physics", physics_step);
+    sim.scheduler_mut()
+        .add_tick_start("physics", physics_sync)
+        .add_system("physics", physics_step);
     sim
 }
 

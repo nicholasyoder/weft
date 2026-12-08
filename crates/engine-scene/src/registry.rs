@@ -16,11 +16,29 @@ pub struct ComponentRegistry {
     /// Component -> the components an entity with it must not also have
     /// (ADR-0078), in declaration order.
     excludes: Vec<(&'static str, &'static [&'static str])>,
+    /// Components a script's write replaces whole instead of merging over
+    /// (ADR-0080): their dump isn't what their loader reads.
+    written_whole: Vec<&'static str>,
 }
 
 impl ComponentRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Declares that a script returning `component` replaces it whole
+    /// rather than merging the returned fields over its current dump
+    /// (ADR-0080). Declare it for a component whose dump its loader can't
+    /// read back: a summary, like `Scatter`'s.
+    pub fn written_whole(&mut self, component: &'static str) -> &mut Self {
+        self.written_whole.push(component);
+        self
+    }
+
+    /// Whether a script's write replaces `component` whole (see
+    /// [`Self::written_whole`]).
+    pub fn is_written_whole(&self, component: &str) -> bool {
+        self.written_whole.contains(&component)
     }
 
     pub fn register(
@@ -77,7 +95,7 @@ impl ComponentRegistry {
     /// The first component `has` reports present (in declaration order)
     /// with any of its excluded components (see [`Self::exclude`]) also
     /// present, with those in declaration order.
-    pub(crate) fn first_conflict(
+    pub fn first_conflict(
         &self,
         has: impl Fn(&str) -> bool,
     ) -> Option<(&'static str, Vec<&'static str>)> {
@@ -106,7 +124,7 @@ impl ComponentRegistry {
     /// (see [`Self::require`]) aren't all present, with the missing ones in
     /// declaration order. Components are checked in declaration order, so
     /// the result is deterministic.
-    pub(crate) fn first_missing(
+    pub fn first_missing(
         &self,
         has: impl Fn(&str) -> bool,
     ) -> Option<(&'static str, Vec<&'static str>)> {
@@ -139,6 +157,9 @@ impl ComponentRegistry {
 #[derive(Default)]
 pub struct SystemRegistry {
     entries: Vec<(&'static str, System)>,
+    /// System -> the hook a scene scheduling it also runs at the start of
+    /// every tick (ADR-0080).
+    tick_starts: Vec<(&'static str, System)>,
 }
 
 impl SystemRegistry {
@@ -151,8 +172,24 @@ impl SystemRegistry {
         self
     }
 
+    /// Declares that a scene scheduling `system` also runs `hook` at the
+    /// start of every tick, before any system (ADR-0080), under the same
+    /// name: physics registers new bodies there, so the systems before it
+    /// can already move and query them.
+    pub fn tick_start(&mut self, system: &'static str, hook: System) -> &mut Self {
+        self.tick_starts.push((system, hook));
+        self
+    }
+
     pub(crate) fn find(&self, name: &str) -> Option<System> {
         self.entries
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| *s)
+    }
+
+    pub(crate) fn find_tick_start(&self, name: &str) -> Option<System> {
+        self.tick_starts
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, s)| *s)

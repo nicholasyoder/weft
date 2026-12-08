@@ -174,6 +174,7 @@ fn ray_hits(sim: &Sim, from: Vec3, to: Vec3, name: &str) -> bool {
     let physics = sim.resources.get::<PhysicsState>().unwrap();
     physics
         .cast_ray(from, (to - from).normalize(), 3.0, Some(player(sim)))
+        .unwrap()
         .is_some_and(|hit| hit.entity == named(sim, name))
 }
 

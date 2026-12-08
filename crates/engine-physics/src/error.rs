@@ -27,23 +27,42 @@ pub enum PhysicsError {
         missing: Vec<String>,
     },
     /// A `fixed` or `dynamic` body's `Transform` moved or turned since
-    /// physics last wrote it. Only a `kinematic_position_based` body
+    /// physics last wrote it, or such a body given a kinematic target
+    /// (`set_kinematic_translation`, `set_character_rotation`,
+    /// `move_character*`, ADR-0080). Only a `kinematic_position_based` body
     /// follows its `Transform` (ADR-0059); a fixed body's collider would
     /// stay behind its mesh, and a dynamic body's pose is physics' own.
     #[error(
-        "entity {entity}'s Transform was moved, but its RigidBody is {body_type}: \
-         only a kinematic_position_based body follows its Transform"
+        "entity {entity}: {action}, but its RigidBody is {body_type}: \
+         only a kinematic_position_based body follows its Transform or a kinematic target"
     )]
-    BodyNotKinematic { entity: String, body_type: String },
-    /// A kinematic body whose `Transform` was written and which was also
-    /// given a target through `PhysicsState` (`move_character`,
-    /// `set_kinematic_translation`, `set_character_rotation`) in the same
-    /// tick: two writers for one pose.
+    BodyNotKinematic {
+        entity: String,
+        body_type: String,
+        action: String,
+    },
+    /// `apply_force` on a body that isn't dynamic (ADR-0080): rapier
+    /// would ignore the force.
     #[error(
-        "entity {entity}'s Transform was written and it was also moved through \
-         PhysicsState in the same tick: use one or the other"
+        "entity {entity} was given a force, but its RigidBody is {body_type}: \
+         only a dynamic body is moved by forces"
     )]
-    PoseConflict { entity: String },
+    BodyNotDynamic { entity: String, body_type: String },
+    /// Two writers for one body's pose in one tick: its `Transform` written
+    /// and a target given through `PhysicsState` (`move_character`,
+    /// `set_kinematic_translation`, `set_character_rotation`), or two
+    /// targets for the same part of the pose (ADR-0080).
+    #[error("entity {entity}'s pose has two writers in one tick: {reason}")]
+    PoseConflict { entity: String, reason: String },
+    /// A `PhysicsState` call naming an entity with no registered body
+    /// (ADR-0080): not a `RigidBody` + `Collider` + `Transform` entity, or
+    /// one spawned during this tick, after bodies were registered.
+    #[error(
+        "entity {entity} has no physics body: it isn't a RigidBody, Collider and Transform \
+         entity, or it was spawned during this tick (bodies are registered at the start \
+         of each tick and by the physics system)"
+    )]
+    UnknownBody { entity: String },
     /// A kinematic body's `Transform` was written with a pose physics can't
     /// take: a non-finite position or rotation, or a zero rotation.
     #[error("entity {entity}'s Transform is not a valid pose: {reason}")]
@@ -71,11 +90,33 @@ impl PhysicsError {
             | Self::InvalidBody { entity, .. }
             | Self::IncompleteBody { entity, .. }
             | Self::BodyNotKinematic { entity, .. }
-            | Self::PoseConflict { entity }
+            | Self::BodyNotDynamic { entity, .. }
+            | Self::PoseConflict { entity, .. }
+            | Self::UnknownBody { entity }
             | Self::InvalidPose { entity, .. }
             | Self::NoAssetStore { entity }
             | Self::Asset { entity, .. } => entity,
         }
+    }
+
+    /// The same error naming `entity` by its scene name. `PhysicsState`'s
+    /// methods have no world to look the name up in, so their errors name
+    /// the raw id; a caller with the world relabels them with this.
+    pub fn named(mut self, world: &hecs::World, entity: hecs::Entity) -> Self {
+        let label = engine_core::entity_label(world, entity);
+        match &mut self {
+            Self::InvalidCollider { entity, .. }
+            | Self::InvalidBody { entity, .. }
+            | Self::IncompleteBody { entity, .. }
+            | Self::BodyNotKinematic { entity, .. }
+            | Self::BodyNotDynamic { entity, .. }
+            | Self::PoseConflict { entity, .. }
+            | Self::UnknownBody { entity }
+            | Self::InvalidPose { entity, .. }
+            | Self::NoAssetStore { entity }
+            | Self::Asset { entity, .. } => *entity = label,
+        }
+        self
     }
 
     pub fn code(&self) -> &'static str {
@@ -84,7 +125,9 @@ impl PhysicsError {
             Self::InvalidBody { .. } => "PHYSICS_INVALID_BODY",
             Self::IncompleteBody { .. } => "PHYSICS_BODY_INCOMPLETE",
             Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
+            Self::BodyNotDynamic { .. } => "PHYSICS_BODY_NOT_DYNAMIC",
             Self::PoseConflict { .. } => "PHYSICS_POSE_CONFLICT",
+            Self::UnknownBody { .. } => "PHYSICS_UNKNOWN_BODY",
             Self::InvalidPose { .. } => "PHYSICS_INVALID_POSE",
             Self::NoAssetStore { .. } => "PHYSICS_NO_ASSET_STORE",
             Self::Asset { source, .. } => source.code(),

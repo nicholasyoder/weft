@@ -8,6 +8,7 @@
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude as rp;
 
+use crate::error::PhysicsError;
 use crate::system::PhysicsState;
 
 /// One narrow, engine-native character-move result — never leaks rapier's
@@ -70,7 +71,7 @@ impl PhysicsState {
         &mut self,
         entity: hecs::Entity,
         desired_translation: glam::Vec3,
-    ) -> Option<CharacterMoveResult> {
+    ) -> Result<CharacterMoveResult, PhysicsError> {
         self.move_character_with(entity, desired_translation, &CharacterSettings::default())
     }
 
@@ -82,16 +83,11 @@ impl PhysicsState {
     /// mechanism `set_kinematic_translation` uses, so `physics_step`'s pose
     /// write-back needs no changes to pick it up next tick.
     ///
-    /// Requires `entity` to already have a registered body *and* collider
-    /// (populated together by `physics_step`'s lazy registration — see
-    /// Phase 1). Returns `None` (silent no-op) if either is missing yet,
-    /// matching `apply_force`/`overlapping`/`cast_ray`'s convention for
-    /// unregistered entities.
-    ///
-    /// Doesn't check that the body is actually `KinematicPositionBased` or
-    /// the collider a capsule — `set_next_kinematic_translation` already
-    /// silently no-ops on a non-kinematic body, so there's nothing useful
-    /// to add here beyond what rapier itself already guards.
+    /// Fails (ADR-0080) with `PHYSICS_UNKNOWN_BODY` if `entity` has no
+    /// registered body, `PHYSICS_BODY_NOT_KINEMATIC` if its body isn't
+    /// `kinematic_position_based`, and `PHYSICS_POSE_CONFLICT` if it was
+    /// already given a translation target this tick: a second move would
+    /// start from the same pose and replace the first.
     ///
     /// **Gotcha confirmed empirically (physics-substrate-plan.md Phase 7),
     /// not documented by rapier itself**: never register a kinematic
@@ -113,14 +109,14 @@ impl PhysicsState {
         entity: hecs::Entity,
         desired_translation: glam::Vec3,
         settings: &CharacterSettings,
-    ) -> Option<CharacterMoveResult> {
-        let &body_handle = self.bodies.get(&entity)?;
-        let &collider_handle = self.colliders.get(&entity)?;
+    ) -> Result<CharacterMoveResult, PhysicsError> {
+        let (body_handle, collider_handle) = self.kinematic_body(entity)?;
+        self.stage(entity, true, false)?;
         let dt = self.world.integration_parameters.dt;
 
         let (next_translation, move_result) = {
-            let body = self.world.bodies.get(body_handle)?;
-            let collider = self.world.colliders.get(collider_handle)?;
+            let body = &self.world.bodies[body_handle];
+            let collider = &self.world.colliders[collider_handle];
             let body_pos = body.position();
             // The shape is swept from where it actually is: the body's pose
             // composed with the collider's offset (ADR-0034). The result is
@@ -164,12 +160,8 @@ impl PhysicsState {
             )
         };
 
-        self.world
-            .bodies
-            .get_mut(body_handle)?
-            .set_next_kinematic_translation(next_translation);
-        self.staged.insert(entity);
-        Some(move_result)
+        self.world.bodies[body_handle].set_next_kinematic_translation(next_translation);
+        Ok(move_result)
     }
 
     /// Drives `entity`'s kinematic body toward `rotation` via rapier's own
@@ -177,17 +169,18 @@ impl PhysicsState {
     /// it, the same as `set_next_kinematic_translation` already does for
     /// movement. Writing the body's `Transform.rotation` does the same
     /// (ADR-0059), but not both in one tick: that fails the step with
-    /// `PHYSICS_POSE_CONFLICT`. Silent no-op if `entity` has no registered
-    /// body yet, matching `move_character`/`apply_force`'s convention.
-    pub fn set_character_rotation(&mut self, entity: hecs::Entity, rotation: glam::Quat) {
-        let Some(&body_handle) = self.bodies.get(&entity) else {
-            return;
-        };
-        let Some(body) = self.world.bodies.get_mut(body_handle) else {
-            return;
-        };
-        body.set_next_kinematic_rotation(rotation);
-        self.staged.insert(entity);
+    /// `PHYSICS_POSE_CONFLICT`. Fails like `move_character_with` for an
+    /// entity without a kinematic body or a second rotation in a tick
+    /// (ADR-0080).
+    pub fn set_character_rotation(
+        &mut self,
+        entity: hecs::Entity,
+        rotation: glam::Quat,
+    ) -> Result<(), PhysicsError> {
+        let (body_handle, _) = self.kinematic_body(entity)?;
+        self.stage(entity, false, true)?;
+        self.world.bodies[body_handle].set_next_kinematic_rotation(rotation);
+        Ok(())
     }
 }
 
@@ -365,7 +358,8 @@ mod tests {
             sim.resources
                 .get_mut::<PhysicsState>()
                 .unwrap()
-                .move_character_with(character, Vec3::new(0.0, -0.05, 0.0), &settings);
+                .move_character_with(character, Vec3::new(0.0, -0.05, 0.0), &settings)
+                .unwrap();
             sim.step().unwrap();
         }
         // A grounded character asks for one tick of gravity, g·dt² down,
@@ -376,7 +370,8 @@ mod tests {
             sim.resources
                 .get_mut::<PhysicsState>()
                 .unwrap()
-                .move_character_with(character, Vec3::new(0.025, -0.0027, 0.0), &settings);
+                .move_character_with(character, Vec3::new(0.025, -0.0027, 0.0), &settings)
+                .unwrap();
             sim.step().unwrap();
         }
         let position = sim.world.get::<&Transform>(character).unwrap().position;
@@ -626,17 +621,45 @@ mod tests {
     }
 
     #[test]
-    fn move_character_on_an_unregistered_entity_is_a_silent_noop() {
+    fn move_character_on_an_unregistered_entity_fails() {
         let mut sim = Sim::new(0, 1.0 / 60.0);
         let character = sim.world.spawn((Transform::from_position(Vec3::ZERO),));
 
         // No `physics_step` has run, so nothing is registered yet.
         let mut state = PhysicsState::default();
-        let result = state.move_character(character, Vec3::new(1.0, 0.0, 0.0));
-        assert!(
-            result.is_none(),
-            "expected move_character to no-op before physics_step registers the entity"
-        );
+        let error = state
+            .move_character(character, Vec3::new(1.0, 0.0, 0.0))
+            .unwrap_err();
+        assert_eq!(error.code(), "PHYSICS_UNKNOWN_BODY");
+    }
+
+    /// A second move would start from the same pose and silently replace
+    /// the first (ADR-0080); a rotation alongside one move is fine.
+    #[test]
+    fn a_second_move_or_rotation_in_one_tick_conflicts() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 0.9, 0.0));
+        sim.step().unwrap();
+
+        let state = sim.resources.get_mut::<PhysicsState>().unwrap();
+        state.move_character(character, Vec3::X * 0.1).unwrap();
+        state
+            .set_character_rotation(character, glam::Quat::IDENTITY)
+            .unwrap();
+        let again = state.move_character(character, Vec3::X * 0.1).unwrap_err();
+        assert_eq!(again.code(), "PHYSICS_POSE_CONFLICT");
+        assert!(again.to_string().contains("second translation"), "{again}");
+        let turn = state
+            .set_character_rotation(character, glam::Quat::IDENTITY)
+            .unwrap_err();
+        assert!(turn.to_string().contains("second rotation"), "{turn}");
+        // The next tick starts clean.
+        sim.step().unwrap();
+        let state = sim.resources.get_mut::<PhysicsState>().unwrap();
+        state.move_character(character, Vec3::X * 0.1).unwrap();
     }
 
     #[test]
@@ -652,7 +675,8 @@ mod tests {
         sim.resources
             .get_mut::<PhysicsState>()
             .unwrap()
-            .set_character_rotation(character, target);
+            .set_character_rotation(character, target)
+            .unwrap();
 
         // A kinematic body's next-frame rotation target is only actually
         // applied to its pose once `physics_step` runs again.
@@ -668,13 +692,13 @@ mod tests {
     }
 
     #[test]
-    fn set_character_rotation_on_an_unregistered_entity_is_a_silent_noop() {
+    fn set_character_rotation_on_an_unregistered_entity_fails() {
         let mut sim = Sim::new(0, 1.0 / 60.0);
         let character = sim.world.spawn((Transform::from_position(Vec3::ZERO),));
 
         let mut state = PhysicsState::default();
-        // Should not panic even though `character` has no registered body.
-        state.set_character_rotation(character, glam::Quat::IDENTITY);
+        let error = state.set_character_rotation(character, glam::Quat::IDENTITY);
+        assert_eq!(error.unwrap_err().code(), "PHYSICS_UNKNOWN_BODY");
     }
 
     /// A kinematic slab 0.1 m thick and 2 m tall, standing on the floor
