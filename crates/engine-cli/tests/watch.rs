@@ -336,3 +336,44 @@ fn a_panicking_rerun_is_reported_and_watching_continues() {
     assert_eq!(event["code"], "INTERNAL_PANIC", "{event}");
     assert!(watch.is_alive());
 }
+
+/// A scene broken at startup is reported and watched, not the end of the
+/// process (ADR-0081). The failed run watches the files it reached, a
+/// library that doesn't exist yet included, so writing it reruns.
+#[test]
+fn a_scene_broken_at_startup_watches_what_it_reached_until_fixed() {
+    let dir = scratch_dir("broken-at-startup");
+    let scene_path = dir.join("scene.toml");
+    std::fs::write(
+        &scene_path,
+        "prefab_files = [\"props.toml\"]\n\n[[entity]]\nname = \"mover\"\nprefab = \"mover\"\n\n[[system]]\nname = \"movement\"\n",
+    )
+    .unwrap();
+
+    let mut proc = WatchProcess::spawn(&scene_path);
+    let first = proc.next_event(TIMEOUT);
+    assert_eq!(first["event"], "run", "{first}");
+    assert_eq!(first["code"], "SCENE_PREFAB_READ_ERROR", "{first}");
+    let watching = proc.next_event(TIMEOUT);
+    assert_eq!(watching["event"], "watching", "{watching}");
+    let library = std::fs::canonicalize(&dir).unwrap().join("props.toml");
+    assert!(
+        watching["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == library.to_str().unwrap()),
+        "the missing library should be in the watch set: {watching}"
+    );
+    assert!(proc.is_alive());
+
+    std::fs::write(
+        dir.join("props.toml"),
+        "[prefab.mover.components.Position]\nx = 0.0\ny = 0.0\nz = 0.0\n[prefab.mover.components.Velocity]\nx = 1.0\ny = 0.0\nz = 0.0\n",
+    )
+    .unwrap();
+    let fixed = next_run_until(&mut proc, |run| run["status"] == "ok");
+    assert_eq!(fixed["event"], "reload", "{fixed}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

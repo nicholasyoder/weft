@@ -55,7 +55,7 @@ pub fn registry() -> (
 
 /// Opens a window and runs `scene` live, with the sandbox's own extended
 /// registry ([`registry`]). The one place the registry-building +
-/// `engine_cli::live::play` call is joined, so both `main.rs` and
+/// `Game::play` call is joined, so both `main.rs` and
 /// `tests/play.rs` share it (same "one core fn, thin wrappers" shape
 /// ADR-0007 established for engine-cli itself).
 pub fn play(
@@ -63,19 +63,15 @@ pub fn play(
     assets_dir: &Path,
     max_ticks: Option<u64>,
 ) -> Result<(), engine_cli::diagnostics::CliError> {
-    let (components, systems) = registry();
-
-    engine_cli::live::play(
+    let game = engine_cli::Game::new("sandbox", || registry().0, || registry().1);
+    game.play(
         scene,
         1,
         assets_dir,
-        &components,
-        &systems,
         1024,
         768,
         wgpu::Backends::PRIMARY,
         max_ticks,
-        None,
         (false, false),
     )?;
     Ok(())

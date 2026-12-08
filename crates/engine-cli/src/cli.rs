@@ -1,10 +1,11 @@
 //! The clap CLI every Weft binary shares: the stock `engine` binary is
 //! `cli::main(&Game::engine())`, and a game binary is `cli::main(&its_game)`
 //! — same subcommands, same flags, same output and error shapes, over that
-//! game's registries (see ADR-0029). Each subcommand only parses args and
-//! hands them to the matching `commands::*::run`, which in turn calls one
-//! `Game` method (ADR-0007), so nothing here is a second implementation of
-//! any operation.
+//! game's registries (see ADR-0029). Each subcommand only parses args
+//! into its operation's request and hands it to the matching
+//! `commands::*::run`, which calls the `Game` operation (ADR-0007,
+//! ADR-0081) and prints its response, so nothing here is a second
+//! implementation of any operation, or of its checks.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,7 +15,11 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{self, OutputFormat};
 use crate::diagnostics::{catch_panic, CliError};
-use crate::{Game, SimSource};
+use crate::ops::{
+    ImportRequest, InspectRequest, MixRequest, RenderRequest, ReplayRequest, RunRequest,
+    TestRequest, DEFAULT_FRAMES, DEFAULT_SAMPLE_RATE, DEFAULT_SEED, DEFAULT_TICKS,
+};
+use crate::Game;
 
 #[derive(Parser)]
 #[command(name = "engine", about = "Weft engine CLI")]
@@ -31,9 +36,9 @@ enum Command {
         scenario: Option<String>,
         #[arg(long, conflicts_with = "scenario")]
         scene: Option<PathBuf>,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
-        #[arg(long, default_value_t = 60)]
+        #[arg(long, default_value_t = DEFAULT_TICKS)]
         ticks: u64,
         #[arg(long, default_value = "assets")]
         assets_dir: PathBuf,
@@ -45,9 +50,9 @@ enum Command {
     /// or a referenced Lua script changes, until the process is killed.
     Run {
         scene: PathBuf,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
-        #[arg(long, default_value_t = 60)]
+        #[arg(long, default_value_t = DEFAULT_TICKS)]
         ticks: u64,
         #[arg(long)]
         watch: bool,
@@ -64,9 +69,9 @@ enum Command {
         to: PathBuf,
         #[arg(long, default_value = "assets")]
         assets_dir: PathBuf,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
-        #[arg(long, default_value_t = 60)]
+        #[arg(long, default_value_t = DEFAULT_TICKS)]
         ticks: u64,
         #[arg(long, default_value_t = 256)]
         width: u32,
@@ -75,7 +80,7 @@ enum Command {
         /// Render this many frames of the final world on one context and
         /// report their median times in `stats.timing` (the image is the
         /// last frame's): the first frame uploads every asset.
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = DEFAULT_FRAMES)]
         frames: u32,
         /// Time each frame as if the camera had moved: every view is
         /// culled and every shadow view drawn again.
@@ -93,7 +98,7 @@ enum Command {
     /// same posture as `--watch` (see AGENTS.md).
     Play {
         scene: PathBuf,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
         #[arg(long, default_value = "assets")]
         assets_dir: PathBuf,
@@ -125,11 +130,11 @@ enum Command {
         to: PathBuf,
         #[arg(long, default_value = "assets")]
         assets_dir: PathBuf,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
-        #[arg(long, default_value_t = 60)]
+        #[arg(long, default_value_t = DEFAULT_TICKS)]
         ticks: u64,
-        #[arg(long, default_value_t = 44100)]
+        #[arg(long, default_value_t = DEFAULT_SAMPLE_RATE)]
         sample_rate: u32,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
@@ -213,9 +218,9 @@ enum Command {
 struct InspectSource {
     #[arg(long, conflicts_with_all = ["recording", "scene"])]
     scenario: Option<String>,
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = DEFAULT_SEED)]
     seed: u64,
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = DEFAULT_TICKS)]
     ticks: u64,
     #[arg(long, conflicts_with_all = ["scenario", "scene"])]
     recording: Option<PathBuf>,
@@ -398,14 +403,17 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             ticks,
             assets_dir,
             format,
-        } => {
-            let source = match (scene, scenario) {
-                (Some(path), _) => SimSource::Scene(path),
-                (None, Some(name)) => SimSource::Scenario(name),
-                (None, None) => game.default_source(),
-            };
-            commands::test::run(game, source, seed, ticks, &assets_dir, format)
-        }
+        } => commands::test::run(
+            game,
+            TestRequest {
+                scenario,
+                scene,
+                seed: Some(seed),
+                ticks: Some(ticks),
+                assets_dir: Some(assets_dir),
+            },
+            format,
+        ),
         Command::Run {
             scene,
             seed,
@@ -413,7 +421,17 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             watch,
             assets_dir,
             format,
-        } => commands::run::run(game, &scene, seed, ticks, watch, &assets_dir, format),
+        } => commands::run::run(
+            game,
+            RunRequest {
+                scene: Some(scene),
+                seed: Some(seed),
+                ticks: Some(ticks),
+                assets_dir: Some(assets_dir),
+            },
+            watch,
+            format,
+        ),
         Command::Render {
             scene,
             to,
@@ -428,16 +446,17 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             format,
         } => commands::render::run(
             game,
-            &scene,
-            &to,
-            &assets_dir,
-            seed,
-            ticks,
-            (width, height),
-            engine_render::FrameRepeat {
-                frames,
-                moving,
-                gpu: !no_gpu_times,
+            RenderRequest {
+                scene: Some(scene),
+                to,
+                assets_dir: Some(assets_dir),
+                seed: Some(seed),
+                ticks: Some(ticks),
+                width: Some(width),
+                height: Some(height),
+                frames: Some(frames),
+                moving: Some(moving),
+                gpu_times: Some(!no_gpu_times),
             },
             format,
         ),
@@ -451,12 +470,14 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             format,
         } => commands::mix::run(
             game,
-            &scene,
-            &to,
-            &assets_dir,
-            seed,
-            ticks,
-            sample_rate,
+            MixRequest {
+                scene: Some(scene),
+                to,
+                assets_dir: Some(assets_dir),
+                seed: Some(seed),
+                ticks: Some(ticks),
+                sample_rate: Some(sample_rate),
+            },
             format,
         ),
         Command::Play {
@@ -489,43 +510,46 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             heightmap,
             format,
         } => commands::import::run(
-            &input,
-            &assets_dir,
-            out.as_deref(),
-            &crate::ImportOptions {
+            game,
+            ImportRequest {
+                input,
+                assets_dir: Some(assets_dir),
                 prefab,
-                kit,
-                lod,
-                heightmap,
+                kit: Some(kit),
+                lod: Some(lod),
+                heightmap: Some(heightmap),
             },
+            out.as_deref(),
             format,
         ),
         Command::Inspect {
             source,
             assets_dir,
             format,
-        } => {
-            let inline = |sim_source| commands::inspect::Source::Inline {
-                source: sim_source,
-                seed: source.seed,
-                ticks: source.ticks,
-            };
-            let src = if let Some(path) = source.recording {
-                commands::inspect::Source::Recording { path }
-            } else if let Some(path) = source.scene {
-                inline(SimSource::Scene(path))
-            } else if let Some(name) = source.scenario {
-                inline(SimSource::Scenario(name))
-            } else {
-                inline(game.default_source())
-            };
-            commands::inspect::run(game, src, &assets_dir, format)
-        }
+        } => commands::inspect::run(
+            game,
+            InspectRequest {
+                scenario: source.scenario,
+                scene: source.scene,
+                recording: source.recording,
+                seed: Some(source.seed),
+                ticks: Some(source.ticks),
+                assets_dir: Some(assets_dir),
+            },
+            format,
+        ),
         Command::Replay {
             recording,
             assets_dir,
             format,
-        } => commands::replay::run(game, &recording, &assets_dir, format),
+        } => commands::replay::run(
+            game,
+            ReplayRequest {
+                recording,
+                assets_dir: Some(assets_dir),
+            },
+            format,
+        ),
         Command::Package {
             scene,
             out,

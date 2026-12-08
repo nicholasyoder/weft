@@ -53,13 +53,16 @@ impl SimSource {
     /// A `Scene` loads against `game`'s registries; a `Scenario` is one of
     /// the engine's hardcoded Rust scenarios and ignores them.
     ///
-    /// Also returns the prefab files a scene read (ADR-0035), which
-    /// `--watch` reruns on; always empty for a scenario.
+    /// Also returns the prefab files a scene read (ADR-0035). Every file
+    /// the build reached goes into `reached` too, even when it fails: the
+    /// prefab files (a broken or missing one included), for `--watch`
+    /// (ADR-0081). Always empty for a scenario.
     pub(crate) fn build(
         &self,
         game: &Game,
         seed: u64,
         assets_dir: &Path,
+        reached: &mut Vec<PathBuf>,
     ) -> Result<(Sim, Vec<ComponentDumper>, Vec<PathBuf>), CliError> {
         let (mut sim, dumpers, prefab_files) = match self {
             SimSource::Scenario(name) => {
@@ -72,8 +75,17 @@ impl SimSource {
                 (sim, s.dumpers.to_vec(), Vec::new())
             }
             SimSource::Scene(path) => {
-                engine_scene::load_with_files(path, seed, &(game.components)(), &(game.systems)())
-                    .map_err(|e| CliError::from_scene_error(path, &e))?
+                let mut files = Vec::new();
+                let loaded = engine_scene::load_reaching(
+                    path,
+                    seed,
+                    &(game.components)(),
+                    &(game.systems)(),
+                    &mut files,
+                );
+                reached.extend(files.iter().cloned());
+                let (sim, dumpers) = loaded.map_err(|e| CliError::from_scene_error(path, &e))?;
+                (sim, dumpers, files)
             }
         };
         sim.resources
@@ -91,14 +103,32 @@ impl SimSource {
     /// (per ADR-0006) and — if any are found — loads a `ScriptHost` with
     /// every distinct referenced `.lua` file. Scenes/scenarios with no
     /// `Script` components pay nothing extra: `host` comes back `None`.
+    /// Every batch command and `play` build through here.
     pub(crate) fn build_with_scripts(
         &self,
         game: &Game,
         seed: u64,
         assets_dir: &Path,
     ) -> Result<Built, CliError> {
-        let (sim, dumpers, prefab_files) = self.build(game, seed, assets_dir)?;
-        let host = build_script_host(&sim, game.script_root.as_deref())?;
+        self.build_reaching(game, seed, assets_dir, &mut Vec::new())
+    }
+
+    /// [`SimSource::build_with_scripts`], adding every file the build
+    /// reached to `reached`, even when it fails: the prefab files, then
+    /// the scripts the world references (one that fails to load
+    /// included), each as [`script_file`] resolves it.
+    pub(crate) fn build_reaching(
+        &self,
+        game: &Game,
+        seed: u64,
+        assets_dir: &Path,
+        reached: &mut Vec<PathBuf>,
+    ) -> Result<Built, CliError> {
+        let (sim, dumpers, prefab_files) = self.build(game, seed, assets_dir, reached)?;
+        let scripts = script_paths(&sim);
+        let root = game.script_root.as_deref();
+        reached.extend(scripts.iter().map(|p| script_file(root, p.as_ref())));
+        let host = load_script_host(&scripts, root)?;
         Ok(Built {
             sim,
             dumpers,
@@ -110,7 +140,7 @@ impl SimSource {
 
 /// What `SimSource::build_with_scripts` hands the batch commands: the `Sim`,
 /// its dumpers, its script host (if any entity has a `Script`), and the
-/// prefab files its scene read (ADR-0035), for `--watch`.
+/// prefab files its scene read (ADR-0035), for packaging.
 pub(crate) struct Built {
     pub(crate) sim: Sim,
     pub(crate) dumpers: Vec<ComponentDumper>,
@@ -118,35 +148,34 @@ pub(crate) struct Built {
     pub(crate) prefab_files: Vec<PathBuf>,
 }
 
-/// Scans `sim`'s world for `Script` components (per ADR-0006) and, if any
-/// are found, loads a `ScriptHost` with every distinct referenced `.lua`
-/// file. A world with no `Script` components pays nothing extra: this
-/// returns `None`. Shared by `SimSource::build_with_scripts` (batch
-/// commands) and `live::play` (see ADR-0013), which builds its `Sim` via a
-/// caller-supplied registry rather than `SimSource`, so it can't just call
-/// `build_with_scripts` itself.
-///
-/// Each file is read from [`script_file`]`(script_root, path)`, so a
-/// packaged game's relative script paths resolve against its package
-/// (ADR-0044) rather than the working directory.
-pub(crate) fn build_script_host(
-    sim: &Sim,
-    script_root: Option<&Path>,
-) -> Result<Option<ScriptHost>, CliError> {
+/// Every distinct `Script.path` in `sim`'s world (per ADR-0006), sorted.
+fn script_paths(sim: &Sim) -> Vec<String> {
     let mut paths: Vec<String> = sim
         .world
         .query::<&Script>()
         .iter()
         .map(|(_, s)| s.path.clone())
         .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// A `ScriptHost` with every one of `paths` loaded, or `None` when there
+/// are none: a world with no `Script` components pays nothing extra.
+///
+/// Each file is read from [`script_file`]`(script_root, path)`, so a
+/// packaged game's relative script paths resolve against its package
+/// (ADR-0044) rather than the working directory.
+fn load_script_host(
+    paths: &[String],
+    script_root: Option<&Path>,
+) -> Result<Option<ScriptHost>, CliError> {
     if paths.is_empty() {
         return Ok(None);
     }
-    paths.sort();
-    paths.dedup();
-
     let mut host = ScriptHost::new().map_err(|e| CliError::from_script_error(&e))?;
-    for path in &paths {
+    for path in paths {
         host.load_file_from(path.as_ref(), &script_file(script_root, path.as_ref()))
             .map_err(|e| CliError::from_script_error(&e))?;
     }

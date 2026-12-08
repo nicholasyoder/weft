@@ -4,6 +4,12 @@
 //! restarting the process. See ADR-0006 for why this is one rebuild-and-
 //! rerun mechanism rather than a cheaper in-place patch, and why it reruns
 //! the existing `--ticks` budget rather than pacing to wall-clock time.
+//!
+//! Every run watches the files it reached, a failed one too (ADR-0081): a
+//! scene broken at startup is reported and watched rather than ending the
+//! process, and a failed reload watches the libraries and scripts it got to,
+//! the broken one and any not written yet included, so fixing or creating
+//! one reruns.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,28 +21,23 @@ use notify_debouncer_mini::{new_debouncer, DebouncedEventKind};
 
 use crate::commands::OutputFormat;
 use crate::diagnostics::{catch_panic, CliError};
-use crate::SimSource;
+use crate::ops::{ResolvedRun, Response, RunRequest};
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
-pub fn run(
-    game: &crate::Game,
-    scene: &Path,
-    seed: u64,
-    ticks: u64,
-    assets_dir: &Path,
-    format: OutputFormat,
-) -> ExitCode {
-    if ticks == 0 {
-        CliError::invalid_ticks(ticks).print(format.is_json());
-        return ExitCode::FAILURE;
-    }
+pub fn run(game: &crate::Game, request: RunRequest, format: OutputFormat) -> ExitCode {
+    // A bad argument (`--ticks 0`) isn't an edit away from working: it
+    // ends the process, as it does without `--watch`.
+    let run = match request.resolve(game) {
+        Ok(run) => run,
+        Err(e) => {
+            e.print(format.is_json());
+            return ExitCode::FAILURE;
+        }
+    };
+    let scene_dir = watch_dir(&run.scene);
 
-    let mut watch_paths =
-        match build_run_and_print(game, scene, seed, ticks, assets_dir, format, "run") {
-            Ok(paths) => paths,
-            Err(()) => return ExitCode::FAILURE,
-        };
+    let mut watch_paths = build_run_and_print(game, &run, format, "run");
 
     // Created once and kept alive for the whole `watch` session — never
     // dropped/recreated per iteration. Dropping it around each rerun (the
@@ -64,32 +65,39 @@ pub fn run(
             if watched_dirs.contains(&dir) {
                 continue;
             }
-            if let Err(e) = debouncer.watcher().watch(&dir, RecursiveMode::NonRecursive) {
-                CliError::new(
-                    "WATCH_INIT_ERROR",
-                    format!("failed to watch '{}': {e}", dir.display()),
-                )
-                .print(format.is_json());
-                return ExitCode::FAILURE;
+            match debouncer.watcher().watch(&dir, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    watched_dirs.insert(dir);
+                }
+                // A library or script in a directory that doesn't exist
+                // yet can't be watched; it's tried again after the next
+                // rerun. The scene's own directory must be watchable, or
+                // nothing would ever rerun.
+                Err(e) if dir == scene_dir || dir.exists() => {
+                    CliError::new(
+                        "WATCH_INIT_ERROR",
+                        format!("failed to watch '{}': {e}", dir.display()),
+                    )
+                    .print(format.is_json());
+                    return ExitCode::FAILURE;
+                }
+                Err(_) => {}
             }
-            watched_dirs.insert(dir);
         }
 
-        let canonical: HashSet<PathBuf> =
-            watch_paths.iter().filter_map(|p| canonicalize(p)).collect();
+        let keys: HashSet<PathBuf> = watch_paths.iter().map(|p| watch_key(p)).collect();
 
         // Signals that the watcher is armed and edits from here on will be
         // observed — without this, a caller (or a test) editing a file
         // immediately after the "run"/"reload" line races the `watch()`
         // calls above and can miss the very next edit.
-        print_watching_event(format, &canonical);
+        print_watching_event(format, &keys);
 
         let changed = loop {
             match rx.recv() {
                 Ok(Ok(events)) => {
                     let hit = events.iter().any(|e| {
-                        e.kind == DebouncedEventKind::Any
-                            && canonicalize(&e.path).is_some_and(|p| canonical.contains(&p))
+                        e.kind == DebouncedEventKind::Any && keys.contains(&watch_key(&e.path))
                     });
                     if hit {
                         break true;
@@ -105,61 +113,41 @@ pub fn run(
             return ExitCode::SUCCESS;
         }
 
-        match build_run_and_print(game, scene, seed, ticks, assets_dir, format, "reload") {
-            Ok(paths) => watch_paths = paths,
-            Err(()) => {
-                // A reload error is reported (see build_run_and_print) but
-                // must never kill the loop — keep watching the same paths
-                // and wait for the next edit to fix it.
-            }
-        }
+        // A failed reload is reported (see build_run_and_print) but never
+        // ends the loop: it watches what it reached and waits for the edit
+        // that fixes it.
+        watch_paths = build_run_and_print(game, &run, format, "reload");
     }
 }
 
-/// Builds+runs `scene` once, prints a `{"event": event_name, ...}` line
-/// (success or structured error), and on success returns the full set of
-/// paths to watch (the scene file plus every distinct script and prefab
-/// file it loaded).
+/// Builds+runs the scene once, prints a `{"event": event_name, ...}` line
+/// (success or structured error), and returns the paths to watch: the
+/// scene file plus every script and prefab file the run reached, whether
+/// it succeeded or not.
 fn build_run_and_print(
     game: &crate::Game,
-    scene: &Path,
-    seed: u64,
-    ticks: u64,
-    assets_dir: &Path,
+    run: &ResolvedRun,
     format: OutputFormat,
     event_name: &str,
-) -> Result<Vec<PathBuf>, ()> {
+) -> Vec<PathBuf> {
+    let mut reached = Vec::new();
     // A panic is one more failed run: report it and keep watching.
-    let run = catch_panic(|| {
-        game.run_and_dump_with_watch_paths(
-            SimSource::Scene(scene.to_path_buf()),
-            seed,
-            ticks,
-            assets_dir,
-        )
-    });
-    match run.and_then(|result| result) {
-        Ok((world, mut paths)) => {
-            paths.push(scene.to_path_buf());
+    let result = catch_panic(|| game.run_resolved(run.clone(), &mut reached));
+    reached.push(run.scene.clone());
+    match result.and_then(|result| result) {
+        Ok(response) => {
             if format.is_json() {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "event": event_name,
-                        "status": "ok",
-                        "scene": scene.display().to_string(),
-                        "seed": seed,
-                        "ticks": ticks,
-                        "world": world,
-                    })
-                );
+                let mut json = response.into_json();
+                json["event"] = event_name.into();
+                println!("{json}");
             } else {
                 println!(
-                    "[{event_name}] ran '{}' for {ticks} ticks at seed {seed}",
-                    scene.display()
+                    "[{event_name}] ran '{}' for {} ticks at seed {}",
+                    run.scene.display(),
+                    run.ticks,
+                    run.seed
                 );
             }
-            Ok(paths)
         }
         Err(e) => {
             if format.is_json() {
@@ -176,9 +164,9 @@ fn build_run_and_print(
             } else {
                 println!("[{event_name}] error[{}]: {}", e.code, e.message);
             }
-            Err(())
         }
     }
+    reached
 }
 
 fn print_watching_event(format: OutputFormat, paths: &HashSet<PathBuf>) {
@@ -199,19 +187,25 @@ fn print_watching_event(format: OutputFormat, paths: &HashSet<PathBuf>) {
 /// editor save patterns which replace the inode (temp-file + rename) still
 /// trigger an event — watching the file itself would miss those.
 fn watch_dirs(paths: &[PathBuf]) -> HashSet<PathBuf> {
-    paths
-        .iter()
-        .filter_map(|p| p.parent().map(Path::to_path_buf))
-        .map(|dir| {
-            if dir.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                dir
-            }
-        })
-        .collect()
+    paths.iter().map(|p| watch_dir(p)).collect()
 }
 
-fn canonicalize(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok()
+fn watch_dir(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// What a watched path and an event's path are compared by: the canonical
+/// path, or for a file that doesn't exist (not written yet, or just
+/// deleted) its canonical directory joined with its name.
+fn watch_key(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    match (std::fs::canonicalize(watch_dir(path)), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
 }

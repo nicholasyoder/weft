@@ -25,6 +25,7 @@ hecs.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 toml.workspace = true
 rand.workspace = true
 clap.workspace = true
@@ -38,3 +39,9 @@ winit.workspace = true
 assert_cmd.workspace = true
 predicates.workspace = true
 image.workspace = true
+# The CLI-vs-MCP parity test (tests/parity.rs) drives the MCP server in
+# process. A dev-dependency cycle (engine-mcp depends on this crate) is
+# fine: integration tests link the one, non-test build of this library.
+engine-mcp = { path = "../engine-mcp" }
+rmcp = { workspace = true, features = ["server", "client"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }

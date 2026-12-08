@@ -389,8 +389,8 @@ async fn structured_errors_survive_the_mcp_boundary() {
 }
 
 /// Probes what happens when `rmcp`'s own JSON-schema deserialization
-/// rejects a call *before* a tool body runs — `RunParams.scene` is
-/// required, so an empty arguments object never reaches `WeftServer::run`
+/// rejects a call *before* a tool body runs — `RenderRequest.to` is
+/// required, so an empty arguments object never reaches the `render` tool
 /// at all. `WeftServer::call_tool` (see its doc comment) intercepts this
 /// shape and re-wraps it as a `CliError`, so it should look exactly like
 /// any other tool-body failure to a caller.
@@ -399,7 +399,7 @@ async fn missing_required_field_is_rejected_before_the_tool_body_runs() {
     let client = connect().await;
 
     let result = client
-        .call_tool(CallToolRequestParams::new("weft_run").with_arguments(args(json!({}))))
+        .call_tool(CallToolRequestParams::new("weft_render").with_arguments(args(json!({}))))
         .await
         .unwrap();
     assert_eq!(result.is_error, Some(true), "{result:?}");
@@ -407,7 +407,7 @@ async fn missing_required_field_is_rejected_before_the_tool_body_runs() {
     assert_eq!(error["code"], "INVALID_PARAMS");
     let message = error["message"].as_str().unwrap();
     assert!(
-        message.contains("scene"),
+        message.contains("`to`"),
         "expected the rejection message to mention the missing field, got: {message}",
     );
 

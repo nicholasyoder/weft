@@ -34,7 +34,8 @@ pub struct Game {
     /// against.
     pub systems: fn() -> SystemRegistry,
     /// Used when a scene-taking command is given no scene: the positional
-    /// `scene` of `run`/`render`/`mix`/`play` becomes optional, and
+    /// `scene` of `run`/`render`/`mix`/`play` (and MCP's `scene` on
+    /// `weft_run`/`weft_render`/`weft_mix`) becomes optional, and
     /// `test`/`inspect` default to this scene instead of the `basic`
     /// scenario. Setting it also makes a bare invocation (no subcommand, or
     /// flags only) mean `play` — what a game's own binary wants by default.

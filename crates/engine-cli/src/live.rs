@@ -2,10 +2,11 @@
 //! (`run`/`test`/`inspect`/`replay`), this doesn't batch-execute a fixed
 //! tick budget — it opens a window and drives a fixed-timestep accumulator
 //! against wall-clock time, reading live keyboard state into
-//! `engine_core::Input` (see ADR-0010) each frame. `play` takes
-//! caller-supplied registries (like `engine_scene::load` already does),
-//! the same `Game` registries `SimSource::build` loads scenes against, so a
-//! game binary plays its own components and systems (ADR-0029).
+//! `engine_core::Input` (see ADR-0010) each frame. `play` builds its `Sim`
+//! through `SimSource`, as every batch command does (ADR-0081), with the
+//! `Game`'s registries, so a game binary plays its own components and
+//! systems (ADR-0029) and a live session starts from exactly the world
+//! `inspect` dumps at tick 0.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, MouseButton, MouseDelta};
 use engine_render::WindowRenderer;
-use engine_scene::{ComponentRegistry, SystemRegistry};
+use engine_scene::ComponentRegistry;
 use engine_script::ScriptHost;
 use winit::application::ApplicationHandler;
 use winit::event::{
@@ -27,6 +28,8 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::diagnostics::CliError;
 use crate::frame_times::{FrameTimeLog, FrameTimesSummary};
+use crate::sim::{Built, SimSource};
+use crate::Game;
 
 /// What a `play` session that ended cleanly has to report.
 #[derive(Debug, Clone)]
@@ -40,26 +43,25 @@ pub struct PlaySummary {
 /// Loads `scene`, opens a window, and runs it live until the window is
 /// closed, Escape is pressed, or (if set) `max_ticks` is reached — the
 /// non-interactive escape hatch that makes this command testable in CI/a
-/// headless sandbox without a human at the keyboard. Relative script
-/// paths resolve against `script_root` when given (a packaged game,
-/// ADR-0044), else the working directory. `frame_times` is whether a line
-/// of frame times goes to stderr every second, and whether frames are
-/// timed on the GPU too (ADR-0075).
+/// headless sandbox without a human at the keyboard. The scene loads
+/// against `game`'s registries, and relative script paths resolve against
+/// its `script_root` when it has one (a packaged game, ADR-0044), else the
+/// working directory. `frame_times` is whether a line of frame times goes
+/// to stderr every second, and whether frames are timed on the GPU too
+/// (ADR-0075).
 #[allow(clippy::too_many_arguments)]
 pub fn play(
+    game: &Game,
     scene: &Path,
     seed: u64,
     assets_dir: &Path,
-    components: &ComponentRegistry,
-    systems: &SystemRegistry,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     backends: wgpu::Backends,
     max_ticks: Option<u64>,
-    script_root: Option<&Path>,
     (frame_times, gpu_times): (bool, bool),
 ) -> Result<PlaySummary, CliError> {
-    let (sim, dumpers, host) = build(scene, seed, assets_dir, components, systems, script_root)?;
+    let (sim, dumpers, host) = build(game, scene, seed, assets_dir)?;
+    let components = &(game.components)();
 
     let event_loop =
         EventLoop::new().map_err(|e| CliError::play_event_loop_failed(&e.to_string()))?;
@@ -109,8 +111,9 @@ pub fn play(
 /// split out from `play` itself so it's testable without a window/event
 /// loop (see `tests::assets_dir_is_inserted` below).
 ///
-/// `AssetsDir` must be inserted here, the same as `SimSource::build` does
-/// for every batch command (`crates/engine-cli/src/lib.rs`) — without it,
+/// It builds through `SimSource::build_with_scripts`, as every batch
+/// command does (ADR-0081), so the two can't drift: that inserts
+/// `AssetsDir` and settles `Grounded` placements. Without `AssetsDir`,
 /// `animation_step`/`audio_step` both silently no-op every tick (by
 /// design, see ADR-0015/ADR-0016), so a live `play` session would never
 /// actually animate anything or play any sound at all, even with a
@@ -120,21 +123,17 @@ pub fn play(
 /// device availability — masked because no test ever ran the live loop
 /// against a real device and listened.
 fn build(
+    game: &Game,
     scene: &Path,
     seed: u64,
     assets_dir: &Path,
-    components: &ComponentRegistry,
-    systems: &SystemRegistry,
-    script_root: Option<&Path>,
 ) -> Result<(Sim, Vec<ComponentDumper>, Option<ScriptHost>), CliError> {
-    let (mut sim, dumpers) = engine_scene::load(scene, seed, components, systems)
-        .map_err(|e| CliError::from_scene_error(scene, &e))?;
-    let host = crate::build_script_host(&sim, script_root)?;
-
-    sim.resources
-        .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
-    engine_scene::settle_on_ground(&mut sim, scene)
-        .map_err(|e| CliError::from_scene_error(scene, &e))?;
+    let Built {
+        mut sim,
+        dumpers,
+        host,
+        ..
+    } = SimSource::Scene(scene.to_path_buf()).build_with_scripts(game, seed, assets_dir)?;
 
     // Opens the real audio device once, up front — doesn't need
     // `ActiveEventLoop` the way the window does, so there's no need to
@@ -529,15 +528,11 @@ mod tests {
     /// `Resources` lookup after `build` returns.
     #[test]
     fn assets_dir_is_inserted() {
-        let components = crate::testbed::components();
-        let systems = crate::testbed::systems();
         let (sim, _dumpers, _host) = build(
+            &crate::testbed::game(),
             Path::new("tests/fixtures/scenes/basic.toml"),
             1,
             Path::new("assets"),
-            &components,
-            &systems,
-            None,
         )
         .unwrap();
 
@@ -548,15 +543,11 @@ mod tests {
     }
 
     fn basic_sim() -> Sim {
-        let components = crate::testbed::components();
-        let systems = crate::testbed::systems();
         build(
+            &crate::testbed::game(),
             Path::new("tests/fixtures/scenes/basic.toml"),
             1,
             Path::new("assets"),
-            &components,
-            &systems,
-            None,
         )
         .unwrap()
         .0

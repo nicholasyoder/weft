@@ -1,61 +1,29 @@
-use std::path::Path;
 use std::process::ExitCode;
 
-use crate::commands::OutputFormat;
+use crate::commands::{finish, OutputFormat, Print};
+use crate::ops::{RenderRequest, RenderResponse};
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    game: &crate::Game,
-    scene: &Path,
-    to: &Path,
-    assets_dir: &Path,
-    seed: u64,
-    ticks: u64,
-    (width, height): (u32, u32),
-    repeat: engine_render::FrameRepeat,
-    format: OutputFormat,
-) -> ExitCode {
-    if ticks == 0 {
-        crate::diagnostics::CliError::invalid_ticks(ticks).print(format.is_json());
-        return ExitCode::FAILURE;
-    }
-
-    let size = (width, height);
-    match game.render_scene_timed(scene, seed, ticks, size, assets_dir, to, repeat) {
-        Ok(report) => {
-            if format.is_json() {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "status": "ok",
-                        "scene": scene.display().to_string(),
-                        "to": to.display().to_string(),
-                        "width": width,
-                        "height": height,
-                        "stats": report,
-                    })
-                );
-            } else {
-                let stats = &report.stats;
-                println!(
-                    "rendered '{}' ({width}x{height}) to '{}': {} drawables in {} draws ({} culled), {} shadow draws over {} views",
-                    scene.display(),
-                    to.display(),
-                    stats.drawables,
-                    stats.main.draws,
-                    stats.main.culled,
-                    stats.shadow.draws,
-                    stats.shadow.views,
-                );
-                println!("{}", timing_line(&report.timing));
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            e.print(format.is_json());
-            ExitCode::FAILURE
-        }
-    }
+pub fn run(game: &crate::Game, request: RenderRequest, format: OutputFormat) -> ExitCode {
+    finish(
+        game.render_op(request),
+        format,
+        Print::JsonOr(|r: &RenderResponse| {
+            let stats = &r.report.stats;
+            println!(
+                "rendered '{}' ({}x{}) to '{}': {} drawables in {} draws ({} culled), {} shadow draws over {} views",
+                r.scene.display(),
+                r.width,
+                r.height,
+                r.to.display(),
+                stats.drawables,
+                stats.main.draws,
+                stats.main.culled,
+                stats.shadow.draws,
+                stats.shadow.views,
+            );
+            println!("{}", timing_line(&r.report.timing));
+        }),
+    )
 }
 
 /// `render`'s human-readable times: the measured frames' medians.
