@@ -48,6 +48,14 @@ sun_scatter = 0.3
 # 34.2 degrees in the map's frame (the map's brightest texels, as for the
 # campsite's P12). Walking up the trail (toward -Z) the sun is behind and
 # to the right. Change both together if the map is rotated or swapped.
+#
+# Intensity 9: on level ground the sun gives 6.7 to the sky's 1.5 (the
+# map's irradiance on an upward plane, lighting clamp included), 4.4 to 1,
+# a clear midday's ratio. The map's own sun is clipped, so it can't say.
+# Image-based lighting sees the whole sky from under the firs too, so
+# this also stands in for the canopy shading the floor's sky. Raised from
+# 5 (2.5 to 1, an overcast ratio: a flat, milky floor and grey crowns)
+# with the exposure lowered to match (P28).
 [[entity]]
 name = "sun"
 [entity.components.Transform]
@@ -55,7 +63,7 @@ name = "sun"
 type = "directional"
 direction = [-0.5548, -0.7420, -0.3775]
 color = [1.0, 0.96, 0.9]
-intensity = 5.0
+intensity = 9.0
 casts_shadow = true
 
 # The player starts at the bottom of the trail, facing up it.
@@ -75,7 +83,9 @@ pitch = 0.0
 step_height = 0.25
 
 # Far reaches past the hill's far corner from anywhere on it; the sun's
-# shadows reach 100 m (the default).
+# shadows reach 100 m (the default). Exposure: the sunlit floor a quarter
+# of a stop brighter than at the sun's old 5 and -0.5, the shade and the
+# sky 0.4 stops darker (P28).
 [[entity]]
 name = "camera"
 [entity.components.Transform]
@@ -84,7 +94,7 @@ position = [0.45, 2.43, 185.05]
 target = [0.33, 2.43, 184.06]
 fov_y_degrees = 60.0
 far = 500.0
-exposure = -0.5
+exposure = -0.9
 [entity.components.FirstPersonCamera]
 
 # The hillside, from hillside.toml. Each prefab is in world coordinates.
