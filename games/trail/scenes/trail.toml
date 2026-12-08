@@ -44,6 +44,17 @@ base_height = 0.0
 start_distance = 20.0
 sun_scatter = 0.3
 
+# Wind (ADR-0082): a gentle daytime breeze from the north-west, toward
+# the south-east (+x, +z), across the slope. Strength 0.3 of the strongest
+# wind the plants' Sways are tuned for (hillside.py's SWAY): a big fir's
+# crown leans ~0.3 m and rocks slowly, the ferns and grass stir, and the
+# gusts (a gust field 40 m across, moving 6 m/s downwind) come and go
+# over the hill, the calm between them half as strong.
+[environment.wind]
+strength = 0.3
+direction = [0.8, 0.6]
+gust = 0.5
+
 # Points away from the HDRI's sun disc: 47.9 degrees up, at atan2(z, x) =
 # 34.2 degrees in the map's frame (the map's brightest texels, as for the
 # campsite's P12). Walking up the trail (toward -Z) the sun is behind and

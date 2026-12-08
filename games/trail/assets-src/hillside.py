@@ -156,6 +156,27 @@ MOSS_SOONER = 4.0
 # Dead branches on the floor: dry_branches_medium_01's kit (0.8-1.3 m).
 BRANCHES = ["dry_branches_medium_01_a", "dry_branches_medium_01_b", "dry_branches_medium_01_c"]
 BRANCH_CULL = 20.0
+# Wind sway (ADR-0082): how each plant bends in the scene's
+# [environment.wind], as a `Sway` (base, height, bend, flutter,
+# frequency), in its kit mesh's metres before its scale. `bend` and
+# `flutter` are at the strongest wind (strength 1); trail.toml's breeze
+# is a fraction of that. A fir's trunk is rooted for its first 1.5 m and
+# its crown rocks slowly, ~6% of its height at full strength; saplings,
+# ferns and grass move more for their size and faster. The heights are
+# the kit libraries' bounds' tops. Moss, rocks and deadwood don't sway.
+SWAY = {
+    "fir_tree_01_a_LOD0": (1.5, 17.3, 1.05, 0.12, 0.22),
+    "fir_tree_01_b_LOD0": (1.5, 12.5, 0.8, 0.1, 0.26),
+    "fir_tree_01_c_LOD0": (1.5, 12.9, 0.8, 0.1, 0.26),
+    "fir_sapling_a": (0.0, 1.29, 0.16, 0.03, 0.6),
+    "fir_sapling_b": (0.0, 0.95, 0.12, 0.025, 0.65),
+    "fir_sapling_c": (0.0, 0.74, 0.1, 0.02, 0.7),
+    "fern_02_a": (0.0, 0.26, 0.07, 0.025, 0.9),
+    "fern_02_b": (0.0, 0.4, 0.1, 0.03, 0.8),
+    "fern_02_c": (0.0, 0.32, 0.08, 0.03, 0.85),
+    "fern_02_d": (0.0, 0.2, 0.05, 0.02, 0.95),
+    "grass": (0.0, 0.3, 0.08, 0.02, 1.1),
+}
 TREAD_CLEAR = 0.95       # no grass within this of the trail's centre line
 COVER_NEAR = 12.0        # full density within this of the trail
 COVER_FAR = 1.0          # and this much of it further out
@@ -509,6 +530,13 @@ def underside(points, cell, reach, depth):
     feet = [[round(float(v), 3) for v in lowest[k]] for k in sorted(lowest)]
     assert 0 < len(feet) <= 64, len(feet)
     return feet
+
+
+def sway(name):
+    """The `Sway` component for `name`'s meshes (SWAY)."""
+    base, height, bend, flutter, frequency = SWAY[name]
+    return (f"components.Sway = {{ base = {f(base, 2)}, height = {f(height, 2)}, bend = {f(bend, 3)}, "
+            f"flutter = {f(flutter, 3)}, frequency = {f(frequency, 2)} }}")
 
 
 def ring(radius):
@@ -893,6 +921,7 @@ def main():
             f"[[prefab.{short}.part]]",
             'name = "tree"',
             f'prefab = "{name}"',
+            sway(name),
             f"[[prefab.{short}.part]]",
             'name = "trunk"',
             "components.Transform = { position = [0.0, 1.5, 0.0] }",
@@ -935,7 +964,7 @@ def main():
         L.append(
             f'  {{ name = "sapling{i:04d}", prefab = "{variant}", components.Transform = {{ position = {vec((x, 0.0, z))}, '
             f"rotation = {vec(yaw_quat(yaw), 5)}, scale = {vec((scale, scale, scale))} }}, "
-            f"components.Grounded = {{ feet = {toml_value(ring(SAPLING_FOOT))}, sink = 0.02 }} }},"
+            f"components.Grounded = {{ feet = {toml_value(ring(SAPLING_FOOT))}, sink = 0.02 }}, {sway(variant)} }},"
         )
     L.append("]")
     # The ferns, one instanced scatter per variant (ADR-0078): thousands
@@ -958,6 +987,7 @@ def main():
             "[[prefab.ferns.part]]",
             f'name = "{variant}"',
             f'prefab = "{variant}"',
+            sway(variant),
             "components.Scatter = { placements = [",
             *fern_rows[variant],
             "] }",
@@ -1173,6 +1203,7 @@ def main():
                 "[[prefab.groundcover.part]]",
                 f'name = "{variant}"',
                 f'prefab = "{variant}"',
+                *([sway("grass")] if kind == "grass" else []),
                 "components.Scatter = { placements = [",
                 *rows[variant],
                 "] }",
