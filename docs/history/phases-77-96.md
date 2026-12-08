@@ -129,3 +129,30 @@ The median frame is 16.7 ms throughout the walk. The seconds that drop a frame o
 - `lod` tests updated: a cascade never casts finer than the camera's level, nor crossfades; the main view's levels are compared without the sun's shadows.
 - Screenshots: [`shadow-lod-before`](../../games/trail/screenshots/2026-12-07-shadow-lod-before.jpg) → [`shadow-lod`](../../games/trail/screenshots/2026-12-07-shadow-lod.jpg), and `-switchback`, `-down`, `-top`, `-tread` of each, the same cameras and build. The campsite's and the alley's goldens are unchanged.
 - Gate: `cargo nextest run` on `engine-render`, `engine-cli`, `engine-mcp`, `campsite`, `alley`, `trail` and `sandbox`, doc-tests for `engine-render`, clippy `-D warnings` and fmt are clean.
+
+## Phase 82 — Only sync what changed — **done** (2026-12-07)
+
+**Goal**: the "Trail M2 blockers" item "Only sync what changed": a still world costs nothing to sync into the renderer, and one changing drawable stops rebuilding every frame table (*trail P19, P22*; review §4 4.1). See [ADR-0077](../decisions/0077-change-stamps-in-the-ecs-and-a-sync-that-skips-what-nothing-wrote.md).
+
+- **Change stamps in the ECS**: hecs 0.10.5 vendored at `vendor/hecs` and patched in, with a structure stamp per archetype and a stamp per column and per row, replaced by every way of handing a component out mutably or writing it (`vendor/hecs/WEFT.md`). Never in a dump; the sim doesn't read them. — **done**
+- **The sync skips what nothing wrote**: when no drawn archetype's stamps moved it returns at once; otherwise only rows handed out since the last sync are compared (ADR-0058's bit-for-bit comparison). A first version with column stamps only left one moving fir costing the whole 12,000-entity archetype (4.7 ms), so rows got stamps too. — **done**
+- **What's derived follows only what changed**: `prepare` visits only rebuilt drawables; the pipelines the drawables need are kept and grown, not found again every frame (that was ~1.2 ms of `prepare`); the frame's tables are patched in place when a rebuilt drawable keeps its material and classes (a mover), else rebuilt as before; the joint and terrain sweep runs only after a sync that could have dropped one. — **done**
+- **Found on the way**: in `play`, the trail's standing first-person capsule settles by a fraction of a millimetre every tick, so the camera never holds still and every view re-culls every frame (`cull` ~2.1 ms standing in a window, against 0.2 offscreen). — **not addressed** (the controller)
+- **Not done**: the views' memos still scan every drawable's stamp when anything changed, and the draw buffers are still copied and uploaded whole every frame (review 4.1's second half; ~0.2 ms of `cull` on the trail). The asset caches' eviction thrash (review 4.2) is untouched. — **deferred**
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720, the trail's start view, medians of 30 frames on a reused context; milliseconds, before → after):
+
+| | extract | prepare | cull | ui (sweep) | render CPU before submit |
+|---|---|---|---|---|---|
+| `render --frames 30`, standing | 4.47 → 0.008 | 1.49 → 0.033 | 0.29 → 0.18 | 0.14 → 0 | 6.8 → 0.3 |
+| `render --frames 30 --moving` | 4.62 → 0.011 | 1.51 → 0.044 | 2.0 → 2.2 | 0.27 → 0 | 8.5 → 2.4 |
+| one fir moving every frame (temporary bench) | 4.90 → 0.10 | 2.60 → 0.04 | 0.46 → 0.38 | | 8.7 → 1.2 (w/o readback) |
+| `trail play`, standing, 900 ticks | 4.67 → 0.012 | 1.86 → 0.02 | 2.1 → 2.1 | 0.20 → 0 | 9.0 → 2.4 |
+
+The GPU frame and the image don't change. The alley in `play`: extract 0.40 → 0.06, prepare 0.15 → 0.03; the campsite (few drawables) is unchanged at ~0.02.
+
+**Definition of done**:
+- New `crates/engine-core/tests/change_stamps.rs`: reading marks nothing; each single-entity write (`get`, `query_one_mut`, an entity reference, a replacing insert, a query reaching one row, `get_unchecked`) marks its row and column only; a query or a mutable column marks every row; a row's stamp moves with it on a swap-remove; spawning, moving, despawning and clearing replace the structure stamp; two worlds never share a stamp.
+- `engine-render`'s `kept_drawables` test also writes through `query_mut`, an entity reference, a whole-component insert and a mutable column, and hands every `Transform` out without writing any; a reused context draws each frame as a fresh one does, with the same stats.
+- Renders of the campsite (ticks 60, 300), the alley (60, 720) and the trail (the start, three more cameras, and `--frames 10 --moving`) byte-identical to the previous binary's, with identical `stats`; `inspect` dumps of all three at tick 300 byte-identical.
+- Gate: `cargo nextest run` on `engine-core`, `engine-render`, `engine-cli`, `engine-mcp`, `campsite`, `alley`, `trail` and `sandbox`, doc-tests, clippy `-D warnings` and fmt are clean; hecs's own tests pass on the vendored copy.
