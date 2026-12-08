@@ -14,7 +14,28 @@ use serde_json::Value;
 /// `mix_demo.toml` uses.
 const CLIP: &str = "8177c945026317eac5e844ce58204a1e81037b48f8d709a5f3c4ab94cd01b917";
 
-fn scratch_dir() -> PathBuf {
+/// A scratch directory under the system temp dir, removed when the test
+/// that made it passes (a package holds a copy of the ~160 MB debug
+/// binary, so leaving them behind fills `/tmp` within a few runs). A
+/// failing test keeps its directory for a look.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn scratch_dir() -> Scratch {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -23,7 +44,7 @@ fn scratch_dir() -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch(dir)
 }
 
 /// Runs `binary` with `args` in `cwd`; `Ok(stdout JSON)` on success,
