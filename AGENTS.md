@@ -135,10 +135,12 @@ A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot
                  "ground_albedo": [r, g, b] | null,
                  "haze": {"density": 0.0, "height_falloff": 0.0, "base_height": 0.0,
                           "start_distance": 0.0, "color": "sky" | [r, g, b],
-                          "sun_scatter": 0.0, "sun_anisotropy": 0.7}},
+                          "sun_scatter": 0.0, "sun_anisotropy": 0.7},
+                 "wind": {"strength": 0.0, "direction": [1.0, 0.0], "gust": 0.5,
+                          "gust_size": 40.0, "gust_speed": 6.0}},
  "audio": {"master": 1.0, "music": 1.0, "sfx": 1.0}}
 ```
-`environment` and `audio` are the live `[environment]`/`[audio]` settings at that tick, so a system's writes (a day cycle's `map_blend`) show here and `engine test` diffs them. They are always present with every field, defaults included, even when the scene has no table. `f32` values widen to `f64` (`0.35` prints as `0.3499999940395355`), the same as components. To write a dumped environment back as `[environment]`, drop the `null` keys and, with a `map`, drop `sky_color`/`ground_color`/`intensity`; `haze` goes back as an `[environment.haze]` table as it is ([below](#distance-haze)).
+`environment` and `audio` are the live `[environment]`/`[audio]` settings at that tick, so a system's writes (a day cycle's `map_blend`) show here and `engine test` diffs them. They are always present with every field, defaults included, even when the scene has no table. `f32` values widen to `f64` (`0.35` prints as `0.3499999940395355`), the same as components. To write a dumped environment back as `[environment]`, drop the `null` keys and, with a `map`, drop `sky_color`/`ground_color`/`intensity`; `haze` and `wind` go back as `[environment.haze]` and `[environment.wind]` tables as they are ([below](#distance-haze), [wind](#wind-sway)).
 
 **MCP**: each tool's `structuredContent` is exactly that same JSON object (`CallToolResult::structured`) — an agent reading a `weft_run` response sees the identical shape a CLI `--format json` caller would.
 
@@ -319,6 +321,33 @@ sun_anisotropy = 0.7      # its Henyey-Greenstein lobe, strictly between -1 and 
 - The world dump's `environment.haze` always has all seven keys, and a system can write it (a day cycle thinning the haze), like the rest of `[environment]`.
 - With `density = 0` a frame is byte-identical to one rendered before haze existed. With it on, the main pass costs ~0.3–0.9 ms more at 1280×720 on the trail.
 - Failures: `SCENE_PARSE_ERROR` at load for an unknown key or a `color` that isn't `"sky"` or three numbers; `RENDER_INVALID_ENVIRONMENT` at render (the message names `haze.<field>`) for a negative or non-finite value, a non-finite `base_height`, or `sun_anisotropy` outside (−1, 1).
+
+## Wind sway
+
+Meshes with a `Sway` bend in the scene's wind, rooted at their base, by the sim's time ([ADR-0082](docs/decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md)). Off by default:
+
+```toml
+[environment.wind]
+strength = 0.3            # 0 (the default: still) to 1, the strongest wind a Sway is tuned for
+direction = [0.8, 0.6]    # [x, z] it blows toward
+gust = 0.5                # 0-1: how much weaker the calm between gusts is; 0.5 by default
+gust_size = 40.0          # metres across a gust (1-10,000); 40 by default
+gust_speed = 6.0          # metres a second the gusts travel downwind; 6 by default
+
+[[entity]]
+name = "fir"
+prefab = "fir_tree_01_a_LOD0"
+components.Transform = { position = [12.0, 0.0, -40.0] }
+components.Sway = { base = 1.5, height = 17.3, bend = 1.05, flutter = 0.12, frequency = 0.22 }
+```
+
+- In the mesh's own metres, scaled by its `Transform`, at strength 1: a vertex `y` up leans downwind `bend · ((y − base) / height)²`, nothing at or below `base` moves, and `flutter` (0 by default) shakes it on its own phase at five times `frequency` (0.05–5 Hz, 0.4 by default), growing with height. `height` and `bend` are required.
+- Each entity rocks on its own phase, from where its origin stands, in gusts moving over the scene. A scatter's placement sways as an entity at it would.
+- It bends in every pass: levels of detail and their crossfade, cutouts, every shadow view, impostor cards (coherently with the mesh) and scatter placements. Light probes see the world still. The sun's far cascades bend in steps of 2, 4 and 8 ticks, so their shadows lag by at most that.
+- The time is `tick × dt`, never the wall clock: `render --ticks N` draws the same pixels every run, and another tick others. With no wind or no `Sway`, a frame is byte-identical to one rendered before wind existed. A swaying mesh's culling bounds grow by the most the strongest wind moves it, so `stats` may count it as tested where it would have been culled.
+- A `Sway` is a placement, like `Scatter`: on a multi-part instance, or on a part placing a kit's module, it reaches every entity the placement spawns (so a fir's meshes sway as one), and a part override can't set it (`SCENE_PREFAB_INSTANCE_ERROR`). Colliders don't move.
+- The world dump's `environment.wind` always has all five keys, and a system can write it.
+- Failures: `SCENE_PARSE_ERROR` for an unknown `[environment.wind]` key; `RENDER_INVALID_ENVIRONMENT` at render (the message names `wind.<field>`) for a `strength` or `gust` outside 0–1, a zero or non-finite `direction`, a `gust_size` outside 1–10,000 or a negative `gust_speed`; `SCENE_COMPONENT_ERROR` at load for a `height` that isn't positive, a `bend` or `flutter` outside [0, `height`], a non-finite `base`, a `frequency` out of range or an unknown key; `SCENE_MISSING_COMPONENT` without a `Transform` and `MeshRef`; `SCENE_COMPONENT_CONFLICT` with an `Animator`; and `RENDER_INVALID_SWAY` (`context.entity`) for the same checks, or a skinned mesh, in a world built in Rust. In Rust, set the world's time with `RenderContext::set_sim_time`.
 
 ## Moving bodies (doors, curtains, platforms)
 

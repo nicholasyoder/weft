@@ -77,7 +77,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
   - [x] **GPU jobs that outrun the driver's timeout.** The ~2 s job was the first frame's asset upload: 692 MB of textures and meshes staged into one submission, in a 256 MB visible-VRAM window (no resizable BAR) the compositor shares, so the kernel spent seconds evicting buffers. Uploads now go through `GpuQueue` in submissions of at most 16 MB, one in flight, larger writes split into row bands. The trail's first-frame `readback` went from 1,772 to 25 ms, and three renders at once gave no ring timeout (15 of 15 `--moving` runs `ok`). A frame that comes back undrawn is now `RENDER_DEVICE_LOST`. Done 2026-12-08. → [ADR-0079](docs/decisions/0079-uploads-paced-in-bounded-submissions.md), [history](docs/history/phases-77-96.md#phase-85--uploads-in-bounded-submissions--done-2026-12-08)
 
 - [ ] **Trail M3 blockers** (a bit of life; provisional):
-  - [ ] **Wind sway for foliage.** A vertex displacement by height and a wind field, for the firs, ferns and ground cover (entities and scatters alike), shadows and impostors included. *trail P17.*
+  - [x] **Wind sway for foliage.** `[environment.wind]` (off by default, in the dump) bends meshes with a `Sway` (a placement component: a fir's four meshes sway as one) by the square of their height, plus flutter, in gusts, from the sim's time; in the main pass, crossfades, cutouts, every shadow view, scatter placements and impostor cards. A `WIND` pipeline constant keeps a windless frame byte-identical; bounds grow by the most a mesh can bend; far cascades bend in staggered steps. The trail's firs, saplings, ferns and grass sway in a breeze: GPU standing +0.1–0.6 ms, walking +0.4–2.0. Done 2026-12-08; to judge in play. *trail P17.* → [ADR-0082](docs/decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md), [history](docs/history/phases-77-96.md#phase-88--wind-sway-for-foliage--done-to-judge-in-play-2026-12-08)
 
 ### Not blocking a game milestone
 
@@ -104,7 +104,7 @@ In order. Items are grouped by the game milestone they unblock ([campsite](games
 - [x] Skinned meshes that cull: moved to Now for alley M4 and done ([ADR-0065](docs/decisions/0065-skinned-meshes-cull-by-their-posed-joint-boxes.md)). *alley P54.*
 - [ ] Decals.
 - [x] Distance haze: moved to Now for trail M1 and done ([ADR-0071](docs/decisions/0071-distance-haze-as-analytic-height-fog-per-fragment.md)). *trail P10.*
-- [ ] Wind sway for foliage: moved to Now for trail M3. *trail P17.*
+- [x] Wind sway for foliage: moved to Now for trail M3 and done ([ADR-0082](docs/decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md)). *trail P17.*
 - [ ] Volumetric fog / light shafts.
 - [ ] Global illumination beyond IBL (baked lightmaps/probes, then possibly real-time).
 - [ ] Built-in mesh UVs are vertically flipped: the built-in cube and plane put UV `(0, 0)` at a face's bottom-left while texture row 0 is the image's top, so textures appear upside down compared with glTF assets. Fixing it moves every built-in-mesh golden (noted in [history](docs/history/README.md), Phase 24).

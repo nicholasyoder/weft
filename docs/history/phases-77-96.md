@@ -274,3 +274,36 @@ Three trail renders at once: all `ok` and byte-identical, `readback` 25–48 ms.
 - `engine-mcp`'s schema-rejection test now leaves out `weft_render`'s `to`, since `weft_run`'s `scene` is no longer required. Every other existing test passes unchanged.
 - ADR: [ADR-0081](../decisions/0081-one-operations-layer-for-cli-and-mcp.md).
 - Gate: `cargo nextest run --workspace` (on lavapipe), doc-tests, clippy `-D warnings` and fmt are clean.
+
+## Phase 88 — Wind sway for foliage — **done; to judge in play** (2026-12-08)
+
+**Goal**: trail M3, "wind sway for foliage" (*trail P17*). The wood stood perfectly still. Bend what opts in by height, in a scene-level wind, in every pass that draws it, from the sim's time, at no cost and byte for byte the same frame for a scene without it.
+
+- **The wind**: `[environment.wind]` (`EnvironmentSettings::wind`, `Wind` in `engine-types`): `strength` 0–1 (0, still, by default), `direction` `[x, z]`, `gust`, `gust_size`, `gust_speed`. In the world dump with all five keys; a system can write it. Unknown keys `SCENE_PARSE_ERROR`; values out of range `RENDER_INVALID_ENVIRONMENT` naming `wind.<field>`. — **done**
+- **The opt-in**: a `Sway` component (`base`, `height`, `bend`, `flutter`, `frequency`) in the mesh's metres at strength 1. Needs `Transform` and `MeshRef`, excludes `Animator`; a skinned mesh built in Rust is `RENDER_INVALID_SWAY`. A placement component, like `Scatter`: on a multi-part instance or a part placing a kit's module it reaches every entity spawned, and a part override can't set it. — **done**
+- **The bend** (`sway` in `draw_bindings.wgsl`): lean downwind by `bend · h²`, a cross-wind rock, two gust fronts moving downwind, a phase per entity origin (so a scatter's placement sways as an entity there would), flutter per vertex, and a drop that keeps a stem's length. Time is `tick × dt` (`RenderContext::set_sim_time`), modulo 4,096 s with every frequency rounded to make the wrap seamless; gust phases in `f64` on the CPU. — **done**
+- **Every pass**: main, crossfades and cutouts (`vs_main`), depth-only and cutout shadows, impostor cards bent in their sphere's space with the fragment's world position moved alike, scatter placements. Light probes see the world still. — **done**
+- **Off is byte-identical**: a `WIND` pipeline override; a pipeline is built with it only for a swaying mesh while the scene has wind, and the frame's variant key is `(msaa, haze, wind)`. Campsite and alley at ticks 60 and 720: identical PNGs and `stats` to the previous binary. — **done**
+- **Culling**: a swaying mesh's bounds grow by `Sway::reach`, the most the strongest wind moves it. — **done**
+- **Shadow layers**: a layer drawing a swaying caster is stamped with its wind, so it's redrawn when the time moves; a sun cascade's casters bend at the time held for 1, 2, 4 or 8 ticks, nearest first, staggered, so standing in the wind doesn't redraw every cascade every tick. — **done**
+- **The trail** (game side): `hillside.py`'s `SWAY` gives the firs (on the part placing the kit's module), saplings, ferns and grass a `Sway`; `trail.toml` a breeze of 0.3 toward the south-east with gusts (a big fir's crown leans ~0.3 m). — **done; to judge in play**
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720, `render --frames 30`, five cameras: start, switchback, down, top, tread; GPU medians, milliseconds; previous binary, no wind → this binary, the trail's breeze):
+
+| | standing | walking (`--moving`) | main pass | shadows walking | `cull` walking |
+|---|---|---|---|---|---|
+| start | 11.04 → 11.27 | 18.90 → 19.59 | 11.01 → 11.23 | 7.85 → 8.30 | 1.97 → 2.08 |
+| switchback | 14.97 → 15.16 | 22.22 → 23.04 | 14.93 → 15.13 | 7.26 → 7.86 | 1.86 → 1.98 |
+| down | 13.80 → 13.91 | 21.25 → 21.60 | 13.76 → 13.87 | 7.42 → 7.67 | 1.79 → 1.90 |
+| top | 13.57 → 14.20 | 22.24 → 23.44 | 13.53 → 14.16 | 8.66 → 9.27 | 2.06 → 2.19 |
+| tread | 10.08 → 10.68 | 18.73 → 20.76 | 10.04 → 10.64 | 8.65 → 10.13 | 1.88 → 2.04 |
+
+`render --frames` repeats one tick, so its standing column keeps every shadow layer, as a paused sim would. Standing in a wind that moves, the nearest cascade is redrawn every tick and the others in steps: from the per-cascade times walking (start 2.41 / 2.99 / 2.54 / 0.36, tread 2.70 / 3.53 / 3.46 / 0.45), ~4.6–5.4 ms of shadows a tick on average and 5.4–6.2 on the worst, where a still wood costs none. `trail play` couldn't be measured here: the window, opened from a non-interactive session, never drew. Screenshots: `games/trail/screenshots/2026-12-08-wind-before.jpg` → `2026-12-08-wind.jpg` (tick 60) and `-later.jpg` (tick 150), `-moved.jpg` the difference between them ×4; the same for `-tread`.
+
+**Definition of done**:
+- New `crates/engine-render/tests/wind.rs`: no wind or no `Sway` draws the same pixels (and a `Sway` whose base is above the mesh moves nothing); the wind bends a swaying mesh by the time, a breeze less than a gale, the same time the same pixels; a mesh out of view moves its shadow; a reused context follows the wind and the time (shadow layers kept and redrawn) as fresh ones do; a scatter sways as entities at its placements do, levels and crossfades included; culling allows for the bend; impostors sway and a scattered impostor sways as entities do; `RENDER_INVALID_SWAY` and `RENDER_INVALID_ENVIRONMENT` with the field named.
+- New `crates/engine-cli/tests/wind.rs` and fixture `tests/fixtures/scenes/wind.toml`: the posts bend by the tick, still air and no `Sway` draw alike, the dump carries the wind and each `Sway`, `engine test` is deterministic, a `Sway` reaches every part of its placement, and the load and render failures with stable codes.
+- Unit tests: `Wind`'s defaults and checks, `Sway`'s parsing, checks and `reach`, the cascades' stepped times.
+- The parity test reads the CLI's answer past a driver's warning on stderr (radv prints one).
+- ADR: [ADR-0082](../decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md).
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
