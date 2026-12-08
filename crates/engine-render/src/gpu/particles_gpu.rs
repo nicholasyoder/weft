@@ -1,3 +1,4 @@
+use crate::gpu::GpuQueue;
 use glam::Mat4;
 use lru::LruCache;
 
@@ -95,7 +96,7 @@ impl ParticleResources {
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         white_view: &wgpu::TextureView,
         particles: &ExtractedParticles,
         view_proj: Mat4,

@@ -15,6 +15,7 @@
 //! a batch's instances in drawable order. Hashes only find a class's
 //! number, never order anything.
 
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3, Vec4};
@@ -531,7 +532,7 @@ impl DrawBuffers {
     pub fn upload(
         slot: &mut Option<DrawBuffers>,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         layout: &wgpu::BindGroupLayout,
         frame: &FrameDraws,
     ) -> wgpu::BindGroup {

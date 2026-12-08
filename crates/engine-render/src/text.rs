@@ -4,6 +4,7 @@
 //! like `glyphon`, so the atlas/pipeline/draw-call integration stays in
 //! this crate's existing style. See ADR-0014.
 
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
 use fontdue::{Font, FontSettings};
@@ -84,7 +85,7 @@ pub(crate) struct GlyphAtlas {
 impl GlyphAtlas {
     pub fn build(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         texture_bind_group_layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         font_bytes: &[u8],

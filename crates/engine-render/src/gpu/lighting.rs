@@ -1,3 +1,4 @@
+use crate::gpu::GpuQueue;
 use glam::Vec3;
 
 use super::probes::ProbeResources;
@@ -309,12 +310,7 @@ impl LightingBindings {
 
     /// Writes the lighting uniforms and the live prefix of the light list
     /// (entries past `uniforms.count` are never read).
-    pub(super) fn write(
-        &self,
-        queue: &wgpu::Queue,
-        uniforms: &LightingUniforms,
-        list: &[GpuLight],
-    ) {
+    pub(super) fn write(&self, queue: &GpuQueue, uniforms: &LightingUniforms, list: &[GpuLight]) {
         queue.write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(uniforms));
         queue.write_buffer(&self.light_list_buffer, 0, bytemuck::cast_slice(list));
     }
@@ -435,7 +431,7 @@ impl IblResources {
     /// for whatever environment the scene has; the BRDF LUT never changes.
     /// Clamp-to-edge so the LUT's n·v = 1 and roughness = 1 edges don't
     /// wrap; cube sampling is seamless anyway.
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn new(device: &wgpu::Device, queue: &GpuQueue) -> Self {
         let slot = |label| IblSlot {
             specular: device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -486,7 +482,7 @@ impl IblResources {
     /// has its own cube, SH and cached source.
     pub(super) fn ensure(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         source: &IblSource,
         slot_b: bool,
         store: &engine_assets::AssetStore,

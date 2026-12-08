@@ -1,3 +1,4 @@
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3, Vec4};
@@ -250,7 +251,7 @@ impl ShadowResources {
     pub(super) fn frame_targets(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         lights: &Lights,
         lighting: &mut LightingBindings,
     ) -> Vec<ShadowTarget> {
@@ -295,7 +296,7 @@ impl ShadowResources {
     pub(super) fn push_local_targets(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         lights: &Lights,
         lighting: &mut LightingBindings,
         targets: &mut Vec<ShadowTarget>,

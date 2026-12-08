@@ -4,6 +4,7 @@
 //! `TIMESTAMP_QUERY` times nothing and every frame's GPU times are `None`;
 //! without `TIMESTAMP_QUERY_INSIDE_PASSES` the main pass isn't split.
 
+use crate::gpu::GpuQueue;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -100,7 +101,7 @@ pub(super) struct GpuTimer {
 }
 
 impl GpuTimer {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn new(device: &wgpu::Device, queue: &GpuQueue) -> Self {
         let features = device.features();
         let queries = features.contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
             let size = u64::from(QUERIES) * wgpu::QUERY_SIZE as u64;

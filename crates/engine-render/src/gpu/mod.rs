@@ -7,6 +7,7 @@ mod particles_gpu;
 mod pipelines;
 mod post;
 mod probes;
+mod queue;
 mod resources;
 mod shadows;
 mod sky;
@@ -45,6 +46,7 @@ use engine_core::EnvironmentSettings;
 pub(crate) use self::core::GraphicsCore;
 pub(crate) use self::lighting::MAX_LIGHTS;
 pub use self::probes::MAX_LIGHT_PROBES;
+pub(crate) use self::queue::GpuQueue;
 pub use self::shadows::{LOCAL_SHADOW_SIZE, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES};
 
 /// The offscreen output format `render_scene` reads back. The 3D passes
@@ -155,7 +157,7 @@ impl RenderContext {
             shadow_targets: 0,
             timer: GpuTimer::new(device, queue),
             msaa_supported: supported_msaa_counts(&core.adapter, device),
-            assets: AssetCaches::new(device),
+            assets: AssetCaches::new(queue),
             terrain: TerrainGpu::new(device, &shared.draw_layout, &lighting.layout),
             post: PostResources::new(device),
             ui: UiResources::new(device, queue, &shared.texture_layout)?,
@@ -226,7 +228,7 @@ impl RenderContext {
         &self.core.device
     }
 
-    pub(crate) fn queue(&self) -> &wgpu::Queue {
+    pub(crate) fn queue(&self) -> &GpuQueue {
         &self.core.queue
     }
 
@@ -348,6 +350,7 @@ fn render_offscreen(
     ctx.core.queue.submit(std::iter::once(encoder.finish()));
     cpu.submit = lap(&mut since);
     let image = readback.read(&ctx.core.device)?;
+    check_drawn(&image)?;
     cpu.readback = Some(lap(&mut since));
     cpu.total = since.duration_since(start).as_secs_f64() * 1e3;
     let gpu = match pending {
@@ -356,6 +359,25 @@ fn render_offscreen(
     };
     ctx.last_timing = Some(FrameTiming { cpu, gpu });
     Ok(image)
+}
+
+/// `RENDER_DEVICE_LOST` for a frame the GPU never drew. The tone-map pass
+/// writes an alpha of 1 over every pixel and nothing after it lowers one,
+/// so a pixel with less came back from a submission the driver dropped:
+/// a ring reset after another job ran too long (ADR-0079) gave frames of
+/// all zeros, alpha too, with no error from wgpu.
+fn check_drawn(image: &image::RgbaImage) -> Result<(), RenderError> {
+    match image.pixels().position(|p| p.0[3] != u8::MAX) {
+        None => Ok(()),
+        Some(i) => {
+            let (x, y) = (i as u32 % image.width(), i as u32 / image.width());
+            Err(RenderError::DeviceLost(format!(
+                "the frame came back undrawn (pixel {x},{y} has alpha {}): the GPU dropped its work, \
+                 most likely in a driver reset",
+                image.get_pixel(x, y).0[3]
+            )))
+        }
+    }
 }
 
 /// `RENDER_INVALID_SIZE` unless each side is from 1 to the device's
@@ -427,6 +449,92 @@ mod tests {
 
     fn context() -> RenderContext {
         RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap()
+    }
+
+    #[test]
+    fn a_frame_with_any_pixel_not_opaque_was_never_drawn() {
+        let drawn = image::RgbaImage::from_pixel(4, 3, image::Rgba([0, 0, 0, 255]));
+        assert!(check_drawn(&drawn).is_ok());
+        let undrawn = image::RgbaImage::new(4, 3);
+        let err = check_drawn(&undrawn).unwrap_err();
+        assert_eq!(err.code(), "RENDER_DEVICE_LOST");
+        let mut one = drawn.clone();
+        one.put_pixel(2, 1, image::Rgba([10, 20, 30, 0]));
+        let err = check_drawn(&one).unwrap_err();
+        assert!(err.to_string().contains("pixel 2,1"), "{err}");
+    }
+
+    #[test]
+    fn a_texture_larger_than_an_upload_chunk_lands_whole_in_bounded_submissions() {
+        let ctx = context();
+        let (device, queue) = (&ctx.core.device, &ctx.core.queue);
+        // 2048 x 2600 RGBA8 is 20.3 MB: two bands, each submitted apart.
+        let (width, height) = (2048u32, 2600u32);
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                [x as u8, (x >> 8) as u8 ^ y as u8, (y >> 8) as u8, 255]
+            })
+            .collect();
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("weft-test-banded"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let before = queue.stats();
+        queue.write_texture(
+            texture.as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let readback = copy_out(device, &mut encoder, &texture, width, height);
+        queue.submit(std::iter::once(encoder.finish()));
+        let image = readback.read(device).unwrap();
+        assert!(image.as_raw() == &pixels, "the bands didn't land in place");
+        let after = queue.stats();
+        assert!(after.chunks > before.chunks, "{after:?}");
+        assert!(after.largest <= queue::UPLOAD_CHUNK, "{after:?}");
+    }
+
+    #[test]
+    fn a_buffer_made_through_the_queue_holds_its_contents_padded_to_a_word() {
+        let ctx = context();
+        let (device, queue) = (&ctx.core.device, &ctx.core.queue);
+        let contents: Vec<u8> = (1..=10).collect();
+        let buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("weft-test-odd"),
+            contents: &contents,
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        assert_eq!(buffer.size(), 12);
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-test-odd-read"),
+            size: 12,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&buffer, 0, &read, 0, 12);
+        queue.submit(std::iter::once(encoder.finish()));
+        let bytes = resources::map_readback(device, &read).unwrap();
+        assert_eq!(bytes[..10], contents[..]);
+        assert_eq!(bytes[10..], [0, 0]);
     }
 
     fn timed_context() -> RenderContext {

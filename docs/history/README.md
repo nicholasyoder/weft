@@ -115,3 +115,4 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 82 — Only sync what changed — done (2026-12-07)](phases-77-96.md#phase-82--only-sync-what-changed--done-2026-12-07)
 - [Phase 83 — Instanced scatter — done (2026-12-07)](phases-77-96.md#phase-83--instanced-scatter--done-2026-12-07)
 - [Phase 84 — Trail: ground cover between the ferns — done; to judge in play (2026-12-07)](phases-77-96.md#phase-84--trail-ground-cover-between-the-ferns--done-to-judge-in-play-2026-12-07)
+- [Phase 85 — Uploads in bounded submissions — done (2026-12-08)](phases-77-96.md#phase-85--uploads-in-bounded-submissions--done-2026-12-08)

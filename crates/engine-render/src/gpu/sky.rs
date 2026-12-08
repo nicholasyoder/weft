@@ -1,3 +1,4 @@
+use crate::gpu::GpuQueue;
 use std::num::NonZeroUsize;
 
 use lru::LruCache;
@@ -119,7 +120,7 @@ impl SkyResources {
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         sky: Option<&SkySettings>,
         store: &engine_assets::AssetStore,
     ) -> Result<Option<wgpu::BindGroup>, RenderError> {
@@ -138,7 +139,7 @@ impl SkyResources {
     fn view_for(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         key: &SkyKey,
         store: &engine_assets::AssetStore,
     ) -> Result<wgpu::TextureView, RenderError> {
@@ -158,7 +159,7 @@ impl SkyResources {
     fn bind_group_for(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         map: &(String, f32),
         map_b: Option<&(String, f32)>,
         store: &engine_assets::AssetStore,

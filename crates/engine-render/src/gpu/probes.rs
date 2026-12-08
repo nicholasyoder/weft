@@ -18,6 +18,7 @@ use crate::drawables::{
     count_view, encode_visible, part_numbers, Drawable, DrawableCache, LodEye, WorldLod, INDEX_MASK,
 };
 use crate::error::RenderError;
+use crate::gpu::GpuQueue;
 use crate::ibl;
 use crate::terrain::TerrainGpu;
 
@@ -163,7 +164,7 @@ impl ProbeResources {
     fn begin_capture(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         probes: &[ProbeVolume],
         lighting: &mut LightingBindings,
     ) -> Vec<GpuProbe> {
@@ -189,7 +190,7 @@ impl ProbeResources {
 
     /// Uploads one capture pass's prefiltered probes: each probe's SH into
     /// `gpu_probes`, written whole, and its two cubes.
-    fn upload(&self, queue: &wgpu::Queue, filtered: &[ibl::ProbeIbl], gpu_probes: &mut [GpuProbe]) {
+    fn upload(&self, queue: &GpuQueue, filtered: &[ibl::ProbeIbl], gpu_probes: &mut [GpuProbe]) {
         for (i, probe) in filtered.iter().enumerate() {
             gpu_probes[i].sh_local = probe.sh_local;
             gpu_probes[i].sh_bounce = probe.sh_bounce;
@@ -217,7 +218,7 @@ impl ProbeResources {
     fn capture(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         draws: &CaptureDraws,
         lights: &wgpu::BindGroup,
         mut gpu_probes: Vec<GpuProbe>,

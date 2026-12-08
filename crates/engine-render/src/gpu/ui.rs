@@ -1,7 +1,7 @@
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
 use lru::LruCache;
-use wgpu::util::DeviceExt;
 
 use super::frame::color_pass;
 use super::pipelines::build_pipeline;
@@ -44,7 +44,7 @@ impl UiResources {
     /// textures `texture_layout` (the material textures' layout) binds.
     pub(super) fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         texture_layout: &wgpu::BindGroupLayout,
     ) -> Result<Self, RenderError> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -137,7 +137,7 @@ impl UiResources {
     pub(super) fn encode(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         texture_layout: &wgpu::BindGroupLayout,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
@@ -164,7 +164,7 @@ impl UiResources {
             size: [width as f32, height as f32],
             _pad: [0.0, 0.0],
         };
-        let screen_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let screen_buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("weft-ui-screen-uniform"),
             contents: bytemuck::bytes_of(&screen_uniform),
             usage: wgpu::BufferUsages::UNIFORM,
@@ -224,12 +224,12 @@ impl UiResources {
                 continue;
             }
 
-            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let vbuf = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("weft-ui-vertices"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let ibuf = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("weft-ui-indices"),
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,

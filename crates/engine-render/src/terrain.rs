@@ -16,6 +16,7 @@
 //! (`TerrainGrid`), so level 0 is exactly the surface a `kind = "terrain"`
 //! collider is.
 
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -590,20 +591,19 @@ impl TerrainGpu {
         &mut self,
         chunk: &TerrainChunk,
         level: u8,
-        device: &wgpu::Device,
+        queue: &GpuQueue,
     ) -> ChunkBuffers {
-        use wgpu::util::DeviceExt;
         let key = (chunk.geometry.key.clone(), chunk.chunk, level);
         self.meshes
             .entry(key)
             .or_insert_with(|| {
                 let data = chunk.geometry.chunk_mesh(chunk.chunk as usize, level);
-                let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let vertex = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("weft-terrain-vertices"),
                     contents: bytemuck::cast_slice(&data.vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let index = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("weft-terrain-indices"),
                     contents: bytemuck::cast_slice(&data.indices),
                     usage: wgpu::BufferUsages::INDEX,
@@ -622,7 +622,7 @@ impl TerrainGpu {
         &mut self,
         chunk: &TerrainChunk,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         store: &engine_assets::AssetStore,
         sampler: &wgpu::Sampler,
         white_view: &wgpu::TextureView,
@@ -697,14 +697,11 @@ impl TerrainGpu {
                 [layer.roughness, layer.normal_scale, layer.height_blend, 0.0],
             ];
         }
-        let params = {
-            use wgpu::util::DeviceExt;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("weft-terrain-params"),
-                contents: bytemuck::bytes_of(&uniform),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        };
+        let params = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("weft-terrain-params"),
+            contents: bytemuck::bytes_of(&uniform),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         let view = wgpu::BindingResource::TextureView;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("weft-terrain-bind-group"),
@@ -890,7 +887,7 @@ impl LayerTextures {
 /// Uploads `slices` (all one size) as a 2D array with full mip chains.
 fn upload_array(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     label: &str,
     format: wgpu::TextureFormat,
     slices: &[RgbaImage],
@@ -932,7 +929,7 @@ fn upload_array(
 }
 
 fn write_level(
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     texture: &wgpu::Texture,
     level: u32,
     layer: u32,
@@ -970,7 +967,7 @@ fn write_level(
 /// averages.
 fn upload_grid_normals(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     grid: &TerrainGrid,
 ) -> wgpu::TextureView {
     let (width, height) = (grid.columns, grid.rows);

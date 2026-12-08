@@ -1,4 +1,4 @@
-use super::{GpuFaults, DEPTH_FORMAT, HDR_FORMAT};
+use super::{GpuFaults, GpuQueue, DEPTH_FORMAT, HDR_FORMAT};
 use crate::error::RenderError;
 
 /// The MSAA sample counts the main pass can use on this device: those both
@@ -71,7 +71,7 @@ pub(crate) struct GraphicsCore {
     instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub queue: GpuQueue,
     pub faults: GpuFaults,
 }
 
@@ -146,6 +146,7 @@ impl GraphicsCore {
             .map_err(|e| RenderError::DeviceRequestFailed(e.to_string()))?;
 
         let faults = GpuFaults::watch(&device);
+        let queue = GpuQueue::new(device.clone(), queue);
         Ok(Self {
             instance,
             adapter,

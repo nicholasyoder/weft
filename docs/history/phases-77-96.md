@@ -211,3 +211,30 @@ Per camera the GPU frame rises 0.24–0.35 ms walking and 0.25–0.33 standing (
 - `scenes/hillside.toml` regenerates byte for byte; the rest of the wood is unchanged.
 - Screenshots: [`ground-cover-before`](../../games/trail/screenshots/2026-12-07-ground-cover-before.jpg) → [`ground-cover`](../../games/trail/screenshots/2026-12-07-ground-cover.jpg), and `-switchback`, `-down`, `-top`, `-tread` of each, the same cameras and build.
 - The trail's tests (with the release-only whole-trail walk and `play`), clippy and fmt are clean.
+
+
+## Phase 85 — Uploads in bounded submissions — **done** (2026-12-08)
+
+**Goal**: engine health after trail M2, "GPU jobs that outrun the driver's timeout". On 2026-12-07, trail renders hit 25 amdgpu ring timeouts, each freezing the desktop for ~2 s; find the job and fix it.
+
+- **Found**: alone, a trail render's first frame waited 1,772 ms in `readback`, its passes 13 ms. Submitting the frame's pending writes ahead of it took 1,744 ms: the whole scene's upload, 692 MB, was one GPU job. Its staging (wgpu's `CpuToGpu`) goes to the 256 MB host-visible VRAM window first (no resizable BAR); visible VRAM went 45 → 237 MB and GTT grew 1.3 GB as it spilled, and past the 19th texture every copy was ~30× slower. Under contention the job passed amdgpu's 2 s timeout. Probe captures (33–55 ms a submission on the alley), shadow layers and the impostor bake (CPU) were not it. — **done**
+- **`GpuQueue`** (`gpu/queue.rs`): every write goes through it. Past 16 MB staged, the staged bytes are submitted on their own once the chunk before is done; larger texture writes are split by layer and row band, buffer writes by chunk; `create_buffer_init` writes through it instead of mapping at creation. The frame's own submission is unchanged. — **done**
+- **Undrawn frames**: an offscreen frame with any pixel's alpha below 255 is `RENDER_DEVICE_LOST`. It explains, and now reports, the known issue of all-zero frames with `status: "ok"`; that issue and the 1-in-15 `--moving` device loss are removed from the known issues. — **done**
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720, one `render` each; milliseconds):
+
+| | before | after |
+|---|---|---|
+| trail: first frame `readback` | 1,772 | 25 |
+| trail: first frame total | 7,905 | 5,792 |
+| trail: peak visible VRAM (MB) | 237 | 109 |
+| alley: `probes` / total | 3,495 / 4,082 | 3,049 / 3,549 |
+| campsite: total | 1,133 | 1,053 |
+
+Three trail renders at once: all `ok` and byte-identical, `readback` 25–48 ms. Five rounds of three parallel `--frames 30 --moving` runs: 15 of 15 `ok`. No `ring gfx` timeout in the kernel log over the whole session. The old binary in parallel wasn't rerun, to spare the desktop.
+
+**Definition of done**:
+- New unit tests in `gpu/queue.rs`: writes within a chunk stay whole, larger ones split into row bands covering each row once with their offsets, array layers one by one, a row wider than a chunk one row at a time, buffer pieces.
+- New GPU tests in `gpu/mod.rs`: a 20 MB texture written through the queue lands byte for byte in bounded submissions; a buffer made through it holds its contents padded to a word; the undrawn-frame check.
+- Renders of the campsite, the alley and the trail byte-identical to the previous binary's.
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.

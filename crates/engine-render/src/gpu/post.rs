@@ -1,3 +1,4 @@
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
 use super::frame::color_pass;
@@ -297,7 +298,7 @@ impl PostResources {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &self,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         color_format: wgpu::TextureFormat,

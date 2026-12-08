@@ -1,9 +1,9 @@
+use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use lru::LruCache;
-use wgpu::util::DeviceExt;
 
 use super::CACHE_CAPACITY;
 use crate::batch::{draw_bind_group_layout, MaterialUniform, ViewUniform};
@@ -39,7 +39,7 @@ pub(super) type SkinnedBuffers = (wgpu::Buffer, wgpu::Buffer, u32, Arc<SkinBound
 #[allow(clippy::too_many_arguments)]
 fn write_pooled_buffer<'a, K: std::hash::Hash + Eq + Copy>(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     layout: &wgpu::BindGroupLayout,
     pool: &'a mut HashMap<K, (wgpu::Buffer, wgpu::BindGroup)>,
     entity: K,
@@ -52,7 +52,7 @@ fn write_pooled_buffer<'a, K: std::hash::Hash + Eq + Copy>(
         None => true,
     };
     if needs_new {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents,
             usage: usage | wgpu::BufferUsages::COPY_DST,
@@ -103,7 +103,7 @@ pub(super) struct SharedResources {
 }
 
 impl SharedResources {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn new(device: &wgpu::Device, queue: &GpuQueue) -> Self {
         let draw_layout = draw_bind_group_layout(device);
         let draw_stride = std::mem::size_of::<ViewUniform>()
             .max(std::mem::size_of::<MaterialUniform>())
@@ -272,11 +272,11 @@ pub(super) struct AssetCaches {
 }
 
 impl AssetCaches {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
-        let cube_buffers = upload_mesh(device, &mesh::cube());
-        let impostor_buffers = upload_mesh(device, &mesh::impostor_card());
-        let plane_buffers = upload_mesh(device, &mesh::plane());
-        let sphere_buffers = upload_mesh(device, &mesh::sphere());
+    pub(super) fn new(queue: &GpuQueue) -> Self {
+        let cube_buffers = upload_mesh(queue, &mesh::cube());
+        let impostor_buffers = upload_mesh(queue, &mesh::impostor_card());
+        let plane_buffers = upload_mesh(queue, &mesh::plane());
+        let sphere_buffers = upload_mesh(queue, &mesh::sphere());
         Self {
             cube_buffers,
             impostor_buffers,
@@ -298,7 +298,7 @@ impl AssetCaches {
     pub(super) fn prepare<'d>(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         shared: &SharedResources,
         terrain: &mut TerrainGpu,
         drawables: impl IntoIterator<Item = &'d Drawable>,
@@ -314,7 +314,7 @@ impl AssetCaches {
     fn prepare_one(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         shared: &SharedResources,
         terrain: &mut TerrainGpu,
         drawable: &Drawable,
@@ -332,7 +332,7 @@ impl AssetCaches {
                 &shared.flat_normal_view,
             )?;
             let (vertex, index, count, bounds) =
-                terrain.chunk_buffers(chunk, drawable.level, device);
+                terrain.chunk_buffers(chunk, drawable.level, queue);
             let model = drawable.transform.to_matrix();
             return Ok(Prepared {
                 model,
@@ -394,7 +394,7 @@ impl AssetCaches {
     pub(super) fn prepare_cached(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         shared: &SharedResources,
         terrain: &mut TerrainGpu,
         cache: &mut DrawableCache,
@@ -454,7 +454,7 @@ impl AssetCaches {
     fn mesh_buffers_for(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GpuQueue,
         joint_layout: &wgpu::BindGroupLayout,
         drawable: &Drawable,
         asset_store: &engine_assets::AssetStore,
@@ -481,7 +481,7 @@ impl AssetCaches {
                             &key.0,
                             &key.1,
                             key.2.as_deref(),
-                            device,
+                            queue,
                             asset_store,
                         )?;
                         self.evicted |= self.skin_cache.push(key.clone(), buffers).is_some();
@@ -522,7 +522,7 @@ impl AssetCaches {
                                 let buffers = load_mesh_buffers(
                                     hash,
                                     drawable.tangent.as_deref(),
-                                    device,
+                                    queue,
                                     asset_store,
                                 )?;
                                 self.evicted |=
@@ -563,13 +563,13 @@ pub(crate) fn cluster_bounds(each: &[WorldBounds]) -> Option<WorldBounds> {
     })
 }
 
-pub(super) fn upload_mesh(device: &wgpu::Device, data: &mesh::MeshData) -> MeshBuffers {
-    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+pub(super) fn upload_mesh(queue: &GpuQueue, data: &mesh::MeshData) -> MeshBuffers {
+    let vertex_buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weft-mesh-vertices"),
         contents: bytemuck::cast_slice(&data.vertices),
         usage: wgpu::BufferUsages::VERTEX,
     });
-    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let index_buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weft-mesh-indices"),
         contents: bytemuck::cast_slice(&data.indices),
         usage: wgpu::BufferUsages::INDEX,
@@ -586,7 +586,7 @@ pub(super) fn upload_mesh(device: &wgpu::Device, data: &mesh::MeshData) -> MeshB
 fn load_mesh_buffers(
     hash: &str,
     tangent_hash: Option<&str>,
-    device: &wgpu::Device,
+    queue: &GpuQueue,
     store: &engine_assets::AssetStore,
 ) -> Result<MeshBuffers, RenderError> {
     let bytes = store.get(hash)?;
@@ -596,16 +596,16 @@ fn load_mesh_buffers(
         None => None,
     };
     let render_mesh = mesh::from_asset(&mesh_data, tangent_data.as_ref())?;
-    Ok(upload_mesh(device, &render_mesh))
+    Ok(upload_mesh(queue, &render_mesh))
 }
 
-fn upload_skinned_mesh(device: &wgpu::Device, data: &mesh::SkinnedMeshData) -> SkinnedBuffers {
-    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+fn upload_skinned_mesh(queue: &GpuQueue, data: &mesh::SkinnedMeshData) -> SkinnedBuffers {
+    let vertex_buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weft-skinned-mesh-vertices"),
         contents: bytemuck::cast_slice(&data.vertices),
         usage: wgpu::BufferUsages::VERTEX,
     });
-    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let index_buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weft-skinned-mesh-indices"),
         contents: bytemuck::cast_slice(&data.indices),
         usage: wgpu::BufferUsages::INDEX,
@@ -627,7 +627,7 @@ fn load_skinned_mesh_buffers(
     mesh_hash: &str,
     skin_hash: &str,
     tangent_hash: Option<&str>,
-    device: &wgpu::Device,
+    queue: &GpuQueue,
     store: &engine_assets::AssetStore,
 ) -> Result<SkinnedBuffers, RenderError> {
     let mesh_bytes = store.get(mesh_hash)?;
@@ -639,7 +639,7 @@ fn load_skinned_mesh_buffers(
         None => None,
     };
     let skinned_mesh = mesh::from_skinned_asset(&mesh_data, &skin_data, tangent_data.as_ref())?;
-    Ok(upload_skinned_mesh(device, &skinned_mesh))
+    Ok(upload_skinned_mesh(queue, &skinned_mesh))
 }
 
 /// Every texture slot a material can fill, by content hash — the
@@ -685,7 +685,7 @@ impl MaterialTextures {
 /// cutout's base color.
 fn upload_rgba_texture(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     rgba: &image::RgbaImage,
     kind: mipmap::TextureKind,
     coverage_cutoff: Option<f32>,
@@ -711,7 +711,7 @@ fn upload_rgba_texture(
 /// tightly packed at 4 bytes per texel) and returns a view of all of them.
 fn upload_mip_chain(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     label: &str,
     format: wgpu::TextureFormat,
     levels: &[(u32, u32, &[u8])],
@@ -760,7 +760,7 @@ fn upload_mip_chain(
 /// `first_layer` on, each level tightly packed at `texel_bytes` a texel.
 /// The cubes (ADR-0054 and the IBL's) are six layers each.
 pub(super) fn write_square_mips<'a>(
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     texture: &wgpu::Texture,
     size: u32,
     texel_bytes: u32,
@@ -802,7 +802,7 @@ pub(super) fn write_square_mips<'a>(
 /// WebGPU core, at 4 bytes a texel.
 pub(super) fn upload_environment_map(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     map: &engine_assets::environment_map::EnvironmentMap,
 ) -> wgpu::TextureView {
     let chain = mipmap::rgb9e5_chain(&map.texels, map.width, map.height);
@@ -828,30 +828,35 @@ pub(super) fn upload_environment_map(
 
 /// Uploads the split-sum BRDF LUT (`ibl::brdf_lut`) as `Rg16Float`, which
 /// is filterable in WebGPU core. No mips: it's always sampled at LOD 0.
-pub(super) fn upload_brdf_lut(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+pub(super) fn upload_brdf_lut(device: &wgpu::Device, queue: &GpuQueue) -> wgpu::TextureView {
     let lut = ibl::brdf_lut();
     let size = ibl::BRDF_LUT_SIZE;
-    device
-        .create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("weft-brdf-lut"),
-                size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rg16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(lut),
-        )
-        .create_view(&wgpu::TextureViewDescriptor::default())
+    let extent = wgpu::Extent3d {
+        width: size,
+        height: size,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("weft-brdf-lut"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(lut),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * size),
+            rows_per_image: Some(size),
+        },
+        extent,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// A 1x1 white view — simultaneously a no-op color tint and a no-op
@@ -861,7 +866,7 @@ pub(super) fn upload_brdf_lut(device: &wgpu::Device, queue: &wgpu::Queue) -> wgp
 /// bind group.
 pub(super) fn upload_white_texture_view(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
 ) -> wgpu::TextureView {
     let white = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]));
     upload_rgba_texture(device, queue, &white, mipmap::TextureKind::SrgbColor, None)
@@ -874,7 +879,7 @@ pub(super) fn upload_white_texture_view(
 /// call below.
 pub(super) fn upload_flat_normal_view(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
 ) -> wgpu::TextureView {
     let flat = image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 128, 255, 255]));
     upload_rgba_texture(device, queue, &flat, mipmap::TextureKind::Normal, None)
@@ -926,7 +931,7 @@ pub(super) fn create_white_texture_bind_group(
 pub(super) fn load_rgba_view(
     hash: &str,
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     store: &engine_assets::AssetStore,
     kind: mipmap::TextureKind,
     coverage_cutoff: Option<f32>,
@@ -948,7 +953,7 @@ pub(super) fn load_rgba_view(
 fn load_texture_bind_group(
     textures: &MaterialTextures,
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     store: &engine_assets::AssetStore,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
@@ -1037,7 +1042,7 @@ pub(super) fn material_bind_group(
     cache: &mut LruCache<MaterialTextures, wgpu::BindGroup>,
     evicted: &mut bool,
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GpuQueue,
     store: &engine_assets::AssetStore,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
