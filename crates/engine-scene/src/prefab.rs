@@ -135,6 +135,9 @@ impl Includes<'_> {
             .iter()
             .map(|f| f.display().to_string())
             .collect();
+        // Reached, even if it fails to read or parse below: `--watch`
+        // watches it either way.
+        self.files.push(file.clone());
         let text = std::fs::read_to_string(&file).map_err(|e| SceneError::PrefabReadFailed {
             path: self.path_str.to_string(),
             file: file_str.clone(),
@@ -151,7 +154,6 @@ impl Includes<'_> {
         for (name, def) in parsed.prefabs {
             library.insert(self.path_str, name, def, &file_str)?;
         }
-        self.files.push(file.clone());
 
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         self.stack.push(file);
@@ -167,15 +169,17 @@ impl Library {
     /// Collects the scene's own `[prefab.*]` tables, then each
     /// `prefab_files` entry in order, resolved against the scene file's
     /// directory, and each library's own `prefab_files`, resolved against
-    /// that library's directory. Returns the library and every file read,
-    /// once each (for `--watch` and packaging). Every prefab is validated
+    /// that library's directory. Returns the library, and adds every file
+    /// reached to `reached`, once each, even on failure (for `--watch` and
+    /// packaging). Every prefab is validated
     /// here, used or not, so a broken library fails on load rather than on
     /// the first scene that uses the broken entry.
     pub(crate) fn gather(
         scene_path: &Path,
         path_str: &str,
         scene: &mut SceneDef,
-    ) -> Result<(Self, Vec<PathBuf>), SceneError> {
+        reached: &mut Vec<PathBuf>,
+    ) -> Result<Self, SceneError> {
         let mut library = Self {
             prefabs: BTreeMap::new(),
             leaves: BTreeMap::new(),
@@ -195,9 +199,12 @@ impl Library {
             files: Vec::new(),
             stack: vec![scene_file],
         };
-        for entry in &scene.prefab_files {
-            includes.include(&mut library, &dir, entry)?;
-        }
+        let included = scene
+            .prefab_files
+            .iter()
+            .try_for_each(|entry| includes.include(&mut library, &dir, entry));
+        reached.extend(includes.files);
+        included?;
 
         for (name, (def, _)) in &library.prefabs {
             validate(path_str, name, def)?;
@@ -209,7 +216,7 @@ impl Library {
             library.compute_leaves(name);
         }
         library.check_nested_overrides(path_str)?;
-        Ok((library, includes.files))
+        Ok(library)
     }
 
     fn insert(

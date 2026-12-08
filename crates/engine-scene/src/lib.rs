@@ -59,6 +59,23 @@ pub fn load_with_files(
     components: &ComponentRegistry,
     systems: &SystemRegistry,
 ) -> Result<(Sim, Vec<ComponentDumper>, Vec<PathBuf>), SceneError> {
+    let mut files = Vec::new();
+    let (sim, dumpers) = load_reaching(path, seed, components, systems, &mut files)?;
+    Ok((sim, dumpers, files))
+}
+
+/// Like [`load_with_files`], but the prefab files go into `reached`, and
+/// they do even when the load fails: every library the scene reached
+/// before the failure, the one that failed to read or parse included. So
+/// `engine run --watch` watches a broken library, or one not written yet,
+/// and reruns when it's fixed.
+pub fn load_reaching(
+    path: &Path,
+    seed: u64,
+    components: &ComponentRegistry,
+    systems: &SystemRegistry,
+    reached: &mut Vec<PathBuf>,
+) -> Result<(Sim, Vec<ComponentDumper>), SceneError> {
     let path_str = path.display().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| SceneError::ReadFailed {
         path: path_str.clone(),
@@ -72,7 +89,7 @@ pub fn load_with_files(
 
     // Expanded up front, before anything is spawned: a prefab error fails
     // the load the same way a bad component does, with no partial world.
-    let (library, prefab_files) = prefab::Library::gather(path, &path_str, &mut scene)?;
+    let library = prefab::Library::gather(path, &path_str, &mut scene, reached)?;
     let mut entities = Vec::with_capacity(scene.entities.len());
     for entity in &scene.entities {
         entities.extend(library.expand(&path_str, entity)?);
@@ -177,5 +194,5 @@ pub fn load_with_files(
         dump_scene_prefab as ComponentDumper,
     ];
     dumpers.extend(components.dumpers());
-    Ok((sim, dumpers, prefab_files))
+    Ok((sim, dumpers))
 }

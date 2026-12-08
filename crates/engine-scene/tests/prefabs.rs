@@ -1034,3 +1034,43 @@ fn nested_expansion_is_deterministic() {
     );
     assert_eq!(load(&scene), load(&scene));
 }
+
+/// `load_reaching` reports the libraries a failed load reached, the broken
+/// or missing one included, so `--watch` can watch them (ADR-0081).
+#[test]
+fn a_failed_load_still_reports_the_libraries_it_reached() {
+    let dir = scratch_dir();
+    write(&dir, "lib/props.toml", ROCK);
+    write(&dir, "lib/broken.toml", "[prefab.rock\n");
+    let scene = write(
+        &dir,
+        "scene.toml",
+        "prefab_files = [\"lib/props.toml\", \"lib/broken.toml\", \"lib/later.toml\"]\n",
+    );
+    let (components, systems) = registries();
+    let mut reached = Vec::new();
+    let result = engine_scene::load_reaching(&scene, 1, &components, &systems, &mut reached);
+    assert!(matches!(result, Err(SceneError::PrefabParseFailed { .. })));
+    assert_eq!(
+        reached,
+        [dir.join("lib/props.toml"), dir.join("lib/broken.toml")]
+    );
+
+    // A library that doesn't exist yet is reached too.
+    write(
+        &dir,
+        "lib/broken.toml",
+        "prefab_files = [\"missing.toml\"]\n",
+    );
+    let mut reached = Vec::new();
+    let result = engine_scene::load_reaching(&scene, 1, &components, &systems, &mut reached);
+    assert!(matches!(result, Err(SceneError::PrefabReadFailed { .. })));
+    assert_eq!(
+        reached,
+        [
+            dir.join("lib/props.toml"),
+            dir.join("lib/broken.toml"),
+            dir.join("lib/missing.toml")
+        ]
+    );
+}
