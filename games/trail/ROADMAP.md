@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M3. M2 was signed off on 2026-12-07 after the user's play-test; M1 and M0 before it (2026-12-05). M3's engine blockers are in [`/ROADMAP.md`](../../ROADMAP.md)'s "Trail M3 blockers".
+**Now:** M4, its list not yet decided. M3 was signed off on 2026-12-08 after the user's play-test of the reworked sway (ADR-0083); M2 on 2026-12-07; M1 and M0 before it (2026-12-05).
 
 ### M0 — Scaffold ✅
 
@@ -67,7 +67,7 @@ Unblocked by (engine, `/ROADMAP.md`'s "Trail M2 blockers"):
 
 Game-side: the haze a little stronger (P26: `density` 0.0008 → 0.0011, `sun_scatter` 0.2 → 0.3; [`haze`](screenshots/2026-12-07-haze.jpg)); fir c's trunk (P12; [`before`](screenshots/2026-12-07-fir-c-trunk-before.jpg) → [`after`](screenshots/2026-12-07-fir-c-trunk-after.jpg)); ground cover, 13,772 grass, moss and branch patches as 13 scatters, +0.3 ms GPU (P19, phase 84; [`ground-cover-before`](screenshots/2026-12-07-ground-cover-before.jpg) → [`ground-cover`](screenshots/2026-12-07-ground-cover.jpg)); the sun 5 → 9 and exposure −0.5 → −0.9 under the canopy (P28; [`exposure-before`](screenshots/2026-12-07-exposure-before.jpg) → [`exposure`](screenshots/2026-12-07-exposure.jpg)). Each screenshot set also has `-switchback`, `-down`, `-top` and `-tread` views.
 
-### M3 — A bit of life
+### M3 — A bit of life ✅
 
 Wind in the firs and the ferns, birdsong and a breeze placed in the wood (the campsite's birdsong, and spatial audio, [ADR-0062](../../docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md)). (A feature at the top, a view, bench or marker, was cut on 2026-12-08: it pushes nothing in the engine; the top stays as it is.)
 
@@ -76,6 +76,8 @@ Unblocked when (engine, provisional; `/ROADMAP.md`'s "Trail M3 blockers"):
 
 Game-side:
 - [x] **Birdsong and a breeze in the wood** (2026-12-08; no engine work): the campsite's four Freesound recordings (`assets-src/audio.toml`, the same pinned files; +26 MB in the store, nearly all the wind's 135 s loop as PCM) and its approach, rebuilt for a hillside. The wind in the trees is an unplaced bed through `[audio]` music whose volume follows `[environment.wind]`'s strength (`src/breeze.rs`, `Breeze`: 0.65 still to 1.1 at full strength, 0.785 in the trail's 0.3). Birds call every 3–10 s from the firs around the walker (`src/birdsong.rs`, the campsite's `Birdsong` copied and changed): each call is aimed 5–35 m from the camera at a random bearing and comes from the fir nearest that point within 8 m, from its crown (a `Perch` on every fir's trunk, from `hillside.py`'s `PERCH`: 30–85% of the tree's height), a placed one-shot (ADR-0062) fading out by 120 m; all of it from the seed. `inspect` shows the latest call, its fir and how it was heard (`Birdsong.last_call`, P33). Measured with `trail mix` (5 min, seeds 1–3, the birds and the wind mixed apart): the birds' peaks −17.5 to −37 dBFS, median −25 (the campsite's, the same way: median −25.2, max −17.8), the calls at the campsite's volumes, so a bird within 8 m peaks near −15 dBFS as there; the wind's one-second peaks −27 to −5.5 dBFS, median −21, RMS −33; together no sample clipped. Walking a minute up the middle, every call found a fir; standing at the start, on the hill's southern edge, about a quarter are skipped (no fir where half the ring falls). `tests/ambience.rs`. **To judge by ear in play**: the levels and the birds' density (P35), and whether the bed should follow the gusts the firs show (P36)
+
+Signed off 2026-12-08 after the user looked at the reworked sway (phase 89): "that looks a lot better". The first sway (phase 88) failed its look; see P17.
 
 ### M4 — Ship it
 
