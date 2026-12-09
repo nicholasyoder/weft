@@ -339,3 +339,45 @@ These cameras aren't phase 88's (not recorded), so compare across the arrow only
 - ADR: [ADR-0083](../decisions/0083-wind-sway-a-placement-bend-and-per-piece-detail.md), superseding ADR-0082's motion.
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
 
+
+## Phase 90 — Meshes stored quantized and compressed — **done** (2026-12-09)
+
+**Goal**: the first "Trail M4 blockers" item (*trail P14*): stores and packages that are mostly vertices get several times smaller, drawn and imported the same within a stated error. The trail's fresh store was 1,108 MB and its package 897 MB, 749 MB of which was the scene's 132 meshes and their tangents at 48 bytes a vertex (13.0 million vertices). See [ADR-0084](../decisions/0084-meshes-stored-quantized-and-compressed.md).
+
+- **Chosen by measurement**: a bench over the trail's meshes tried `f32` through meshoptimizer's codecs (442 MB), quantization alone (436), quantized through the codecs (212), then zstd (137), and 8-, 10-, 12- and 16-bit octahedral normals, 12–16-bit UVs, vertex-cache ordering (smaller indices, larger total), deflate and zstd levels 3–19. — **done**
+- **The stored form**: positions on a power-of-two grid of at least 2^16 steps across the mesh (at most 1/131,072 of its size off; round numbers exact), UVs on a 2^-15 grid (0.03 texels at 2K), normals and tangents as 12-bit octahedral pairs (at most 0.07°), one 24-byte vertex through meshopt's vertex codec, indices through its index codec, zstd 9 over the whole. Decoding gives the quantized values exactly and re-encoding them the same bytes. 748.8 → 119.8 MB, 9.2 bytes a vertex; encoding 3.9 s, decoding 0.74 s. — **done**
+- **Old blobs still load**: a mesh or tangent blob without the `weftmsh1`/`wefttan1` magic is the `bincode` form before. The campsite, the alley and the test fixtures are unchanged, and the trail's old store and scenes render byte-identically through the new binary. — **done**
+- **The importer** derives tangents, bounds and levels from the file's precision, as before, and quantizes each mesh only as it's stored, so the levels and their switch sizes are unchanged. Quantizing first was tried: a grass patch's pruned levels came out as other subsets of its blades and simplified levels' switch sizes moved by up to 3%. — **done**
+- **Corrupt blobs** fail as `ASSET_ENCODE_ERROR` before any allocation from their counts. — **done**
+- **The GPU vertex** stays 48 bytes of `f32`: a compact one is for GPU-driven culling's vertex pulling to decide, measured (ADR-0084). — **deferred**
+- **The trail** (game side): the store re-fetched and `hillside.py` re-run with the new engine; the libraries' hashes change and nothing else in them. — **done**
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720):
+
+| | before | after |
+|---|---|---|
+| trail store, fresh (`polyhaven.py`, `hillside.py`, `direct.py`) | 1,107.8 MB | 274.5 MB |
+| `trail package` | 897.4 MB (`tar.gz` 556.6) | 269.2 MB (`tar.gz` 235.6) |
+| the package's meshes + tangents | 748.8 MB | 82.8 + 37.0 MB |
+| the fetch and generator, wall clock | 51 s | 46 s |
+
+The package is now textures (82 MB: JPEG 38, PNG 44 with the 16 impostor atlases) and sound, sky and heightmap (34 MB) as much as meshes.
+
+`trail render --frames 30`, five static cameras on `trail.json` (start: 2 m behind the first point looking up the trail; switchback: point 43 toward 46; down: point 60 back down to 50; top: point 106 back to 100; tread: point 24, 0.35 m up, toward 26), the median of 3 runs; GPU frame milliseconds, phase 89's build and store → this one:
+
+| | standing | walking (`--moving`) | main pass standing | shadows walking | first frame (CPU) |
+|---|---|---|---|---|---|
+| start | 12.26 → 12.27 | 21.48 → 21.49 | 12.23 → 12.24 | 9.22 → 9.23 | 7.95 → 7.86 s |
+| switchback | 15.29 → 15.29 | 23.96 → 23.97 | 15.25 → 15.26 | 8.67 → 8.67 | 7.95 → 7.88 s |
+| down | 14.92 → 14.92 | 23.45 → 23.45 | 14.88 → 14.88 | 8.56 → 8.56 | 7.94 → 7.89 s |
+| top | 15.17 → 15.18 | 25.23 → 25.23 | 15.13 → 15.14 | 10.11 → 10.11 | 7.99 → 7.89 s |
+| tread | 13.24 → 13.24 | 24.98 → 24.97 | 13.21 → 13.20 | 11.83 → 11.84 | 7.94 → 7.83 s |
+
+`stats` are identical on every view. **Pixels**, before → after at tick 60: in still air (the scene with the wind's strength 0) a mean of 0.23–0.40 levels of 255, 7.6–11.7% of pixels differ at all and 0.6–1.0% by more than 8: isolated pixels at the needles' cutout edges and in the ground cover, nothing with structure ([`quantized-diff-top`](../../games/trail/screenshots/2026-12-09-quantized-diff-top.jpg), ×8). Re-encoding the old store's own meshes (the same levels and atlases) gives 0.18–0.36 and 0.5–0.9%, so the rest is the impostors' re-bake. In the trail's breeze a mean of 1.0–3.2 levels: a grass blade's phase is a hash of its root's position bits, so the grass is dealt new phases from the same distribution and moves differently, blade by blade ([`quantized-diff-top-wind`](../../games/trail/screenshots/2026-12-09-quantized-diff-top-wind.jpg)). Wind sway's piece count is unchanged on every swaying mesh; 4 moss meshes, which don't sway, lost a quarter of their pieces to vertices closer than half a step. Screenshots: [`quantized-before`](../../games/trail/screenshots/2026-12-09-quantized-before.jpg) → [`quantized`](../../games/trail/screenshots/2026-12-09-quantized.jpg), and `-switchback`, `-down`, `-top`, `-tread`. No ring timeouts in the kernel log.
+
+**Definition of done**:
+- `engine-assets` unit tests: round trips within the stated errors, determinism, re-encoding a decoded mesh or tangent set giving the same bytes, the octahedral fold, round numbers exact and a grid that never outruns `f32` far from the origin, non-triangle and empty meshes, old `bincode` blobs decoding, and bad meshes and truncated blobs failing as `ASSET_ENCODE_ERROR`.
+- `engine-assets`' `tests/import.rs`: the pinned default-import hashes updated; a mirrored node's triangles compared up to the corner the index codec starts them at.
+- New `engine-render` `tests/stored_mesh.rs`: a lit, glossy, normal-mapped lumpy sphere close up, stored both ways, draws within 3 levels on under 2% of its pixels (1–2 levels on ~1% under lavapipe).
+- ADR: [ADR-0084](../decisions/0084-meshes-stored-quantized-and-compressed.md).
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.

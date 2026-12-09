@@ -120,3 +120,4 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 87 — One operations layer for CLI and MCP — done (2026-12-08)](phases-77-96.md#phase-87--one-operations-layer-for-cli-and-mcp--done-2026-12-08)
 - [Phase 88 — Wind sway for foliage — done; to judge in play (2026-12-08)](phases-77-96.md#phase-88--wind-sway-for-foliage--done-to-judge-in-play-2026-12-08)
 - [Phase 89 — Wind sway reworked: a placement's bend and its pieces' own motion — done; to judge in play (2026-12-08)](phases-77-96.md#phase-89--wind-sway-reworked-a-placements-bend-and-its-pieces-own-motion--done-to-judge-in-play-2026-12-08)
+- [Phase 90 — Meshes stored quantized and compressed — done (2026-12-09)](phases-77-96.md#phase-90--meshes-stored-quantized-and-compressed--done-2026-12-09)
