@@ -667,16 +667,9 @@ impl TerrainGpu {
             &textures.masks,
             mipmap::TextureKind::Linear,
         );
-        // One normal texel per heightmap sample: a heightmap past the
-        // device's texture limit (8,193 samples on most GPUs) fails here.
-        let grid = &chunk.geometry.grid;
-        RenderError::check_texture_size(
-            device,
-            "heightmap",
-            &terrain.heightmap,
-            (grid.columns, grid.rows),
-        )?;
-        let grid_normals = upload_grid_normals(device, queue, grid);
+        // One normal texel per heightmap sample, or, past the device's
+        // texture limit (an 8,193-sample side), as many as fit.
+        let (grid_normals, normals_size) = upload_grid_normals(device, queue, &chunk.geometry.grid);
         let mut uniform = TerrainUniform {
             layers: [[[0.0; 4]; 2]; engine_core::MAX_TERRAIN_LAYERS],
             extent: [
@@ -685,12 +678,7 @@ impl TerrainGpu {
                 terrain.layers.len() as f32,
                 terrain.macro_variation,
             ],
-            grid: [
-                chunk.geometry.grid.columns as f32,
-                chunk.geometry.grid.rows as f32,
-                0.0,
-                0.0,
-            ],
+            grid: [normals_size.0 as f32, normals_size.1 as f32, 0.0, 0.0],
         };
         for (slot, layer) in uniform.layers.iter_mut().zip(&terrain.layers) {
             *slot = [
@@ -963,19 +951,61 @@ fn write_level(
     );
 }
 
-/// The heightmap's smooth normals (`TerrainGrid::sample_normal`), one
-/// texel per sample, as `Rgba16Float` with a mip chain of renormalized
-/// averages.
+/// The size of a terrain's normals texture for a grid of `samples`, on a
+/// device whose 2D textures are at most `max` a side: one texel per
+/// sample, or, along a side with more samples than that, `max` texels
+/// spanning the same corner-to-corner extent.
+fn grid_normals_size((columns, rows): (u32, u32), max: u32) -> (u32, u32) {
+    (columns.min(max), rows.min(max))
+}
+
+/// The heightmap's smooth normals at a `width` x `height` lattice laid
+/// corner to corner over the grid: each sample's own
+/// (`TerrainGrid::sample_normal`) where the lattice is the grid's, else
+/// the samples' normals interpolated bilinearly and renormalized.
+fn grid_normals(grid: &TerrainGrid, (width, height): (u32, u32)) -> Vec<Vec3> {
+    if (width, height) == (grid.columns, grid.rows) {
+        return (0..height)
+            .flat_map(|r| (0..width).map(move |c| (c, r)))
+            .map(|(c, r)| grid.sample_normal(c, r))
+            .collect();
+    }
+    // Where texel `i` of `n` falls among `samples`: the sample before it
+    // and the fraction of the way to the next.
+    let at = |i: u32, n: u32, samples: u32| {
+        let x = i as f64 * f64::from(samples - 1) / f64::from((n - 1).max(1));
+        let i0 = (x.floor() as u32).min(samples - 2);
+        (i0, (x - f64::from(i0)) as f32)
+    };
+    let columns: Vec<(u32, f32)> = (0..width).map(|i| at(i, width, grid.columns)).collect();
+    (0..height)
+        .flat_map(|r| {
+            let (r0, fr) = at(r, height, grid.rows);
+            let columns = &columns;
+            columns.iter().map(move |&(c0, fc)| {
+                let n = |c, r| grid.sample_normal(c, r);
+                let top = n(c0, r0).lerp(n(c0 + 1, r0), fc);
+                let bottom = n(c0, r0 + 1).lerp(n(c0 + 1, r0 + 1), fc);
+                top.lerp(bottom, fr).normalize_or(Vec3::Y)
+            })
+        })
+        .collect()
+}
+
+/// The heightmap's smooth normals (`grid_normals`) as `Rgba16Float` with
+/// a mip chain of renormalized averages, one texel per sample when that
+/// fits the device (`grid_normals_size`), and the texture's size, which
+/// the shader samples it by.
 fn upload_grid_normals(
     device: &wgpu::Device,
     queue: &GpuQueue,
     grid: &TerrainGrid,
-) -> wgpu::TextureView {
-    let (width, height) = (grid.columns, grid.rows);
-    let mut level: Vec<Vec3> = (0..height)
-        .flat_map(|r| (0..width).map(move |c| (c, r)))
-        .map(|(c, r)| grid.sample_normal(c, r))
-        .collect();
+) -> (wgpu::TextureView, (u32, u32)) {
+    let (width, height) = grid_normals_size(
+        (grid.columns, grid.rows),
+        device.limits().max_texture_dimension_2d,
+    );
+    let mut level = grid_normals(grid, (width, height));
     let levels = mipmap::mip_level_count(width, height);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("weft-terrain-grid-normals"),
@@ -1020,7 +1050,10 @@ fn upload_grid_normals(
             .collect();
         (w, h) = (nw, nh);
     }
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    (
+        texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        (width, height),
+    )
 }
 
 #[cfg(test)]
@@ -1120,5 +1153,52 @@ mod tests {
         // A coarse level keeps the chunk's corners.
         let coarse = g.chunk_mesh(1, 4);
         assert_eq!(coarse.vertices[0].position, mesh.vertices[64].position);
+    }
+
+    #[test]
+    fn a_grid_too_big_for_a_texture_gets_normals_that_fit_spanning_it() {
+        // One texel per sample where that fits; an 8,193-sample side gets
+        // the 8,192 a texture can hold, each side on its own.
+        assert_eq!(grid_normals_size((8192, 8192), 8192), (8192, 8192));
+        assert_eq!(grid_normals_size((8193, 2), 8192), (8192, 2));
+        assert_eq!(grid_normals_size((8193, 8193), 8192), (8192, 8192));
+        assert_eq!(grid_normals_size((8193, 8193), 16384), (8193, 8193));
+
+        // A slope along x and a bump along z, 9 x 5 samples.
+        let g = grid(9, 5, |c, r| {
+            0.1 * c as f32 + 0.3 * (r as f32 * 0.8).sin().abs()
+        });
+        // At the grid's own size, each sample's normal exactly.
+        let own = grid_normals(&g, (9, 5));
+        for r in 0..5 {
+            for c in 0..9 {
+                assert_eq!(own[(r * 9 + c) as usize], g.sample_normal(c, r));
+            }
+        }
+        // Fewer texels: the corners are the corner samples', and every
+        // texel is a unit normal between the samples around it.
+        let fit = grid_normals(&g, (5, 3));
+        assert_eq!(fit.len(), 15);
+        for (texel, (c, r)) in [(0, (0, 0)), (4, (8, 0)), (10, (0, 4)), (14, (8, 4))] {
+            assert!(
+                (fit[texel] - g.sample_normal(c, r)).length() < 1e-6,
+                "{texel}"
+            );
+        }
+        // Texel (1, 1) sits on sample (2, 2) exactly.
+        assert!((fit[6] - g.sample_normal(2, 2)).length() < 1e-6);
+        for n in &fit {
+            assert!((n.length() - 1.0).abs() < 1e-5);
+        }
+        // One texel fewer than the samples, as for 8,193: texel 1 of 8
+        // falls 1/7 past sample 1, between its normal and sample 2's.
+        let near = grid_normals(&g, (8, 5));
+        let (a, b) = (g.sample_normal(1, 0), g.sample_normal(2, 0));
+        let expected = a.lerp(b, 1.0 / 7.0).normalize();
+        assert!(
+            (near[1] - expected).length() < 1e-5,
+            "{} vs {expected}",
+            near[1]
+        );
     }
 }

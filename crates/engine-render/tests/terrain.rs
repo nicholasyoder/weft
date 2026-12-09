@@ -356,31 +356,62 @@ fn a_terrain_that_cant_be_drawn_fails_naming_why() {
     let err = render(&store, &missing).unwrap_err();
     assert_eq!(err.code(), "RENDER_ASSET_ERROR", "{err}");
 
-    // A heightmap with more samples a side than a texture can hold: its
-    // normals are one texel per sample, so it fails naming it.
-    let wide = Heightmap {
-        width: 8193,
-        depth: 2,
-        samples: vec![0; 8193 * 2],
-    };
-    let wide = AssetStore::new(&store.dir)
-        .put(&wide.encode_png().unwrap())
-        .unwrap();
-    let too_wide = scene(
-        Terrain {
-            heightmap: wide.clone(),
-            ..hill(&store)
-        },
-        eye,
-        Vec3::ZERO,
-    );
-    let err = render(&store, &too_wide).unwrap_err();
-    assert_eq!(err.code(), "RENDER_ASSET_ERROR", "{err}");
-    assert!(err.to_string().contains(&wide), "{err}");
-
     let mut no_layers = hill(&store);
     no_layers.layers.clear();
     let err = render(&store, &scene(no_layers, eye, Vec3::ZERO)).unwrap_err();
     assert_eq!(err.code(), "RENDER_INVALID_TERRAIN");
     assert!(err.to_string().contains("layers"), "{err}");
+}
+
+/// A heightmap with more samples a side than a texture can hold (8,193,
+/// 2^13 + 1): its normals are resampled to the 8,192 that fit, and it
+/// draws as the same surface sampled half as finely does.
+#[test]
+fn a_heightmap_wider_than_a_texture_draws() {
+    let store = store();
+    let ridges = |width: u32| {
+        let samples = (0..2)
+            .flat_map(|_| 0..width)
+            .map(|c| {
+                let x = c as f32 / (width - 1) as f32;
+                ((0.5 + 0.4 * (x * 6.0 * std::f32::consts::PI).sin()) * 65535.0).round() as u16
+            })
+            .collect();
+        let map = Heightmap {
+            width,
+            depth: 2,
+            samples,
+        };
+        let hash = AssetStore::new(&store.dir)
+            .put(&map.encode_png().unwrap())
+            .unwrap();
+        Terrain {
+            heightmap: hash,
+            size: [64.0, 64.0],
+            height_range: [0.0, 4.0],
+            layers: vec![layer(RED, None)],
+            ..hill(&store)
+        }
+    };
+    let eye = Vec3::new(0.0, 50.0, 30.0);
+    let (wide, wide_stats) = render(&store, &scene(ridges(8193), eye, Vec3::ZERO)).unwrap();
+    let (half, _) = render(&store, &scene(ridges(4097), eye, Vec3::ZERO)).unwrap();
+    assert!(wide_stats.terrain_chunks > 0);
+    // The ridges' lit and shaded sides, alike in both.
+    let mut worst = 0i16;
+    let mut total = 0.0;
+    for (a, b) in wide.pixels().zip(half.pixels()) {
+        for c in 0..3 {
+            let d = (i16::from(a.0[c]) - i16::from(b.0[c])).abs();
+            worst = worst.max(d);
+            total += f64::from(d);
+        }
+    }
+    let mean = total / f64::from(SIZE * SIZE * 3);
+    assert!(mean < 0.1 && worst <= 24, "mean {mean}, worst {worst}");
+    // And the ridges show: the frame isn't one flat color.
+    let (lo, hi) = wide
+        .pixels()
+        .fold((255u8, 0u8), |(lo, hi), p| (lo.min(p.0[0]), hi.max(p.0[0])));
+    assert!(hi - lo > 40, "{lo}..{hi}");
 }

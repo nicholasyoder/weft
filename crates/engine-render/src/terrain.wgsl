@@ -23,7 +23,9 @@ struct TerrainParams {
     // xy: the size in metres along x and z. z: how many layers. w:
     // macro_variation.
     extent: vec4<f32>,
-    // xy: the heightmap's samples along x and z.
+    // xy: the normals texture's texels along x and z, laid corner to
+    // corner like the heightmap's samples: one per sample, or fewer where
+    // a side has more samples than a texture can hold.
     grid: vec4<f32>,
 };
 
@@ -156,7 +158,7 @@ fn terrain_surface(in: VertexOutput) -> TerrainSurface {
     let ax = normalize(in.world_tangent.xyz);
     let ay = normalize(in.world_normal);
     let az = cross(ax, ay);
-    // The heightmap's normal, at its samples' centres.
+    // The heightmap's normal, its texels' centres at the corners.
     let grid = terrain.grid.xy;
     let nuv = (in.uv * (grid - vec2<f32>(1.0)) + vec2<f32>(0.5)) / grid;
     let nl = textureSample(t_terrain_normal, s_clamp, nuv).xyz;
