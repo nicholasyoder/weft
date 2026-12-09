@@ -5,7 +5,11 @@
 //! shape-casting. Not re-exported through `rapier3d::prelude`, hence its
 //! own `use` below.
 
-use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::control::{
+    CharacterAutostep, CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
+};
+use rapier3d::parry::bounding_volume::BoundingVolume;
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude as rp;
 
 use crate::error::PhysicsError;
@@ -65,6 +69,90 @@ impl CharacterSettings {
     }
 }
 
+/// How far past rapier's skin a character still counts as resting on the
+/// ground, measured along the ground's normal: well past the 0.1 mm its
+/// moves leave between the two (`normal_nudge_factor`), well short of
+/// anything visible.
+const REST_TOLERANCE: f32 = 1.0e-3;
+
+/// How far past its skin rapier's controller looks for the ground (and
+/// for kinematic bodies to carry it), a constant in rapier 0.35.
+const GROUND_PREDICTION: f32 = 0.05;
+
+/// Whether `desired` only pulls the shape at `position` straight down
+/// (gravity, with nothing pushing it sideways) while it already rests on
+/// ground it can stand on: within [`REST_TOLERANCE`] of rapier's skin,
+/// and no steeper than `controller.min_slope_slide_angle`, so it would
+/// stay rather than slide down.
+///
+/// Such a pull must move nothing. Rapier's controller casts every
+/// non-zero move, and when the cast hits it adds `normal_nudge_factor`
+/// (0.1 mm) along the hit's normal so the next cast doesn't start
+/// touching. A pull into the ground so leaves the shape 0.1 mm up (and on
+/// a slope 0.1 mm × sin(slope) downhill); its snap to the ground only
+/// runs on a move that doesn't end higher, so the next tick's pull brings
+/// it back down. A character pulled by gravity every tick bobbed ±0.1 mm
+/// forever and crept down any slope at a few mm/s.
+fn rests_on_ground(
+    controller: &KinematicCharacterController,
+    queries: &rp::QueryPipeline,
+    shape: &dyn rp::Shape,
+    position: &rp::Pose,
+    desired: glam::Vec3,
+) -> bool {
+    let up = controller.up;
+    let along = desired.dot(up);
+    if along >= 0.0 || !along.is_finite() || desired - up * along != glam::Vec3::ZERO {
+        return false;
+    }
+    // The skin rapier keeps between the shape and what it touches, as it
+    // computes it.
+    let height = shape.compute_local_aabb().extents().dot(up.abs());
+    let skin = match controller.offset {
+        CharacterLength::Relative(x) => x * height,
+        CharacterLength::Absolute(x) => x,
+    };
+    // Only among fixed things: rapier carries a moving character along with
+    // a kinematic body it touches (a door sweeping into it, a platform
+    // under it) inside the cast it skips for no move, and a dynamic body
+    // may be about to push. Within its reach for "grounded", as rapier
+    // looks for them.
+    let near = shape
+        .compute_aabb(position)
+        .loosened(skin + GROUND_PREDICTION);
+    let still = queries
+        .intersect_aabb_conservative(near)
+        .all(|(_, collider)| {
+            collider
+                .parent()
+                .is_none_or(|body| queries.bodies.get(body).is_none_or(|b| b.is_fixed()))
+        });
+    // Nor overlapping anything, which rapier's move would push it out of.
+    if !still || queries.intersect_shape(*position, shape).next().is_some() {
+        return false;
+    }
+    // Cast to touching, not to the skin: a cast to the skin from inside it
+    // (where rapier's own snap can leave the shape) finds nothing.
+    let reach = skin + REST_TOLERANCE;
+    let Some((_, hit)) = queries.cast_shape(
+        position,
+        -up,
+        shape,
+        ShapeCastOptions {
+            target_distance: 0.0,
+            stop_at_penetration: false,
+            max_time_of_impact: reach / controller.min_slope_slide_angle.cos(),
+            compute_impact_geometry_on_penetration: true,
+        },
+    ) else {
+        return false;
+    };
+    // A drop of `toi` straight down onto a plane is `toi · cos(slope)`
+    // along its normal.
+    let slope = hit.normal1.angle_between(up);
+    slope <= controller.min_slope_slide_angle && hit.time_of_impact * slope.cos() <= reach
+}
+
 impl PhysicsState {
     /// `move_character_with` with `CharacterSettings::default()`.
     pub fn move_character(
@@ -89,21 +177,26 @@ impl PhysicsState {
     /// already given a translation target this tick: a second move would
     /// start from the same pose and replace the first.
     ///
+    /// **Resting is no move.** A `desired_translation` straight down (a
+    /// gravity pull, nothing sideways) while the character already rests
+    /// on fixed ground it can stand on (within 1 mm of rapier's skin, no
+    /// steeper than `min_slope_slide`, no moving body within reach)
+    /// leaves it exactly where it is, reported grounded, without asking
+    /// rapier (overlapping anything, it's cast). Casting that pull would
+    /// nudge it 0.1 mm off the ground and back every tick, so it never
+    /// held still and crept down slopes (see `rests_on_ground`). On
+    /// steeper ground it slides as before, and next to a kinematic or
+    /// dynamic body the pull is cast, so a door or a platform still
+    /// carries it.
+    ///
     /// **Gotcha confirmed empirically (physics-substrate-plan.md Phase 7),
-    /// not documented by rapier itself**: never register a kinematic
-    /// character's *first* pose in exact zero-gap contact with a surface
-    /// (e.g. computing a "resting height" analytically and spawning there
-    /// directly). Rapier's shape-cast TOI solver is degenerate at exactly
-    /// zero distance — repeatedly calling this with a small downward
-    /// `desired_translation` from such a pose does *not* reliably block at
-    /// the true surface; depending on the exact magnitude it can leak a
-    /// small amount through every single call (slow, unbounded sinking
-    /// over many ticks) or not block at all. Spawning with even a small
-    /// real gap (letting the character fall and settle on its own, the
-    /// normal case for anything under gravity) sidesteps this entirely —
-    /// once genuinely resolved from a real approach, repeated small
-    /// downward calls are blocked cleanly and the pose is stable
-    /// indefinitely.
+    /// not documented by rapier itself**: rapier's shape-cast TOI solver is
+    /// degenerate at exactly zero distance. A move cast from inside the
+    /// skin (e.g. a character spawned at a "resting height" computed
+    /// analytically, then walked) does *not* reliably block at the true
+    /// surface; it can leak through by part or all of the move. Spawning
+    /// with even a small real gap (letting the character fall and settle on
+    /// its own, the normal case for anything under gravity) sidesteps it.
     pub fn move_character_with(
         &mut self,
         entity: hecs::Entity,
@@ -142,14 +235,31 @@ impl PhysicsState {
                 .exclude_sensors();
             let query_pipeline = self.world.query_pipeline_with_filter(filter);
 
-            let effective = settings.controller().move_shape(
-                dt,
+            let controller = settings.controller();
+            // Resting on ground it can stand on, a pull straight down is
+            // no move at all.
+            let effective = if rests_on_ground(
+                &controller,
                 &query_pipeline,
                 shape,
                 &shape_pos,
                 desired_translation,
-                |_| {},
-            );
+            ) {
+                EffectiveCharacterMovement {
+                    translation: rp::Vector::ZERO,
+                    grounded: true,
+                    is_sliding_down_slope: false,
+                }
+            } else {
+                controller.move_shape(
+                    dt,
+                    &query_pipeline,
+                    shape,
+                    &shape_pos,
+                    desired_translation,
+                    |_| {},
+                )
+            };
 
             (
                 body_pos.translation + effective.translation,
@@ -761,10 +871,12 @@ mod tests {
         }
         let (body, mover) = (x_of(&sim, character), x_of(&sim, slab));
         assert!((mover + 1.0).abs() < 1e-4, "{mover}");
-        // Ahead of the slab's face by the radius, give or take a tick's move.
+        // Ahead of the slab's face by the radius, give or take a tick's
+        // move: while it pushes, ~5 cm ahead of its face. (It ended nearer
+        // only when a tick of the old resting bob let it fall behind.)
         let gap = (mover - 0.05) - (body + 0.3);
         assert!(
-            (-0.025..0.045).contains(&gap),
+            (-0.025..0.055).contains(&gap),
             "body {body}, slab {mover}, gap {gap}"
         );
         let y = sim.world.get::<&Transform>(character).unwrap().position.y;
@@ -839,5 +951,174 @@ mod tests {
             "the body ended up inside the leaf: {body}, {local} in its frame"
         );
         assert!(body.z < -0.3, "swept toward -Z, at {body}");
+    }
+
+    /// A fixed slab 40 m square and 0.2 m thick, its top through the origin
+    /// tilted `degrees` about +Z, so the ground falls toward +X.
+    fn spawn_slope(sim: &mut Sim, degrees: f32) {
+        let mut slab = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(20.0, 0.1, 20.0),
+        });
+        slab.offset = Vec3::new(0.0, -0.1, 0.0);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            slab,
+            Transform {
+                rotation: glam::Quat::from_rotation_z(-degrees.to_radians()),
+                ..Transform::from_position(Vec3::ZERO)
+            },
+        ));
+    }
+
+    /// Drives `character` as the first-person controller does: `walk` this
+    /// tick plus gravity, whose speed builds while it falls and is spent
+    /// when it lands.
+    struct Faller {
+        character: hecs::Entity,
+        vertical: f32,
+    }
+
+    impl Faller {
+        fn tick(&mut self, sim: &mut Sim, walk: Vec3) -> CharacterMoveResult {
+            let dt = 1.0 / 60.0;
+            self.vertical -= 9.81 * dt;
+            let result = move_once(sim, self.character, walk + Vec3::Y * self.vertical * dt);
+            if result.grounded && self.vertical < 0.0 {
+                self.vertical = 0.0;
+            }
+            sim.step().unwrap();
+            result
+        }
+
+        fn at(&self, sim: &Sim) -> Vec3 {
+            sim.world
+                .get::<&Transform>(self.character)
+                .unwrap()
+                .position
+        }
+    }
+
+    fn faller(sim: &mut Sim, at: Vec3) -> Faller {
+        let character = spawn_character(sim, at);
+        sim.step().unwrap();
+        Faller {
+            character,
+            vertical: 0.0,
+        }
+    }
+
+    /// Once it has landed, a character pulled only by gravity stays exactly
+    /// where it is, tick after tick: rapier's nudge off what a move hits
+    /// used to bob it ±0.1 mm forever and, on a slope, creep it downhill.
+    fn comes_to_rest_exactly(sim: &mut Sim, body: &mut Faller) -> Vec3 {
+        for _ in 0..60 {
+            body.tick(sim, Vec3::ZERO);
+        }
+        let rest = body.at(sim);
+        for tick in 0..600 {
+            let result = body.tick(sim, Vec3::ZERO);
+            assert!(
+                result.grounded,
+                "tick {tick}: not grounded at {}",
+                body.at(sim)
+            );
+            assert_eq!(result.translation, Vec3::ZERO, "tick {tick}");
+            assert_eq!(body.at(sim), rest, "tick {tick}");
+        }
+        rest
+    }
+
+    #[test]
+    fn a_character_comes_to_rest_exactly_on_flat_ground() {
+        // A box's top at y=0.1, and a half-space at y=0 (the ground of the
+        // campsite, the alley and the first_person fixture).
+        for (half_space, top) in [(false, 0.1), (true, 0.0)] {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut()
+                .add_system("physics", crate::system::physics_step);
+            if half_space {
+                sim.world.spawn((
+                    RigidBody {
+                        body_type: BodyType::Fixed,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                    },
+                    Collider::new(ColliderShape::HalfSpace {}),
+                    Transform::default(),
+                ));
+            } else {
+                spawn_floor(&mut sim);
+            }
+            let mut body = faller(&mut sim, Vec3::new(0.0, 1.5, 0.0));
+            let rest = comes_to_rest_exactly(&mut sim, &mut body);
+            // On the ground by its half-extent and rapier's skin.
+            assert!((rest.y - (top + 0.8 + 0.016)).abs() < 1e-3, "{rest}");
+            assert_eq!((rest.x, rest.z), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_character_comes_to_rest_exactly_on_a_walkable_slope() {
+        for degrees in [10.0, 30.0, 44.0] {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut()
+                .add_system("physics", crate::system::physics_step);
+            spawn_slope(&mut sim, degrees);
+            let mut body = faller(&mut sim, Vec3::new(0.0, 1.5, 0.0));
+            let rest = comes_to_rest_exactly(&mut sim, &mut body);
+            // Where it landed, give or take the landing: it doesn't creep.
+            assert!(rest.x.abs() < 0.02, "{degrees}°: at {rest}");
+        }
+    }
+
+    #[test]
+    fn a_character_still_slides_down_a_slope_too_steep_to_stand_on() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_slope(&mut sim, 55.0);
+        let mut body = faller(&mut sim, Vec3::new(0.0, 1.5, 0.0));
+        for _ in 0..60 {
+            body.tick(&mut sim, Vec3::ZERO);
+        }
+        // Down the slope every half second (slowly: a grounded body's fall
+        // starts again from rest every tick).
+        let mut last = body.at(&sim);
+        for half_second in 0..4 {
+            for _ in 0..30 {
+                body.tick(&mut sim, Vec3::ZERO);
+            }
+            let at = body.at(&sim);
+            let moved = at - last;
+            assert!(
+                moved.x > 0.02 && moved.y < -0.03,
+                "half second {half_second}: {last} -> {at}"
+            );
+            last = at;
+        }
+    }
+
+    #[test]
+    fn a_resting_character_still_walks_and_falls_off_a_ledge_onto_the_floor() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        // A 1 m box whose top (y=1.1) ends at x=4.6.
+        spawn_ledge(&mut sim, 1.0);
+        let mut body = faller(&mut sim, Vec3::new(3.0, 2.5, 0.0));
+        let on_top = comes_to_rest_exactly(&mut sim, &mut body);
+        assert!((on_top.y - (1.1 + 0.8 + 0.016)).abs() < 1e-3, "{on_top}");
+        // Off the edge at 1.5 m/s, then standing.
+        for _ in 0..90 {
+            body.tick(&mut sim, Vec3::new(0.025, 0.0, 0.0));
+        }
+        let below = comes_to_rest_exactly(&mut sim, &mut body);
+        assert!(below.x > 4.6 + 0.3, "{below}");
+        assert!((below.y - (0.1 + 0.8 + 0.016)).abs() < 1e-3, "{below}");
     }
 }
