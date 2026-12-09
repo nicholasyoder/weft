@@ -381,3 +381,34 @@ The package is now textures (82 MB: JPEG 38, PNG 44 with the 16 impostor atlases
 - New `engine-render` `tests/stored_mesh.rs`: a lit, glossy, normal-mapped lumpy sphere close up, stored both ways, draws within 3 levels on under 2% of its pixels (1–2 levels on ~1% under lavapipe).
 - ADR: [ADR-0084](../decisions/0084-meshes-stored-quantized-and-compressed.md).
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
+
+## Phase 91 — GPU-driven culling and a depth prepass — **done** (2026-12-09)
+
+**Goal**: the second "Trail M4 blockers" item (*trail P22, P31*): culling, level choice and instance compaction on the GPU with indirect draws, so the CPU stops walking every view's drawables and the GPU draws only what survives. See [ADR-0085](../decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md).
+
+- **Measured first**: on the five bench views the render CPU's culling was ~0.1 ms standing and 2.0–2.3 walking, and the GPU frame 12–15 ms standing. ~7 ms of the main pass was shading cutout fragments that ended up covered (late Z: cutouts set a sample mask and discard); the terrain hides 0–10% of the in-frustum firs from four of the five views (69% from the top). So culling on the GPU saves CPU, and the GPU's saving has to come from not shading hidden needles. — **done**
+- **GPU culling**: one compute pass culls every view's candidates (drawables at each level, scatter placements, terrain chunks) by frustum, cascade receivers and spot cone and chooses each level with the camera's crossfade, as the CPU does; a block prefix sum (up to four levels) compacts the survivors into each draw's instances; every draw is `draw_indexed_indirect`. Stats are counted on the GPU and read back. A CPU pre-cull of whole classes by their union bounds keeps ~1,570 mostly empty indirect draws a view from costing 2.6 ms. — **done**
+- **Shadow layers**: kept as before when nothing they read changed, drawn when their view, casters inside them or the wind changed, and otherwise left to the GPU, which compares a digest of the layer's survivors with what it holds and skips the draw and the clear when they match. — **done**
+- **Depth prepass**: cutout and crossfading classes are drawn depth only at the start of the main pass, then shaded with depth `Equal` (a cutout through `fs_main`, so tested before shading); `@invariant` clip position. — **done**
+- **Fallback**: a device without `INDIRECT_FIRST_INSTANCE`, and a frame too large for one 128 MiB storage binding, are culled on the CPU, the same frame. `set_gpu_culling`, `set_depth_prepass` and `last_culled_on_gpu` on `RenderContext`. — **done**
+- **Hi-Z occlusion culling**, **a compact GPU vertex**: not taken, by the measurements above (ADR-0085's alternatives). — **deferred**
+
+**Measured** (release, radv on an RX 9060 XT, `render --frames 30` on the five views of phase 90, medians of 3; GPU frame ms, phase 90 → this phase):
+
+| | 1280×720 standing | walking | 1920×1080 standing | walking |
+|---|---|---|---|---|
+| start | 12.23 → 12.89 | 21.39 → 22.16 | 17.48 → 16.30 | 26.61 → 25.58 |
+| switchback | 15.21 → 13.59 | 23.86 → 22.27 | 21.30 → 16.78 | 29.85 → 25.46 |
+| down | 14.86 → 13.80 | 23.36 → 22.35 | 20.82 → 17.02 | 29.26 → 25.59 |
+| top | 15.12 → 15.28 | 25.14 → 25.41 | 20.77 → 18.48 | 30.75 → 28.56 |
+| tread | 13.15 → 14.07 | 24.81 → 25.91 | 17.95 → 16.83 | 29.68 → 28.65 |
+
+(tread re-measured, one run each: two of the bench's three runs caught a higher GPU clock.) `gpu_ms.cull` 0.14–0.15. Render CPU walking before readback 2.86–3.39 → 1.38–1.94 ms (`cull` 2.0–2.3 → 0.13–0.16); standing 0.66–0.97 → 0.94–1.48. GPU culling alone, without the prepass, moved the GPU frame by −0.5 to +0.7 ms. `stats` are identical on every view and mode. **In a window** (`trail play --max-ticks 600 --frame-times`, standing at the start, 581 frames) 60 fps before and after at both sizes; render CPU before submit 2.24 → 0.44 ms; GPU 14.31 → 14.40 (1280×720) and 15.29 → 15.94 (1920×1080), shadows 4.8–5.3 standing in the breeze (*trail P31*). A walk wasn't measured: `--max-ticks` stands still.
+
+**Pixels**, at 1920×1080 and in still air: GPU culling alone differs from the CPU's frame on 0.001–0.002% of pixels; with the prepass 0.19–0.27% of pixels differ, a mean of 0.016–0.022 levels of 255, isolated samples along needle edges ([`gpu-cull-diff-switchback`](../../games/trail/screenshots/2026-12-09-gpu-cull-diff-switchback.jpg), ×8). Screenshots: [`gpu-cull-before`](../../games/trail/screenshots/2026-12-09-gpu-cull-before.jpg) → [`gpu-cull`](../../games/trail/screenshots/2026-12-09-gpu-cull.jpg), and `-switchback`, `-down`, `-top`, `-tread`. No ring timeouts in the kernel log.
+
+**Definition of done**:
+- `engine-render` tests: the reused-context tests of kept drawables, levels of detail, scatter and wind also render through a CPU-culling context and require the same pixels and stats at every step; a scatter of 490,000 placements (three scan levels) draws what the CPU draws, and one of 600,625 falls back to the CPU; a cutout drawn depth first draws what it draws without, one- and two-sided.
+- `engine-cli`: `gpu_ms.cull` in the timing keys and the `--frame-times` line.
+- ADR: [ADR-0085](../decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md).
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
