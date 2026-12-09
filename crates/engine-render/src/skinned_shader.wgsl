@@ -188,10 +188,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // everything after this point is identical to the unskinned shader,
     // just fed a pre-skinned position/normal/tangent instead of the raw
     // mesh one.
-    let skin = joint_matrices[in.joints.x] * in.weights.x
-        + joint_matrices[in.joints.y] * in.weights.y
-        + joint_matrices[in.joints.z] * in.weights.z
-        + joint_matrices[in.joints.w] * in.weights.w;
+    let skin = skin_matrix(in.joints, in.weights);
 
     let skinned_position = skin * vec4<f32>(in.position, 1.0);
     let skinned_normal = skin * vec4<f32>(in.normal, 0.0);

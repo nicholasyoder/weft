@@ -611,6 +611,7 @@ impl PipelineCache {
                 concat!(
                     include_str!("../draw_bindings.wgsl"),
                     include_str!("../skinned_shader.wgsl"),
+                    include_str!("../skin.wgsl"),
                     include_str!("../pbr_fragment.wgsl")
                 )
                 .into(),
@@ -636,7 +637,8 @@ impl PipelineCache {
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("../draw_bindings.wgsl"),
-                    include_str!("../shadow_shader.wgsl")
+                    include_str!("../shadow_shader.wgsl"),
+                    include_str!("../skin.wgsl")
                 )
                 .into(),
             ),
@@ -672,6 +674,7 @@ impl PipelineCache {
                 concat!(
                     include_str!("../draw_bindings.wgsl"),
                     include_str!("../shadow_cutout_shader.wgsl"),
+                    include_str!("../skin.wgsl"),
                     include_str!("../impostor_common.wgsl")
                 )
                 .into(),

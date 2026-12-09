@@ -73,10 +73,7 @@ struct SkinnedCutoutInput {
 
 @vertex
 fn vs_main_skinned(in: SkinnedCutoutInput) -> CutoutVertex {
-    let skin = joint_matrices[in.joints.x] * in.weights.x
-        + joint_matrices[in.joints.y] * in.weights.y
-        + joint_matrices[in.joints.z] * in.weights.z
-        + joint_matrices[in.joints.w] * in.weights.w;
+    let skin = skin_matrix(in.joints, in.weights);
     var out: CutoutVertex;
     out.clip_position = view.view_proj * instance_model(in.instance) * (skin * vec4<f32>(in.position, 1.0));
     out.uv = material_uv(in.uv);

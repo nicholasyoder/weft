@@ -21,12 +21,13 @@ The roadmap named three ways to bound a pose: the bind pose padded, the posed jo
 
 When a skinned mesh is uploaded, `SkinBounds::new` (`batch.rs`) records:
 
-- for each joint, the box around every vertex with weight above zero on it, in the mesh's own space;
-- the smallest and largest weight sum of a weighted vertex.
+- for each joint, the box around every vertex with weight above zero on it, in the mesh's own space.
+
+(It first also kept the smallest and largest weight sum, to widen the box for weights not summing to one. Since the skinning shaders divide by the sum, `skin.wgsl`, a vertex is always its joints' weighted average and the widening is gone.)
 
 `SkinBounds::posed(palette)` moves each joint's box by its matrix (the box's center moved, its half sizes through the absolute linear part, Arvo) and takes the box around all of them. That's the mesh's box for this pose, in its own space. `to_world` then places it with the model matrix, as for a static mesh. Twenty-odd joints are 20 box transforms a frame, done only when the pose changed (a changed `JointPalette` rebuilds the drawable, ADR-0058).
 
-The bound is exact in the sense that matters: it always holds. A skinned vertex lands at `Σ wᵢ Mᵢ v`. Each `Mᵢ v` is in joint `i`'s box moved by `Mᵢ`, since `v` is in joint `i`'s box. With weights summing to one, the vertex is a convex combination of points in those moved boxes, so it's inside the box around them. With weights summing to `s`, the point is scaled by `s` about the mesh's origin. glTF requires normalized weights but quantized ones drift, so the box is widened to hold itself scaled by the smallest and the largest sum. A vertex with no weight lands at `w = 0` and clips away, so it's left out.
+The bound is exact in the sense that matters: it always holds. A skinned vertex lands at `Σ wᵢ Mᵢ v`. Each `Mᵢ v` is in joint `i`'s box moved by `Mᵢ`, since `v` is in joint `i`'s box. With weights summing to one, the vertex is a convex combination of points in those moved boxes, so it's inside the box around them. glTF requires normalized weights but quantized ones drift, so the shaders divide the blend by the weights' sum: whatever they add up to, the vertex is that convex combination. A vertex with no weight lands at `w = 0` and clips away, so it's left out.
 
 It holds for any pose, however it was made: a clip, a crossfade between two (ADR-0061), a speed change, or a palette a Rust system or a test writes. It's also tight. A rat's paw box follows its paw, so the rat culls like any 37 cm prop.
 
@@ -81,7 +82,7 @@ The 2.1 ms the shadow still costs is those 7 layers drawn again in full every fr
 - The alley can turn the rat's shadow back on for ~2.1 ms a frame at the start view, down from ~4 ms. That's game work (*alley P54*, M4), with its measurement.
 - Any drawable that changes every frame without changing class (a moving door, an animated mesh) no longer rebatches every view. That saves ~0.25 ms a frame on the alley.
 - `SkinnedBuffers` holds `Arc<SkinBounds>` next to the skinned mesh's buffers, a box per joint.
-- Tests: `batch.rs` unit tests (every skinned vertex of three poses inside the posed box, including a 10 m reach; weights off one widened for; no bound for a missing matrix, a projective one or a negative weight; unweighted joints need no matrix). `crates/engine-render/tests/skinned_culling.rs`: an arm out of every view is culled from each, and its pixels are the empty scene's; an arm whose bind pose is 200 m away but whose pose is at the origin draws as the arm placed there, with the same stats, and one whose forearm alone reaches into view isn't culled; a reused context follows a pose in and out of view frame by frame, each frame and its stats equal to a fresh context's.
+- Tests: `batch.rs` unit tests (every skinned vertex of three poses inside the posed box, including a 10 m reach; weights off one held; no bound for a missing matrix, a projective one or a negative weight; unweighted joints need no matrix). `crates/engine-render/tests/skinned_culling.rs`: an arm out of every view is culled from each, and its pixels are the empty scene's; an arm whose bind pose is 200 m away but whose pose is at the origin draws as the arm placed there, with the same stats, and one whose forearm alone reaches into view isn't culled; a reused context follows a pose in and out of view frame by frame, each frame and its stats equal to a fresh context's.
 
 ## Revisit when
 

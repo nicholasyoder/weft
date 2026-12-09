@@ -39,10 +39,7 @@ fn vs_main_skinned(in: SkinnedVertexInput) -> @builtin(position) vec4<f32> {
     // Weighted blend of up to 4 joint matrices — identical to
     // `skinned_shader.wgsl`'s own skinning step, just applied to position
     // alone (a depth-only pass has no use for a skinned normal/tangent).
-    let skin = joint_matrices[in.joints.x] * in.weights.x
-        + joint_matrices[in.joints.y] * in.weights.y
-        + joint_matrices[in.joints.z] * in.weights.z
-        + joint_matrices[in.joints.w] * in.weights.w;
+    let skin = skin_matrix(in.joints, in.weights);
     let skinned_position = skin * vec4<f32>(in.position, 1.0);
     return view.view_proj * instance_model(in.instance) * skinned_position;
 }

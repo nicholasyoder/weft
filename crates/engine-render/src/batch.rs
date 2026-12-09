@@ -147,24 +147,19 @@ impl Aabb {
 }
 
 /// A skinned mesh's bounds, per joint (ADR-0065): for each joint, the box
-/// around the bind-pose vertices it moves (any weight above zero), and the
-/// range of the vertices' weight sums. Found once when the mesh is
-/// uploaded; `posed` turns them into the mesh's box for any pose.
+/// around the bind-pose vertices it moves (any weight above zero).
+/// Found once when the mesh is uploaded; `posed` turns them into the
+/// mesh's box for any pose.
 ///
-/// A skinned vertex lands at `Σ wᵢ Mᵢ v`. Each `Mᵢ v` is inside joint `i`'s
-/// box moved by `Mᵢ`, so with weights summing to one the vertex is inside
-/// the box around every moved joint box, whatever the pose: a clip, a
-/// crossfade or a palette written by a script. Weights summing to `s`
-/// give the point a clip-space `w` of `s`, which the perspective divide
-/// cancels, so the drawn point is the weighted average and stays in that
-/// box. The box is still widened to hold it scaled by the smallest and the
-/// largest sum, each taken together with 1, so it holds both.
+/// A skinned vertex lands at `Σ wᵢ Mᵢ v / Σ wᵢ` (skin.wgsl divides by the
+/// sum, so weights that don't add up to one still give the average). Each
+/// `Mᵢ v` is inside joint `i`'s box moved by `Mᵢ`, so the vertex, a convex
+/// combination of them, is inside the box around every moved joint box,
+/// whatever the pose: a clip, a crossfade or a palette written by a script.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SkinBounds {
     /// Indexed by joint; `None` for a joint no vertex weighs.
     joints: Vec<Option<Aabb>>,
-    /// The smallest and largest weight sum of a weighted vertex.
-    weight_sum: (f32, f32),
     /// A negative or non-finite weight or position, for which the bound
     /// doesn't hold: such a mesh is never culled, as before.
     unbounded: bool,
@@ -176,7 +171,6 @@ impl SkinBounds {
     /// which clips away; it's left out.
     pub fn new(vertices: impl Iterator<Item = ([f32; 3], [u32; 4], [f32; 4])>) -> Self {
         let mut joints: Vec<Option<(Vec3, Vec3)>> = Vec::new();
-        let mut weight_sum: Option<(f32, f32)> = None;
         let mut unbounded = false;
         for (position, ids, weights) in vertices {
             let p = Vec3::from(position);
@@ -184,14 +178,9 @@ impl SkinBounds {
                 unbounded = true;
                 continue;
             }
-            let sum: f32 = weights.iter().sum();
-            if sum <= 0.0 {
+            if weights.iter().sum::<f32>() <= 0.0 {
                 continue;
             }
-            weight_sum = Some(match weight_sum {
-                None => (sum, sum),
-                Some((lo, hi)) => (lo.min(sum), hi.max(sum)),
-            });
             for (&joint, &w) in ids.iter().zip(&weights) {
                 if w <= 0.0 {
                     continue;
@@ -211,7 +200,6 @@ impl SkinBounds {
                 .into_iter()
                 .map(|b| b.map(|(min, max)| Aabb { min, max }))
                 .collect(),
-            weight_sum: weight_sum.unwrap_or((1.0, 1.0)),
             unbounded,
         }
     }
@@ -240,10 +228,6 @@ impl SkinBounds {
             });
         }
         let (min, max) = posed?;
-        // Always including 1: the rasterized point is the average (see
-        // above), and scaling by `s` alone could shrink the box off it.
-        let (lo, hi) = (self.weight_sum.0.min(1.0), self.weight_sum.1.max(1.0));
-        let (min, max) = ((min * lo).min(min * hi), (max * lo).max(max * hi));
         (min.is_finite() && max.is_finite()).then_some(Aabb { min, max })
     }
 }
@@ -903,8 +887,9 @@ mod tests {
     }
 
     #[test]
-    fn skin_bounds_widen_for_weights_off_one_and_give_up_when_they_cannot_hold() {
-        // Weights summing to 1.2 and 0.9: the box holds the drawn points.
+    fn skin_bounds_hold_weights_off_one_and_give_up_when_they_cannot_hold() {
+        // Weights summing to 1.2 and 0.9: the box holds the drawn points,
+        // each the weighted average.
         let vertices = [
             ([0.0, 1.0, 0.0], [0, 0, 0, 0], [1.2, 0.0, 0.0, 0.0]),
             ([0.0, -1.0, 0.0], [0, 0, 0, 0], [0.9, 0.0, 0.0, 0.0]),

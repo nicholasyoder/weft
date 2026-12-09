@@ -3,7 +3,9 @@
 //! culled from the views it isn't in like any other mesh, and never from a
 //! view its pose reaches into, even when its bind pose is out of it.
 //! Through a reused `RenderContext`, a pose moving in and out of view
-//! renders and counts exactly as a fresh context does.
+//! renders and counts exactly as a fresh context does. And the bound's
+//! premise: a vertex is its joints' weighted average, even with weights
+//! that don't sum to one.
 
 use std::path::{Path, PathBuf};
 
@@ -301,4 +303,51 @@ fn a_reused_context_follows_a_pose_in_and_out_of_view() {
             "frame {i}: {stats:?}"
         );
     }
+}
+
+/// Weights that don't sum to one (glTF requires it; a hand-made or
+/// drifted file may not) still put a vertex at its joints' weighted
+/// average: the arm with every weight halved is shaded exactly as with its
+/// own, by a point light beside it whose falloff and direction depend on
+/// where each fragment is. Before skin.wgsl divided by the sum, the shaded
+/// position was scaled toward the origin by it.
+#[test]
+fn weights_that_dont_sum_to_one_shade_as_their_average() {
+    let mut arm = Arm::import("weight-sum");
+    let store = engine_assets::AssetStore::new(&arm.store);
+    let own = arm.skin.clone().unwrap();
+    let skin = engine_assets::skin::decode(&store.get(&own).unwrap()).unwrap();
+    let halved = engine_assets::skin::SkinData {
+        weights: skin.weights.iter().map(|w| w.map(|x| x * 0.5)).collect(),
+        ..skin
+    };
+    let halved = store
+        .put(&engine_assets::skin::encode(&halved).unwrap())
+        .unwrap();
+
+    let lit = |arm: &Arm| {
+        let mut world = stage();
+        world.spawn((
+            Transform::from_position(Vec3::new(0.6, 0.8, 0.5)),
+            Light {
+                kind: LightKind::Point { range: 3.0 },
+                color: [1.0, 0.8, 0.5],
+                intensity: 6.0,
+                casts_shadow: false,
+            },
+        ));
+        // Moved off the origin, so a position scaled toward it would be
+        // shaded somewhere else.
+        arm.spawn(
+            &mut world,
+            Vec3::new(0.3, 0.2, 0.0),
+            palette(Mat4::IDENTITY, 0.4),
+            true,
+        );
+        render(&world, &arm.store).0
+    };
+    let whole = lit(&arm);
+    arm.skin = Some(halved);
+    let half = lit(&arm);
+    assert!(whole == half, "halved weights shade differently");
 }
