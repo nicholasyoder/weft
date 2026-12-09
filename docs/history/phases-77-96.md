@@ -412,3 +412,17 @@ The package is now textures (82 MB: JPEG 38, PNG 44 with the 16 impostor atlases
 - `engine-cli`: `gpu_ms.cull` in the timing keys and the `--frame-times` line.
 - ADR: [ADR-0085](../decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md).
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
+
+## Phase 92 — Engine health, before the fourth slice: the known issues — **done** (2026-12-09)
+
+**Goal**: clear ROADMAP's Known issues before a third-person character builds on skinning and the controller.
+
+- **Skinned meshes shaded at their weighted position** ([review](../reviews/2026-12-05-engine-review.md#1-the-error-contract-panics-and-silent-no-ops) 1.6): the three skinned vertex stages (main and prepass, shadow, cutout shadow) share `skin.wgsl`, which divides the joint blend by the weight sum, so lighting and haze no longer drift where weights don't sum to 1. `SkinBounds` drops its weight-sum widening (ADR-0065 amended). No golden moved: stored weights already sum to 1. — **done**
+- **A heightmap past the GPU's texture size draws** (review 1.4): a side over 8,192 samples resamples its normals, corner to corner, to the largest texture that fits, and the shader samples by the texture's size. Heightmaps that fit are unchanged (ADR-0070 updated). A full 8,193² terrain still builds every chunk level up front (review 4.3). — **done**
+- **A dumped environment loads back** (review 1.13): a key that applies only with a `map`, only with a `map_b` or only without a map loads at its default and is still `SCENE_PARSE_ERROR` at any other value, so the recipe is just "drop the `null` keys". — **done**
+- **No zero UVs under a textured material**: a primitive without `TEXCOORD_0` whose material samples a texture fails import with `ASSET_GLTF_MISSING_UVS` (node, mesh, primitive, material, texture slots). A scan of every game's 85 source glTFs found nothing relying on the zero fill (the trail's fir trunk c is patched with UVs before import). — **done**
+- **The first-person capsule comes to rest**: rapier's character controller pushes a cast move 0.1 mm back out along the hit normal (`normal_nudge_factor`), so a grounded body's gravity pull left it 0.1 mm up and the next tick's snapped it back: a ±0.1 mm bob every tick in every game, and a creep downhill on slopes (~2.5 mm/s on the trail). `move_character_with` now treats a pull straight down, resting within 1 mm of the skin on fixed walkable ground with no moving body near, as no move; steep slopes still slide and movers still push. Body and camera hold bit-exact. In a window, standing CPU `cull` 0.154 → 0.112 ms (GPU culling had already removed most of phase 82's 2.1 ms). — **done**
+
+**Definition of done**:
+- Tests: halved skin weights render the same pixels; an 8,193×2 terrain draws like a 4,097×2 one; four environments round-trip through a dump and 11 non-default values still fail; `ASSET_GLTF_MISSING_UVS`'s context from the library and the CLI; `engine-controller/tests/first_person.rs` (resting bit-exact standing, after walking, jumping, climbing 10–40° and falling; sliding at 55°), physics unit tests on boxes, half-spaces and slopes, an engine-cli fixture, and a trail test at four spots.
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
