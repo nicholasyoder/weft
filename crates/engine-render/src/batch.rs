@@ -560,6 +560,9 @@ fn push_padded(bytes: &mut Vec<u8>, data: &[u8], stride: usize) -> u32 {
 pub(crate) struct DrawBuffers {
     buffers: [(wgpu::Buffer, u64); 4],
     bind_group: wgpu::BindGroup,
+    /// The bind group with another visible list in binding 3 (the GPU's
+    /// culling's, ADR-0085), and that buffer.
+    with_visible: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     /// The `FrameDraws::models_id` whose models the models buffer holds.
     models_id: u64,
 }
@@ -643,6 +646,7 @@ impl DrawBuffers {
             *slot = Some(DrawBuffers {
                 buffers,
                 bind_group,
+                with_visible: None,
                 models_id: 0,
             });
         }
@@ -656,6 +660,56 @@ impl DrawBuffers {
         }
         buffers.models_id = frame.models_id;
         buffers.bind_group.clone()
+    }
+
+    /// `upload`, with `visible` (when given) bound as the visible list in
+    /// place of the frame's own: a view culled on the GPU (ADR-0085)
+    /// reads the list the GPU compacted.
+    pub fn upload_with_visible(
+        slot: &mut Option<DrawBuffers>,
+        device: &wgpu::Device,
+        queue: &GpuQueue,
+        layout: &wgpu::BindGroupLayout,
+        frame: &FrameDraws,
+        visible: Option<&wgpu::Buffer>,
+    ) -> wgpu::BindGroup {
+        let own = Self::upload(slot, device, queue, layout, frame);
+        let Some(visible) = visible else {
+            return own;
+        };
+        let buffers = slot.as_mut().expect("uploaded");
+        if let Some((kept, group)) = &buffers.with_visible {
+            if kept == visible {
+                return group.clone();
+            }
+        }
+        let [(views, _), (materials, _), (models, _), _] = &buffers.buffers;
+        fn entry(
+            binding: u32,
+            buffer: &wgpu::Buffer,
+            size: Option<usize>,
+        ) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: size.and_then(|s| wgpu::BufferSize::new(s as u64)),
+                }),
+            }
+        }
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weft-draw-bind-group-gpu-culled"),
+            layout,
+            entries: &[
+                entry(0, views, Some(std::mem::size_of::<ViewUniform>())),
+                entry(1, materials, Some(std::mem::size_of::<MaterialUniform>())),
+                entry(2, models, None),
+                entry(3, visible, None),
+            ],
+        });
+        buffers.with_visible = Some((visible.clone(), group.clone()));
+        group
     }
 }
 

@@ -117,10 +117,11 @@ impl FrameTimeLog {
             );
         }
         if let Some(g) = &summary.gpu_ms {
-            line += &format!(
-                " | gpu {:.2}: shadow {:.2}, main {:.2}",
-                g.frame, g.shadow, g.main
-            );
+            line += &format!(" | gpu {:.2}: ", g.frame);
+            if let Some(cull) = g.cull {
+                line += &format!("cull {cull:.2}, ");
+            }
+            line += &format!("shadow {:.2}, main {:.2}", g.shadow, g.main);
             if let Some(s) = &g.main_sections {
                 line += &format!(
                     " (meshes {:.2}, terrain {:.2}, impostors {:.2}, sky {:.2}, particles {:.2})",

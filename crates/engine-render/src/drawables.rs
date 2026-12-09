@@ -1741,7 +1741,7 @@ impl LodEye {
     }
 
     /// The eye in bits, for a view's key.
-    fn words(&self) -> Vec<u32> {
+    pub fn words(&self) -> Vec<u32> {
         let mut words: Vec<u32> = self
             .points
             .iter()

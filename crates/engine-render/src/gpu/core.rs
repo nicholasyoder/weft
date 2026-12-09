@@ -135,7 +135,11 @@ impl GraphicsCore {
         let required_features = adapter.features()
             & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
                 | wgpu::Features::TIMESTAMP_QUERY
-                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+                // GPU-driven culling's indirect draws start at an
+                // instance of their own (ADR-0085); without it a frame
+                // culls on the CPU.
+                | wgpu::Features::INDIRECT_FIRST_INSTANCE);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("weft-render-device"),

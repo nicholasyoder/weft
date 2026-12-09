@@ -305,6 +305,9 @@ fn near_a_switch_both_levels_draw_dithered_and_shadows_switch_hard() {
 fn a_reused_context_draws_each_level_and_crossfade_as_a_fresh_one_does() {
     let store = store();
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    // Culled on the CPU instead (ADR-0085): the same frames and stats.
+    let mut cpu_ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    cpu_ctx.set_gpu_culling(false);
     let world = scene(&store, distance(0.6), Subject::Lod);
     for size in [0.6, 0.6, 0.42, 0.39, 0.25, 0.16, 0.14, 0.1, 0.16, 0.42, 0.6] {
         let d = distance(size);
@@ -317,6 +320,9 @@ fn a_reused_context_draws_each_level_and_crossfade_as_a_fresh_one_does() {
         let fresh = render(&store, &world);
         assert!(reused.0 == fresh.0, "screen size {size}: frames differ");
         assert_eq!(reused.1, fresh.1, "screen size {size}: stats differ");
+        let cpu = render_with(&mut cpu_ctx, &store, &world);
+        assert!(cpu.0 == fresh.0, "screen size {size}: culled on the CPU");
+        assert_eq!(cpu.1, fresh.1, "screen size {size}: culled on the CPU");
     }
     // Levels changed under a kept drawable.
     let mut q = world.query::<&mut MeshRef>();

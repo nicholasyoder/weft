@@ -1,4 +1,5 @@
 mod core;
+mod cull;
 mod extract;
 mod faults;
 mod frame;
@@ -96,6 +97,12 @@ pub struct RenderContext {
     main_draws: Option<DrawBuffers>,
     /// What the last frame drew.
     stats: RenderStats,
+    /// GPU-driven culling (ADR-0085), when the device can draw that way
+    /// and it's on (`set_gpu_culling`); `None` culls on the CPU.
+    cull: Option<cull::GpuCull>,
+    gpu_culling: bool,
+    /// Whether the last frame was culled on the GPU (`None` before one).
+    culled_on_gpu: Option<bool>,
     /// The sim's time, in seconds, of the world the next frame draws: what
     /// the wind's motion follows (ADR-0082). 0 until set.
     sim_time: f64,
@@ -156,6 +163,9 @@ impl RenderContext {
             drawable_cache: DrawableCache::default(),
             main_draws: None,
             stats: RenderStats::default(),
+            cull: cull::GpuCull::supported(device).then(|| cull::GpuCull::new(device)),
+            gpu_culling: true,
+            culled_on_gpu: None,
             sim_time: 0.0,
             last_timing: None,
             shadow_targets: 0,
@@ -214,6 +224,56 @@ impl RenderContext {
     /// ([`crate::RenderTiming::gpu_timestamps`]).
     pub fn gpu_timestamps(&self) -> Option<&'static str> {
         self.timer.source()
+    }
+
+    /// Culls on the GPU (ADR-0085), the default where the device can, or
+    /// on the CPU. Both draw the same frame; the GPU's levels of detail
+    /// can differ from the CPU's for a crossfade's weight right at a
+    /// rounding step. Forgets what the shadow layers hold.
+    pub fn set_gpu_culling(&mut self, on: bool) {
+        self.gpu_culling = on;
+        self.forget_views();
+    }
+
+    /// Whether the last frame was culled on the GPU: a frame too large for
+    /// its buffers' bindings is culled on the CPU instead.
+    pub fn last_culled_on_gpu(&self) -> bool {
+        self.culled_on_gpu == Some(true)
+    }
+
+    /// Whether frames are culled on the GPU (`set_gpu_culling`, and the
+    /// device can).
+    pub fn gpu_culling(&self) -> bool {
+        self.gpu_culling && self.cull.is_some()
+    }
+
+    /// Reads what the GPU's culling counted for the frame just drawn
+    /// (ADR-0085) into the stats, when it culled it: the camera's and the
+    /// shadow views' counts, and which shadow views it drew, whose GPU
+    /// times (`gpu`) are then left out like a kept layer's.
+    fn read_culled_stats(
+        &mut self,
+        gpu: Option<&mut crate::timing::GpuTimes>,
+    ) -> Result<(), RenderError> {
+        let Some(cull) = self.cull.as_mut() else {
+            return Ok(());
+        };
+        cull.want_stats = false;
+        let Some(culled) = cull.read_stats(&self.core.device)? else {
+            return Ok(());
+        };
+        self.stats.main = culled.main;
+        self.stats.shadow = culled.shadow;
+        self.shadows.passes_drawn = culled.shadow_drawn.iter().filter(|&&d| d).count() as u32;
+        if let Some(gpu) = gpu {
+            for (time, drawn) in gpu.shadow_views.iter_mut().zip(&culled.shadow_drawn) {
+                if let (false, Some(t)) = (drawn, *time) {
+                    gpu.shadow -= t;
+                    *time = None;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Forgets what each view saw and what each shadow layer holds, as a
@@ -341,6 +401,10 @@ fn render_offscreen(
             label: Some("weft-render-encoder"),
         });
     ctx.timer.begin_frame();
+    // The GPU's counts (ADR-0085) come back with the image.
+    if let Some(cull) = ctx.cull.as_mut() {
+        cull.want_stats = true;
+    }
     ctx.draw(
         &mut encoder,
         &scene,
@@ -365,10 +429,11 @@ fn render_offscreen(
     check_drawn(&image)?;
     cpu.readback = Some(lap(&mut since));
     cpu.total = since.duration_since(start).as_secs_f64() * 1e3;
-    let gpu = match pending {
+    let mut gpu = match pending {
         Some(pending) => Some(ctx.timer.read(&ctx.core.device, pending)?),
         None => None,
     };
+    ctx.read_culled_stats(gpu.as_mut())?;
     ctx.last_timing = Some(FrameTiming { cpu, gpu });
     Ok(image)
 }

@@ -116,6 +116,7 @@ fn stats_carry_the_frames_cpu_and_gpu_times() {
                 keys(gpu),
                 [
                     "bloom",
+                    "cull",
                     "frame",
                     "main",
                     "main_sections",

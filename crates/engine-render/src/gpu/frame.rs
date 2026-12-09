@@ -2,12 +2,15 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::core::check_msaa_supported;
+use super::cull::{GpuCull, LayerMode, LayerVolume, ViewSpec};
 use super::extract::ExtractedScene;
 use super::particles_gpu::ParticleDraws;
 use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCache};
 use super::post::FrameTargets;
 use super::resources::live_skinned;
-use super::shadows::{cascade_receivers, encode_shadow_passes, shadow_view_batches, ShadowCasters};
+use super::shadows::{
+    cascade_eye, cascade_receivers, encode_shadow_passes, shadow_view_batches, ShadowCasters,
+};
 use super::shadows::{ShadowLayer, ShadowTarget, ShadowViewDraws};
 use super::timing::{lap, GpuTimer, Mark, Section};
 use super::RenderContext;
@@ -161,35 +164,103 @@ impl RenderContext {
                 .collect(),
             None => Vec::new(),
         };
-        let views = view_batches(
-            cache,
-            scene,
-            (wind_frame, &shadow_winds),
-            &shadow_targets,
-            &mut self.stats,
-        );
+        // Every view's draws: culled on the GPU (ADR-0085), or on the CPU
+        // into batches (ADR-0055, ADR-0058) when it can't or a frame is too
+        // large for its buffers' bindings. Switching forgets what the
+        // shadow layers hold, which each records its own way.
+        let gpu = match self.cull.as_mut().filter(|_| self.gpu_culling) {
+            Some(gpu_cull) => gpu_views(
+                gpu_cull,
+                &main_pipelines,
+                &self.shadows,
+                (device, queue),
+                (cache, scene),
+                (wind_frame, &shadow_winds),
+                &shadow_targets,
+            ),
+            None => None,
+        };
+        if self.culled_on_gpu != Some(gpu.is_some()) {
+            if self.culled_on_gpu.is_some() {
+                cache.views.clear();
+                self.shadows.forget_layers();
+            }
+            self.culled_on_gpu = Some(gpu.is_some());
+        }
+        let mut mesh_views = match gpu {
+            Some(views) => {
+                let gpu_cull = self.cull.as_mut().expect("culling on the GPU");
+                let bind_group = DrawBuffers::upload_with_visible(
+                    &mut self.main_draws,
+                    device,
+                    queue,
+                    &self.shared.draw_layout,
+                    &views.frame,
+                    Some(&gpu_cull.visible.buffer),
+                );
+                MeshViews::Gpu(views, bind_group)
+            }
+            None => {
+                if let Some(gpu_cull) = self.cull.as_mut() {
+                    gpu_cull.forget_stats();
+                }
+                let views = view_batches(
+                    cache,
+                    scene,
+                    (wind_frame, &shadow_winds),
+                    &shadow_targets,
+                    &mut self.stats,
+                );
+                let bind_group = DrawBuffers::upload(
+                    &mut self.main_draws,
+                    device,
+                    queue,
+                    &self.shared.draw_layout,
+                    &views.frame,
+                );
+                // A shadow layer that already holds this view's depth of
+                // these casters isn't drawn again; the rest are, and what
+                // they hold is recorded once the frame is encoded.
+                let (shadow_views, drawn_layers) =
+                    self.shadows.views_to_draw(&shadow_targets, views.shadow);
+                MeshViews::Cpu {
+                    main_view: views.main_view,
+                    main_batches: views.main_batches,
+                    shadow_views,
+                    drawn_layers,
+                    bind_group,
+                }
+            }
+        };
         let tables = cache.tables.as_ref().expect("built by frame_tables");
-        let draw_bind_group = DrawBuffers::upload(
-            &mut self.main_draws,
-            device,
-            queue,
-            &self.shared.draw_layout,
-            &views.frame,
-        );
-        // A shadow layer that already holds this view's depth of these
-        // casters isn't drawn again; the rest are, and what they hold is
-        // recorded once the frame is encoded.
-        let (shadow_views, drawn_layers) =
-            self.shadows.views_to_draw(&shadow_targets, views.shadow);
         cpu.cull = lap(since);
         let timer = &self.timer;
-        encode_shadow_passes(
-            encoder,
-            &draw_bind_group,
-            &tables.shadow_keys,
-            &shadow_views,
-            |i| timer.pass(Mark::Shadow(i)),
-        );
+        match &mut mesh_views {
+            MeshViews::Gpu(views, bind_group) => {
+                let gpu_cull = self.cull.as_mut().expect("culling on the GPU");
+                gpu_cull.encode(device, encoder, timer.compute_pass(Mark::Cull));
+                let drawn = encode_gpu_shadow_passes(
+                    encoder,
+                    bind_group,
+                    &tables.shadow_keys,
+                    gpu_cull,
+                    &views.shadow,
+                    |i| timer.pass(Mark::Shadow(i)),
+                );
+                self.shadows.passes_drawn = drawn;
+            }
+            MeshViews::Cpu {
+                shadow_views,
+                bind_group,
+                ..
+            } => encode_shadow_passes(
+                encoder,
+                bind_group,
+                &tables.shadow_keys,
+                shadow_views,
+                |i| timer.pass(Mark::Shadow(i)),
+            ),
+        }
         cpu.shadow = lap(since);
 
         // The environment's lighting (ADR-0031). The crossfade's second
@@ -217,16 +288,39 @@ impl RenderContext {
             self.lighting
                 .bind_group(device, &self.shadows, &self.ibl, &self.probes);
         cpu.upload = lap(since);
+        let meshes = match &mesh_views {
+            MeshViews::Gpu(views, bind_group) => {
+                let gpu_cull = self.cull.as_ref().expect("culling on the GPU");
+                MainPassDraws {
+                    list: MeshList::Indirect {
+                        classes: gpu_cull.classes().0,
+                        groups: &views.main_groups,
+                        args: &gpu_cull.args.buffer,
+                        first: views.main_first,
+                    },
+                    keys: &tables.main_keys,
+                    draws: bind_group,
+                    view: views.main_view,
+                    lights: lights_bind_group,
+                }
+            }
+            MeshViews::Cpu {
+                main_view,
+                main_batches,
+                bind_group,
+                ..
+            } => MainPassDraws {
+                list: MeshList::Batches(main_batches),
+                keys: &tables.main_keys,
+                draws: bind_group,
+                view: *main_view,
+                lights: lights_bind_group,
+            },
+        };
         encode_main_pass(
             encoder,
             self.post.targets(),
-            &MainPassDraws {
-                batches: &views.main_batches,
-                keys: &tables.main_keys,
-                draws: &draw_bind_group,
-                view: views.main_view,
-                lights: lights_bind_group,
-            },
+            &meshes,
             &main_pipelines,
             sky_bind_group.as_ref(),
             particle_draws.as_ref(),
@@ -282,7 +376,16 @@ impl RenderContext {
         }
 
         // The frame is encoded: the layers it draws hold its views' depth.
-        self.shadows.remember(drawn_layers);
+        match mesh_views {
+            MeshViews::Cpu { drawn_layers, .. } => self.shadows.remember(drawn_layers),
+            MeshViews::Gpu(views, _) => {
+                for v in views.shadow {
+                    if v.mode != LayerMode::Keep {
+                        self.shadows.remember_gpu(v.layer, (v.base, v.wind, v.cull));
+                    }
+                }
+            }
+        }
         self.shadow_targets = shadow_targets.len();
         cpu.ui = lap(since);
         Ok(())
@@ -424,13 +527,274 @@ fn view_batches(
     }
 }
 
-/// The main view's mesh draws (`draw_mesh_batches`).
+/// The main view's mesh draws: batches culled on the CPU
+/// (`draw_mesh_batches`), or every class drawn indirectly from what the
+/// GPU culled (`draw_mesh_indirect`, ADR-0085).
 struct MainPassDraws<'a> {
-    batches: &'a [Batch],
+    list: MeshList<'a>,
     keys: &'a [DrawKey],
     draws: &'a wgpu::BindGroup,
     view: u32,
     lights: &'a wgpu::BindGroup,
+}
+
+/// A view's mesh draws.
+pub(super) enum MeshList<'a> {
+    Batches(&'a [Batch]),
+    /// Each of `classes` drawn by its indirect draw in `args`, the view's
+    /// first at `first`.
+    Indirect {
+        classes: &'a [u32],
+        groups: &'a [u32],
+        args: &'a wgpu::Buffer,
+        first: u32,
+    },
+}
+
+/// A frame's mesh views, culled on the CPU or on the GPU.
+enum MeshViews {
+    Cpu {
+        main_view: u32,
+        main_batches: Vec<Batch>,
+        shadow_views: Vec<ShadowViewDraws>,
+        drawn_layers: Vec<(ShadowLayer, super::shadows::ShadowLayerKey)>,
+        bind_group: wgpu::BindGroup,
+    },
+    Gpu(GpuViews, wgpu::BindGroup),
+}
+
+/// A frame's views culled on the GPU (ADR-0085): its draw buffers'
+/// contents (no visible list: the GPU writes it), the main view's entry
+/// and first indirect draw, and each shadow view's.
+struct GpuViews {
+    frame: FrameDraws,
+    main_view: u32,
+    main_first: u32,
+    /// The main view's groups that may draw anything (`groups_to_draw`).
+    main_groups: Vec<u32>,
+    shadow: Vec<GpuShadowView>,
+}
+
+/// A shadow view culled on the GPU: its target, view entry, first
+/// indirect draw and index among the frame's targets (and its culling
+/// views'), its layer and how it's drawn, and what it's drawn for.
+pub(super) struct GpuShadowView {
+    pub(super) target: wgpu::TextureView,
+    pub(super) view: u32,
+    pub(super) first: u32,
+    pub(super) index: usize,
+    pub(super) layer: ShadowLayer,
+    pub(super) mode: LayerMode,
+    base: Vec<u32>,
+    wind: Vec<u32>,
+    cull: Vec<u32>,
+    /// Its groups that may draw anything.
+    groups: Vec<u32>,
+}
+
+/// The camera's view and each of `shadow_targets` laid out for the GPU's
+/// culling (ADR-0085), from `cache`'s tables: each view's entry in the
+/// draw buffers, and each shadow view's mode: drawn when its view, a
+/// caster it may hold or the wind it bends in changed, kept when nothing
+/// its culling reads did, and otherwise left to the GPU.
+fn gpu_views(
+    gpu_cull: &mut GpuCull,
+    main_pipelines: &MainPipelines,
+    shadows: &super::shadows::ShadowResources,
+    (device, queue): (&wgpu::Device, &super::GpuQueue),
+    (cache, scene): (&DrawableCache, &ExtractedScene),
+    (wind, shadow_winds): (WindFrame, &[WindFrame]),
+    shadow_targets: &[ShadowTarget],
+) -> Option<GpuViews> {
+    let tables = cache.tables.as_ref().expect("built by frame_tables");
+    let fits = gpu_cull.prepare(device, queue, tables, |key| {
+        match main_pipelines.section(&key.pipeline) {
+            Section::Terrain => 1,
+            Section::Impostors => 2,
+            _ => 0,
+        }
+    });
+    if !fits {
+        return None;
+    }
+    gpu_cull
+        .watch
+        .update(&cache.stamps, cache.structure, cache.list, &tables.bounds);
+    let (view_proj, camera_pos) = (scene.view_proj, scene.camera_pos);
+    let mut frame = tables.template.clone();
+    let main_view = frame.view(ViewUniform {
+        view_proj: view_proj.to_cols_array_2d(),
+        camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, scene.msaa as f32],
+        wind,
+    });
+    let main_eye = LodEye {
+        points: vec![camera_pos],
+        scale: scene.lod_scale,
+        fade: true,
+        limit: f32::INFINITY,
+    };
+    let shadow_eye = LodEye {
+        fade: false,
+        ..main_eye.clone()
+    };
+    let receivers = match scene.lights.uniforms.shadow_caster_index >= 0 {
+        true => cascade_receivers(view_proj, &scene.lights.uniforms).to_vec(),
+        false => Vec::new(),
+    };
+    let eyes: Vec<LodEye> = shadow_targets
+        .iter()
+        .map(|(_, view_proj, _, layer)| match layer {
+            ShadowLayer::Cascade(_) => cascade_eye(&shadow_eye, *view_proj),
+            ShadowLayer::Local(_) => shadow_eye.clone(),
+        })
+        .collect();
+    let mut shadow = Vec::with_capacity(shadow_targets.len());
+    let mut specs = vec![ViewSpec {
+        view_proj,
+        eye: &main_eye,
+        cone: None,
+        receivers: None,
+        shadow: None,
+    }];
+    for (k, ((target, view_proj, cone, layer), eye)) in shadow_targets.iter().zip(&eyes).enumerate()
+    {
+        let shadow_wind = shadow_winds.get(k).copied();
+        let view = frame.view(ViewUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            camera_pos: [0.0; 4],
+            wind: shadow_wind.unwrap_or_default(),
+        });
+        let region = match layer {
+            ShadowLayer::Cascade(c) => receivers.get(*c),
+            ShadowLayer::Local(_) => None,
+        };
+        let volume = LayerVolume {
+            planes: frustum_planes(*view_proj),
+            cone: cone.as_ref(),
+            receivers: region,
+        };
+        // What decides it must be drawn: its view and its casters' dirt,
+        // and the wind, when it may hold a swaying caster (ADR-0082),
+        // which is found only when nothing else decides.
+        let key = ViewKey::new(*view_proj, cone.map(|c| c.words()));
+        let mut base: Vec<u32> = key.view_proj.to_vec();
+        base.extend(key.cone.into_iter().flatten());
+        let view_words = base.len();
+        let dirt = gpu_cull.watch.dirt(*layer, &volume);
+        base.extend([dirt as u32, (dirt >> 32) as u32]);
+        let wind: Vec<u32> = shadow_wind
+            .map(|w| bytemuck::cast_slice(std::slice::from_ref(&w)).to_vec())
+            .unwrap_or_default();
+        // What its culling reads besides: where its levels are chosen
+        // from, and a cascade's receivers.
+        let mut cull: Vec<u32> = match tables.has_lod {
+            true => eye.words(),
+            false => Vec::new(),
+        };
+        cull.extend(region.map(|r| r.words()).into_iter().flatten());
+        let watch = &mut gpu_cull.watch;
+        let mode = shadows.gpu_layer_mode(*layer, (&base, &wind, &cull), || {
+            watch.may_sway(*layer, &base[..view_words], &volume, tables)
+        });
+        specs.push(ViewSpec {
+            view_proj: *view_proj,
+            eye,
+            cone: *cone,
+            receivers: region,
+            shadow: Some((*layer, mode)),
+        });
+        shadow.push(GpuShadowView {
+            target: target.clone(),
+            view,
+            first: 0,
+            index: k,
+            layer: *layer,
+            mode,
+            base,
+            wind,
+            cull,
+            groups: Vec::new(),
+        });
+    }
+    // The classes each view may draw (a kept shadow view draws none).
+    let main_groups = gpu_cull.groups_to_draw(&specs[0]);
+    for (v, spec) in shadow.iter_mut().zip(&specs[1..]) {
+        if v.mode != LayerMode::Keep {
+            v.groups = gpu_cull.groups_to_draw(spec);
+        }
+    }
+    let firsts = gpu_cull.prepare_views(device, queue, &specs)?;
+    for (v, first) in shadow.iter_mut().zip(&firsts[1..]) {
+        v.first = *first;
+    }
+    Some(GpuViews {
+        frame,
+        main_view,
+        main_first: firsts[0],
+        main_groups,
+        shadow,
+    })
+}
+
+/// Records the depth pass of each shadow view culled on the GPU that
+/// isn't kept (ADR-0085): every shadow class drawn indirectly, a view the
+/// GPU decides on loaded and cleared by the GPU's clearing draw when it
+/// draws it. Returns how many passes it recorded.
+fn encode_gpu_shadow_passes<'t>(
+    encoder: &mut wgpu::CommandEncoder,
+    bind_group: &wgpu::BindGroup,
+    keys: &[DrawKey],
+    gpu_cull: &GpuCull,
+    views: &[GpuShadowView],
+    timestamps: impl Fn(usize) -> Option<wgpu::RenderPassTimestampWrites<'t>>,
+) -> u32 {
+    let classes = gpu_cull.classes().1;
+    let mut drawn = 0;
+    for v in views.iter().filter(|v| v.mode != LayerMode::Keep) {
+        drawn += 1;
+        let load = v.mode == LayerMode::Maybe;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("weft-shadow-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &v.target,
+                depth_ops: Some(wgpu::Operations {
+                    load: match load {
+                        true => wgpu::LoadOp::Load,
+                        false => wgpu::LoadOp::Clear(1.0),
+                    },
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: timestamps(v.index),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if load {
+            // The culling view's clearing draw: the main view is view 0.
+            pass.set_pipeline(&gpu_cull.clear);
+            pass.draw_indirect(&gpu_cull.clear_args.buffer, (v.index as u64 + 1) * 16);
+        }
+        let mut state = PassState::default();
+        for &g in &v.groups {
+            let key = &keys[classes[g as usize] as usize];
+            state.pipeline(&mut pass, &key.pipeline);
+            state.bind(&mut pass, 0, bind_group, &[v.view, key.material]);
+            match (&key.textures, &key.joints) {
+                (Some(textures), Some(joints)) => {
+                    state.bind(&mut pass, 1, textures, &[]);
+                    state.bind(&mut pass, 2, joints, &[]);
+                }
+                (Some(textures), None) => state.bind(&mut pass, 1, textures, &[]),
+                (None, Some(joints)) => state.bind(&mut pass, 1, joints, &[]),
+                (None, None) => {}
+            }
+            state.buffers(&mut pass, key);
+            pass.draw_indexed_indirect(&gpu_cull.args.buffer, u64::from(v.first + g) * 20);
+        }
+    }
+    drawn
 }
 
 /// Records the main pass into `targets`: the meshes, then the sky
@@ -472,21 +836,38 @@ fn encode_main_pass(
     );
 
     let mut section = None;
-    draw_mesh_batches(
-        &mut pass,
-        meshes.batches,
-        meshes.keys,
-        meshes.draws,
-        meshes.view,
-        meshes.lights,
-        |pass, key| {
-            let this = pipelines.section(&key.pipeline);
-            if section != Some(this) {
-                timer.section(pass, this);
-                section = Some(this);
-            }
-        },
-    );
+    let before = |pass: &mut wgpu::RenderPass, key: &DrawKey| {
+        let this = pipelines.section(&key.pipeline);
+        if section != Some(this) {
+            timer.section(pass, this);
+            section = Some(this);
+        }
+    };
+    match meshes.list {
+        MeshList::Batches(batches) => draw_mesh_batches(
+            &mut pass,
+            batches,
+            meshes.keys,
+            meshes.draws,
+            meshes.view,
+            meshes.lights,
+            before,
+        ),
+        MeshList::Indirect {
+            classes,
+            groups,
+            args,
+            first,
+        } => draw_mesh_indirect(
+            &mut pass,
+            (classes, groups, args, first),
+            meshes.keys,
+            meshes.draws,
+            meshes.view,
+            meshes.lights,
+            before,
+        ),
+    }
 
     // Sky last, so the depth test rejects every pixel geometry already
     // covered (ADR-0025).
@@ -907,19 +1288,52 @@ pub(super) fn draw_mesh_batches(
     for batch in batches {
         let key = &keys[batch.class as usize];
         before(pass, key);
-        state.pipeline(pass, &key.pipeline);
-        state.bind(pass, 0, draws, &[view, key.material]);
-        state.bind(pass, 1, key.textures.as_ref().unwrap(), &[]);
-        match &key.joints {
-            Some(joints) => {
-                state.bind(pass, 2, joints, &[]);
-                state.bind(pass, 3, lights, &[]);
-            }
-            None => state.bind(pass, 2, lights, &[]),
-        }
-        state.buffers(pass, key);
+        bind_mesh_draw(pass, &mut state, key, draws, view, lights);
         pass.draw_indexed(0..key.count, 0, batch.instance_range());
     }
+}
+
+/// `draw_mesh_batches` for a view culled on the GPU (ADR-0085): every
+/// one of `classes` drawn by its indirect draw in `args`, the view's
+/// first at `first`, whatever the GPU left of it.
+pub(super) fn draw_mesh_indirect(
+    pass: &mut wgpu::RenderPass,
+    (classes, groups, args, first): (&[u32], &[u32], &wgpu::Buffer, u32),
+    keys: &[DrawKey],
+    draws: &wgpu::BindGroup,
+    view: u32,
+    lights: &wgpu::BindGroup,
+    mut before: impl FnMut(&mut wgpu::RenderPass, &DrawKey),
+) {
+    let mut state = PassState::default();
+    for &g in groups {
+        let key = &keys[classes[g as usize] as usize];
+        before(pass, key);
+        bind_mesh_draw(pass, &mut state, key, draws, view, lights);
+        pass.draw_indexed_indirect(args, u64::from(first + g) * 20);
+    }
+}
+
+/// Binds what a main or capture pass's draw of `key` reads.
+fn bind_mesh_draw(
+    pass: &mut wgpu::RenderPass,
+    state: &mut PassState,
+    key: &DrawKey,
+    draws: &wgpu::BindGroup,
+    view: u32,
+    lights: &wgpu::BindGroup,
+) {
+    state.pipeline(pass, &key.pipeline);
+    state.bind(pass, 0, draws, &[view, key.material]);
+    state.bind(pass, 1, key.textures.as_ref().unwrap(), &[]);
+    match &key.joints {
+        Some(joints) => {
+            state.bind(pass, 2, joints, &[]);
+            state.bind(pass, 3, lights, &[]);
+        }
+        None => state.bind(pass, 2, lights, &[]),
+    }
+    state.buffers(pass, key);
 }
 
 /// What a render pass has bound, so a batch sets only what differs from

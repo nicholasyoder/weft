@@ -66,6 +66,9 @@ pub struct GpuTimes {
     /// From the first timed pass's start to the last one's end, gaps
     /// between passes included.
     pub frame: f64,
+    /// The GPU's culling (ADR-0085); `None` when the frame was culled on
+    /// the CPU.
+    pub cull: Option<f64>,
     /// Every shadow pass drawn, summed.
     pub shadow: f64,
     /// Each shadow view in `RenderStats::shadow`'s order (the sun's
@@ -218,6 +221,7 @@ impl GpuTimes {
         let s = |f: fn(&MainSections) -> f64| median_of(&sections, |s| Some(f(s))).unwrap();
         GpuTimes {
             frame: m(|g| g.frame),
+            cull: median_of(frames, |g| g.cull),
             shadow: m(|g| g.shadow),
             shadow_views: (0..views.unwrap_or(0))
                 .map(|i| median_of(frames, |g| g.shadow_views.get(i).copied().flatten()))

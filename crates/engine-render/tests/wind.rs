@@ -389,6 +389,9 @@ fn a_swaying_mesh_out_of_view_moves_its_shadow() {
 fn a_reused_context_follows_the_wind_and_the_time_as_a_fresh_one_does() {
     let store = store();
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    // Culled on the CPU instead (ADR-0085): the same frames and stats.
+    let mut cpu_ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    cpu_ctx.set_gpu_culling(false);
     let mut world = posts(&store, Some(sway()));
     // The time moving on with the camera still (the kept shadow layers
     // must be redrawn), the wind rising and falling, then the camera
@@ -409,6 +412,9 @@ fn a_reused_context_follows_the_wind_and_the_time_as_a_fresh_one_does() {
         let fresh = render(&store, &world, wind(strength), time);
         assert!(kept.0 == fresh.0, "step {step}");
         assert_eq!(kept.1, fresh.1, "step {step}");
+        let cpu = render_with(&mut cpu_ctx, &store, &world, wind(strength), time).unwrap();
+        assert!(cpu.0 == fresh.0, "step {step}, culled on the CPU");
+        assert_eq!(cpu.1, fresh.1, "step {step}, culled on the CPU");
     }
 }
 

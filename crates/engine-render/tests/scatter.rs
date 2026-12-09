@@ -286,6 +286,9 @@ fn a_scatter_draws_what_an_entity_at_each_placement_draws() {
 fn a_reused_context_draws_a_scatter_as_a_fresh_one_does() {
     let store = store();
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    // Culled on the CPU instead (ADR-0085): the same frames and stats.
+    let mut cpu_ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    cpu_ctx.set_gpu_culling(false);
     let mut world = scattered(&store, EYE, 12.0);
     // The camera walking in, so every placement passes through the
     // switches; then standing still.
@@ -300,6 +303,9 @@ fn a_reused_context_draws_a_scatter_as_a_fresh_one_does() {
         assert_eq!(kept.1, fresh.1, "step {step}");
         let again = render_with(&mut ctx, &store, &world).unwrap();
         assert!(again.0 == fresh.0, "step {step}, still");
+        let cpu = render_with(&mut cpu_ctx, &store, &world).unwrap();
+        assert!(cpu.0 == fresh.0, "step {step}, culled on the CPU");
+        assert_eq!(cpu.1, fresh.1, "step {step}, culled on the CPU");
     }
     // Placements replaced: one moved, one dropped.
     let mut moved = placements();
@@ -439,4 +445,54 @@ fn a_scatter_that_cant_be_drawn_is_an_error() {
     let (image, _) = render_with(&mut ctx, &store, &scattered(&store, EYE, 64.0)).unwrap();
     let (fresh, _) = render(&store, &scattered(&store, EYE, 64.0));
     assert!(image == fresh);
+}
+
+/// `side` × `side` small boxes on a half-metre grid, from z = 20 back.
+fn grid(store: &Store, side: usize) -> hecs::World {
+    let placements: Vec<ScatterPlacement> = (0..side * side)
+        .map(|i| {
+            let (xi, zi) = ((i % side) as f32, (i / side) as f32);
+            ScatterPlacement {
+                position: Vec3::new(xi * 0.5 - 190.0, 0.0, 20.0 - zi * 0.5),
+                rotation: Quat::from_rotation_y(i as f32 * 0.7),
+                scale: 0.2 + (i as f32 * 0.37).fract() * 0.2,
+            }
+        })
+        .collect();
+    let mut world = stage(Vec3::new(0.0, 3.0, 10.0));
+    world.spawn((
+        Transform::default(),
+        box_mesh(store),
+        box_material(),
+        Scatter {
+            placements: placements.into(),
+            cell: 16.0,
+        },
+    ));
+    world
+}
+
+/// Past a million slots the GPU's prefix sum takes three levels
+/// (ADR-0085): 490,000 placements, a candidate per level each and two
+/// main slots per candidate, draw what the CPU's culling draws. Past
+/// what one buffer binding holds, the frame is culled on the CPU.
+#[test]
+fn a_scatter_past_a_million_slots_draws_what_the_cpu_culls_to() {
+    let store = store();
+    let mut gpu = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    let mut cpu = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    cpu.set_gpu_culling(false);
+    for (side, on_gpu) in [(700, true), (775, false), (700, true)] {
+        let world = grid(&store, side);
+        let (a, a_stats) = render_with(&mut gpu, &store, &world).unwrap();
+        assert_eq!(gpu.last_culled_on_gpu(), on_gpu, "{side}");
+        let (b, b_stats) = render_with(&mut cpu, &store, &world).unwrap();
+        assert!(!cpu.last_culled_on_gpu());
+        assert!(
+            a_stats.main.levels[1] > 0 && a_stats.main.faded > 0,
+            "{a_stats:?}"
+        );
+        assert!(a == b, "{side}: culled on the GPU, another frame");
+        assert_eq!(a_stats, b_stats, "{side}");
+    }
 }

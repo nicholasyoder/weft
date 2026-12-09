@@ -115,6 +115,11 @@ fn a_reused_context_draws_every_changed_frame_as_a_fresh_one_does() {
     let (mut world, cubes) = scene();
     let environment = EnvironmentSettings::default();
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    // The same frames culled on the CPU (ADR-0085): the same pixels and
+    // the same stats, whichever culls.
+    assert!(ctx.gpu_culling(), "lavapipe culls on the GPU");
+    let mut cpu_ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    cpu_ctx.set_gpu_culling(false);
     type Step = (&'static str, Box<dyn Fn(&mut hecs::World)>);
     let cube: [hecs::Entity; 7] = cubes.try_into().unwrap();
     let cube = move |i: usize| cube[i];
@@ -314,6 +319,17 @@ fn a_reused_context_draws_every_changed_frame_as_a_fresh_one_does() {
         )
         .unwrap();
         assert_eq!(stats, fresh_ctx.last_stats(), "{what}: stats differ");
+        let cpu = render_scene_with_context(
+            &mut cpu_ctx,
+            &world,
+            SIZE,
+            SIZE,
+            Path::new("."),
+            environment.clone(),
+        )
+        .unwrap();
+        assert!(cpu == reused, "{what}: culled on the CPU, another frame");
+        assert_eq!(cpu_ctx.last_stats(), stats, "{what}: culled on the CPU");
     }
 }
 

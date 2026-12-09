@@ -181,6 +181,12 @@ pub(super) struct ShadowResources {
     /// again, so it's skipped. Cleared whenever anything else writes the
     /// layers (a probe capture) or they're reallocated.
     layers: HashMap<ShadowLayer, ShadowLayerKey>,
+    /// The same with GPU-driven culling (ADR-0085): what a layer was drawn
+    /// for, as the words of what decides it must be drawn again (its view,
+    /// its casters' dirt and the wind its swaying casters bent in) and of
+    /// what its culling depends on besides (where its levels and
+    /// receivers are chosen from), which the GPU judges.
+    gpu_layers: HashMap<ShadowLayer, GpuLayerKey>,
     /// How many of the last frame's shadow views were drawn, not kept.
     pub(super) passes_drawn: u32,
 }
@@ -219,6 +225,7 @@ impl ShadowResources {
             local_layers,
             views_buffer,
             layers: HashMap::new(),
+            gpu_layers: HashMap::new(),
             passes_drawn: 0,
         }
     }
@@ -241,6 +248,7 @@ impl ShadowResources {
         self.local_array_view = array;
         self.local_layers = targets;
         self.layers.clear();
+        self.gpu_layers.clear();
         lighting.mark_stale();
     }
 
@@ -363,8 +371,40 @@ impl ShadowResources {
     /// draws into them.
     pub(super) fn forget_layers(&mut self) {
         self.layers.clear();
+        self.gpu_layers.clear();
+    }
+
+    /// How a GPU-culled frame treats `layer` (ADR-0085): drawn when what
+    /// it was drawn for (`base`: its view and its casters' dirt) changed
+    /// or it never was, or when the `wind` moved and it may hold a caster
+    /// that sways (`may_sway`, asked only then); kept when nothing its
+    /// culling reads (`cull`) changed either; and otherwise left to the
+    /// GPU.
+    pub(super) fn gpu_layer_mode(
+        &self,
+        layer: ShadowLayer,
+        (base, wind, cull): (&[u32], &[u32], &[u32]),
+        may_sway: impl FnOnce() -> bool,
+    ) -> super::cull::LayerMode {
+        use super::cull::LayerMode;
+        match self.gpu_layers.get(&layer) {
+            None => LayerMode::Draw,
+            Some((b, _, _)) if b != base => LayerMode::Draw,
+            Some((_, w, _)) if w != wind && may_sway() => LayerMode::Draw,
+            Some((_, _, c)) if c == cull => LayerMode::Keep,
+            Some(_) => LayerMode::Maybe,
+        }
+    }
+
+    /// Records what a GPU-culled frame drew `layer` for (`gpu_layer_mode`).
+    pub(super) fn remember_gpu(&mut self, layer: ShadowLayer, (base, wind, cull): GpuLayerKey) {
+        self.gpu_layers.insert(layer, (base, wind, cull));
     }
 }
+
+/// What a GPU-culled shadow layer was drawn for: its view, the wind its
+/// casters bent in, and what its culling read (`gpu_layer_mode`).
+pub(super) type GpuLayerKey = (Vec<u32>, Vec<u32>, Vec<u32>);
 
 /// Records one depth pass per shadow view (ADR-0051, ADR-0052), each
 /// its batches' instanced draws (ADR-0055), from `shadow_view_batches`.
@@ -552,8 +592,8 @@ pub(super) fn cascade_eye(eye: &LodEye, view_proj: Mat4) -> LodEye {
 /// sees through this cascade, so leaving it out changes no pixel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct CascadeReceivers {
-    planes: [Vec4; 6],
-    sweep: Vec3,
+    pub(super) planes: [Vec4; 6],
+    pub(super) sweep: Vec3,
 }
 
 /// How far past the camera's view of a cascade a receiver may still read
@@ -574,7 +614,7 @@ impl CascadeReceivers {
     }
 
     /// In bits, for a view's key (ADR-0058).
-    fn words(&self) -> Vec<u32> {
+    pub(super) fn words(&self) -> Vec<u32> {
         self.planes
             .iter()
             .flat_map(|p| p.to_array())

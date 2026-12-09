@@ -36,6 +36,8 @@ pub(super) enum Section {
 /// A timed pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mark {
+    /// The GPU's culling (ADR-0085), a compute pass.
+    Cull,
     /// The `n`th of the frame's shadow targets.
     Shadow(usize),
     Main,
@@ -207,6 +209,19 @@ impl GpuTimer {
         })
     }
 
+    /// The timestamp writes for a compute pass about to begin, recorded
+    /// as `mark`.
+    pub(super) fn compute_pass(&self, mark: Mark) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let queries = self.queries.as_ref()?;
+        let at = self.take(2, 0)?;
+        self.layout.borrow_mut().passes.push((mark, at));
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set: &queries.set,
+            beginning_of_pass_write_index: Some(at),
+            end_of_pass_write_index: Some(at + 1),
+        })
+    }
+
     /// Marks where `section` of the main pass begins, when the adapter can
     /// write timestamps inside a pass.
     pub(super) fn section(&self, pass: &mut wgpu::RenderPass, section: Section) {
@@ -353,6 +368,7 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
         last = last.max(stamps[at as usize + 1]);
         let t = ms(at, at + 1);
         match mark {
+            Mark::Cull => *times.cull.get_or_insert(0.0) += t,
             Mark::Shadow(i) => {
                 times.shadow += t;
                 if let Some(view) = times.shadow_views.get_mut(i) {
