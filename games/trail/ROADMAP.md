@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M4, its list not yet decided. M3 was signed off on 2026-12-08 after the user's play-test of the reworked sway (ADR-0083); M2 on 2026-12-07; M1 and M0 before it (2026-12-05).
+**Now:** M4 (its engine blockers are in [`/ROADMAP.md`](../../ROADMAP.md)'s "Trail M4 blockers"). M3 was signed off on 2026-12-08 after the user's play-test of the reworked sway (ADR-0083); M2 on 2026-12-07; M1 and M0 before it (2026-12-05).
 
 ### M0 — Scaffold ✅
 
@@ -81,7 +81,13 @@ Signed off 2026-12-08 after the user looked at the reworked sway (phase 89): "th
 
 ### M4 — Ship it
 
-A standalone build someone else can run, at a size someone would download (P14: 800 MB today, nearly all of it one fir file's meshes). The list is decided when M3 is done.
+A standalone build someone else can run, at a size someone would download (P14: 800 MB today, nearly all of it one fir file's meshes), and steadier frames. The list (2026-12-08, the user's call) is engine work only; no more game-side-only items for the trail.
+
+Unblocked when (engine; `/ROADMAP.md`'s "Trail M4 blockers"):
+- [ ] Mesh quantization and compression (P14)
+- [ ] GPU-driven culling and draw submission (P22, P31)
+
+Then: `trail package` from a release build, checked to run from a clean directory, its size recorded.
 
 ## Pain-point log
 
