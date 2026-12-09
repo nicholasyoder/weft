@@ -1,6 +1,6 @@
 # ADR-0082: Wind sway, bent in the vertex shader by the sim's time
 
-- **Status**: accepted
+- **Status**: accepted; its motion (the bend's signal, the flutter and the `Sway` fields) superseded by [ADR-0083](0083-wind-sway-a-placement-bend-and-per-piece-detail.md), the rest stands
 - **Date**: 2026-12-08
 
 ## Context

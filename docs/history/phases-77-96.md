@@ -307,3 +307,35 @@ Three trail renders at once: all `ok` and byte-identical, `readback` 25–48 ms.
 - The parity test reads the CLI's answer past a driver's warning on stderr (radv prints one).
 - ADR: [ADR-0082](../decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md).
 - Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
+
+## Phase 89 — Wind sway reworked: a placement's bend and its pieces' own motion — **done; to judge in play** (2026-12-08)
+
+**Goal**: the play-test of phase 88 (*trail P17, P30, P32*): "the entire trunk ... is rippling ... like it's a rope", "the ferns and grass ... the entire object is kind of jiggling back and forth; the tips should move the most", "it's all pretty much consistently oscillating between two positions". Rework the sway the established way (Crytek's vegetation animation in GPU Gems 3 ch. 16, Unreal's SimpleGrassWind and Pivot Painter): a bend of the whole placement, smooth in height with one phase, plus a detail motion per piece with a constant phase, weighted by its distance from what it hangs on. See [ADR-0083](../decisions/0083-wind-sway-a-placement-bend-and-per-piece-detail.md).
+
+- **The diagnosis, checked**: the flutter's phase took `dot(local, ...)`, a wave running up the trunk at five times the frequency over every vertex (the rope); the bend was by height alone, so fronds and blades with low tips moved as a block; the lean was one sine between two fixed leans plus one sine of rock. The suspected fourth cause, parts of a placement in different mesh spaces, doesn't hold for the trail's firs (the kit module's four meshes share its origin; the trunk's collider part, 1.5 m up, has no `Sway`) but did for a prefab with offset parts. — **done**
+- **The bend**: `bend · h²` in the placement's heights, one phase and amplitude per placement; the lean `0.55 + 0.45 · n(t)` and a rock, `n` three sines at the frequency and 2.13 and 0.41 times it; each placement takes 65–100% of the wind. Every frequency rounded to 1/4,096 Hz so the time period still wraps seamlessly. — **done**
+- **The detail**: `detail · (r / detail_reach)²` per piece, `pivot = "stem"` (distance out from the axis, phase by the direction and height the piece grows from: needles follow their branch, the trunk stays) or `"base"` (height above the piece's root: grass blades). Pieces welded by position and joined by triangles (union–find) when a mesh is first drawn swaying, 8 bytes a vertex in a second vertex buffer cached by mesh and pivot, read by new `vs_main_sway` entry points; `vs_main` is back to its pre-wind form. Every level and scatter placement gets it; impostor cards bend only. — **done**
+- **`Sway`'s fields**: `base`, `height`, `bend`, `frequency`, `detail`, `detail_reach`, `detail_frequency`, `pivot`, `frame`; `flutter` removed. `frame`, written by the prefab expansion for a part placed elsewhere in its placement, makes heights, origin and metres the placement's. `Sway::pad` bounds both motions. — **done**
+- **The trail** (game side): `hillside.py`'s `SWAY` retuned and `hillside.toml` regenerated (assets unchanged): firs bend 1.05/0.8 m at full strength at 0.2–0.23 Hz with branches bobbing 0.25–0.3 m at 3 m out; saplings likewise smaller and faster; ferns barely bend, their fronds move 0.1–0.14 m at their tips; grass blades bend 0.2 m at 0.5 m up about their roots. The breeze stays 0.3. — **done; to judge in play**
+
+**Checked visually** (release, `trail render` at ticks 60–240, one process a frame, never in parallel): an isolated fir trunk in a gale traced row by row moves in one phase, its top ~10 px (~0.3 m) and its base 0, no ripple (`2026-12-08-wind2-trunk-strip.jpg`); an isolated fern and grass patch's motion over 3 s is at the frond tips and blade tops, the centre, roots and ground still (`-fern-alone-moved`, `-grass-alone-moved`); in the trail, strips of a crown, the ferns and the grass by the start over 1.4 s (`-crown-strip`, `-fern-strip`, `-grass-strip`) and their differences ×4 (`-moved`), and the five views (`2026-12-08-wind2.jpg`, `-switchback`, `-down`, `-top`, `-tread`).
+
+**Measured** (release, radv on an RX 9060 XT, 1280×720, `render --ticks 60 --frames 30`, five static cameras placed on `trail.json`; GPU frame milliseconds, phase 88's build → this one, same breeze):
+
+| | standing | walking (`--moving`) | main pass standing | shadows walking |
+|---|---|---|---|---|
+| start | 9.98 → 11.27 | 17.54 → 19.40 | 9.95 → 11.23 | 7.03 → 7.86 |
+| switchback | 11.72 → 12.44 | 19.22 → 20.67 | 11.69 → 12.41 | 7.03 → 7.84 |
+| down | 12.53 → 13.16 | 20.53 → 21.75 | 12.50 → 13.13 | 7.46 → 8.28 |
+| top | 10.71 → 11.23 | 18.45 → 19.48 | 10.68 → 11.20 | 7.17 → 7.82 |
+| tread | 1.41 → 2.29 | 13.23 → 15.12 | 1.37 → 2.26 | 11.85 → 12.80 |
+
+These cameras aren't phase 88's (not recorded), so compare across the arrow only. Loading the trail takes ~2.1 s longer (a render 6.5 → 8.7 s), finding the pieces of the firs' 5.4-million-vertex needle cards. No ring timeouts in the kernel log.
+
+**Definition of done**:
+- `engine-render`'s `tests/wind.rs`: a piece's tip moves and what it hangs on doesn't (branches off a stem with no bend; blades about their roots); a part placed up its placement with its `frame` bends as the whole post does, and far less like it without; the existing tests with the new fields. Unit tests: pieces welded across seams, reach and one phase per piece around a stem and above a base, deterministic data, the noise wrapping round the stem; `Sway`'s parsing, dump (`frame` left out when identity), checks, `pad` and frame maths.
+- `engine-cli`'s `tests/wind.rs`: the dump's new fields, `frame` written for the shrub's leaves a metre up its placement and absent elsewhere.
+- Campsite and alley at ticks 60 and 720: identical PNGs and `stats` to phase 88's binary.
+- ADR: [ADR-0083](../decisions/0083-wind-sway-a-placement-bend-and-per-piece-detail.md), superseding ADR-0082's motion.
+- Gate: `cargo nextest run --workspace`, doc-tests, clippy `-D warnings` and fmt are clean.
+

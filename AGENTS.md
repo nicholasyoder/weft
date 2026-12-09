@@ -324,7 +324,7 @@ sun_anisotropy = 0.7      # its Henyey-Greenstein lobe, strictly between -1 and 
 
 ## Wind sway
 
-Meshes with a `Sway` bend in the scene's wind, rooted at their base, by the sim's time ([ADR-0082](docs/decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md)). Off by default:
+Meshes with a `Sway` move in the scene's wind by the sim's time: the whole placement bends about its base, and each piece of the mesh (a branch, a needle card, a frond, a blade) moves on its own ([ADR-0082](docs/decisions/0082-wind-sway-bent-in-the-vertex-shader-by-the-sims-time.md), [ADR-0083](docs/decisions/0083-wind-sway-a-placement-bend-and-per-piece-detail.md)). Off by default:
 
 ```toml
 [environment.wind]
@@ -338,16 +338,19 @@ gust_speed = 6.0          # metres a second the gusts travel downwind; 6 by defa
 name = "fir"
 prefab = "fir_tree_01_a_LOD0"
 components.Transform = { position = [12.0, 0.0, -40.0] }
-components.Sway = { base = 1.5, height = 17.3, bend = 1.05, flutter = 0.12, frequency = 0.22 }
+components.Sway = { base = 1.5, height = 17.3, bend = 1.05, frequency = 0.2,
+                    detail = 0.3, detail_reach = 3.0, detail_frequency = 0.55, pivot = "stem" }
 ```
 
-- In the mesh's own metres, scaled by its `Transform`, at strength 1: a vertex `y` up leans downwind `bend · ((y − base) / height)²`, nothing at or below `base` moves, and `flutter` (0 by default) shakes it on its own phase at five times `frequency` (0.05–5 Hz, 0.4 by default), growing with height. `height` and `bend` are required.
-- Each entity rocks on its own phase, from where its origin stands, in gusts moving over the scene. A scatter's placement sways as an entity at it would.
+- Lengths are the placement's metres, scaled by its `Transform`, at strength 1. **The bend**: a point `y` up the placement leans downwind at most `bend · ((y − base) / height)²`, nothing at or below `base` moves, and every point of the placement shares one phase, so a trunk stays a smooth curve. It comes and goes on three waves at `frequency` (0.05–5 Hz, 0.4 by default) and unrelated multiples of it, rocks across the wind, and each placement takes 65–100% of the wind, so neighbours differ. `height` and `bend` are required.
+- **The detail** (`detail` 0 by default: none): each piece (what the mesh's triangles join up into, vertices at one position welded) moves on a phase and amplitude constant over it, by at most `detail · (r / detail_reach)²` (`detail_reach` defaults to `height`) at `detail_frequency` (1.2 Hz by default). `pivot = "stem"` (default): `r` is the distance out from the mesh's vertical axis, and a piece's phase follows the direction and height it grows from, so needles go with their branch and a trunk doesn't move (branches, needle cards, fronds); `pivot = "base"`: `r` is the height above the piece's own lowest point, so each blade of a grass patch bends about its root. The pieces are found from the mesh the first time it's drawn swaying (every level of detail too) and kept by mesh and pivot; an impostor's card has only the bend.
+- Heights are the placement's: a part placed elsewhere in it carries its transform within the placement as `Sway.frame`, written by the prefab expansion (identity by default, left out of the dump then), so every part of a placement bends as one.
+- Each placement sways on its own phase and share, from where its origin stands, in gusts moving over the scene. A scatter's placement sways as an entity at it would.
 - It bends in every pass: levels of detail and their crossfade, cutouts, every shadow view, impostor cards (coherently with the mesh) and scatter placements. Light probes see the world still. The sun's far cascades bend in steps of 2, 4 and 8 ticks, so their shadows lag by at most that.
 - The time is `tick × dt`, never the wall clock: `render --ticks N` draws the same pixels every run, and another tick others. With no wind or no `Sway`, a frame is byte-identical to one rendered before wind existed. A swaying mesh's culling bounds grow by the most the strongest wind moves it, so `stats` may count it as tested where it would have been culled.
 - A `Sway` is a placement, like `Scatter`: on a multi-part instance, or on a part placing a kit's module, it reaches every entity the placement spawns (so a fir's meshes sway as one), and a part override can't set it (`SCENE_PREFAB_INSTANCE_ERROR`). Colliders don't move.
 - The world dump's `environment.wind` always has all five keys, and a system can write it.
-- Failures: `SCENE_PARSE_ERROR` for an unknown `[environment.wind]` key; `RENDER_INVALID_ENVIRONMENT` at render (the message names `wind.<field>`) for a `strength` or `gust` outside 0–1, a zero or non-finite `direction`, a `gust_size` outside 1–10,000 or a negative `gust_speed`; `SCENE_COMPONENT_ERROR` at load for a `height` that isn't positive, a `bend` or `flutter` outside [0, `height`], a non-finite `base`, a `frequency` out of range or an unknown key; `SCENE_MISSING_COMPONENT` without a `Transform` and `MeshRef`; `SCENE_COMPONENT_CONFLICT` with an `Animator`; and `RENDER_INVALID_SWAY` (`context.entity`) for the same checks, or a skinned mesh, in a world built in Rust. In Rust, set the world's time with `RenderContext::set_sim_time`.
+- Failures: `SCENE_PARSE_ERROR` for an unknown `[environment.wind]` key; `RENDER_INVALID_ENVIRONMENT` at render (the message names `wind.<field>`) for a `strength` or `gust` outside 0–1, a zero or non-finite `direction`, a `gust_size` outside 1–10,000 or a negative `gust_speed`; `SCENE_COMPONENT_ERROR` at load for a `height` or `detail_reach` that isn't positive, a `bend` outside [0, `height`] or a `detail` outside [0, `detail_reach`], a non-finite `base`, a frequency out of range, a `pivot` other than `"stem"` or `"base"`, a `frame` that isn't finite with a positive scale, or an unknown key (`flutter` is gone); `SCENE_MISSING_COMPONENT` without a `Transform` and `MeshRef`; `SCENE_COMPONENT_CONFLICT` with an `Animator`; and `RENDER_INVALID_SWAY` (`context.entity`) for the same checks, or a skinned mesh, in a world built in Rust. In Rust, set the world's time with `RenderContext::set_sim_time`.
 
 ## Moving bodies (doors, curtains, platforms)
 
