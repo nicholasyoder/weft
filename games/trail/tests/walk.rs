@@ -217,6 +217,45 @@ fn the_player_starts_at_the_bottom_of_the_trail_looking_up_it() {
     );
 }
 
+/// Standing still, the player holds still *exactly*, on the tread and on
+/// the slope off it: not a bit of the body's or the camera's `Transform`
+/// changes from tick to tick. It used to bob ±0.1 mm and creep downhill
+/// at ~2.5 mm/s, so in `play` every view was culled again every frame.
+#[test]
+fn standing_still_the_player_and_camera_hold_still_exactly() {
+    let path = trail();
+    let spots = [
+        path[10],
+        path[75],
+        path[30] + Vec3::new(-12.0, 0.0, 0.0),
+        path[60] + Vec3::new(10.0, 0.0, 0.0),
+    ];
+    for at in spots {
+        let mut sim = dropped_at(at + Vec3::Y * 1.5, 90);
+        let eye = |sim: &Sim| {
+            let mut q = sim
+                .world
+                .query::<(&engine_controller::FirstPersonCamera, &Transform)>();
+            let (_, (_, t)) = q.iter().next().unwrap();
+            *t
+        };
+        let entity = player(&sim);
+        let (body_at, eye_at) = (*sim.world.get::<&Transform>(entity).unwrap(), eye(&sim));
+        for tick in 0..120 {
+            sim.step().unwrap();
+            assert_eq!(
+                *sim.world.get::<&Transform>(entity).unwrap(),
+                body_at,
+                "near {at}, {tick} ticks on"
+            );
+            assert_eq!(eye(&sim), eye_at, "near {at}, {tick} ticks on");
+        }
+        // On the ground, give or take the slope under the capsule's
+        // rounded foot.
+        assert!((ground_below(&sim) - STANDING).abs() < 0.12, "near {at}");
+    }
+}
+
 /// Jogs the trail from point `from` to point `to` (5 m apart) and checks
 /// it gets there within `seconds`, never more than a step above or below
 /// the trail's height, and never far from its centre line.

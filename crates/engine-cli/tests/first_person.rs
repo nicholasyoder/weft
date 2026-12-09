@@ -1,7 +1,9 @@
 //! The shared first-person controller (engine-controller, ADR-0046) is a
 //! built-in: the stock `engine` binary loads a scene with `FirstPerson`
 //! and `FirstPersonCamera`, runs their systems, and dumps them. The
-//! controller's tuning is pinned in depth by the campsite's
+//! controller's movement is pinned by engine-controller's
+//! `tests/first_person.rs` (walking, climbing, jumping, falling, sliding
+//! and coming to rest exactly) and its tuning by the campsite's
 //! `tests/first_person.rs`, on a real scene.
 
 use assert_cmd::Command;
@@ -19,12 +21,17 @@ fn components<'a>(world: &'a Value, name: &str) -> &'a Value {
     &entity["components"]
 }
 
-#[test]
-fn engine_loads_the_first_person_controller_and_puts_the_camera_at_the_eye() {
+fn inspect(ticks: u64) -> Value {
     let output = Command::cargo_bin("engine")
         .unwrap()
         .args([
-            "inspect", "--scene", SCENE, "--ticks", "60", "--format", "json",
+            "inspect",
+            "--scene",
+            SCENE,
+            "--ticks",
+            &ticks.to_string(),
+            "--format",
+            "json",
         ])
         .output()
         .unwrap();
@@ -33,7 +40,28 @@ fn engine_loads_the_first_person_controller_and_puts_the_camera_at_the_eye() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let world: Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Once it has landed, the standing player's body and camera are the
+/// same in every tick's dump, to the bit.
+#[test]
+fn a_standing_player_and_its_camera_hold_still_exactly() {
+    let (a, b, c) = (inspect(60), inspect(61), inspect(62));
+    for name in ["player", "camera"] {
+        let transform = &components(&a, name)["Transform"];
+        assert_eq!(&components(&b, name)["Transform"], transform, "{name}");
+        assert_eq!(&components(&c, name)["Transform"], transform, "{name}");
+    }
+    assert_eq!(
+        components(&b, "camera")["Camera"],
+        components(&a, "camera")["Camera"]
+    );
+}
+
+#[test]
+fn engine_loads_the_first_person_controller_and_puts_the_camera_at_the_eye() {
+    let world = inspect(60);
 
     let player = components(&world, "player");
     let body = &player["FirstPerson"];
