@@ -26,6 +26,11 @@ pub enum AssetError {
         reason: String,
         textures: Vec<(String, serde_json::Value)>,
     },
+    /// A primitive with no `TEXCOORD_0` whose material has textures: they
+    /// would each be sampled at one texel over the whole surface. Boxed to
+    /// keep `AssetError` small.
+    #[error("{0}")]
+    GltfMissingUvs(Box<MissingUvs>),
     #[error("failed to decode image '{path}': {source}")]
     ImageDecodeFailed {
         path: String,
@@ -81,6 +86,7 @@ impl AssetError {
             Self::GltfParseFailed { .. } => "ASSET_GLTF_PARSE_ERROR",
             Self::GltfUnsupported { .. } => "ASSET_GLTF_UNSUPPORTED",
             Self::GltfTextureTransform { .. } => "ASSET_GLTF_TEXTURE_TRANSFORM",
+            Self::GltfMissingUvs(_) => "ASSET_GLTF_MISSING_UVS",
             Self::ImageDecodeFailed { .. } | Self::TextureFormatUnknown { .. } => {
                 "ASSET_IMAGE_ERROR"
             }
@@ -113,7 +119,37 @@ impl AssetError {
                     .map(|(slot, t)| (slot.clone(), t.clone()))
                     .collect::<serde_json::Map<_, _>>(),
             })),
+            Self::GltfMissingUvs(m) => Some(serde_json::json!({
+                "path": m.path,
+                "node": m.node,
+                "node_index": m.node_index,
+                "mesh": m.mesh,
+                "mesh_index": m.mesh_index,
+                "primitive": m.primitive,
+                "material": m.material,
+                "textures": m.textures,
+            })),
             _ => None,
         }
     }
+}
+
+/// [`AssetError::GltfMissingUvs`]'s detail: where the primitive is, its
+/// material, and the texture slots that need UVs.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "glTF file '{path}': node {node_index}{} (mesh {mesh_index}, primitive {primitive}) has no \
+     TEXCOORD_0, but its {material} has textures that need it: {}",
+    node.as_ref().map(|n| format!(" '{n}'")).unwrap_or_default(),
+    textures.join(", ")
+)]
+pub struct MissingUvs {
+    pub path: String,
+    pub node: Option<String>,
+    pub node_index: usize,
+    pub mesh: Option<String>,
+    pub mesh_index: usize,
+    pub primitive: usize,
+    pub material: String,
+    pub textures: Vec<String>,
 }

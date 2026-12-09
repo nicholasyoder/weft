@@ -18,7 +18,7 @@ mod vertex_codec;
 
 pub use audio_import::import_audio;
 pub use environment_map::import_environment_map;
-pub use error::AssetError;
+pub use error::{AssetError, MissingUvs};
 pub use font_import::import_font;
 pub use gltf_import::{
     import_gltf, import_gltf_with, AlphaMode, Bounds, GltfImportOptions, ImportedAsset,

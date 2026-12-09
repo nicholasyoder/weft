@@ -448,7 +448,30 @@ pub fn import_gltf_with(
                 .collect();
             let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
                 Some(tex_coords) => tex_coords.into_f32().collect(),
-                None => vec![[0.0, 0.0]; positions.len()],
+                None => {
+                    // Without UVs every vertex would sample one texel of
+                    // each texture: fine with none, an error with any.
+                    let material = primitive.material();
+                    let textures: Vec<String> = texture_slots(&material, &label)?
+                        .iter()
+                        .map(|(slot, _, _)| slot.to_string())
+                        .collect();
+                    if !textures.is_empty() {
+                        return Err(AssetError::GltfMissingUvs(Box::new(
+                            crate::error::MissingUvs {
+                                path: label.clone(),
+                                node: mesh_node.node_name.clone(),
+                                node_index: mesh_node.node_index,
+                                mesh: mesh.name().map(str::to_string),
+                                mesh_index: mesh_node.mesh_index,
+                                primitive: prim_idx,
+                                material: material_label(&material),
+                                textures,
+                            },
+                        )));
+                    }
+                    vec![[0.0, 0.0]; positions.len()]
+                }
             };
             // An unindexed primitive draws its vertices in order.
             let mut indices: Vec<u32> = match reader.read_indices() {

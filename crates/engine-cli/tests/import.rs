@@ -181,6 +181,53 @@ fn importing_an_unsupported_extension_is_a_structured_error() {
         .stderr(predicates::str::contains("IMPORT_UNSUPPORTED_EXTENSION"));
 }
 
+/// A textured primitive without TEXCOORD_0 fails in the error envelope,
+/// its context naming the node, primitive, material and textures.
+#[test]
+fn a_textured_primitive_without_uvs_fails_with_its_context() {
+    let dir = scratch_dir();
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for file in ["BoxTextured0.bin", "CesiumLogoFlat.png"] {
+        std::fs::copy(format!("tests/fixtures/gltf/{file}"), src.join(file)).unwrap();
+    }
+    let mut gltf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(BOX_TEXTURED).unwrap()).unwrap();
+    gltf["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_0");
+    let path = src.join("no_uvs.gltf");
+    std::fs::write(&path, serde_json::to_string(&gltf).unwrap()).unwrap();
+
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args([
+            "import",
+            path.to_str().unwrap(),
+            "--assets-dir",
+            dir.join("assets").to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let error = &json["error"];
+    assert_eq!(error["code"], "ASSET_GLTF_MISSING_UVS", "{json}");
+    assert_eq!(error["context"]["node_index"], 1, "{json}");
+    assert_eq!(error["context"]["primitive"], 0, "{json}");
+    assert_eq!(
+        error["context"]["textures"],
+        serde_json::json!(["base_color"])
+    );
+    assert!(error["context"]["material"].is_string(), "{json}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ADR-0057: named parts, prefab and kit layouts, structured JSON.
 
 const KIT: &str = "../engine-assets/tests/fixtures/kit.gltf";

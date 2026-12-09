@@ -660,6 +660,54 @@ fn a_texture_reading_another_uv_set_is_unsupported() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A textured primitive without TEXCOORD_0 would sample one texel of
+/// each texture over its whole surface, so it fails, naming the node, the
+/// primitive, the material and the textures. Without textures, no UVs is
+/// fine: nothing reads them.
+#[test]
+fn a_textured_primitive_without_uvs_is_a_structured_error() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let textured = transform_variant(&dir.join("textured"), |_| {});
+    let mut gltf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&textured).unwrap()).unwrap();
+    let attributes = gltf["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap();
+    assert!(attributes.remove("TEXCOORD_0").is_some());
+    gltf["nodes"][1]["name"] = "crate".into();
+    std::fs::write(&textured, serde_json::to_string(&gltf).unwrap()).unwrap();
+
+    let err = import_gltf(&textured, &store).unwrap_err();
+    assert_eq!(err.code(), "ASSET_GLTF_MISSING_UVS", "{err}");
+    assert_eq!(
+        err.context().unwrap(),
+        serde_json::json!({
+            "path": textured.display().to_string(),
+            "node": "crate",
+            "node_index": 1,
+            "mesh": "Mesh",
+            "mesh_index": 0,
+            "primitive": 0,
+            "material": "material 'Transformed' (index 0)",
+            "textures": ["base_color", "metallic_roughness", "normal"],
+        })
+    );
+    for needle in [
+        "TEXCOORD_0",
+        "'crate'",
+        "primitive 0",
+        "'Transformed'",
+        "normal",
+    ] {
+        assert!(err.to_string().contains(needle), "{needle}: {err}");
+    }
+
+    // `box.gltf` has no TEXCOORD_0 and an untextured material.
+    import_gltf(&fixture("box.gltf"), &store).expect("no textures, no UVs needed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ADR-0057: parts are named after their glTF nodes.
 
 #[test]
