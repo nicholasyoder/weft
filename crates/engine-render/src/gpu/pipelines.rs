@@ -33,6 +33,10 @@ pub(super) struct MainPipelines {
     pub(super) sky: wgpu::RenderPipeline,
     /// Additive billboards (ADR-0039), drawn after the sky.
     pub(super) particles: wgpu::RenderPipeline,
+    /// The depth prepass (ADR-0085): for each cutout or crossfading mesh
+    /// pipeline, its depth-only one and the one shading what it left in
+    /// front (`MeshPipelineKey::depth_first`).
+    depth_first: HashMap<wgpu::RenderPipeline, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
 }
 
 impl MainPipelines {
@@ -47,6 +51,15 @@ impl MainPipelines {
         } else {
             Section::Meshes
         }
+    }
+
+    /// `pipeline`'s depth prepass pipeline and the one that then shades
+    /// what it left in front, if it has them (ADR-0085).
+    pub(super) fn depth_first(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+    ) -> Option<&(wgpu::RenderPipeline, wgpu::RenderPipeline)> {
+        self.depth_first.get(pipeline)
     }
 }
 
@@ -137,6 +150,26 @@ impl PipelineNeeds {
 }
 
 impl MeshPipelineKey {
+    /// A depth prepass's fragment entry point and the main pass's after
+    /// it (ADR-0085), for a pipeline whose fragments set their samples
+    /// (a cutout, a crossfade) and so are depth-tested only after
+    /// they're shaded. Not skinned meshes, whose vertex stage is another
+    /// shader.
+    fn depth_first(self) -> Option<(&'static str, &'static str)> {
+        if self.skinned {
+            return None;
+        }
+        match (self.alpha_mode, self.faded) {
+            (AlphaMode::Mask, false) => Some(("fs_prepass_mask", "fs_main")),
+            // A crossfade keeps its fade's samples in the main pass too:
+            // its two levels' surfaces can meet at one depth.
+            (AlphaMode::Mask, true) => Some(("fs_prepass_mask_faded", "fs_main_faded")),
+            (AlphaMode::Opaque, true) => Some(("fs_prepass_faded", "fs_main_faded")),
+            (AlphaMode::Blend, true) => Some(("fs_prepass_faded", "fs_main_blend_faded")),
+            (_, false) => None,
+        }
+    }
+
     fn fragment_entry_point(self) -> &'static str {
         match (self.alpha_mode, self.faded) {
             (AlphaMode::Opaque, false) => "fs_main",
@@ -867,8 +900,97 @@ impl PipelineCache {
             return false;
         }
         let pipeline = self.mesh_pipeline(device, key, samples, haze);
+        self.add_depth_first(device, pipelines, key, &pipeline, samples, haze);
         pipelines.meshes.insert(key, pipeline);
         true
+    }
+
+    /// `key`'s depth prepass pipelines (`MeshPipelineKey::depth_first`)
+    /// into `pipelines`, under `main`, its pipeline.
+    fn add_depth_first(
+        &self,
+        device: &wgpu::Device,
+        pipelines: &mut MainPipelines,
+        key: MeshPipelineKey,
+        main: &wgpu::RenderPipeline,
+        samples: u32,
+        haze: bool,
+    ) {
+        let Some((prepass, shade)) = key.depth_first() else {
+            return;
+        };
+        let vertex = match key.sway {
+            true => "vs_main_sway",
+            false => "vs_main",
+        };
+        let overrides = Overrides {
+            haze,
+            wind: key.sway,
+        };
+        let constants = overrides.constants();
+        let options = || wgpu::PipelineCompilationOptions {
+            constants: &constants,
+            ..Default::default()
+        };
+        let buffers = [Some(vertex_layout()), key.sway.then(sway_vertex_layout)];
+        let cull_mode = (!key.two_sided).then_some(wgpu::Face::Back);
+        // Depth only: the color target is there (it's the main pass's)
+        // and written nothing.
+        let depth = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("weft-prepass-pipeline"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some(vertex),
+                buffers: &buffers,
+                compilation_options: options(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some(prepass),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+                compilation_options: options(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let equal = build_pipeline(
+            device,
+            "weft-prepassed-pipeline",
+            &self.pipeline_layout,
+            &self.shader,
+            vertex,
+            shade,
+            &buffers,
+            HDR_FORMAT,
+            None,
+            cull_mode,
+            Some((false, wgpu::CompareFunction::Equal)),
+            samples,
+            overrides,
+        );
+        pipelines.depth_first.insert(main.clone(), (depth, equal));
     }
 
     /// The main pass's pipelines for `samples` samples per pixel, with
@@ -1053,6 +1175,8 @@ impl PipelineCache {
                 meshes.insert(key, self.mesh_pipeline(device, key, samples, haze));
             }
         }
+        let built: Vec<(MeshPipelineKey, wgpu::RenderPipeline)> =
+            meshes.iter().map(|(k, p)| (*k, p.clone())).collect();
         // Far-plane triangle: passes only where the cleared depth (1.0)
         // was never overwritten by geometry — per sample, so the sky
         // fills exactly the samples a silhouette edge left uncovered.
@@ -1100,7 +1224,7 @@ impl PipelineCache {
             samples,
             Overrides { haze, wind: false },
         );
-        let pipelines = MainPipelines {
+        let mut pipelines = MainPipelines {
             meshes,
             impostor: None,
             impostor_sway: None,
@@ -1108,7 +1232,11 @@ impl PipelineCache {
             terrain_faded: None,
             sky,
             particles,
+            depth_first: HashMap::new(),
         };
+        for (key, main) in &built {
+            self.add_depth_first(device, &mut pipelines, *key, main, samples, haze);
+        }
         self.main.insert((samples, haze), pipelines.clone());
         pipelines
     }

@@ -8,7 +8,10 @@
 // ---------------------------------------------------------------------------
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    // Invariant: the depth prepass and the main pass compute the same
+    // depth from the same vertex stage, which their `Equal` test needs
+    // (ADR-0085).
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) world_position: vec3<f32>,
@@ -1006,6 +1009,47 @@ fn fs_main_blend_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> 
     out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
     out.mask = mask;
     if (mask == 0u) {
+        discard;
+    }
+    return out;
+}
+
+// The depth prepass's entry points (ADR-0085): a cutout's or a
+// crossfade's samples, depth only. The main pass then shades what they
+// left in front with `fs_main` or `fs_main_blend` and an `Equal` depth
+// test, which needs no discard, so hidden needles cost no shading.
+struct PrepassOutput {
+    @builtin(sample_mask) mask: u32,
+};
+
+@fragment
+fn fs_prepass_mask(in: VertexOutput) -> PrepassOutput {
+    let covered = cutout_samples(base_color_at(in.uv).a, u.emissive.w, u32(view.camera_pos.w));
+    var out: PrepassOutput;
+    out.mask = (1u << covered) - 1u;
+    if (covered == 0u) {
+        discard;
+    }
+    return out;
+}
+
+@fragment
+fn fs_prepass_faded(in: VertexOutput) -> PrepassOutput {
+    var out: PrepassOutput;
+    out.mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
+    if (out.mask == 0u) {
+        discard;
+    }
+    return out;
+}
+
+@fragment
+fn fs_prepass_mask_faded(in: VertexOutput) -> PrepassOutput {
+    let samples = u32(view.camera_pos.w);
+    let covered = cutout_samples(base_color_at(in.uv).a, u.emissive.w, samples);
+    var out: PrepassOutput;
+    out.mask = ((1u << covered) - 1u) & fade_mask(in.fade, in.clip_position.xy, samples);
+    if (out.mask == 0u) {
         discard;
     }
     return out;

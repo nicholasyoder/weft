@@ -302,6 +302,7 @@ impl RenderContext {
                     draws: bind_group,
                     view: views.main_view,
                     lights: lights_bind_group,
+                    depth_prepass: self.depth_prepass,
                 }
             }
             MeshViews::Cpu {
@@ -315,6 +316,7 @@ impl RenderContext {
                 draws: bind_group,
                 view: *main_view,
                 lights: lights_bind_group,
+                depth_prepass: self.depth_prepass,
             },
         };
         encode_main_pass(
@@ -536,6 +538,8 @@ struct MainPassDraws<'a> {
     draws: &'a wgpu::BindGroup,
     view: u32,
     lights: &'a wgpu::BindGroup,
+    /// Whether the cutouts and crossfades are drawn depth first (ADR-0085).
+    depth_prepass: bool,
 }
 
 /// A view's mesh draws.
@@ -836,37 +840,60 @@ fn encode_main_pass(
     );
 
     let mut section = None;
-    let before = |pass: &mut wgpu::RenderPass, key: &DrawKey| {
+    let mut before = |pass: &mut wgpu::RenderPass, key: &DrawKey| {
         let this = pipelines.section(&key.pipeline);
         if section != Some(this) {
             timer.section(pass, this);
             section = Some(this);
         }
     };
-    match meshes.list {
-        MeshList::Batches(batches) => draw_mesh_batches(
-            &mut pass,
-            batches,
-            meshes.keys,
-            meshes.draws,
-            meshes.view,
-            meshes.lights,
-            before,
-        ),
-        MeshList::Indirect {
-            classes,
-            groups,
-            args,
-            first,
-        } => draw_mesh_indirect(
-            &mut pass,
-            (classes, groups, args, first),
-            meshes.keys,
-            meshes.draws,
-            meshes.view,
-            meshes.lights,
-            before,
-        ),
+    let mut draw =
+        |pass: &mut wgpu::RenderPass,
+         pick: &dyn Fn(&wgpu::RenderPipeline) -> Option<wgpu::RenderPipeline>| {
+            match meshes.list {
+                MeshList::Batches(batches) => draw_mesh_batches(
+                    pass,
+                    batches,
+                    meshes.keys,
+                    meshes.draws,
+                    meshes.view,
+                    meshes.lights,
+                    (pick, &mut before),
+                ),
+                MeshList::Indirect {
+                    classes,
+                    groups,
+                    args,
+                    first,
+                } => draw_mesh_indirect(
+                    pass,
+                    (classes, groups, args, first),
+                    meshes.keys,
+                    meshes.draws,
+                    meshes.view,
+                    meshes.lights,
+                    (pick, &mut before),
+                ),
+            }
+        };
+    // The depth prepass (ADR-0085): the cutouts' and crossfades' depth
+    // first, so the main pass shades only the samples left in front of
+    // them, in the meshes' section of its time.
+    match meshes.depth_prepass {
+        true => {
+            draw(&mut pass, &|p| {
+                pipelines.depth_first(p).map(|(depth, _)| depth.clone())
+            });
+            draw(&mut pass, &|p| {
+                Some(
+                    pipelines
+                        .depth_first(p)
+                        .map_or(p, |(_, equal)| equal)
+                        .clone(),
+                )
+            });
+        }
+        false => draw(&mut pass, &|p| Some(p.clone())),
     }
 
     // Sky last, so the depth test rejects every pixel geometry already
@@ -1282,13 +1309,16 @@ pub(super) fn draw_mesh_batches(
     draws: &wgpu::BindGroup,
     view: u32,
     lights: &wgpu::BindGroup,
-    mut before: impl FnMut(&mut wgpu::RenderPass, &DrawKey),
+    (pick, before): (PickPipeline, BeforeDraw),
 ) {
     let mut state = PassState::default();
     for batch in batches {
         let key = &keys[batch.class as usize];
+        let Some(pipeline) = pick(&key.pipeline) else {
+            continue;
+        };
         before(pass, key);
-        bind_mesh_draw(pass, &mut state, key, draws, view, lights);
+        bind_mesh_draw(pass, &mut state, (key, &pipeline), draws, view, lights);
         pass.draw_indexed(0..key.count, 0, batch.instance_range());
     }
 }
@@ -1303,27 +1333,40 @@ pub(super) fn draw_mesh_indirect(
     draws: &wgpu::BindGroup,
     view: u32,
     lights: &wgpu::BindGroup,
-    mut before: impl FnMut(&mut wgpu::RenderPass, &DrawKey),
+    (pick, before): (PickPipeline, BeforeDraw),
 ) {
     let mut state = PassState::default();
     for &g in groups {
         let key = &keys[classes[g as usize] as usize];
+        let Some(pipeline) = pick(&key.pipeline) else {
+            continue;
+        };
         before(pass, key);
-        bind_mesh_draw(pass, &mut state, key, draws, view, lights);
+        bind_mesh_draw(pass, &mut state, (key, &pipeline), draws, view, lights);
         pass.draw_indexed_indirect(args, u64::from(first + g) * 20);
     }
 }
 
-/// Binds what a main or capture pass's draw of `key` reads.
+/// The pipeline a mesh pass draws a class through, given its own, or
+/// `None` to leave it out (the depth prepass, ADR-0085).
+pub(super) type PickPipeline<'a> =
+    &'a dyn Fn(&wgpu::RenderPipeline) -> Option<wgpu::RenderPipeline>;
+
+/// Called before each draw with its class's key (the main pass's section
+/// timestamps).
+pub(super) type BeforeDraw<'a> = &'a mut dyn FnMut(&mut wgpu::RenderPass, &DrawKey);
+
+/// Binds what a main or capture pass's draw of `key` through `pipeline`
+/// (its own, or its depth prepass's) reads.
 fn bind_mesh_draw(
     pass: &mut wgpu::RenderPass,
     state: &mut PassState,
-    key: &DrawKey,
+    (key, pipeline): (&DrawKey, &wgpu::RenderPipeline),
     draws: &wgpu::BindGroup,
     view: u32,
     lights: &wgpu::BindGroup,
 ) {
-    state.pipeline(pass, &key.pipeline);
+    state.pipeline(pass, pipeline);
     state.bind(pass, 0, draws, &[view, key.material]);
     state.bind(pass, 1, key.textures.as_ref().unwrap(), &[]);
     match &key.joints {

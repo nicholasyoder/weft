@@ -315,7 +315,7 @@ impl ProbeResources {
                         &draws.bind_group,
                         *view,
                         lights,
-                        |_, _| {},
+                        (&|p| Some(p.clone()), &mut |_, _| {}),
                     );
                 }
                 for (layer, target) in [&local_target, &bounce_target].into_iter().enumerate() {

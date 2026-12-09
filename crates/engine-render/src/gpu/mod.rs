@@ -103,6 +103,9 @@ pub struct RenderContext {
     gpu_culling: bool,
     /// Whether the last frame was culled on the GPU (`None` before one).
     culled_on_gpu: Option<bool>,
+    /// Whether the main pass draws cutouts and crossfades depth first
+    /// (`set_depth_prepass`).
+    depth_prepass: bool,
     /// The sim's time, in seconds, of the world the next frame draws: what
     /// the wind's motion follows (ADR-0082). 0 until set.
     sim_time: f64,
@@ -166,6 +169,7 @@ impl RenderContext {
             cull: cull::GpuCull::supported(device).then(|| cull::GpuCull::new(device)),
             gpu_culling: true,
             culled_on_gpu: None,
+            depth_prepass: true,
             sim_time: 0.0,
             last_timing: None,
             shadow_targets: 0,
@@ -233,6 +237,15 @@ impl RenderContext {
     pub fn set_gpu_culling(&mut self, on: bool) {
         self.gpu_culling = on;
         self.forget_views();
+    }
+
+    /// Draws the main pass's cutouts and crossfades depth first, then
+    /// shades only the samples they left in front (ADR-0085): the default.
+    /// Off, they're shaded as they're drawn and tested after. Both draw
+    /// the same frame but for a sample where two surfaces meet at one
+    /// depth.
+    pub fn set_depth_prepass(&mut self, on: bool) {
+        self.depth_prepass = on;
     }
 
     /// Whether the last frame was culled on the GPU: a frame too large for

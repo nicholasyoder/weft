@@ -1851,6 +1851,45 @@ fn a_reused_context_follows_double_sided_and_uv_rotation_between_frames() {
     std::fs::remove_dir_all(&assets_dir).ok();
 }
 
+/// ADR-0085: a cutout drawn depth first, then shaded where it's in front,
+/// draws what it draws shaded as it's drawn, holes and all, double-sided
+/// or not: a few samples at most where shading's derivatives differ
+/// along a cutout edge.
+#[test]
+fn a_cutout_drawn_depth_first_draws_what_it_draws_without() {
+    let assets_dir = scratch_assets_dir();
+    let ramp = store_alpha_ramp(&assets_dir);
+    let (_, _, plain) = cube_at(Vec3::ZERO);
+    for double_sided in [false, true] {
+        let world = alpha_cube_world(Some(Material {
+            texture: Some(ramp.clone()),
+            alpha_mode: AlphaMode::Mask,
+            double_sided,
+            ..plain.clone()
+        }));
+        let render = |prepass: bool| {
+            let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+            ctx.set_depth_prepass(prepass);
+            render_scene_with_context(
+                &mut ctx,
+                &world,
+                48,
+                48,
+                &assets_dir,
+                EnvironmentSettings::default(),
+            )
+            .unwrap()
+        };
+        let (with, without) = (render(true), render(false));
+        let differing = differing_pixels(&with, &without);
+        assert!(
+            differing <= 4,
+            "double_sided {double_sided}: {differing} pixels"
+        );
+    }
+    std::fs::remove_dir_all(&assets_dir).ok();
+}
+
 /// A cube over a floor, lit by a spot (and, with `sun`, a shadow-casting
 /// sun too); `spot_shadow` switches the spot's `casts_shadow`, and
 /// `point_shadow` adds a shadow-casting point light (six more views).
