@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M4 (its engine blockers are in [`/ROADMAP.md`](../../ROADMAP.md)'s "Trail M4 blockers"). M3 was signed off on 2026-12-08 after the user's play-test of the reworked sway (ADR-0083); M2 on 2026-12-07; M1 and M0 before it (2026-12-05).
+**Now:** M4 signed off on 2026-12-09 after the user played the packaged release build (`trail package`, 258 MB on disk, 269 MB counted by `package`): "tested and looks good". All five milestones (M0–M4) are done; no M5 is planned yet. M3 was signed off on 2026-12-08 after the user's play-test of the reworked sway (ADR-0083); M2 on 2026-12-07; M1 and M0 before it (2026-12-05).
 
 ### M0 — Scaffold ✅
 
@@ -79,7 +79,7 @@ Game-side:
 
 Signed off 2026-12-08 after the user looked at the reworked sway (phase 89): "that looks a lot better". The first sway (phase 88) failed its look; see P17.
 
-### M4 — Ship it
+### M4 — Ship it ✅
 
 A standalone build someone else can run, at a size someone would download (P14: 897 MB at M3, nearly all of it one fir file's meshes; 269 MB since phase 90), and steadier frames. The list (2026-12-08, the user's call) is engine work only; no more game-side-only items for the trail.
 
@@ -87,7 +87,9 @@ Unblocked when (engine; `/ROADMAP.md`'s "Trail M4 blockers"):
 - [x] Mesh quantization and compression (P14): the package 897 → 269 MB, the fresh store 1,108 → 275 MB, drawn the same within a mean of 0.2–0.4 levels of 255 in still air ([ADR-0084](../../docs/decisions/0084-meshes-stored-quantized-and-compressed.md), phase 90; screenshots [`quantized-before`](screenshots/2026-12-09-quantized-before.jpg) → [`quantized`](screenshots/2026-12-09-quantized.jpg), and `-switchback`, `-down`, `-top`, `-tread`); in the breeze the grass is dealt new per-blade phases.
 - [x] GPU-driven culling and draw submission (P22, P31): culling, levels and compaction on the GPU with indirect draws, and a depth prepass for the cutouts; walking, render CPU `cull` 2.0–2.3 → ~0.15 ms; at 1920×1080 the GPU frame 1.0–4.5 ms faster on the five views (switchback standing 21.3 → 16.8), at 1280×720 −1.6 to +1.1; isolated needle-edge pixels differ (0.2–0.3%, a mean of 0.02 levels) ([ADR-0085](../../docs/decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md), phase 91; screenshots [`gpu-cull-before`](screenshots/2026-12-09-gpu-cull-before.jpg) → [`gpu-cull`](screenshots/2026-12-09-gpu-cull.jpg), and `-switchback`, `-down`, `-top`, `-tread`)
 
-Then: `trail package` from a release build, checked to run from a clean directory, its size recorded.
+Then: `trail package` from a release build, checked to run from a clean directory, its size recorded: 269 MB (`dist/trail`, 360 files), played from the package.
+
+Signed off 2026-12-09 after the user played the packaged release build: "tested and looks good".
 
 ## Pain-point log
 
