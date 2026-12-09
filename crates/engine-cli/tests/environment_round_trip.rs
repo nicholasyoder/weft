@@ -4,7 +4,7 @@
 //! The dump prints every key, the map-only and hemisphere ones included,
 //! so those load at their defaults whichever side of `map` they're on.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_cli::SimSource;
@@ -33,9 +33,14 @@ fn write_scene(environment: &str) -> PathBuf {
     path
 }
 
-fn dump(scene: &PathBuf) -> serde_json::Value {
+fn dump(scene: &Path) -> serde_json::Value {
     engine_cli::testbed::game()
-        .run_and_dump(SimSource::Scene(scene.clone()), 1, 1, "assets".as_ref())
+        .run_and_dump(
+            SimSource::Scene(scene.to_path_buf()),
+            1,
+            1,
+            "assets".as_ref(),
+        )
         .unwrap_or_else(|e| panic!("{}: {e:?}", scene.display()))
 }
 
