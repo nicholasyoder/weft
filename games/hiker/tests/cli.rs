@@ -1,0 +1,335 @@
+//! The hiker binary is the engine's shared CLI and MCP server over the
+//! game's registry (ADR-0029): the documented subcommands and tools load
+//! the hiker's scene and fail with the same structured errors as
+//! `engine`. No window or GPU needed: nothing here renders.
+//!
+//! Stepping the scene reads the ground's heightmap (ADR-0070) and the
+//! hiker's clips from a store, so each run gets one holding the trail's
+//! committed heightmap and the fixture store's skeleton and walk clip
+//! (`tests/fixtures/store`). The idle clip the hiker stands in is 1.46 MB
+//! (hiker P13), too big for a fixture, so the commands that step run a
+//! copy of the scene, written per test binary, whose `idle` is the walk:
+//! the hiker walks on the spot. Everything else is the real scene.
+
+use std::path::{Path, PathBuf};
+
+use assert_cmd::Command;
+use rmcp::model::CallToolRequestParams;
+use rmcp::transport::TokioChildProcess;
+use rmcp::ServiceExt;
+use serde_json::{json, Map, Value};
+
+const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/hiker.toml");
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store");
+const IDLE: &str = "ddeb0b91753e6122206e5cabe3d83079b1eb4e94af6694dca9b4990abec1f304";
+const WALK: &str = "a9fd6cfefd54c91bec7c78e7cb42fcc7726c0acbdbc51709de26b1ca58f78461";
+
+fn scratch() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("hiker-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    })
+}
+
+/// A store holding the ground's heightmap and the fixture's clips.
+fn store() -> &'static str {
+    static STORE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| {
+        let dir = scratch().join("store");
+        let store = engine_assets::AssetStore::new(&dir);
+        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
+        engine_assets::import_heightmap(&png, &store).unwrap();
+        for hash in [
+            "c6e726a44d61bd0462ca6ca013cab6de4b24ebc7c2de2ebb07016660873ec881",
+            WALK,
+        ] {
+            let shard = dir.join(&hash[..2]);
+            std::fs::create_dir_all(&shard).unwrap();
+            std::fs::copy(
+                Path::new(FIXTURE).join(&hash[..2]).join(hash),
+                shard.join(hash),
+            )
+            .unwrap();
+        }
+        dir.to_str().unwrap().to_string()
+    })
+}
+
+/// The scene with its idle clip swapped for the walk, its libraries by
+/// absolute path.
+fn stepping_scene() -> &'static str {
+    static SCENE_COPY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SCENE_COPY.get_or_init(|| {
+        let text = std::fs::read_to_string(SCENE).unwrap();
+        let library = Path::new(ROOT).join("scenes/hillside.toml");
+        let text = text
+            .replace(
+                r#"prefab_files = ["hillside.toml"]"#,
+                &format!("prefab_files = [{:?}]", library.to_str().unwrap()),
+            )
+            .replace(&format!("clip = \"{IDLE}\""), &format!("clip = \"{WALK}\""))
+            .replace(&format!("idle = \"{IDLE}\""), &format!("idle = \"{WALK}\""));
+        assert!(
+            !text.contains(&format!("= \"{IDLE}\"")),
+            "the idle is still played"
+        );
+        let path = scratch().join("hiker.toml");
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    })
+}
+
+fn hiker(args: &[&str]) -> std::process::Output {
+    Command::cargo_bin("hiker")
+        .unwrap()
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn stdout_json(args: &[&str]) -> Value {
+    let output = hiker(args);
+    assert!(
+        output.status.success(),
+        "`hiker {}` failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn entities(world: &Value) -> &Vec<Value> {
+    world["entities"].as_array().unwrap()
+}
+
+fn named<'a>(world: &'a Value, name: &str) -> &'a Value {
+    entities(world)
+        .iter()
+        .find(|e| e["components"]["SceneName"] == name)
+        .unwrap_or_else(|| panic!("no entity '{name}'"))
+}
+
+fn vec3(value: &Value) -> [f64; 3] {
+    let v = value.as_array().unwrap();
+    [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+}
+
+/// The hiker is the import's three skinned parts on one skeleton, placed
+/// on the controller's body; the camera orbits it from behind; the world
+/// is the trail's.
+#[test]
+fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
+    let world = stdout_json(&[
+        "inspect",
+        "--scene",
+        stepping_scene(),
+        "--ticks",
+        "5",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(world["tick"], 5);
+    let player = &named(&world, "player")["components"];
+    assert!(player.get("FirstPerson").is_some(), "{player}");
+    let body = vec3(&player["Transform"]["position"]);
+    let mut skeletons = vec![];
+    for part in ["body", "head", "hair"] {
+        let c = &named(&world, &format!("hiker/{part}"))["components"];
+        assert_eq!(c["ScenePrefab"], "hiker");
+        assert!(c["MeshRef"]["skin"].is_string(), "{part} isn't skinned");
+        assert_eq!(c["Hiker"]["gait"], "idle", "{part}");
+        skeletons.push(c["Animator"]["skeleton"].clone());
+        let feet = vec3(&c["Transform"]["position"]);
+        assert!(
+            (feet[1] - (body[1] - 0.915)).abs() < 1e-4,
+            "{part} at {feet:?}"
+        );
+    }
+    assert!(skeletons.windows(2).all(|w| w[0] == w[1]), "one skeleton");
+    let camera = &named(&world, "camera")["components"];
+    assert!(camera.get("OrbitCamera").is_some());
+    let eye = vec3(&camera["Transform"]["position"]);
+    // Behind (the view looks up the trail, toward -Z) and above.
+    assert!(
+        eye[2] > body[2] + 3.0 && eye[1] > body[1],
+        "{eye:?} vs {body:?}"
+    );
+    // The trail's hillside, its sky and its sun.
+    assert!(named(&world, "terrain")["components"]
+        .get("Terrain")
+        .is_some());
+    assert!(world["environment"]["map"].is_string());
+}
+
+#[test]
+fn run_and_test_use_the_game_registry() {
+    let run = stdout_json(&[
+        "run",
+        stepping_scene(),
+        "--ticks",
+        "5",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(run["status"], "ok");
+    let test = stdout_json(&[
+        "test",
+        "--scene",
+        stepping_scene(),
+        "--ticks",
+        "30",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(test["status"], "pass");
+}
+
+/// Without the idle clip in the store, the real scene fails on it, with
+/// the entity named: what the copy above works around.
+#[test]
+fn the_real_scene_needs_the_idle_clip() {
+    let output = hiker(&[
+        "inspect",
+        "--ticks",
+        "1",
+        "--assets-dir",
+        store(),
+        "--format",
+        "json",
+    ]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "ASSET_NOT_FOUND", "{error}");
+    assert!(error["error"]["message"].as_str().unwrap().contains(IDLE));
+}
+
+#[test]
+fn errors_keep_the_structured_envelope() {
+    let output = hiker(&["run", "does-not-exist.toml", "--format", "json"]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "SCENE_READ_ERROR");
+}
+
+fn args(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        other => panic!("expected a JSON object, got {other}"),
+    }
+}
+
+#[tokio::test]
+async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hiker"));
+    command.arg("mcp");
+    let transport = TokioChildProcess::new(command).expect("failed to spawn hiker mcp");
+    let client = ().serve(transport).await.expect("MCP handshake failed");
+    let instructions = client
+        .peer_info()
+        .and_then(|i| i.instructions.clone())
+        .unwrap_or_default();
+    assert!(instructions.contains("hiker"), "{instructions}");
+
+    let inspect = client
+        .call_tool(
+            CallToolRequestParams::new("weft_inspect").with_arguments(args(json!({
+                "scene": stepping_scene(),
+                "ticks": 2,
+                "assets_dir": store(),
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(inspect.is_error, Some(true), "{inspect:?}");
+    named(&inspect.structured_content.unwrap(), "hiker/body");
+    client.cancel().await.ok();
+}
+
+/// The world is the trail's: the scene's libraries are links to the
+/// trail's generated files, not copies (ADR-0086).
+#[test]
+fn the_hillside_is_the_trails() {
+    let root = Path::new(ROOT);
+    for (ours, trails) in [
+        ("scenes/hillside.toml", "../trail/scenes/hillside.toml"),
+        ("scenes/kit", "../trail/scenes/kit"),
+    ] {
+        let link = root.join(ours);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{ours} isn't a link"
+        );
+        assert_eq!(
+            link.canonicalize().unwrap(),
+            root.join(trails).canonicalize().unwrap()
+        );
+    }
+}
+
+/// The fixture store holds the skeleton and the walk clip, the hashes the
+/// scene plays, and nothing else, so a re-imported hiker with new hashes
+/// fails here first.
+#[test]
+fn the_fixture_store_holds_the_skeleton_and_the_walk() {
+    let scene = std::fs::read_to_string(SCENE).unwrap();
+    let mut files = 0;
+    for shard in std::fs::read_dir(FIXTURE).unwrap() {
+        for blob in std::fs::read_dir(shard.unwrap().path()).unwrap() {
+            let name = blob.unwrap().file_name().into_string().unwrap();
+            assert!(
+                scene.contains(&format!("\"{name}\"")),
+                "{name} isn't the scene's"
+            );
+            files += 1;
+        }
+    }
+    assert_eq!(files, 2);
+    assert!(scene.contains(&format!("walk = \"{WALK}\"")));
+    assert!(scene.contains(&format!("idle = \"{IDLE}\"")));
+}
+
+/// `hiker package` ships NOTES.md as the package's credits (ADR-0044): the
+/// Rocketbox character with its MIT notice, and every Poly Haven asset
+/// the trail's manifest fetches into the hiker's store, by its page.
+#[test]
+fn notes_credit_every_fetched_asset() {
+    let root = Path::new(ROOT);
+    let notes =
+        std::fs::read_to_string(hiker::game().notes.expect("hiker packages its notes")).unwrap();
+    let rocketbox = std::fs::read_to_string(root.join("assets-src/rocketbox.toml")).unwrap();
+    assert!(rocketbox.contains("license = \"MIT\""));
+    for needle in [
+        "https://github.com/microsoft/Microsoft-Rocketbox",
+        "Copyright (c) Microsoft Corporation.",
+        "Permission is hereby granted, free of charge",
+        "THE SOFTWARE IS PROVIDED \"AS IS\"",
+    ] {
+        assert!(notes.contains(needle), "NOTES.md lacks {needle:?}");
+    }
+    let polyhaven =
+        std::fs::read_to_string(root.join("../trail/assets-src/polyhaven.toml")).unwrap();
+    let ids: Vec<String> = polyhaven
+        .lines()
+        .filter_map(|l| l.strip_prefix("id = "))
+        .map(|v| v.trim().trim_matches('"').to_string())
+        .collect();
+    assert!(ids.len() >= 10, "{ids:?}");
+    for id in ids {
+        assert!(
+            notes.contains(&format!("https://polyhaven.com/a/{id})")),
+            "NOTES.md doesn't credit Poly Haven's {id}"
+        );
+    }
+}

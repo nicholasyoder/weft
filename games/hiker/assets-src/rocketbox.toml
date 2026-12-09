@@ -1,0 +1,169 @@
+# The hiker: one Microsoft Rocketbox avatar and its locomotion clips,
+# converted to one skinned glTF in headless Blender and imported into
+# games/hiker/assets. Rebuild with (Blender 5.3; a release engine):
+#
+#   cargo build --release -p engine-cli
+#   python3 tools/asset-fetch/direct.py games/hiker/assets-src/rocketbox.toml \
+#       --assets-dir games/hiker/assets --engine target/release/engine
+#
+# Source: github.com/microsoft/Microsoft-Rocketbox (archived), pinned to a
+# commit. MIT licence, (c) Microsoft Corporation. Male_Adult_05: field vest,
+# green long-sleeve top, brown trousers, suede walking shoes. Its Export FBX
+# holds the hipoly level only (7,836 triangles, 80 joints, rig `Bip01`).
+#
+# Clips are Rocketbox's male set on the same Biped rig. Rocketbox ships
+# locomotion only with root motion (`all_animations_max_motextr_xy`, turns
+# in `..._xyz`); idles are in `..._static`. The hook takes every clip in
+# place (tools/asset-fetch/rigs/rocketbox.py) and prints each one's root
+# motion; per clip: its source, seconds, and the ground motion taken out
+# (the game's to apply). Loops (idle, idle_look, walk, run) close; every
+# transition starts and ends on walk's or run's first frame, or idle's:
+#
+#   idle           m_idle_neutral_01       11.667 s  none
+#   idle_look      m_idle_look_around_01    4.633 s  none
+#   walk           m_walk_neutral           1.067 s  1.50 m forward (1.40 m/s)
+#   run            m_run_neutral            0.767 s  2.36 m forward (3.07 m/s)
+#   walk_start     m_walk_start             0.967 s  0.61 m forward
+#   walk_stop      m_walk_stop              2.000 s  1.39 m forward, +0.04 m left
+#   run_start      m_run_start              0.633 s  0.57 m forward
+#   run_stop       m_run_stop               1.267 s  1.63 m forward
+#   walk_to_run    m_walk_to_run            0.933 s  1.64 m forward
+#   run_to_walk    m_run_to_walk            0.800 s  2.09 m forward, -0.04 m left
+#   turn_left_90   m_turn_left_90           2.333 s  +90.0 deg left
+#   turn_right_90  m_turn_right_90          2.167 s  -90.0 deg left
+#   turn_left_180  m_turn_left_180          2.433 s  +180.0 deg left
+#   turn_right_180 m_turn_right_180         2.367 s  0.07 m forward, -179.5 deg left
+
+[[asset]]
+id = "hiker"
+license = "MIT"
+source = "https://github.com/microsoft/Microsoft-Rocketbox/tree/0943055db6ec570bcef9f2c8b41c9e5467c808f9/Assets/Avatars/Adults/Male_Adult_05"
+author = "Microsoft Corporation"
+base = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/0943055db6ec570bcef9f2c8b41c9e5467c808f9/"
+
+[asset.convert]
+input = "Male_Adult_05.fbx"
+hook = "../../../tools/asset-fetch/rigs/rocketbox.py"
+out = "glb"
+
+[asset.convert.args]
+name = "hiker"
+clips = [
+  { name = "idle", file = "clips/m_idle_neutral_01.max.fbx" },
+  { name = "idle_look", file = "clips/m_idle_look_around_01.max.fbx" },
+  { name = "walk", file = "clips/m_walk_neutral.max.fbx" },
+  { name = "run", file = "clips/m_run_neutral.max.fbx" },
+  { name = "walk_start", file = "clips/m_walk_start.max.fbx" },
+  { name = "walk_stop", file = "clips/m_walk_stop.max.fbx" },
+  { name = "run_start", file = "clips/m_run_start.max.fbx" },
+  { name = "run_stop", file = "clips/m_run_stop.max.fbx" },
+  { name = "walk_to_run", file = "clips/m_walk_to_run.max.fbx" },
+  { name = "run_to_walk", file = "clips/m_run_to_walk.max.fbx" },
+  { name = "turn_left_90", file = "clips/m_turn_left_90.max.fbx" },
+  { name = "turn_right_90", file = "clips/m_turn_right_90.max.fbx" },
+  { name = "turn_left_180", file = "clips/m_turn_left_180.max.fbx" },
+  { name = "turn_right_180", file = "clips/m_turn_right_180.max.fbx" },
+]
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Export/Male_Adult_05.fbx"
+sha256 = "cd0e17505d7b4148cf3b19ccdec9a90f063671f841b60d193d3527a0980052d0"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_body_color.tga"
+sha256 = "cf5704a0c083d57dab9b7cfdb797d8440fffd0128c7b560b8daad15c5dbcaad7"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_body_normal.tga"
+sha256 = "17fe756165fb9d39ee0c1bbae956bcc01360fd2a333c258b95bbe4002975458d"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_body_specular.tga"
+sha256 = "9c2240291c1c3bddac51036a894fb47b8c5d4fd3ff8fc9f448183ace34669b61"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_head_color.tga"
+sha256 = "2ff27ddb9b4b63ec75ab121813890c34be569c26de99687cbf29e84cb814a22e"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_head_normal.tga"
+sha256 = "c7077420b31c5146ce30d2ead43d530d7ceeb432ead7f56db185f64496e26b6c"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_head_specular.tga"
+sha256 = "0ca98624af25a348b71715ca187be77c399def7cb47464979b4cad614b7d7871"
+
+[[asset.file]]
+url = "Assets/Avatars/Adults/Male_Adult_05/Textures/m009_opacity_color.tga"
+sha256 = "959801169cfd2274b72d8c7a052d4b83029c5f9a8afddf8d69837361fd411cf2"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_static/m_idle_neutral_01.max.fbx"
+path = "clips/m_idle_neutral_01.max.fbx"
+sha256 = "818cc185af21390575f7fbfdeb3012ba2ce5969fbcb220ea725a2617b339a6e2"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_static/m_idle_look_around_01.max.fbx"
+path = "clips/m_idle_look_around_01.max.fbx"
+sha256 = "018b19ad26695c5ebbd4131e0506da69dc76f4001a8100a9e38fcdb9a202b7a4"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_walk_neutral.max.fbx"
+path = "clips/m_walk_neutral.max.fbx"
+sha256 = "93089851a370e3a117a6bd04c002815f7133fce41c6271e9eb448ca1228b154f"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_run_neutral.max.fbx"
+path = "clips/m_run_neutral.max.fbx"
+sha256 = "2f5647b86022ddbb702819ce939c7012e3636796fff93d1b979ea716a71dff5f"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_walk_start.max.fbx"
+path = "clips/m_walk_start.max.fbx"
+sha256 = "05243edcc6712bbd526ac2d7022e6a8bd49debaadf012f96d4b81795fb169817"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_walk_stop.max.fbx"
+path = "clips/m_walk_stop.max.fbx"
+sha256 = "808f112c37c0db60fd1855fb2785749557ecdb9107e8028cd3f28b11aa9c62b1"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_run_start.max.fbx"
+path = "clips/m_run_start.max.fbx"
+sha256 = "aba4486443fc3845f6d9b3d5b11d0fec9cfaeb39687b0e32d5b69493a130979d"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_run_stop.max.fbx"
+path = "clips/m_run_stop.max.fbx"
+sha256 = "1eb03637281bd5c363ef2262321ca3322fc55387f33c09213528a67b6058202c"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_walk_to_run.max.fbx"
+path = "clips/m_walk_to_run.max.fbx"
+sha256 = "38c19f4286af2c415872589bfbd930993b1b95aa3dd8213aa8e6afba59be6fa9"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xy/m_run_to_walk.max.fbx"
+path = "clips/m_run_to_walk.max.fbx"
+sha256 = "313b74a72d58b4b2b3b7d9b2b2b9c84b3abd3d990228f53afbd6b7db6e7b8589"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_left_90.max.fbx"
+path = "clips/m_turn_left_90.max.fbx"
+sha256 = "da138838ea930b29c9996c6633e588b5352fe1f4d74f5cfa5c7acb22798dc97f"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_right_90.max.fbx"
+path = "clips/m_turn_right_90.max.fbx"
+sha256 = "721ac18eb4cc5278b479734e185423fe05a4bf6b2ae95514e02d049b4ce70b3a"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_left_180.max.fbx"
+path = "clips/m_turn_left_180.max.fbx"
+sha256 = "07abd95c0ea314a8c6f81b0265a2b02fb16949b896bb2a36d0e3e950701be4d1"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_right_180.max.fbx"
+path = "clips/m_turn_right_180.max.fbx"
+sha256 = "adb7a89b30df8d93885f1a4dfad5bc7f76ade9af4264a09c7150717818f4888c"
+

@@ -1524,6 +1524,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hiker"
+version = "0.1.0"
+dependencies = [
+ "assert_cmd",
+ "engine-anim",
+ "engine-assets",
+ "engine-cli",
+ "engine-controller",
+ "engine-core",
+ "engine-mcp",
+ "engine-physics",
+ "engine-scene",
+ "glam 0.33.6",
+ "hecs",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "trail",
+]
+
+[[package]]
 name = "hound"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -32,6 +32,27 @@ Manifest entries:
     peak_db = -3.0                      # normalize the clip's peak to this
     sha256 = "..."                      # required: pins the processed WAV
 
+A model made of several files (a mesh, its textures, clips on its rig)
+is one entry with `[[asset.file]]` tables instead of a `url`, converted
+to one glTF in headless Blender (`blender_convert.py`, ADR-0061):
+
+    [[asset]]
+    id = "hiker"
+    license = "MIT"
+    base = "https://raw.githubusercontent.com/<owner>/<repo>/<commit>/"
+    [[asset.file]]
+    url = "Assets/.../Male_Adult_05.fbx"  # relative to `base`
+    path = "Male_Adult_05.fbx"           # where it's cached; the url's name by default
+    sha256 = "..."
+    [asset.convert]
+    input = "Male_Adult_05.fbx"          # the file Blender opens; the first by default
+    hook = "../../../tools/asset-fetch/rigs/rocketbox.py"   # relative to the manifest
+    out = "glb"                          # glb (the default) | gltf
+    [asset.convert.args]                 # optional: JSON, for apply(context, args)
+    clips = [{ name = "walk", file = "clips/m_walk_neutral.max.fbx" }]
+
+The hook's args also get `dir`, the directory the files were fetched to.
+
 A clip is one moment of a longer recording (a rattle out of a minute of
 them), mono, since a placed one-shot plays in mono anyway (ADR-0062),
 with short fades so it starts and ends without a click.
@@ -43,7 +64,7 @@ too: a different ffmpeg build could decode the source a bit differently,
 which would silently change the store hash the scene names, so a mismatch
 fails loudly instead (update the pin and the scene's hash together).
 Plain files need only the Python standard library; loops need ffmpeg and
-numpy.
+numpy; conversions need Blender (`--blender`).
 
 Downloads are cached next to the manifest in `.cache/` (gitignored).
 Prints one JSON object per asset: its id and the import output.
@@ -56,6 +77,7 @@ import os
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 import urllib.request
 
 USER_AGENT = "weft-asset-fetch"
@@ -154,7 +176,54 @@ def make_clip(source, path, spec):
     return path
 
 
-def fetch_asset(entry, cache):
+CONVERTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_convert.py")
+
+
+def convert_files(entry, cache, manifest_dir, blender):
+    """Fetches an entry's `[[asset.file]]`s and converts them to one glTF
+    in headless Blender, through its `[asset.convert]` hook. Returns the
+    glTF's path."""
+    aid = entry["id"]
+    src = os.path.join(cache, aid, "files")
+    paths = []
+    for f in entry["file"]:
+        for key in ("url", "sha256"):
+            if key not in f:
+                sys.exit(f"error: asset {aid}: a [[asset.file]] is missing '{key}'")
+        rel = f.get("path", os.path.basename(f["url"].split("?")[0]))
+        if os.path.isabs(rel) or ".." in rel.split("/"):
+            sys.exit(f"error: asset {aid}: file path {rel} must stay inside the cache")
+        url = urllib.parse.urljoin(entry.get("base", ""), f["url"])
+        paths.append(fetch(url, os.path.join(src, rel), f["sha256"]))
+    conv = entry.get("convert")
+    if conv is None:
+        sys.exit(f"error: asset {aid}: [[asset.file]]s need an [asset.convert] to make one model")
+    fmt = conv.get("out", "glb")
+    if fmt not in ("glb", "gltf"):
+        sys.exit(f"error: asset {aid}: [asset.convert] out must be glb or gltf")
+    path = os.path.join(src, conv["input"]) if "input" in conv else paths[0]
+    if path not in paths:
+        sys.exit(f"error: asset {aid}: [asset.convert] input {conv['input']} isn't one of its files")
+    out = os.path.join(cache, aid, "converted", f"{aid}.{fmt}")
+    cmd = [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", CONVERTER,
+           "--", path, "--out", out]
+    if "hook" in conv:
+        hook = os.path.normpath(os.path.join(manifest_dir, conv["hook"]))
+        if not os.path.isfile(hook):
+            sys.exit(f"error: asset {aid}: [asset.convert] hook {hook} doesn't exist")
+        cmd += ["--hook", hook, "--hook-args", json.dumps({**conv.get("args", {}), "dir": src})]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.isfile(out):
+        sys.exit(f"error: asset {aid}: converting {path} in Blender failed:\n{r.stdout[-3000:]}{r.stderr[-2000:]}")
+    return out
+
+
+def fetch_asset(entry, cache, manifest_dir, blender):
+    if "file" in entry:
+        for key in ("id", "license"):
+            if key not in entry:
+                sys.exit(f"error: asset {entry.get('id', entry)}: missing '{key}'")
+        return convert_files(entry, cache, manifest_dir, blender)
     for key in ("id", "url", "sha256", "license"):
         if key not in entry:
             sys.exit(f"error: asset {entry.get('id', entry)}: missing '{key}'")
@@ -181,14 +250,16 @@ def main():
     p.add_argument("manifest")
     p.add_argument("--assets-dir", required=True)
     p.add_argument("--engine", default="target/debug/engine")
+    p.add_argument("--blender", default="blender", help="for entries with [[asset.file]]s")
     args = p.parse_args()
 
     with open(args.manifest, "rb") as f:
         manifest = tomllib.load(f)
-    cache = os.path.join(os.path.dirname(os.path.abspath(args.manifest)), ".cache")
+    manifest_dir = os.path.dirname(os.path.abspath(args.manifest))
+    cache = os.path.join(manifest_dir, ".cache")
 
     for entry in manifest.get("asset", []):
-        path = fetch_asset(entry, cache)
+        path = fetch_asset(entry, cache, manifest_dir, args.blender)
         r = subprocess.run(
             [args.engine, "import", path, "--assets-dir", args.assets_dir, "--format", "json"],
             capture_output=True,

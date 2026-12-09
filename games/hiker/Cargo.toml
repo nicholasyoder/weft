@@ -1,0 +1,36 @@
+[package]
+name = "hiker"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "hiker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hiker"
+path = "src/main.rs"
+
+[dependencies]
+engine-scene = { path = "../../crates/engine-scene" }
+engine-cli = { path = "../../crates/engine-cli" }
+engine-mcp = { path = "../../crates/engine-mcp" }
+engine-core = { path = "../../crates/engine-core" }
+engine-physics = { path = "../../crates/engine-physics" }
+engine-anim = { path = "../../crates/engine-anim" }
+engine-controller = { path = "../../crates/engine-controller" }
+# The world is the trail's hillside (ADR-0086): its library carries the
+# trail's own components (the firs' `Perch`), so the hiker's registry
+# starts from the trail's.
+trail = { path = "../trail" }
+glam.workspace = true
+hecs.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+engine-assets = { path = "../../crates/engine-assets" }
+assert_cmd.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process"] }
