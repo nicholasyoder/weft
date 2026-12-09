@@ -285,7 +285,7 @@ fn bad_sun_disc_settings_fail_with_stable_codes() {
             "sun_disc_size",
         ),
         (
-            "sun_disc_intensity = 1.0".to_string(),
+            "sun_disc_intensity = 2.0".to_string(),
             "SCENE_PARSE_ERROR",
             "sun_disc_intensity",
         ),

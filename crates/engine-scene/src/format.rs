@@ -82,7 +82,10 @@ fn default_map_lighting_clamp() -> f32 {
 /// something absent: a `map_*`, `sun_disc_*` or `ground_albedo` key
 /// without `map` (only a map draws a sky to put the disc in, ADR-0042, and
 /// the fallback environment has its own `ground_color`, ADR-0045), and a `map_b_*` key or
-/// `map_blend` without `map_b` (ADR-0040).
+/// `map_blend` without `map_b` (ADR-0040). Such a key written at its
+/// default is accepted, since it changes nothing: the world dump prints
+/// every key, so a dumped environment writes back once its `null`s are
+/// dropped.
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "RawEnvironmentMeta")]
 pub(crate) struct EnvironmentMeta {
@@ -144,11 +147,24 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
     type Error = String;
 
     fn try_from(raw: RawEnvironmentMeta) -> Result<Self, String> {
+        // A key that only applies with (or without) a map may still be
+        // written at its default, which is what the world dump prints for
+        // it: a dumped environment then loads back as it is. Any other
+        // value would silently do nothing, so it fails.
+        fn differs<T: PartialEq>(value: &Option<T>, default: T) -> bool {
+            value.as_ref().is_some_and(|v| *v != default)
+        }
         if raw.map.is_some() {
             let hemisphere = [
-                ("sky_color", raw.sky_color.is_some()),
-                ("ground_color", raw.ground_color.is_some()),
-                ("intensity", raw.intensity.is_some()),
+                ("sky_color", differs(&raw.sky_color, default_sky_color())),
+                (
+                    "ground_color",
+                    differs(&raw.ground_color, default_ground_color()),
+                ),
+                (
+                    "intensity",
+                    differs(&raw.intensity, default_ambient_intensity()),
+                ),
             ];
             if let Some((name, _)) = hemisphere.iter().find(|(_, set)| *set) {
                 return Err(format!(
@@ -159,12 +175,21 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
             }
         } else {
             let map_only = [
-                ("map_intensity", raw.map_intensity.is_some()),
-                ("map_rotation", raw.map_rotation.is_some()),
-                ("map_lighting_clamp", raw.map_lighting_clamp.is_some()),
+                (
+                    "map_intensity",
+                    differs(&raw.map_intensity, default_map_intensity()),
+                ),
+                ("map_rotation", differs(&raw.map_rotation, 0.0)),
+                (
+                    "map_lighting_clamp",
+                    differs(&raw.map_lighting_clamp, default_map_lighting_clamp()),
+                ),
                 ("map_b", raw.map_b.is_some()),
-                ("sun_disc_size", raw.sun_disc_size.is_some()),
-                ("sun_disc_intensity", raw.sun_disc_intensity.is_some()),
+                (
+                    "sun_disc_size",
+                    differs(&raw.sun_disc_size, default_sun_disc_size()),
+                ),
+                ("sun_disc_intensity", differs(&raw.sun_disc_intensity, 1.0)),
                 ("ground_albedo", raw.ground_albedo.is_some()),
             ];
             if let Some((name, _)) = map_only.iter().find(|(_, set)| *set) {
@@ -175,10 +200,16 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
         }
         if raw.map_b.is_none() {
             let map_b_only = [
-                ("map_b_intensity", raw.map_b_intensity.is_some()),
-                ("map_b_rotation", raw.map_b_rotation.is_some()),
-                ("map_b_lighting_clamp", raw.map_b_lighting_clamp.is_some()),
-                ("map_blend", raw.map_blend.is_some()),
+                (
+                    "map_b_intensity",
+                    differs(&raw.map_b_intensity, default_map_intensity()),
+                ),
+                ("map_b_rotation", differs(&raw.map_b_rotation, 0.0)),
+                (
+                    "map_b_lighting_clamp",
+                    differs(&raw.map_b_lighting_clamp, default_map_lighting_clamp()),
+                ),
+                ("map_blend", differs(&raw.map_blend, 0.0)),
             ];
             if let Some((name, _)) = map_b_only.iter().find(|(_, set)| *set) {
                 return Err(format!(
