@@ -9,6 +9,7 @@ use crate::batch::{Classes, DrawKey, FrameDraws};
 use crate::components::{AlphaMode, MeshKind};
 use crate::drawables::{Drawable, DrawableCache, Prepared};
 use crate::mesh::{SkinnedVertex, Vertex};
+use crate::sway::sway_vertex_layout;
 use crate::terrain::TerrainGpu;
 
 /// The pipelines that draw into the main HDR pass, built for one MSAA
@@ -279,7 +280,7 @@ pub(super) fn build_pipeline(
     shader: &wgpu::ShaderModule,
     vertex_entry_point: &str,
     fragment_entry_point: &str,
-    vertex_buffer_layout: wgpu::VertexBufferLayout,
+    vertex_buffers: &[Option<wgpu::VertexBufferLayout>],
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
     cull_mode: Option<wgpu::Face>,
@@ -298,7 +299,7 @@ pub(super) fn build_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(vertex_entry_point),
-            buffers: &[Some(vertex_buffer_layout)],
+            buffers: vertex_buffers,
             compilation_options: options(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -428,7 +429,7 @@ pub(super) fn build_shadow_pipeline(
     shader: &wgpu::ShaderModule,
     entry_point: &str,
     fragment_entry_point: Option<&str>,
-    vertex_buffer_layout: wgpu::VertexBufferLayout,
+    vertex_buffers: &[Option<wgpu::VertexBufferLayout>],
     bias: wgpu::DepthBiasState,
     cull_mode: Option<wgpu::Face>,
     overrides: Overrides,
@@ -444,7 +445,7 @@ pub(super) fn build_shadow_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(entry_point),
-            buffers: &[Some(vertex_buffer_layout)],
+            buffers: vertex_buffers,
             compilation_options: options(),
         },
         fragment: fragment_entry_point.map(|entry_point| wgpu::FragmentState {
@@ -691,7 +692,7 @@ impl PipelineCache {
                         shader,
                         entry_point,
                         fragment,
-                        vertex_layout,
+                        &[Some(vertex_layout)],
                         shadow_bias,
                         (!two_sided).then_some(wgpu::Face::Back),
                         Overrides::default(),
@@ -706,7 +707,7 @@ impl PipelineCache {
             &shadow_cutout_shader,
             "vs_impostor_shadow",
             Some("fs_impostor_shadow"),
-            vertex_layout(),
+            &[Some(vertex_layout())],
             shadow_bias,
             None,
             Overrides::default(),
@@ -806,6 +807,9 @@ impl PipelineCache {
         } else {
             (&self.pipeline_layout, &self.shader, vertex_layout())
         };
+        // A swaying mesh's vertex stage reads its pieces from a second
+        // buffer (ADR-0083).
+        let sway = (vertex_entry_point == "vs_main_sway").then(sway_vertex_layout);
         build_pipeline(
             device,
             label,
@@ -813,7 +817,7 @@ impl PipelineCache {
             shader,
             vertex_entry_point,
             fragment_entry_point,
-            vertex_layout,
+            &[Some(vertex_layout), sway],
             HDR_FORMAT,
             None,
             cull_mode,
@@ -835,7 +839,10 @@ impl PipelineCache {
             device,
             key.label(),
             key.skinned,
-            "vs_main",
+            match key.sway {
+                true => "vs_main_sway",
+                false => "vs_main",
+            },
             key.fragment_entry_point(),
             (!key.two_sided).then_some(wgpu::Face::Back),
             samples,
@@ -945,7 +952,7 @@ impl PipelineCache {
                     &shader,
                     "vs_terrain",
                     entry_point,
-                    vertex_layout(),
+                    &[Some(vertex_layout())],
                     HDR_FORMAT,
                     None,
                     Some(wgpu::Face::Back),
@@ -988,9 +995,11 @@ impl PipelineCache {
                     "weft-sway-shadow-pipeline",
                     layout,
                     shader,
-                    "vs_main",
+                    // A swaying mesh's pieces in its second buffer
+                    // (ADR-0083).
+                    "vs_main_sway",
                     fragment,
-                    vertex_layout(),
+                    &[Some(vertex_layout()), Some(sway_vertex_layout())],
                     wgpu::DepthBiasState::default(),
                     (!two_sided).then_some(wgpu::Face::Back),
                     wind,
@@ -1004,7 +1013,7 @@ impl PipelineCache {
             &b.cutout_shader,
             "vs_impostor_shadow",
             Some("fs_impostor_shadow"),
-            vertex_layout(),
+            &[Some(vertex_layout())],
             wgpu::DepthBiasState::default(),
             None,
             wind,
@@ -1080,7 +1089,7 @@ impl PipelineCache {
             &self.particle_shader,
             "vs_main",
             "fs_main",
-            particle_instance_layout(),
+            &[Some(particle_instance_layout())],
             HDR_FORMAT,
             Some(wgpu::BlendState {
                 color: additive,
@@ -1159,6 +1168,13 @@ impl PipelineCache {
             textures: cutout.then(|| p.textures.clone()),
             joints: p.joints.clone(),
             material: if cutout || sway { material } else { depth_only },
+            // A swaying mesh's pieces (ADR-0083); an impostor's card has
+            // none.
+            sway: p
+                .sway
+                .as_ref()
+                .filter(|_| sway && d.impostor.is_none())
+                .cloned(),
         })
     }
 

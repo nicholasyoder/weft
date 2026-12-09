@@ -1,5 +1,6 @@
-//! Wind sway (ADR-0082): a mesh with a `Sway` bends in the scene's wind,
-//! rooted at its base, by the sim's time, in every pass. With no wind, or
+//! Wind sway (ADR-0082, ADR-0083): a mesh with a `Sway` bends in the
+//! scene's wind, rooted at its base, and its pieces move by their
+//! distance from what they hang on, by the sim's time, in every pass. With no wind, or
 //! no `Sway`, a frame is what it was before wind existed, byte for byte.
 //! A frame is a pure function of the world and its time: a reused context
 //! draws what a fresh one does, and a scatter's placements sway as
@@ -166,14 +167,13 @@ fn red() -> Material {
     }
 }
 
-/// Rooted at the ground, its 4 m top leaning 1.2 m in the strongest wind.
+/// Rooted at the ground, its 4 m top leaning 1.2 m in the strongest wind,
+/// its pieces moving a little.
 fn sway() -> Sway {
     Sway {
-        base: 0.0,
-        height: 4.0,
-        bend: 1.2,
-        flutter: 0.1,
-        frequency: 0.4,
+        detail: 0.1,
+        detail_reach: 1.0,
+        ..Sway::new(4.0, 1.2)
     }
 }
 
@@ -322,9 +322,11 @@ fn with_no_wind_or_no_sway_a_frame_is_what_it_was_before_wind() {
     assert_eq!(calm_stats.drawables, still_stats.drawables);
     let (unswaying, _) = render(&store, &posts(&store, None), wind(1.0), 3.0);
     assert!(unswaying == still, "wind moved a mesh without a Sway");
-    // A `Sway` whose base is above the whole mesh moves nothing.
+    // A `Sway` whose base is above the whole mesh, without detail,
+    // moves nothing.
     let rooted = Sway {
         base: 10.0,
+        detail: 0.0,
         ..sway()
     };
     let (rooted, _) = render(&store, &posts(&store, Some(rooted)), wind(1.0), 3.0);
@@ -456,7 +458,7 @@ fn culling_allows_for_the_bend() {
     assert_eq!(still_stats.main.culled, 1, "{:?}", still_stats.main);
     let strong = Sway {
         bend: 2.0,
-        flutter: 0.0,
+        detail: 0.0,
         ..sway()
     };
     let (blown, stats) = render(&store, &world(Some(strong)), gale(), 0.0);
@@ -487,10 +489,8 @@ fn an_impostor_sways_with_its_mesh_and_scattered_as_entities_do() {
     };
     let cube_sway = Sway {
         base: -0.5,
-        height: 1.0,
-        bend: 0.4,
-        flutter: 0.0,
         frequency: 0.5,
+        ..Sway::new(1.0, 0.4)
     };
     let spots: Vec<ScatterPlacement> = (0..12)
         .map(|k| ScatterPlacement {
@@ -613,4 +613,175 @@ fn a_sway_or_a_wind_that_cant_be_drawn_is_an_error() {
         assert_eq!(err.code(), "RENDER_INVALID_ENVIRONMENT", "{what}: {err}");
         assert!(err.to_string().contains(what), "{err}");
     }
+}
+
+/// `parts` joined into one mesh: each stays a piece of its own.
+fn joined(parts: &[MeshData]) -> MeshData {
+    let mut mesh = cuboid([0.0; 3], [0.0; 3], 1);
+    mesh.positions.clear();
+    mesh.normals.clear();
+    mesh.uvs.clear();
+    mesh.indices.clear();
+    for part in parts {
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend(&part.positions);
+        mesh.normals.extend(&part.normals);
+        mesh.uvs.extend(&part.uvs);
+        mesh.indices.extend(part.indices.iter().map(|i| i + base));
+    }
+    mesh
+}
+
+/// How many pixels differ inside columns `x` and rows `y`.
+fn changed_in(
+    a: &image::RgbaImage,
+    b: &image::RgbaImage,
+    x: std::ops::Range<u32>,
+    y: std::ops::Range<u32>,
+) -> usize {
+    y.flat_map(|j| x.clone().map(move |i| (i, j)))
+        .filter(|&(i, j)| a.get_pixel(i, j) != b.get_pixel(i, j))
+        .count()
+}
+
+/// One swaying entity of `mesh`, seen side on from `eye` (the wind
+/// blowing across the view), at two times. It casts no shadow, so only
+/// the mesh itself can differ.
+fn side_on(store: &Store, mesh: &str, sway: Sway, eye: Vec3) -> [image::RgbaImage; 2] {
+    let mut world = stage(eye, Vec3::new(0.0, eye.y, 0.0));
+    world.spawn((
+        Transform::default(),
+        MeshRef {
+            casts_shadow: false,
+            ..plain(MeshKind::Asset(mesh.to_string()))
+        },
+        red(),
+        sway,
+    ));
+    let gale = EnvironmentSettings {
+        wind: Wind {
+            strength: 1.0,
+            direction: [1.0, 0.0],
+            gust: 0.0,
+            ..Wind::OFF
+        },
+        ..EnvironmentSettings::default()
+    };
+    [0.0, 1.3].map(|t| render(store, &world, gale.clone(), t).0)
+}
+
+/// ADR-0083: a piece moves by its distance from what it hangs on, on one
+/// phase of its own. Branches out from a stem swing at their tips while
+/// the stem (with no bend) stays put; blades bend about their roots.
+#[test]
+fn a_pieces_tip_moves_and_what_it_hangs_on_doesnt() {
+    let store = store();
+    let put = |m: &MeshData| {
+        AssetStore::new(&store.dir)
+            .put(&engine_assets::mesh::encode(m).unwrap())
+            .unwrap()
+    };
+    // A stem 4 m tall with three branches out to 1.5 m either side.
+    let mut parts = vec![cuboid([-0.1, 0.0, -0.1], [0.1, 4.0, 0.1], 8)];
+    for y in [1.5, 2.5, 3.5] {
+        parts.push(cuboid([0.1, y, -0.04], [1.5, y + 0.08, 0.04], 6));
+        parts.push(cuboid([-1.5, y, -0.04], [-0.1, y + 0.08, 0.04], 6));
+    }
+    let tree = put(&joined(&parts));
+    let sway = Sway {
+        bend: 0.0,
+        detail: 0.4,
+        detail_reach: 1.5,
+        ..Sway::new(4.0, 0.0)
+    };
+    let [a, b] = side_on(&store, &tree, sway, Vec3::new(0.0, 2.5, 8.0));
+    // ~13 pixels a metre: the stem's columns between the branches, and
+    // beyond a metre out.
+    let stem = changed_in(&a, &b, 46..51, 38..45) + changed_in(&a, &b, 46..51, 51..58);
+    assert!(stem <= 2, "the stem moved: {stem} pixels");
+    assert!(
+        changed_in(&a, &b, 0..36, 0..SIZE) + changed_in(&a, &b, 61..SIZE, 0..SIZE) > 10,
+        "the branches' tips didn't move"
+    );
+    // Blades a metre tall: their roots stay, their tips move.
+    let blades: Vec<MeshData> = (0..7)
+        .map(|k| {
+            let x = k as f32 * 0.3 - 0.9;
+            cuboid([x - 0.03, 0.0, -0.03], [x + 0.03, 1.0, 0.03], 6)
+        })
+        .collect();
+    let grass = put(&joined(&blades));
+    let sway = Sway {
+        detail: 0.3,
+        detail_reach: 1.0,
+        pivot: engine_core::SwayPivot::Base,
+        ..Sway::new(1.0, 0.0)
+    };
+    let [a, b] = side_on(&store, &grass, sway, Vec3::new(0.0, 0.5, 5.0));
+    // 20 pixels a metre: the roots' rows, and the tips'.
+    let roots = changed_in(&a, &b, 0..SIZE, 57..59);
+    assert!(roots <= 2, "the roots moved: {roots} pixels");
+    assert!(
+        changed_in(&a, &b, 0..SIZE, 37..44) > 10,
+        "the tips didn't move"
+    );
+}
+
+/// ADR-0083: heights are the placement's. A post in two parts, its upper
+/// half placed 2 m up and carrying that as its `Sway.frame`, bends as the
+/// whole post does; without the frame, the upper half would bend from its
+/// own foot.
+#[test]
+fn a_part_placed_up_its_placement_bends_as_the_whole_does() {
+    let store = store();
+    let sway = Sway {
+        detail: 0.0,
+        ..sway()
+    };
+    let eye = Vec3::new(0.0, 2.0, 9.0);
+    let draw = |halves: Option<Option<Transform>>| {
+        let mut world = stage(eye, Vec3::new(0.0, 2.0, 0.0));
+        match halves {
+            None => {
+                world.spawn((
+                    Transform::default(),
+                    plain(MeshKind::Asset(store.post.clone())),
+                    red(),
+                    sway,
+                ));
+            }
+            Some(frame) => {
+                let up = Transform::from_position(Vec3::new(0.0, 2.0, 0.0));
+                for (t, frame) in [(Transform::default(), None), (up, frame)] {
+                    world.spawn((
+                        t,
+                        plain(MeshKind::Asset(store.stub.clone())),
+                        red(),
+                        Sway {
+                            frame: frame.unwrap_or_default(),
+                            ..sway
+                        },
+                    ));
+                }
+            }
+        }
+        let gale = EnvironmentSettings {
+            wind: Wind {
+                strength: 1.0,
+                direction: [1.0, 0.0],
+                gust: 0.0,
+                ..Wind::OFF
+            },
+            ..EnvironmentSettings::default()
+        };
+        render(&store, &world, gale, 0.7).0
+    };
+    let whole = draw(None);
+    let framed = draw(Some(Some(Transform::from_position(Vec3::new(
+        0.0, 2.0, 0.0,
+    )))));
+    let unframed = draw(Some(None));
+    let near = changed(&whole, &framed);
+    let far = changed(&whole, &unframed);
+    assert!(near * 4 < far, "framed {near} vs unframed {far} pixels off");
 }

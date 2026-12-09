@@ -111,7 +111,7 @@ pub struct EnvironmentSettings {
 ///
 /// It blows toward `direction` at `strength`, from 0 (still, the default:
 /// nothing sways and a frame is byte-identical to one without wind) to 1,
-/// the strongest wind a `Sway` describes (its `bend` and `flutter` are
+/// the strongest wind a `Sway` describes (its `bend` and `detail` are
 /// how far it moves at 1). Gusts come and go: a share `gust` of the
 /// strength rises and falls in fronts `gust_size` metres apart that
 /// travel downwind at `gust_speed`, so a gust is seen crossing the wood.

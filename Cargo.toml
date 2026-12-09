@@ -37,7 +37,7 @@ rand_chacha = "0.3"
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 wgpu = "30"
-bytemuck = { version = "1", features = ["derive"] }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "exr"] }
 sha2 = "0.10"

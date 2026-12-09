@@ -526,6 +526,7 @@ impl RenderContext {
                 textures: Some(p.textures.clone()),
                 joints: p.joints.clone(),
                 material: frame.material(d.material_uniform(false)),
+                sway: None,
             }));
         }
         let mut face_draws: Vec<(u32, Vec<Batch>)> = Vec::with_capacity(6 * probes.len());

@@ -156,26 +156,30 @@ MOSS_SOONER = 4.0
 # Dead branches on the floor: dry_branches_medium_01's kit (0.8-1.3 m).
 BRANCHES = ["dry_branches_medium_01_a", "dry_branches_medium_01_b", "dry_branches_medium_01_c"]
 BRANCH_CULL = 20.0
-# Wind sway (ADR-0082): how each plant bends in the scene's
-# [environment.wind], as a `Sway` (base, height, bend, flutter,
-# frequency), in its kit mesh's metres before its scale. `bend` and
-# `flutter` are at the strongest wind (strength 1); trail.toml's breeze
-# is a fraction of that. A fir's trunk is rooted for its first 1.5 m and
-# its crown rocks slowly, ~6% of its height at full strength; saplings,
-# ferns and grass move more for their size and faster. The heights are
-# the kit libraries' bounds' tops. Moss, rocks and deadwood don't sway.
+# Wind sway (ADR-0083): how each plant moves in the scene's
+# [environment.wind], as a `Sway`: the whole plant's bend (base, height,
+# bend, frequency), then its pieces' own motion (detail, detail_reach,
+# detail_frequency, pivot), in its kit mesh's metres before its scale.
+# `bend` and `detail` are at the strongest wind (strength 1); trail.toml's
+# breeze is a fraction of that. A fir's trunk is rooted for its first
+# 1.5 m and its crown leans slowly, ~6% of its height at full strength,
+# while its branches (and the needles on them) bob by their distance out
+# from the trunk. Saplings lean and bob more for their size and faster. A
+# fern hardly leans: its fronds move, by their distance from its centre.
+# A grass patch's blades bend each about its own root. The heights are the
+# kit libraries' bounds' tops. Moss, rocks and deadwood don't sway.
 SWAY = {
-    "fir_tree_01_a_LOD0": (1.5, 17.3, 1.05, 0.12, 0.22),
-    "fir_tree_01_b_LOD0": (1.5, 12.5, 0.8, 0.1, 0.26),
-    "fir_tree_01_c_LOD0": (1.5, 12.9, 0.8, 0.1, 0.26),
-    "fir_sapling_a": (0.0, 1.29, 0.16, 0.03, 0.6),
-    "fir_sapling_b": (0.0, 0.95, 0.12, 0.025, 0.65),
-    "fir_sapling_c": (0.0, 0.74, 0.1, 0.02, 0.7),
-    "fern_02_a": (0.0, 0.26, 0.07, 0.025, 0.9),
-    "fern_02_b": (0.0, 0.4, 0.1, 0.03, 0.8),
-    "fern_02_c": (0.0, 0.32, 0.08, 0.03, 0.85),
-    "fern_02_d": (0.0, 0.2, 0.05, 0.02, 0.95),
-    "grass": (0.0, 0.3, 0.08, 0.02, 1.1),
+    "fir_tree_01_a_LOD0": (1.5, 17.3, 1.05, 0.2, 0.3, 3.0, 0.55, "stem"),
+    "fir_tree_01_b_LOD0": (1.5, 12.5, 0.8, 0.23, 0.25, 2.7, 0.6, "stem"),
+    "fir_tree_01_c_LOD0": (1.5, 12.9, 0.8, 0.23, 0.25, 2.7, 0.6, "stem"),
+    "fir_sapling_a": (0.0, 1.29, 0.16, 0.45, 0.08, 0.5, 1.0, "stem"),
+    "fir_sapling_b": (0.0, 0.95, 0.12, 0.5, 0.07, 0.45, 1.1, "stem"),
+    "fir_sapling_c": (0.0, 0.74, 0.1, 0.55, 0.06, 0.4, 1.2, "stem"),
+    "fern_02_a": (0.0, 0.26, 0.02, 0.5, 0.1, 0.3, 1.0, "stem"),
+    "fern_02_b": (0.0, 0.4, 0.03, 0.45, 0.14, 0.45, 0.9, "stem"),
+    "fern_02_c": (0.0, 0.32, 0.025, 0.5, 0.12, 0.4, 0.95, "stem"),
+    "fern_02_d": (0.0, 0.2, 0.02, 0.55, 0.1, 0.3, 1.05, "stem"),
+    "grass": (0.0, 0.5, 0.05, 0.6, 0.2, 0.5, 1.4, "base"),
 }
 # Where birds sing from (src/birdsong.rs): a `Perch` on each fir's trunk
 # entity, whose origin is TRUNK_UP up the tree, over this share of the
@@ -540,9 +544,10 @@ def underside(points, cell, reach, depth):
 
 def sway(name):
     """The `Sway` component for `name`'s meshes (SWAY)."""
-    base, height, bend, flutter, frequency = SWAY[name]
+    base, height, bend, frequency, detail, reach, detail_frequency, pivot = SWAY[name]
     return (f"components.Sway = {{ base = {f(base, 2)}, height = {f(height, 2)}, bend = {f(bend, 3)}, "
-            f"flutter = {f(flutter, 3)}, frequency = {f(frequency, 2)} }}")
+            f"frequency = {f(frequency, 2)}, detail = {f(detail, 3)}, detail_reach = {f(reach, 2)}, "
+            f"detail_frequency = {f(detail_frequency, 2)}, pivot = \"{pivot}\" }}")
 
 
 def perch(name):

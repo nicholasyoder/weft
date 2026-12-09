@@ -42,12 +42,23 @@ fn vs_main(
 ) -> CutoutVertex {
     var out: CutoutVertex;
     out.clip_position = view.view_proj * instance_model(instance) * vec4<f32>(position, 1.0);
-    // Bent by the wind (ADR-0082), in a pipeline built for it.
-    if (WIND) {
-        let model = instance_model(instance);
-        let world = (model * vec4<f32>(position, 1.0)).xyz + sway(model, position, true);
-        out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
-    }
+    out.uv = material_uv(uv);
+    return out;
+}
+
+// A swaying mesh's (ADR-0083), bent as the main pass bends it.
+@vertex
+fn vs_main_sway(
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(6) sway_reach: f32,
+    @location(7) sway_piece: vec4<f32>,
+    @builtin(instance_index) instance: u32,
+) -> CutoutVertex {
+    let model = instance_model(instance);
+    let world = (model * vec4<f32>(position, 1.0)).xyz + sway(model, position, sway_reach, sway_piece);
+    var out: CutoutVertex;
+    out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
     out.uv = material_uv(uv);
     return out;
 }

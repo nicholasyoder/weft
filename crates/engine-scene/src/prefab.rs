@@ -695,8 +695,37 @@ fn layer(
     if let Some(scatter) = merge_frames(frames, SCATTER) {
         components.insert(SCATTER.to_string(), scatter);
     }
-    // So does `Sway` (ADR-0082).
-    if let Some(sway) = merge_frames(frames, SWAY) {
+    // So does `Sway` (ADR-0082), anchored like `Grounded` at the innermost
+    // frame that sets it: that's the placement it bends, and an entity
+    // placed elsewhere in it carries where (`Sway.frame`, ADR-0083), so
+    // every part measures heights in the placement.
+    if let Some(mut sway) = merge_frames(frames, SWAY) {
+        let innermost = frames
+            .iter()
+            .rposition(|f| f.contains_key(SWAY))
+            .expect("a frame sets it");
+        let mut within = Transform::default();
+        for frame in &frames[innermost + 1..] {
+            if let Some(t) = frame.get(TRANSFORM) {
+                within = compose(&within, &parse_transform(t)?).ok_or(LayerError::Shear)?;
+            }
+        }
+        if within != Transform::default() {
+            if let Value::Object(fields) = &mut sway {
+                let frame = match fields.get("frame") {
+                    Some(given) => {
+                        let given: Transform =
+                            serde_json::from_value(given.clone()).map_err(LayerError::Transform)?;
+                        compose(&given, &within).ok_or(LayerError::Shear)?
+                    }
+                    None => within,
+                };
+                fields.insert(
+                    "frame".to_string(),
+                    serde_json::to_value(frame).expect("Transform always serializes"),
+                );
+            }
+        }
         components.insert(SWAY.to_string(), sway);
     }
     let Some(innermost) = frames.iter().rposition(|f| f.contains_key(GROUNDED)) else {

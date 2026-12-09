@@ -261,6 +261,9 @@ pub(super) struct AssetCaches {
     /// referenced with different skins, though `engine import` never
     /// produces that today.
     skin_cache: LruCache<(String, String, Option<String>), SkinnedBuffers>,
+    /// A swaying mesh's pieces (ADR-0083), by mesh and pivot: the second
+    /// vertex buffer of its swaying pipelines.
+    sway_cache: LruCache<(MeshKind, engine_core::SwayPivot), wgpu::Buffer>,
     /// The skinned meshes' joint matrices, one buffer per entity (Phase 6),
     /// updated in place each frame and evicted at the end of `draw()` once
     /// its entity is gone. Shared by the main, shadow and capture passes,
@@ -285,6 +288,7 @@ impl AssetCaches {
             mesh_cache: LruCache::new(CACHE_CAPACITY),
             texture_cache: LruCache::new(CACHE_CAPACITY),
             skin_cache: LruCache::new(CACHE_CAPACITY),
+            sway_cache: LruCache::new(CACHE_CAPACITY),
             joint_pool: HashMap::new(),
             evicted: false,
         }
@@ -343,6 +347,7 @@ impl AssetCaches {
                 joints: None,
                 bounds: bounds.map(|b| b.to_world(model)),
                 placements: None,
+                sway: None,
             });
         }
         let textures = material_bind_group(
@@ -365,7 +370,7 @@ impl AssetCaches {
         // never leans out of what a view tests.
         let bounds = bounds.map(|b| match &drawable.sway {
             Some(s) => {
-                let reach = Vec3::splat(s.sway.reach(b.max.y));
+                let reach = Vec3::splat(s.pad(b.min, b.max));
                 Aabb {
                     min: b.min - reach,
                     max: b.max + reach,
@@ -373,6 +378,8 @@ impl AssetCaches {
             }
             None => b,
         });
+        // Its pieces (ADR-0083), for the detail motion.
+        let sway = self.sway_buffer(queue, drawable, asset_store)?;
         let model = drawable.transform.to_matrix();
         let (bounds, placements) = match &drawable.cluster {
             // A scatter cell (ADR-0078): each placement's, and the box
@@ -395,7 +402,56 @@ impl AssetCaches {
             joints,
             bounds,
             placements,
+            sway,
         })
+    }
+
+    /// A swaying mesh's second vertex buffer (ADR-0083): each vertex's
+    /// reach and its piece's phase and amplitude (`sway::sway_vertices`),
+    /// found on first use from the mesh and kept by mesh and pivot. `None`
+    /// for a drawable without a `Sway`, and for an impostor's card, which
+    /// has no pieces (a skinned mesh can't sway).
+    fn sway_buffer(
+        &mut self,
+        queue: &GpuQueue,
+        drawable: &Drawable,
+        asset_store: &engine_assets::AssetStore,
+    ) -> Result<Option<wgpu::Buffer>, RenderError> {
+        let Some(sway) = &drawable.sway else {
+            return Ok(None);
+        };
+        if drawable.impostor.is_some() || drawable.skin.is_some() {
+            return Ok(None);
+        }
+        let key = (drawable.mesh.clone(), sway.sway.pivot);
+        if let Some(buffer) = self.sway_cache.get(&key) {
+            return Ok(Some(buffer.clone()));
+        }
+        let (positions, indices) = match &drawable.mesh {
+            MeshKind::Asset(hash) => {
+                let data = engine_assets::mesh::decode(&asset_store.get(hash)?)?;
+                (data.positions, data.indices)
+            }
+            builtin => {
+                let data = match builtin {
+                    MeshKind::Cube => mesh::cube(),
+                    MeshKind::Plane => mesh::plane(),
+                    _ => mesh::sphere(),
+                };
+                (
+                    data.vertices.iter().map(|v| v.position).collect(),
+                    data.indices,
+                )
+            }
+        };
+        let data = crate::sway::sway_vertices(&positions, &indices, sway.sway.pivot);
+        let buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("weft-mesh-sway"),
+            contents: bytemuck::cast_slice(&data),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.evicted |= self.sway_cache.push(key, buffer.clone()).is_some();
+        Ok(Some(buffer))
     }
 
     /// Fills in the GPU state of every drawable in `cache` that has none

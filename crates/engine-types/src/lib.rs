@@ -34,6 +34,6 @@ pub use mouse::MouseDelta;
 pub use scatter::{
     Scatter, ScatterPlacement, ScatterSummary, DEFAULT_SCATTER_CELL, MAX_SCATTER_PLACEMENTS,
 };
-pub use sway::{Sway, MAX_SWAY_FREQUENCY, MIN_SWAY_FREQUENCY};
+pub use sway::{Sway, SwayPivot, MAX_SWAY_FREQUENCY, MIN_SWAY_FREQUENCY};
 pub use terrain::{Terrain, TerrainLayer, MAX_TERRAIN_LAYERS};
 pub use transform::Transform;

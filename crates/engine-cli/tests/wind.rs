@@ -90,7 +90,7 @@ fn the_posts_bend_by_the_tick_and_still_air_draws_as_before() {
     // No wind: the posts' `Sway` draws nothing different from none.
     let still = variant("strength = 0.6", "strength = 0.0");
     let unswaying = variant(
-        "components.Sway = { base = -0.5, height = 1.0, bend = 0.25, flutter = 0.02, frequency = 0.6 }\n",
+        "components.Sway = { base = -0.5, height = 1.0, bend = 0.25, frequency = 0.6, detail = 0.02, detail_reach = 0.5 }\n",
         "",
     );
     let calm = variant(
@@ -128,6 +128,9 @@ fn inspect_shows_the_wind_in_full_and_each_sway() {
     assert_eq!(sways.len(), 3);
     assert_eq!(sways[0]["height"], 1.0);
     assert_eq!(sways[0]["base"], -0.5);
+    assert_eq!(sways[0]["pivot"], "stem");
+    assert_eq!(sways[0]["detail_reach"], 0.5);
+    assert!(sways[0].get("frame").is_none(), "{}", sways[0]);
     // No table: off, with every field.
     let calm = variant(
         "[environment.wind]\nstrength = 0.6\ndirection = [1.0, 0.2]\ngust = 0.4\n",
@@ -167,7 +170,7 @@ fn engine_test_finds_a_windy_scene_deterministic() {
 #[test]
 fn bad_wind_or_sway_fails_with_stable_codes() {
     let sway =
-        "components.Sway = { base = -0.5, height = 1.0, bend = 0.25, flutter = 0.02, frequency = 0.6 }";
+        "components.Sway = { base = -0.5, height = 1.0, bend = 0.25, frequency = 0.6, detail = 0.02, detail_reach = 0.5 }";
     let cases = [
         // The wind: malformed at load, out of range at render (a system can
         // write it too).
@@ -308,6 +311,15 @@ fn a_sway_reaches_every_part_of_its_placement() {
         );
         assert_eq!(sway["height"], 2.0, "{name}");
         assert_eq!(sway["frequency"], 0.5, "{name}");
+        // Heights are the placement's (ADR-0083): the leaves, a metre up
+        // in it, carry where they sit.
+        match name.as_str().unwrap() {
+            "b/shrub/leaves" => assert_eq!(
+                sway["frame"]["position"],
+                serde_json::json!([0.0, 1.0, 0.0])
+            ),
+            other => assert!(sway.get("frame").is_none(), "{other}: {sway}"),
+        }
     }
     let path = write(
         "components.Transform = {}\n[entity.parts.\"shrub/leaves\".components.Sway]\nheight = 1.0\nbend = 0.1\n",

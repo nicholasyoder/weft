@@ -46,10 +46,11 @@ base_height = 0.0
 start_distance = 20.0
 sun_scatter = 0.3
 
-# Wind (ADR-0082): a gentle daytime breeze from the north-west, toward
-# the south-east (+x, +z), across the slope. Strength 0.3 of the strongest
-# wind the plants' Sways are tuned for (hillside.py's SWAY): a big fir's
-# crown leans ~0.3 m and rocks slowly, the ferns and grass stir, and the
+# Wind (ADR-0082, ADR-0083): a gentle daytime breeze from the north-west,
+# toward the south-east (+x, +z), across the slope. Strength 0.3 of the
+# strongest wind the plants' Sways are tuned for (hillside.py's SWAY): a
+# big fir's crown leans up to ~0.3 m, slowly and unevenly, its branches
+# bob, the fern fronds' and grass blades' tips stir, and the
 # gusts (a gust field 40 m across, moving 6 m/s downwind) come and go
 # over the hill, the calm between them half as strong.
 [environment.wind]

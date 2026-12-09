@@ -133,51 +133,116 @@ pub(crate) struct Drawable {
     pub sway: Option<SwayParams>,
 }
 
-/// A drawable's `Sway` (ADR-0082) in its own mesh's space, and where its
-/// entity's origin is in that space over its model's scale: zero for a
-/// mesh, the level's sphere for an impostor's card (`impostor_drawable`).
+/// A drawable's `Sway` (ADR-0083): a mesh's as it is, or an impostor's
+/// card's, whose unit space is the level's sphere (`impostor_drawable`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SwayParams {
     pub sway: Sway,
-    pub origin: [f32; 3],
+    /// An impostor's card: the sphere (centre and radius, in the mesh's
+    /// space) its unit sphere is. `None` for a mesh.
+    pub card: Option<(glam::Vec3, f32)>,
 }
 
 /// The sim's time is handed to the shaders modulo this many seconds
 /// (ADR-0082), so an `f32` keeps it to half a millisecond however long a
-/// game runs. Every sway frequency is rounded to a multiple of `8 /
-/// WIND_TIME_PERIOD` (1/512 Hz) and the shader's waves are at multiples of
-/// it by eighths, so each completes whole cycles in the period and the
-/// wrap is seamless.
+/// game runs. Every frequency the shaders read is rounded to a multiple of
+/// `1 / WIND_TIME_PERIOD` hertz, so each wave completes whole cycles in the
+/// period and the wrap is seamless.
 pub(crate) const WIND_TIME_PERIOD: f64 = 4096.0;
 
-/// `frequency` rounded to the nearest multiple of `8 / WIND_TIME_PERIOD`
+/// `frequency` rounded to the nearest multiple of `1 / WIND_TIME_PERIOD`
 /// hertz (`WIND_TIME_PERIOD`), at least one.
 pub(crate) fn sway_frequency(frequency: f32) -> f32 {
-    let step = 8.0 / WIND_TIME_PERIOD;
+    let step = 1.0 / WIND_TIME_PERIOD;
     ((f64::from(frequency) / step).round().max(1.0) * step) as f32
 }
+
+/// The bend's two other frequencies, as multiples of its own (ADR-0083):
+/// far from any small ratio, so the sum doesn't repeat for minutes.
+const BEND_HARMONICS: [f32; 2] = [2.13, 0.41];
+/// The detail's second frequency, as a multiple of its first.
+const DETAIL_HARMONIC: f32 = 2.37;
 
 impl SwayParams {
     /// A mesh's: its `Sway` as it is.
     pub fn of(sway: &Sway) -> Self {
         Self {
             sway: *sway,
-            origin: [0.0; 3],
+            card: None,
         }
     }
 
-    /// What the shaders read (`Material.sway`, `sway_origin`).
-    fn words(&self) -> ([f32; 4], [f32; 4]) {
+    /// What the shaders read (`Material.sway*`, `draw_bindings.wgsl`).
+    fn words(&self) -> [[f32; 4]; 5] {
         let s = &self.sway;
-        (
-            [s.base, 1.0 / s.height, s.bend, s.flutter],
+        let (up, offset) = s.placement_height();
+        let origin = s.placement_origin();
+        let per_metre = 1.0 / s.frame_scale();
+        // An impostor's card is the mesh's sphere: its unit space's
+        // heights, origin and metres are the sphere's. A card has no
+        // pieces.
+        let (up, offset, origin, per_metre, detail) = match self.card {
+            None => (up, offset, origin, per_metre, s.detail),
+            Some((center, radius)) => (
+                up * radius,
+                offset + up.dot(center),
+                (origin - center) / radius,
+                per_metre / radius,
+                0.0,
+            ),
+        };
+        let f = s.frequency;
+        let g = s.detail_frequency;
+        [
+            [s.base, s.height, s.bend, detail],
+            [per_metre, -origin.x, -origin.y, -origin.z],
+            [up.x, up.y, up.z, offset],
             [
-                sway_frequency(s.frequency),
-                self.origin[0],
-                self.origin[1],
-                self.origin[2],
+                sway_frequency(f),
+                sway_frequency(f * BEND_HARMONICS[0]),
+                sway_frequency(f * BEND_HARMONICS[1]),
+                0.0,
             ],
-        )
+            [
+                sway_frequency(g),
+                sway_frequency(g * DETAIL_HARMONIC),
+                1.0 / s.detail_reach,
+                match s.pivot {
+                    engine_core::SwayPivot::Stem => 0.0,
+                    engine_core::SwayPivot::Base => 1.0,
+                },
+            ],
+        ]
+    }
+
+    /// How far the strongest wind moves a point of a mesh whose box in
+    /// its own space is `min`–`max`, in the mesh's metres, along any one
+    /// axis: what its culling box grows by (`Sway::pad`).
+    pub fn pad(&self, min: glam::Vec3, max: glam::Vec3) -> f32 {
+        let s = &self.sway;
+        let (up, offset) = s.placement_height();
+        // The box's highest corner in the placement, and its pieces'
+        // farthest reach from what they hang on.
+        let top = (0..8)
+            .map(|i| {
+                let corner = glam::Vec3::new(
+                    if i & 1 == 0 { min.x } else { max.x },
+                    if i & 2 == 0 { min.y } else { max.y },
+                    if i & 4 == 0 { min.z } else { max.z },
+                );
+                up.dot(corner) + offset
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        let reach = match s.pivot {
+            engine_core::SwayPivot::Stem => {
+                let x = min.x.abs().max(max.x.abs());
+                let z = min.z.abs().max(max.z.abs());
+                (x * x + z * z).sqrt()
+            }
+            engine_core::SwayPivot::Base => max.y - min.y,
+        };
+        let scale = s.frame_scale();
+        s.pad(top, reach * scale) / scale
     }
 }
 
@@ -403,18 +468,10 @@ fn impostor_drawable(
             ..band
         }),
         impostor: Some(impostor.views),
-        // The sway in the card's space, the unit sphere's (ADR-0082):
-        // heights from the sphere's centre over its radius, and the
-        // entity's origin from the card's. A card can't flutter.
+        // The sway in the card's space, the unit sphere's (ADR-0083).
         sway: base.sway.map(|s| SwayParams {
-            sway: Sway {
-                base: (s.sway.base - center.y) / lod.radius,
-                height: s.sway.height / lod.radius,
-                bend: s.sway.bend / lod.radius,
-                flutter: 0.0,
-                frequency: s.sway.frequency,
-            },
-            origin: (center / lod.radius).to_array(),
+            sway: s.sway,
+            card: Some((center, lod.radius)),
         }),
         ..base.clone()
     }
@@ -427,9 +484,9 @@ impl Drawable {
     pub fn material_uniform(&self, wind: bool) -> MaterialUniform {
         // A sway's numbers only while the scene has wind (ADR-0082), so
         // without it the drawable is the material it was before.
-        let (sway, sway_origin) = match (&self.sway, wind) {
+        let sway = match (&self.sway, wind) {
             (Some(sway), true) => sway.words(),
-            _ => ([0.0; 4], [0.0; 4]),
+            _ => [[0.0; 4]; 5],
         };
         MaterialUniform {
             color: [self.color[0], self.color[1], self.color[2], self.alpha],
@@ -452,8 +509,11 @@ impl Drawable {
                 if self.double_sided { 1.0 } else { 0.0 },
                 0.0,
             ],
-            sway,
-            sway_origin,
+            sway: sway[0],
+            sway_origin: sway[1],
+            sway_up: sway[2],
+            sway_bend: sway[3],
+            sway_detail: sway[4],
         }
     }
 
@@ -482,6 +542,9 @@ pub(crate) struct Prepared {
     /// what an entity at the placement would have: a view culls them one
     /// by one inside a cell it sees.
     pub placements: Option<Arc<[WorldBounds]>>,
+    /// A swaying mesh's pieces (ADR-0083): its second vertex buffer in
+    /// the swaying pipelines (`AssetCaches::sway_buffer`).
+    pub sway: Option<wgpu::Buffer>,
 }
 
 /// The components an entity's drawables were built from, compared bit
@@ -745,11 +808,45 @@ fn same_sway(a: Option<&Sway>, b: Option<&Sway>) -> bool {
                 base,
                 height,
                 bend,
-                flutter,
                 frequency,
+                detail,
+                detail_reach,
+                detail_frequency,
+                pivot,
+                frame,
             } = a;
-            bits([*base, *height, *bend, *flutter, *frequency])
-                == bits([b.base, b.height, b.bend, b.flutter, b.frequency])
+            let words = |f: &Transform| {
+                bits([
+                    f.position.x,
+                    f.position.y,
+                    f.position.z,
+                    f.rotation.x,
+                    f.rotation.y,
+                    f.rotation.z,
+                    f.rotation.w,
+                    f.scale.x,
+                    f.scale.y,
+                    f.scale.z,
+                ])
+            };
+            bits([
+                *base,
+                *height,
+                *bend,
+                *frequency,
+                *detail,
+                *detail_reach,
+                *detail_frequency,
+            ]) == bits([
+                b.base,
+                b.height,
+                b.bend,
+                b.frequency,
+                b.detail,
+                b.detail_reach,
+                b.detail_frequency,
+            ]) && *pivot == b.pivot
+                && words(frame) == words(&b.frame)
         }
         _ => false,
     }

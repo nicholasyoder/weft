@@ -67,14 +67,20 @@ pub(crate) struct MaterialUniform {
     pub emissive: [f32; 4],
     /// `[cos, sin, double_sided, 0]` (ADR-0049).
     pub uv_rotation: [f32; 4],
-    /// `[base, 1 / height, bend, flutter]` of a `Sway` (ADR-0082), in the
-    /// drawn mesh's space; all zero for none.
+    /// A `Sway` (ADR-0083), all zero for none or still air: see
+    /// `Material` in `draw_bindings.wgsl`. `[base, height, bend, detail]`
+    /// in the placement's metres (no detail on an impostor's card).
     pub sway: [f32; 4],
-    /// `[frequency, offset]`: the sway's frequency (`sway_frequency`) and,
-    /// in the mesh's space over its model's scale, where its entity's
-    /// origin is (zero but for an impostor's card, whose model is moved
-    /// to its sphere).
+    /// `[1 / metres, origin]`: the placement's metres per mesh metre's
+    /// inverse, and its origin in the mesh's space, negated.
     pub sway_origin: [f32; 4],
+    /// A mesh point's height in the placement: `dot(xyz, p) + w`.
+    pub sway_up: [f32; 4],
+    /// The bend's three frequencies in hertz (`sway_frequency`).
+    pub sway_bend: [f32; 4],
+    /// The detail's two frequencies, `1 / detail_reach` and the pivot (0
+    /// the stem, 1 each piece's base).
+    pub sway_detail: [f32; 4],
 }
 
 pub(crate) const MATERIAL_WORDS: usize = std::mem::size_of::<MaterialUniform>() / 4;
@@ -319,6 +325,9 @@ pub(crate) struct DrawKey {
     pub joints: Option<wgpu::BindGroup>,
     /// The material's dynamic offset (`FrameDraws::material`).
     pub material: u32,
+    /// A swaying mesh's pieces (ADR-0083), its second vertex buffer, in
+    /// a swaying pipeline.
+    pub sway: Option<wgpu::Buffer>,
 }
 
 /// A pass's classes, numbered densely in the order they're first seen.

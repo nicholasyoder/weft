@@ -118,7 +118,7 @@ impl UiResources {
                     shader,
                     "vs_main",
                     "fs_main",
-                    text::ui_vertex_layout(),
+                    &[Some(text::ui_vertex_layout())],
                     format,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
                     None,

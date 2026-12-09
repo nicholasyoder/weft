@@ -631,6 +631,9 @@ fn intern(
     let material = interned
         .materials
         .id(bytemuck::cast(d.material_uniform(wind)));
+    // A swaying mesh's pieces (ADR-0083), bound with its swaying
+    // pipelines only.
+    let sway = p.sway.as_ref().filter(|_| d.sways(wind)).cloned();
     let main = d.visible.then(|| {
         interned.main.id(DrawKey {
             pipeline: main_pipeline(main_pipelines, d, p.joints.is_some(), wind).clone(),
@@ -640,6 +643,7 @@ fn intern(
             textures: Some(p.textures.clone()),
             joints: p.joints.clone(),
             material,
+            sway: sway.clone(),
         })
     });
     // A level of detail's crossfading draw (ADR-0068): the same,
@@ -653,6 +657,7 @@ fn intern(
             textures: Some(p.textures.clone()),
             joints: None,
             material,
+            sway,
         })
     });
     let shadow = pipeline_cache
@@ -927,6 +932,7 @@ pub(super) struct PassState {
     pipeline: Option<wgpu::RenderPipeline>,
     groups: [Option<(wgpu::BindGroup, [u32; 2], usize)>; 4],
     buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    sway: Option<wgpu::Buffer>,
 }
 
 impl PassState {
@@ -969,6 +975,14 @@ impl PassState {
             pass.set_vertex_buffer(0, key.vertex.slice(..));
             pass.set_index_buffer(key.index.slice(..), wgpu::IndexFormat::Uint32);
             self.buffers = Some((key.vertex.clone(), key.index.clone()));
+        }
+        // A swaying mesh's pieces (ADR-0083) in slot 1, which only its
+        // swaying pipeline reads.
+        if let Some(sway) = &key.sway {
+            if self.sway.as_ref() != Some(sway) {
+                pass.set_vertex_buffer(1, sway.slice(..));
+                self.sway = Some(sway.clone());
+            }
         }
     }
 }

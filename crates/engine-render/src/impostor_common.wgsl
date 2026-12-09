@@ -76,12 +76,16 @@ fn impostor_card(model: mat4x4<f32>, toward: vec3<f32>, corner: vec2<f32>) -> Im
     return out;
 }
 
-// How far the wind moves an impostor's card corner at `world` (ADR-0082):
-// as `sway` moves the mesh's point at the corner's height, in the card's
-// space (the unit sphere's, which the drawable's `Sway` is in), without
-// the flutter, which a card can't show. Its bottom stays put and its top
-// leans with the mesh's top, so the far copies move with the near ones.
+// How far the wind moves an impostor's card corner at `world` (ADR-0083):
+// as `sway_bend` moves the mesh's point at the corner's height in the
+// placement, the card's unit space being its mesh's sphere, without the
+// pieces' detail, which a card can't show. Its bottom stays put and its
+// top leans with the mesh's top, so the far copies move with the near
+// ones.
 fn impostor_sway(model: mat4x4<f32>, world: vec3<f32>) -> vec3<f32> {
-    let y = dot(world - model[3].xyz, model[1].xyz) / dot(model[1].xyz, model[1].xyz);
-    return sway(model, vec3<f32>(0.0, y, 0.0), false);
+    let m = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
+    // The corner in the card's unit space: the model is a rotation and a
+    // uniform scale.
+    let local = transpose(m) * (world - model[3].xyz) / dot(model[1].xyz, model[1].xyz);
+    return sway_bend(sway_place(model), dot(u.sway_up.xyz, local) + u.sway_up.w);
 }

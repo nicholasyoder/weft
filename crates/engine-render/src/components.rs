@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Hardcoded cube/plane geometry, or an imported mesh referenced by its
 /// content hash in the `engine-assets` store (see Phase 3 / ADR-0005).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MeshKind {
     Cube,
