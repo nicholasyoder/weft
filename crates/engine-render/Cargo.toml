@@ -19,3 +19,6 @@ winit.workspace = true
 fontdue = "0.9.4"
 lru.workspace = true
 half = "2"
+
+[dev-dependencies]
+bincode.workspace = true

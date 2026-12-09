@@ -955,6 +955,7 @@ dependencies = [
 name = "engine-render"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "bytemuck",
  "engine-assets",
  "engine-core",
