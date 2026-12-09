@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::AssetError;
+use crate::vertex_codec::{self as codec, Reader, Writer, OCT_BITS};
 
 /// Per-vertex tangent data, vertex-index-aligned to a `MeshData`'s
 /// `positions` — same convention `SkinData` already uses. Stored as a
@@ -14,14 +15,76 @@ pub struct TangentData {
     pub tangents: Vec<[f32; 4]>,
 }
 
-/// `bincode`'s default config is deterministic for this shape, the same
-/// property `mesh::encode` relies on for content-addressing.
+/// The first bytes of stored tangents (ADR-0084); before it they were a
+/// `bincode` `TangentData`, whose first 8 bytes are a count.
+const MAGIC: &[u8; 8] = b"wefttan1";
+
+/// Encodes `data` for the store (ADR-0084): each direction as a 12-bit
+/// octahedral pair (at most 0.07° off) and its handedness as a bit, through
+/// meshoptimizer's vertex codec, then zstd. Deterministic; `decode` gives
+/// back [`quantize`]`(data)`, and encoding that gives the same bytes.
 pub fn encode(data: &TangentData) -> Result<Vec<u8>, AssetError> {
-    bincode::serialize(data).map_err(|e| AssetError::TangentEncodeFailed(e.to_string()))
+    (|| {
+        let stored = data
+            .tangents
+            .iter()
+            .map(|t| {
+                if t.iter().any(|c| !c.is_finite()) {
+                    return Err(format!("tangent {t:?} isn't finite"));
+                }
+                Ok(pack(t))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut w = Writer::default();
+        w.u32(stored.len() as u32);
+        w.u8(OCT_BITS as u8);
+        w.block(&codec::encode_vertices(&stored)?);
+        codec::seal(MAGIC, &w.0)
+    })()
+    .map_err(AssetError::TangentEncodeFailed)
 }
 
+/// A tangent as the vertex codec sees it: the octahedral pair, the second
+/// shifted up a bit to hold the handedness (set for -1).
+fn pack(t: &[f32; 4]) -> [i16; 2] {
+    let [x, y] = codec::oct_encode([t[0], t[1], t[2]], OCT_BITS);
+    [x, (y << 1) | i16::from(t[3] < 0.0)]
+}
+
+fn unpack(q: [i16; 2], bits: u32) -> [f32; 4] {
+    let [x, y, z] = codec::oct_decode([q[0], q[1] >> 1], bits);
+    [x, y, z, if q[1] & 1 == 1 { -1.0 } else { 1.0 }]
+}
+
+/// Decodes stored tangents: the quantized form `encode` writes, or the
+/// plain `f32` form stored before it (ADR-0084).
 pub fn decode(bytes: &[u8]) -> Result<TangentData, AssetError> {
-    bincode::deserialize(bytes).map_err(|e| AssetError::TangentDecodeFailed(e.to_string()))
+    let fail = AssetError::TangentDecodeFailed;
+    match codec::unseal(MAGIC, bytes) {
+        Some(payload) => {
+            let payload = payload.map_err(fail)?;
+            (|| {
+                let mut r = Reader::new(&payload);
+                let n = r.u32()? as usize;
+                let bits = u32::from(r.u8()?);
+                if !(2..=14).contains(&bits) {
+                    return Err(format!("{bits}-bit tangents aren't a stored format"));
+                }
+                let stored: Vec<[i16; 2]> = codec::decode_vertices(n, r.block()?)?;
+                r.finish()?;
+                Ok(TangentData {
+                    tangents: stored.into_iter().map(|q| unpack(q, bits)).collect(),
+                })
+            })()
+            .map_err(fail)
+        }
+        None => bincode::deserialize(bytes).map_err(|e| fail(e.to_string())),
+    }
+}
+
+/// `tangents` as the store keeps them: what `decode(encode(..))` gives.
+pub fn quantize(tangents: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    tangents.iter().map(|t| unpack(pack(t), OCT_BITS)).collect()
 }
 
 /// Generates per-vertex tangents for a triangle mesh via the standard
@@ -128,6 +191,42 @@ mod tests {
         let b = encode(&data).unwrap();
         assert_eq!(a, b);
         assert_eq!(decode(&a).unwrap(), data);
+    }
+
+    #[test]
+    fn round_trips_within_its_error_keeping_handedness() {
+        let tangents: Vec<[f32; 4]> = (0..500)
+            .map(|i| {
+                let a = i as f32 * 0.731;
+                let v = glam::Vec3::new(a.cos(), (a * 1.7).sin(), a.sin() * 0.3).normalize();
+                [v.x, v.y, v.z, if i % 3 == 0 { -1.0 } else { 1.0 }]
+            })
+            .collect();
+        let data = TangentData {
+            tangents: tangents.clone(),
+        };
+        let bytes = encode(&data).unwrap();
+        let back = decode(&bytes).unwrap().tangents;
+        assert_eq!(back, quantize(&tangents));
+        for (t, b) in tangents.iter().zip(&back) {
+            assert_eq!(t[3], b[3]);
+            let dot: f32 = (0..3).map(|c| t[c] * b[c]).sum();
+            assert!(dot.min(1.0).acos().to_degrees() < 0.07, "{t:?} {b:?}");
+        }
+        assert_eq!(
+            encode(&TangentData { tangents: back }).unwrap(),
+            bytes,
+            "stored again, the same bytes"
+        );
+    }
+
+    #[test]
+    fn tangents_stored_before_adr_0084_still_decode() {
+        let data = TangentData {
+            tangents: vec![[0.6, 0.8, 0.0, -1.0], [0.0, 0.0, 1.0, 1.0]],
+        };
+        let old = bincode::serialize(&data).unwrap();
+        assert_eq!(decode(&old).unwrap(), data);
     }
 
     /// A single triangle in the XY plane, normal +Z, UVs increasing along

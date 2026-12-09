@@ -360,11 +360,20 @@ fn a_mirrored_node_keeps_its_triangles_facing_out() {
     });
     let mirrored = import_gltf(&mirrored_path, &store).unwrap();
     let indices = |hash: &str| mesh::decode(&store.get(hash).unwrap()).unwrap().indices;
-    let mut expected = indices(&plain.parts[0].mesh_hash);
-    for triangle in expected.as_chunks_mut::<3>().0 {
-        triangle.swap(1, 2);
+    // The index codec may start a triangle at another corner (ADR-0084):
+    // compare each triangle's turns.
+    let turns = |t: &[u32; 3]| [[t[0], t[1], t[2]], [t[1], t[2], t[0]], [t[2], t[0], t[1]]];
+    let plain = indices(&plain.parts[0].mesh_hash);
+    let mirrored = indices(&mirrored.parts[0].mesh_hash);
+    assert_eq!(plain.len(), mirrored.len());
+    for (p, m) in plain
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(mirrored.as_chunks::<3>().0)
+    {
+        assert!(turns(m).contains(&[p[0], p[2], p[1]]), "{p:?} {m:?}");
     }
-    assert_eq!(indices(&mirrored.parts[0].mesh_hash), expected);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -702,9 +711,10 @@ fn a_one_material_file_keeps_its_material_names_whole() {
 
 #[test]
 fn default_imports_keep_their_mesh_hashes() {
-    // Pinned from the importer before parts were named (ADR-0057): naming
-    // and bounds must never change what a default import stores, which
-    // the games' scenes reference by hash.
+    // Pinned from the importer before parts were named (ADR-0057), and
+    // again when meshes were stored quantized and compressed (ADR-0084):
+    // naming, bounds and the import's options must never change what a
+    // default import stores, which the games' scenes reference by hash.
     let dir = scratch_store_dir();
     let store = AssetStore::new(&dir);
     let hashes = |name: &str| -> Vec<String> {
@@ -718,21 +728,21 @@ fn default_imports_keep_their_mesh_hashes() {
     assert_eq!(
         hashes("multi_mesh.gltf"),
         [
-            "dbf151b95987aab956880220b310dd279504a01f5ffcf12bb51192d9a2ce1c89",
-            "5de484fbfe6c0757bb8f2fe5da99e526bb1547526ae7f1a66d98215ef78120b0",
+            "f29e402c2dc2b44be973c9a2e3b80ed52915929353a49f2c2a2ebc5b6899640e",
+            "347edfdcc7d1308f3b01d706e0cff4e8cf0252006f159f6f346e6a145d329132",
         ]
     );
     assert_eq!(
         hashes("kit.gltf"),
         [
-            "49119634a28864305c3d39be59a5bba4f44639aa7a8c8d9f6b283a6bcab30ef8",
-            "49119634a28864305c3d39be59a5bba4f44639aa7a8c8d9f6b283a6bcab30ef8",
-            "6a78ff535e5465e31c3a7e45f9864aa82d68c79a53d6d0dc8ea35f17be3f8d30",
-            "6a78ff535e5465e31c3a7e45f9864aa82d68c79a53d6d0dc8ea35f17be3f8d30",
-            "c2a3b99973f37f37d846a3da6ea1f5a65a3abd949c25b524ec6da683e0bea5a2",
-            "f2da724aa91977980c9d6cb10d102fe89debfe5e2e1765fab79e725f55e756fc",
-            "67ef5b70e827b4a1ff033fe32e3396a3809fea6fd96d2f301c3e2081394ca441",
-            "f51a3cf35a9312228673a411f26a19d2a72e1f6f1ccc996765b0e9a374acd869",
+            "032b475eb68f34dcdb2fe9eadc523771e3857179342d98ecd168adfb1520acdd",
+            "032b475eb68f34dcdb2fe9eadc523771e3857179342d98ecd168adfb1520acdd",
+            "f24fd8b06f0be41702bfdeff5fee8048f9e66ab7be56d1841a401957c26e72d9",
+            "f24fd8b06f0be41702bfdeff5fee8048f9e66ab7be56d1841a401957c26e72d9",
+            "36fcd76644ab7479d8b8dd9816d581dddca9bfd0c87840005b7d67601c7441c9",
+            "93616a9c58da5e4fb60dec7de809b89dd24939a00ed0199f74233767a66391a7",
+            "c15b4ddd78cb39ba8c1ccc71b6b1545aa6daa148ed4eb6fed0eac6c1e9b46029",
+            "305a0e45027ec3488d5f1d9d30eb2d0d9c699f38947d648d3107da028ff3e64d",
         ]
     );
     std::fs::remove_dir_all(&dir).ok();

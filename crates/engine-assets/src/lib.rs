@@ -14,6 +14,7 @@ pub mod skin;
 mod store;
 pub mod tangent;
 mod texture_import;
+mod vertex_codec;
 
 pub use audio_import::import_audio;
 pub use environment_map::import_environment_map;
