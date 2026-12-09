@@ -153,9 +153,7 @@ fn decode_payload(payload: &[u8]) -> Result<MeshData, String> {
 }
 
 /// `data` as the store keeps it: what `decode(encode(data))` gives,
-/// without the codecs. The importer quantizes a mesh first, so its
-/// tangents, bounds, levels and impostors are made from the mesh that's
-/// drawn.
+/// without the compression. For comparing a mesh with its stored form.
 pub fn quantize(data: &MeshData) -> Result<MeshData, AssetError> {
     let fail = AssetError::MeshEncodeFailed;
     if let Some(v) = data

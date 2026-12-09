@@ -478,20 +478,6 @@ pub fn import_gltf_with(
                         .to_array()
                 })
                 .collect();
-            // Kept as the store keeps it (ADR-0084), so its tangents,
-            // bounds, levels and impostor are made from the mesh that's
-            // drawn.
-            let MeshData {
-                positions,
-                normals,
-                uvs,
-                indices,
-            } = mesh::quantize(&MeshData {
-                positions,
-                normals,
-                uvs,
-                indices,
-            })?;
 
             let material = primitive.material();
             let pbr = material.pbr_metallic_roughness();
@@ -572,7 +558,7 @@ pub fn import_gltf_with(
             // normal, so it uses the plain 3x3 (`transform`'s linear part),
             // not `normal_matrix`'s inverse-transpose.
             let tangents: Option<Vec<[f32; 4]>> = if normal_texture_hash.is_some() {
-                Some(tangent::quantize(&match reader.read_tangents() {
+                Some(match reader.read_tangents() {
                     Some(iter) => {
                         let rotation = Mat3::from_mat4(transform);
                         iter.map(|t| {
@@ -585,7 +571,7 @@ pub fn import_gltf_with(
                         .collect()
                     }
                     None => tangent::generate(&positions, &normals, &uvs, &indices),
-                }))
+                })
             } else {
                 None
             };
@@ -596,6 +582,10 @@ pub fn import_gltf_with(
                 None => None,
             };
 
+            // Tangents, bounds and levels come from the file's own
+            // precision, and each is quantized only as it's stored
+            // (ADR-0084): within that error of what's drawn, and levels
+            // that don't change with the stored form.
             let bounds = Bounds::of(&positions);
             let mesh_data = MeshData {
                 positions,
