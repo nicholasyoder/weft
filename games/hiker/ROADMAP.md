@@ -21,9 +21,9 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M0 built (2026-12-09), awaiting sign-off.
+**Now:** M0 signed off on 2026-12-10 after the user's play-test of the release build (`cargo run --release -p hiker`): "looks pretty good". Next is M1, blocked on the engine items listed under it (`/ROADMAP.md`, "Hiker M1 blockers").
 
-### M0 — Assets proven, scaffold ⏳
+### M0 — Assets proven, scaffold ✅
 
 The crate (`hiker`, the shared CLI and MCP server over its registry), the character and its clips by manifest, the trail's world reused, a minimal third-person controller in the game, a baseline screenshot set and the first pain-point pass.
 
@@ -34,7 +34,7 @@ The crate (`hiker`, the shared CLI and MCP server over its registry), the charac
 - **Screenshots** (1280×720, at tick 60): [`m0`](screenshots/2026-12-09-m0.jpg) (`hiker render`: the hiker standing at the bottom of the trail seen from behind and above, the path climbing into the wood), [`m0-close`](screenshots/2026-12-09-m0-close.jpg) (a scratch copy with the camera at 1.7 m, over the shoulder), [`m0-walk`](screenshots/2026-12-09-m0-walk.jpg) (the same, walking at tick 100, made by starting the body at walking speed with no acceleration or braking, since a render can't hold W: P15). The figure reads as a person in the wood, lit by the same sun; the hair cards show dark flecks on the crown up close (P8).
 - **Measured** (release, radv on an RX 9060 XT): in a window standing at the start, 30 fps where the trail at its own start holds 60 (P16). Hiding the hiker changes nothing.
 
-### M1 — A character that moves right (proposed)
+### M1 — A character that moves right
 
 Walking, running, starting, stopping and turning look like a person doing them: feet planted while they're down, the body carried by the clip rather than slid under it, one animator for one character, a camera that stays out of the trees and can be judged walking from a headless render.
 

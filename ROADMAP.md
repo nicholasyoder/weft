@@ -49,9 +49,9 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 - [x] **Trail M4 blockers** (signed off 2026-12-09; phases 90–91): meshes quantized and compressed, GPU-driven culling with indirect draws and a depth prepass. → ADR [0084](docs/decisions/0084-meshes-stored-quantized-and-compressed.md), [0085](docs/decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md)
 - [x] **Engine health, before the fourth slice** (done 2026-12-09; phase 92): the Known issues — skinned shading at the weighted position, heightmaps past the texture size, the environment round trip, no zero UVs under textures, the first-person capsule at rest.
 
-- [x] **Fourth vertical slice scaffold: the hiker** (phase 93): a Rocketbox character (MIT) walked in third person on the trail's hillside, reused by link; a thin game-side controller around `FirstPerson`; 20 pain points. → ADR [0086](docs/decisions/0086-the-hiker-as-the-fourth-vertical-slice.md)
+- [x] **Fourth vertical slice scaffold: the hiker** (M0 signed off 2026-12-10; phase 93): a Rocketbox character (MIT) walked in third person on the trail's hillside, reused by link; a thin game-side controller around `FirstPerson`; 20 pain points. → ADR [0086](docs/decisions/0086-the-hiker-as-the-fourth-vertical-slice.md)
 
-Next, **Hiker M1 blockers** ([hiker](games/hiker/ROADMAP.md#m1--a-character-that-moves-right-proposed)): a character that moves right.
+Next, **Hiker M1 blockers** ([hiker](games/hiker/ROADMAP.md#m1--a-character-that-moves-right)): a character that moves right.
 
 - [ ] **One animator per skeleton, and clips by name.** One `Animator` drives every skinned part on a skeleton (the import's parts, a character's clothes), sampled once a tick; clips named as the import names them rather than by hash, with the import writing the set. (*hiker P2, P3*)
 - [ ] **Root motion.** A clip's ground motion and turn, extracted at import and applied to the body each tick (through the character physics for a kinematic capsule), so starts, stops and turns plant their feet. Phase-matched switching between loops if it falls out cheaply. (*hiker P1, P4*)
