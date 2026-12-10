@@ -144,10 +144,7 @@ fn a_script_switching_clips_crossfades_deterministically() {
     // One tick into the fade: "bend" still almost all of it.
     let first = run_crossfade(32);
     let fading = &entity(&first, "arm")["components"]["Animator"]["fading"];
-    assert_eq!(
-        fading["clip"],
-        "632d2405c7df15af61d7abcfdc9d882f6045ebff71b95512c091299b998832b3"
-    );
+    assert_eq!(fading["clip"], "bend", "clips are by name (ADR-0087)");
     assert!(forearm_x(&first) > 0.65, "{}", forearm_x(&first));
 
     // Halfway through, between the two.

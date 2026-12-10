@@ -59,7 +59,8 @@ the shutter's curtain from its frame).
 
 A model can also be written as a one-prefab library (`engine import
 --prefab`), with the manifest's component settings merged in like a kit's.
-An animated model's library lists its clips' hashes in a comment:
+An animated model's prefab carries one `Animator` with its clips by name
+(ADR-0087), and the library lists them in a comment:
 
     [asset.prefab]
     out = "../scenes/rat.toml"           # relative to the manifest
@@ -356,6 +357,11 @@ def kit_library(entry, imported, manifest_dir):
         name = prefix + node
         lines += ["", f"# {name}: {notes.get(node, '')}".rstrip()]
         if "part" in body:
+            # A skinned module's Animator is the placement's (ADR-0087).
+            if body.get("components"):
+                lines.append(f"[prefab.{name}]")
+                for c, fields in body["components"].items():
+                    lines.append(f"components.{c} = {fmt(fields)}")
             for part in body["part"]:
                 lines += [f"[[prefab.{name}.part]]", f"name = {fmt(part['name'])}"]
                 for c, fields in settle(part["components"], part["name"]).items():
@@ -377,7 +383,9 @@ def kit_library(entry, imported, manifest_dir):
 def prefab_library(entry, imported, manifest_dir):
     """Writes the one-prefab library an `[asset.prefab]` entry asks for,
     from a `--prefab` import's JSON, with the manifest's component
-    settings merged into every part."""
+    settings merged into every part. A multi-part prefab's shared
+    components (an animated model's Animator, ADR-0087) stay shared, with
+    the manifest's settings for them merged in there."""
     spec = entry["prefab"]
     name = spec["name"]
     shared = spec.get("components", {})
@@ -392,14 +400,21 @@ def prefab_library(entry, imported, manifest_dir):
         hook = os.path.basename(entry["convert"].get("hook", ""))
         lines.append(f"# Converted from its .{entry['convert']['from']} in Blender{f' by {hook}' if hook else ''} (ADR-0061).")
     if imported.get("clips"):
-        lines += ["#", "# Clips, for `Animator.clip`; the prefab plays the first:"]
+        lines += ["#", "# Clips, by name for `Animator.clip` (ADR-0087); the prefab plays the first:"]
         for clip in imported["clips"]:
-            lines.append(f"#   {clip['name']} ({clip['duration']:.3f} s): \"{clip['hash']}\"")
+            lines.append(f"#   {clip['name']} ({clip['duration']:.3f} s)")
     lines.append("")
     if "part" in prefab:
+        placement = prefab.get("components", {})
+        if placement:
+            lines.append(f"[prefab.{name}]")
+            mine = {c: f for c, f in shared.items() if c in placement}
+            for c, fields in patch(placement, [mine]).items():
+                lines.append(f"components.{c} = {fmt(fields)}")
+        rest = {c: f for c, f in shared.items() if c not in placement}
         for part in prefab["part"]:
             lines += [f"[[prefab.{name}.part]]", f"name = {fmt(part['name'])}"]
-            for c, fields in patch(part["components"], [shared]).items():
+            for c, fields in patch(part["components"], [rest]).items():
                 lines.append(f"components.{c} = {fmt(fields)}")
     else:
         lines.append(f"[prefab.{name}]")

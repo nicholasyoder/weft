@@ -6,9 +6,9 @@ use engine_assets::skeleton::Skeleton;
 use engine_assets::{animation, skeleton, AssetError, AssetStore};
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{AssetsDir, JointPalette};
+use engine_core::{AssetsDir, JointPalette, Transform};
 
-use crate::components::{Animator, ClipTime, Fading};
+use crate::components::{Animator, ClipTime, Fading, PosedBy};
 use crate::sampling;
 
 /// Lazily-decoded skeleton/clip data, held in a `Sim`'s `Resources` bag —
@@ -137,45 +137,69 @@ pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
 /// Advances every `Animator`'s clock by `dt * speed`, samples its clip
 /// (see `sampling::sample`, a pure function — this is what keeps the whole
 /// system deterministic), and writes the result as that entity's
-/// `JointPalette`. Registered into `SystemRegistry` as `"animation"`,
-/// mirroring `engine-physics`'s `physics_step` precedent (ADR-0008).
+/// `JointPalette`, once per animator however many meshes it poses. Then
+/// every [`PosedBy`] entity takes its animator's `Transform` and
+/// `JointPalette` (ADR-0087), so the meshes of one skeleton draw as one
+/// body. Registered into `SystemRegistry` as `"animation"`, mirroring
+/// `engine-physics`'s `physics_step` precedent (ADR-0008).
 ///
-/// A silent no-op (not an error) if no `AssetsDir` resource is present —
-/// e.g. `engine test`/`inspect`/`run` invoked with no asset store
-/// configured at all. Once an `AssetsDir` does exist, an unresolvable or
-/// corrupt hash is instead a structured `SystemError` (see
-/// `AnimCache::skeleton`/`clip`) — "no asset store at all" is
-/// a legitimate engine-wide state, "this specific hash doesn't resolve" is
-/// a content bug the caller should see, not a second silent case.
+/// Sampling is a silent no-op (not an error) if no `AssetsDir` resource is
+/// present — e.g. `engine test`/`inspect`/`run` invoked with no asset store
+/// configured at all; the followers still follow. Once an `AssetsDir` does
+/// exist, an unresolvable or corrupt hash is instead a structured
+/// `SystemError` (see `AnimCache::skeleton`/`clip`) — "no asset store at
+/// all" is a legitimate engine-wide state, "this specific hash doesn't
+/// resolve" is a content bug the caller should see, not a second silent
+/// case. A clip name the `Animator`'s set doesn't have is
+/// `ANIMATION_UNKNOWN_CLIP`, a `PosedBy` naming no animator
+/// `ANIMATION_UNKNOWN_ANIMATOR`, either way with the entity named.
 pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
-    let Some(assets_dir) = args.resources.get::<AssetsDir>() else {
-        return Ok(());
-    };
-    let store = AssetStore::new(assets_dir.0.clone());
-    let cache = args.resources.get_or_insert_with(AnimCache::default);
+    if let Some(assets_dir) = args.resources.get::<AssetsDir>() {
+        let store = AssetStore::new(assets_dir.0.clone());
+        let cache = args.resources.get_or_insert_with(AnimCache::default);
+        sample_all(args.world, cache, &store, args.dt)?;
+    }
+    follow(args.world)
+}
 
-    let entities: Vec<hecs::Entity> = args
-        .world
+/// Samples every `Animator` once and writes its entity's `JointPalette`.
+fn sample_all(
+    world: &mut hecs::World,
+    cache: &mut AnimCache,
+    store: &AssetStore,
+    dt: f32,
+) -> Result<(), SystemError> {
+    let entities: Vec<hecs::Entity> = world
         .query::<&Animator>()
         .iter()
         .map(|(entity, _)| entity)
         .collect();
 
     for entity in entities {
+        let label = || entity_label(world, entity);
         // An asset error names the entity whose `Animator` asked for it.
         let named = |e: SystemError| {
-            let label = entity_label(args.world, entity);
+            let label = label();
             SystemError::new(e.code, format!("entity {label}'s Animator: {}", e.message))
                 .with_entity(label)
         };
+        let unknown_clip = |why: String| {
+            let label = label();
+            SystemError::new(
+                "ANIMATION_UNKNOWN_CLIP",
+                format!("entity {label}'s Animator {why}"),
+            )
+            .with_entity(label)
+        };
         let matrices = {
-            let mut animator = args.world.get::<&mut Animator>(entity).expect(
+            let mut animator = world.get::<&mut Animator>(entity).expect(
                 "entity came from a query over &Animator taken moments ago on this same world",
             );
             let animator = &mut *animator;
 
-            let clip = cache.clip(&store, &animator.clip).map_err(named)?;
-            let skeleton = cache.skeleton(&store, &animator.skeleton).map_err(named)?;
+            let hash = animator.clip_hash(&animator.clip).map_err(unknown_clip)?;
+            let clip = cache.clip(store, hash).map_err(named)?;
+            let skeleton = cache.skeleton(store, &animator.skeleton).map_err(named)?;
 
             // A changed `clip` (ADR-0061): with a fade, the clip it was
             // playing becomes the outgoing side of a crossfade, from where
@@ -192,18 +216,20 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             }
 
             let step = if animator.playing {
-                args.dt * animator.speed
+                dt * animator.speed
             } else {
                 0.0
             };
             animator.time = advance(animator.time, step, clip.duration, animator.looping);
 
             let mut outgoing = None;
-            if let Some(fading) = &mut animator.fading {
-                let from = cache.clip(&store, &fading.clip).map_err(named)?;
+            if let Some(fading) = &animator.fading {
+                let hash = animator.clip_hash(&fading.clip).map_err(unknown_clip)?;
+                outgoing = Some(cache.clip(store, hash).map_err(named)?);
+            }
+            if let (Some(fading), Some(from)) = (&mut animator.fading, &outgoing) {
                 fading.time = advance(fading.time, step, from.duration, animator.looping);
-                fading.elapsed += args.dt;
-                outgoing = Some(from);
+                fading.elapsed += dt;
             }
             if animator
                 .fading
@@ -237,9 +263,86 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         let palette = JointPalette {
             matrices: matrices.into_iter().map(|m| m.to_cols_array_2d()).collect(),
         };
-        let _ = args.world.insert_one(entity, palette);
+        let _ = world.insert_one(entity, palette);
     }
     Ok(())
+}
+
+/// Every `PosedBy` entity takes its animator's `Transform` and
+/// `JointPalette` (ADR-0087), written only where they differ, so a
+/// follower that's already in step isn't marked changed for the renderer.
+fn follow(world: &mut hecs::World) -> Result<(), SystemError> {
+    let followers: Vec<(hecs::Entity, String)> = world
+        .query::<&PosedBy>()
+        .iter()
+        .map(|(entity, posed)| (entity, posed.animator.clone()))
+        .collect();
+    if followers.is_empty() {
+        return Ok(());
+    }
+    // Animators by the name `inspect` gives them; `None` for a name two
+    // share.
+    let animators: Vec<hecs::Entity> = world
+        .query::<&Animator>()
+        .iter()
+        .map(|(entity, _)| entity)
+        .collect();
+    let mut by_name: HashMap<String, Option<hecs::Entity>> = HashMap::new();
+    for entity in animators {
+        by_name
+            .entry(entity_label(world, entity))
+            .and_modify(|e| *e = None)
+            .or_insert(Some(entity));
+    }
+
+    for (follower, name) in followers {
+        let leader = match by_name.get(&name) {
+            Some(Some(leader)) => *leader,
+            found => {
+                let label = entity_label(world, follower);
+                let why = if found.is_some() {
+                    "more than one entity with an Animator has that name"
+                } else {
+                    "no entity with an Animator has that name"
+                };
+                return Err(SystemError::new(
+                    "ANIMATION_UNKNOWN_ANIMATOR",
+                    format!("entity {label}'s PosedBy names animator '{name}', but {why}"),
+                )
+                .with_entity(label));
+            }
+        };
+        let transform = world.get::<&Transform>(leader).ok().map(|t| *t);
+        let palette = world
+            .get::<&JointPalette>(leader)
+            .ok()
+            .map(|p| JointPalette::clone(&p));
+        if let Some(transform) = transform {
+            set(world, follower, transform);
+        }
+        if let Some(palette) = palette {
+            set(world, follower, palette);
+        }
+    }
+    Ok(())
+}
+
+/// Gives `entity` `value`, writing it only when it differs: compared
+/// through a shared borrow, since handing the component out mutably marks
+/// its row changed for the renderer (ADR-0077).
+fn set<T: hecs::Component + PartialEq>(world: &mut hecs::World, entity: hecs::Entity, value: T) {
+    let same = world.get::<&T>(entity).map(|current| *current == value);
+    match same {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Ok(mut current) = world.get::<&mut T>(entity) {
+                *current = value;
+            }
+        }
+        Err(_) => {
+            let _ = world.insert_one(entity, value);
+        }
+    }
 }
 
 /// A clip's clock `step` seconds on: wrapped into `[0, duration)` when it

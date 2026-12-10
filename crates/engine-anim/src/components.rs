@@ -1,57 +1,208 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-/// Drives skeletal playback for an entity: which skeleton/clip asset (by
-/// content hash) to sample, and simple play/loop/speed state. Scene-
-/// authorable — see `crate::system::animation_step`, which advances `time`
-/// every tick and writes the resulting `JointPalette`.
+/// Drives skeletal playback for a skeleton: which skeleton and which of
+/// its named clips to sample, and simple play/loop/speed state.
+/// Scene-authorable — see `crate::system::animation_step`, which advances
+/// `time` every tick and writes the resulting `JointPalette`.
 ///
-/// One clip plays at a time. Writing another hash to `clip` switches to
-/// it at the next tick: a cut, or with `fade` a crossfade from the pose
-/// the old clip was in, which keeps playing underneath until it's gone
-/// (ADR-0061). `time` is the new clip's: a script that wants the new clip
-/// from its start writes `time = 0` with it.
+/// One `Animator` poses every skinned mesh on its skeleton (ADR-0087): its
+/// own entity's, and every entity with a [`PosedBy`] naming it, each of
+/// which takes this entity's `Transform` and `JointPalette` every tick. In
+/// a multi-part prefab it's a placement, like `Transform`: the expansion
+/// puts it on the placement's first skinned entity and a `PosedBy` on
+/// the other skinned ones.
+///
+/// Clips are by name (ADR-0087): `clips` maps each name the import gave a
+/// clip to its hash, and `clip` names the one playing. Writing another
+/// name to `clip` switches to it at the next tick: a cut, or with `fade` a
+/// crossfade from the pose the old clip was in, which keeps playing
+/// underneath until it's gone (ADR-0061). `time` is the new clip's: a
+/// script that wants the new clip from its start writes `time = 0` with
+/// it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "AnimatorFields")]
 pub struct Animator {
     pub skeleton: String,
+    /// The clips it can play: name → clip hash, as the import named them.
+    pub clips: BTreeMap<String, String>,
+    /// The name of the clip playing, a key of `clips`.
     pub clip: String,
-    #[serde(default = "default_true")]
     pub playing: bool,
-    #[serde(default = "default_true")]
     pub looping: bool,
-    #[serde(default = "default_speed")]
     pub speed: f32,
     /// Seconds into the clip; authorable as a start offset, otherwise
     /// mutated in place by `animation_step` every tick.
-    #[serde(default)]
     pub time: f32,
     /// Seconds a change of `clip` crossfades over (ADR-0061); 0 cuts.
-    #[serde(default)]
     pub fade: f32,
     /// Written by `animation_step`, not authored: the clip it sampled last
-    /// tick and how far into it, which is how it tells that `clip`
-    /// changed, and where the outgoing clip was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// tick (by name) and how far into it, which is how it tells that
+    /// `clip` changed, and where the outgoing clip was.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sampled: Option<ClipTime>,
     /// Written by `animation_step`: the clip fading out during a
-    /// crossfade, and how long the fade has run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// crossfade (by name), and how long the fade has run.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fading: Option<Fading>,
 }
 
-/// A clip and a time in it, seconds.
+impl Animator {
+    /// An animator playing `clip` from `clips`, looping at speed 1 with no
+    /// fade: what a scene's `{ skeleton, clips, clip }` loads as.
+    pub fn new(
+        skeleton: impl Into<String>,
+        clips: BTreeMap<String, String>,
+        clip: impl Into<String>,
+    ) -> Self {
+        Self {
+            skeleton: skeleton.into(),
+            clips,
+            clip: clip.into(),
+            playing: true,
+            looping: true,
+            speed: 1.0,
+            time: 0.0,
+            fade: 0.0,
+            sampled: None,
+            fading: None,
+        }
+    }
+
+    /// The hash of the clip named `name`, or why there's none: the
+    /// message lists the names there are.
+    pub fn clip_hash(&self, name: &str) -> Result<&str, String> {
+        self.clips.get(name).map(String::as_str).ok_or_else(|| {
+            format!(
+                "has no clip named '{name}' (clips: {})",
+                self.clips.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })
+    }
+}
+
+/// A skinned mesh posed by another entity's [`Animator`] (ADR-0087): every
+/// tick, after the animator is sampled, this entity takes its
+/// `Transform` and `JointPalette`, so the two draw as one body. `animator`
+/// is that entity's scene name (its `SceneName`, or for one spawned
+/// without a name, the id `inspect` shows, like `3v1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PosedByFields")]
+pub struct PosedBy {
+    pub animator: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PosedByFields {
+    animator: String,
+}
+
+impl TryFrom<PosedByFields> for PosedBy {
+    type Error = String;
+
+    fn try_from(f: PosedByFields) -> Result<Self, String> {
+        if f.animator.is_empty() {
+            return Err("PosedBy animator must name an entity with an Animator".to_string());
+        }
+        Ok(PosedBy {
+            animator: f.animator,
+        })
+    }
+}
+
+/// A clip (by name) and a time in it, seconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClipTime {
     pub clip: String,
     pub time: f32,
 }
 
-/// The outgoing side of a crossfade: its clip still advancing at the
-/// Animator's speed, and `elapsed` seconds of the `fade`.
+/// The outgoing side of a crossfade: its clip (by name) still advancing
+/// at the Animator's speed, and `elapsed` seconds of the `fade`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Fading {
     pub clip: String,
     pub time: f32,
     pub elapsed: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnimatorFields {
+    skeleton: String,
+    clips: BTreeMap<String, String>,
+    clip: String,
+    #[serde(default = "default_true")]
+    playing: bool,
+    #[serde(default = "default_true")]
+    looping: bool,
+    #[serde(default = "default_speed")]
+    speed: f32,
+    #[serde(default)]
+    time: f32,
+    #[serde(default)]
+    fade: f32,
+    #[serde(default)]
+    sampled: Option<ClipTime>,
+    #[serde(default)]
+    fading: Option<Fading>,
+}
+
+impl TryFrom<AnimatorFields> for Animator {
+    type Error = String;
+
+    fn try_from(f: AnimatorFields) -> Result<Self, String> {
+        if f.clips.is_empty() {
+            return Err(
+                "Animator clips is empty; it maps each clip's name to its hash, as \
+                 `engine import` writes it"
+                    .to_string(),
+            );
+        }
+        if let Some(name) = f.clips.keys().find(|n| n.is_empty()) {
+            return Err(format!("Animator clips has an empty name ('{name}')"));
+        }
+        for (field, value) in [("speed", f.speed), ("time", f.time)] {
+            if !value.is_finite() {
+                return Err(format!(
+                    "Animator {field} must be a finite number (got {value})"
+                ));
+            }
+        }
+        if !(f.fade.is_finite() && f.fade >= 0.0) {
+            return Err(format!(
+                "Animator fade must be a finite, non-negative number of seconds (got {})",
+                f.fade
+            ));
+        }
+        let animator = Animator {
+            skeleton: f.skeleton,
+            clips: f.clips,
+            clip: f.clip,
+            playing: f.playing,
+            looping: f.looping,
+            speed: f.speed,
+            time: f.time,
+            fade: f.fade,
+            sampled: f.sampled,
+            fading: f.fading,
+        };
+        let named = [
+            Some(("clip", &animator.clip)),
+            animator.sampled.as_ref().map(|s| ("sampled.clip", &s.clip)),
+            animator.fading.as_ref().map(|s| ("fading.clip", &s.clip)),
+        ];
+        for (field, name) in named.into_iter().flatten() {
+            animator
+                .clip_hash(name)
+                .map_err(|why| format!("Animator {field}: the Animator {why}"))?;
+        }
+        Ok(animator)
+    }
 }
 
 fn default_true() -> bool {
@@ -60,4 +211,62 @@ fn default_true() -> bool {
 
 fn default_speed() -> f32 {
     1.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(json: &str) -> Result<Animator, String> {
+        serde_json::from_str::<Animator>(json).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_clip_is_named_from_the_set() {
+        let a = load(r#"{"skeleton": "s", "clips": {"walk": "w", "run": "r"}, "clip": "run"}"#)
+            .unwrap();
+        assert_eq!(a.clip_hash(&a.clip), Ok("r"));
+        assert_eq!(a, {
+            let mut clips = BTreeMap::new();
+            clips.insert("walk".to_string(), "w".to_string());
+            clips.insert("run".to_string(), "r".to_string());
+            Animator::new("s", clips, "run")
+        });
+    }
+
+    #[test]
+    fn bad_animators_fail_to_load_naming_why() {
+        for (json, needle) in [
+            (
+                r#"{"skeleton": "s", "clips": {"walk": "w"}, "clip": "run"}"#,
+                "no clip named 'run' (clips: walk)",
+            ),
+            (r#"{"skeleton": "s", "clips": {}, "clip": "run"}"#, "empty"),
+            (r#"{"skeleton": "s", "clip": "w"}"#, "clips"),
+            (
+                r#"{"skeleton": "s", "clips": {"w": "w"}, "clip": "w", "fade": -1}"#,
+                "fade",
+            ),
+            (
+                r#"{"skeleton": "s", "clips": {"w": "w"}, "clip": "w",
+                   "fading": {"clip": "x", "time": 0, "elapsed": 0}}"#,
+                "fading.clip",
+            ),
+            (
+                r#"{"skeleton": "s", "clips": {"w": "w"}, "clip": "w", "flutter": 1}"#,
+                "flutter",
+            ),
+        ] {
+            let err = load(json).unwrap_err();
+            assert!(err.contains(needle), "{json}: {err}");
+        }
+    }
+
+    #[test]
+    fn posed_by_names_an_animator() {
+        let p: PosedBy = serde_json::from_str(r#"{"animator": "hiker/body"}"#).unwrap();
+        assert_eq!(p.animator, "hiker/body");
+        assert!(serde_json::from_str::<PosedBy>(r#"{"animator": ""}"#).is_err());
+        assert!(serde_json::from_str::<PosedBy>(r#"{"animator": "a", "x": 1}"#).is_err());
+    }
 }

@@ -46,7 +46,6 @@ struct Fixture {
     skeleton: Skeleton,
     slow: AnimationClip,
     fast: AnimationClip,
-    fast_hash: String,
     dir: PathBuf,
 }
 
@@ -77,16 +76,12 @@ fn fixture(fade: f32) -> Fixture {
     let mut sim = Sim::new(1, DT);
     sim.resources.insert(AssetsDir(dir.clone()));
     sim.scheduler_mut().add_system("animation", animation_step);
+    let clips = [("slow", slow_hash), ("fast", fast_hash)]
+        .map(|(name, hash)| (name.to_string(), hash))
+        .into();
     let entity = sim.world.spawn((Animator {
-        skeleton: skeleton_hash,
-        clip: slow_hash,
-        playing: true,
-        looping: true,
-        speed: 1.0,
-        time: 0.0,
         fade,
-        sampled: None,
-        fading: None,
+        ..Animator::new(skeleton_hash, clips, "slow")
     },));
     Fixture {
         sim,
@@ -94,7 +89,6 @@ fn fixture(fade: f32) -> Fixture {
         skeleton,
         slow,
         fast,
-        fast_hash,
         dir,
     }
 }
@@ -117,7 +111,7 @@ impl Fixture {
 
     fn switch_to_fast(&mut self) {
         let mut animator = self.sim.world.get::<&mut Animator>(self.entity).unwrap();
-        animator.clip = self.fast_hash.clone();
+        animator.clip = "fast".to_string();
         animator.time = 0.0;
     }
 }

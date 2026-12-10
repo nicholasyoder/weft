@@ -23,7 +23,8 @@ color = [1.0, 1.0, 1.0]
 
 [entity.components.Animator]
 skeleton = "1fed23f7a2ee38ca01b083f25a621bb7f93873ba69cb6899414af925809c9b98"
-clip = "632d2405c7df15af61d7abcfdc9d882f6045ebff71b95512c091299b998832b3"
+clip = "bend"
+clips = { bend = "632d2405c7df15af61d7abcfdc9d882f6045ebff71b95512c091299b998832b3" }
 
 [[system]]
 name = "animation"

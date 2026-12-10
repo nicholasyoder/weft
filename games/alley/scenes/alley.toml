@@ -402,8 +402,6 @@ run = [1.0, 3.5]
 sniff = [1.5, 4.0]
 hide = [8.0, 15.0]
 wary = 2.0
-scurry_clip = "a4134cf7de27ba793495094eb7f2db808b6097825a875d8bd09ee986320e795e"
-sniff_clip = "41c29cccb170e3067fa6343f8a4000dbd27295d1381602d5b69ca3b464e0e4df"
 # Two squeaks where it bolts (assets-src/audio.toml, rat_squeak), faint:
 # full within a metre, silent past 12.
 squeak = "03aa2f3cc2145bf60fd044780410112b1ad0161e5d884f2a1d72467af3ec9731"

@@ -58,8 +58,8 @@ fn store() -> &'static str {
     })
 }
 
-/// The scene with its idle clip swapped for the walk, its libraries by
-/// absolute path.
+/// The scene with the Animator's `idle` clip swapped for the walk's hash,
+/// its libraries by absolute path.
 fn stepping_scene() -> &'static str {
     static SCENE_COPY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SCENE_COPY.get_or_init(|| {
@@ -70,7 +70,6 @@ fn stepping_scene() -> &'static str {
                 r#"prefab_files = ["hillside.toml"]"#,
                 &format!("prefab_files = [{:?}]", library.to_str().unwrap()),
             )
-            .replace(&format!("clip = \"{IDLE}\""), &format!("clip = \"{WALK}\""))
             .replace(&format!("idle = \"{IDLE}\""), &format!("idle = \"{WALK}\""));
         assert!(
             !text.contains(&format!("= \"{IDLE}\"")),
@@ -117,9 +116,10 @@ fn vec3(value: &Value) -> [f64; 3] {
     [0, 1, 2].map(|i| v[i].as_f64().unwrap())
 }
 
-/// The hiker is the import's three skinned parts on one skeleton, placed
-/// on the controller's body; the camera orbits it from behind; the world
-/// is the trail's.
+/// The hiker is the import's three skinned parts on one skeleton with one
+/// Animator (ADR-0087), on the body part, which the head and hair are
+/// posed by, placed on the controller's body; the camera orbits it from
+/// behind; the world is the trail's.
 #[test]
 fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     let world = stdout_json(&[
@@ -137,20 +137,32 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     let player = &named(&world, "player")["components"];
     assert!(player.get("FirstPerson").is_some(), "{player}");
     let body = vec3(&player["Transform"]["position"]);
-    let mut skeletons = vec![];
+    let hiker = &named(&world, "hiker/body")["components"];
+    assert_eq!(hiker["Hiker"]["gait"], "idle");
+    let animator = &hiker["Animator"];
+    assert_eq!(animator["clip"], "idle");
+    assert_eq!(animator["sampled"]["clip"], "idle");
+    assert_eq!(
+        animator["clips"]["idle"], WALK,
+        "the copy's idle is the walk"
+    );
+    assert_eq!(animator["clips"].as_object().unwrap().len(), 14);
     for part in ["body", "head", "hair"] {
         let c = &named(&world, &format!("hiker/{part}"))["components"];
         assert_eq!(c["ScenePrefab"], "hiker");
         assert!(c["MeshRef"]["skin"].is_string(), "{part} isn't skinned");
-        assert_eq!(c["Hiker"]["gait"], "idle", "{part}");
-        skeletons.push(c["Animator"]["skeleton"].clone());
+        if part != "body" {
+            assert!(c.get("Hiker").is_none() && c.get("Animator").is_none());
+            assert_eq!(c["PosedBy"]["animator"], "hiker/body", "{part}");
+            assert_eq!(c["Transform"], hiker["Transform"], "{part}");
+            assert_eq!(c["JointPalette"], hiker["JointPalette"], "{part}");
+        }
         let feet = vec3(&c["Transform"]["position"]);
         assert!(
             (feet[1] - (body[1] - 0.915)).abs() < 1e-4,
             "{part} at {feet:?}"
         );
     }
-    assert!(skeletons.windows(2).all(|w| w[0] == w[1]), "one skeleton");
     let camera = &named(&world, "camera")["components"];
     assert!(camera.get("OrbitCamera").is_some());
     let eye = vec3(&camera["Transform"]["position"]);

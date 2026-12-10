@@ -427,9 +427,9 @@ fn import_layout_options_that_cant_apply_are_structured_errors() {
 }
 
 /// A glTF with several animations (ADR-0061) imports one clip each:
-/// `clips` lists them by name, `clip_hash` is the first, and the fragment
-/// plays the first and names the rest in a comment, still loading as a
-/// scene.
+/// `clips` lists them by name, `clip_hash` is the first, and the
+/// fragment's Animator has them all by name and plays the first
+/// (ADR-0087), still loading as a scene.
 #[test]
 fn every_animation_is_a_clip_in_the_json_and_the_fragment() {
     let dir = scratch_dir();
@@ -455,13 +455,13 @@ fn every_animation_is_a_clip_in_the_json_and_the_fragment() {
     let fragment = json["fragment"].as_str().unwrap();
     for clip in clips {
         let line = format!(
-            "#   {} (1.000 s): {}",
+            "{} = {}  # 1.000 s",
             clip["name"].as_str().unwrap(),
             clip["hash"]
         );
         assert!(fragment.contains(&line), "no '{line}' in:\n{fragment}");
     }
-    assert!(fragment.contains(&format!("clip = {}", clips[0]["hash"])));
+    assert!(fragment.contains("clip = \"bend\"\n"), "{fragment}");
 
     let scene = dir.join("scene.toml");
     std::fs::write(&scene, fragment).unwrap();

@@ -308,8 +308,9 @@ fn the_rat_is_deterministic_per_seed() {
 }
 
 /// The fixture store the CLI tests step the scene with (P53) holds the
-/// rat's skeleton and its two clips, the hashes the prefab and the
-/// scene name, so a re-fetched rat with new hashes fails here first.
+/// rat's skeleton and its two clips, the hashes the prefab's Animator
+/// names them by (ADR-0087), so a re-fetched rat with new hashes fails
+/// here first.
 #[test]
 fn the_fixture_store_holds_the_rats_clips() {
     let sim = load(1);
@@ -317,14 +318,18 @@ fn the_fixture_store_holds_the_rats_clips() {
     let kit =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/kit/rat.toml"))
             .unwrap();
-    for (name, hash) in [("scurry", &r.scurry_clip), ("sniff", &r.sniff_clip)] {
+    let mut hashes = vec![a.skeleton.clone()];
+    for (name, clip) in [("scurry", &r.scurry_clip), ("sniff", &r.sniff_clip)] {
+        assert_eq!(clip, name, "the Rat plays the kit's clips by name");
+        let hash = a.clip_hash(clip).unwrap();
         assert!(
-            kit.contains(&format!("#   {name} (")) && kit.contains(hash.as_str()),
+            kit.contains(&format!("#   {name} (")) && kit.contains(&format!("{name} = \"{hash}\"")),
             "{name}'s hash {hash} isn't the kit's"
         );
+        hashes.push(hash.to_string());
     }
     assert_eq!(a.clip, r.scurry_clip, "the prefab plays the scurry first");
-    for hash in [&a.skeleton, &r.scurry_clip, &r.sniff_clip] {
+    for hash in &hashes {
         let path = Path::new(STORE).join(&hash[..2]).join(hash);
         assert!(
             path.is_file(),

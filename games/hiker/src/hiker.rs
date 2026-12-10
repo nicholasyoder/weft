@@ -1,9 +1,10 @@
 //! The character on the controller's body. The scene's hiker is a prefab
-//! of the three skinned parts the import made (body, head, hair), each
-//! with its own `Animator` on the one skeleton, and `Hiker` is the
-//! prefab's shared component, so every part carries it (hiker P2).
-//! `hiker_system` (after "physics", before "animation") does three things
-//! to every part, the same way, from the lowest-id `FirstPerson` body:
+//! of the three skinned parts the import made (body, head, hair) with one
+//! `Animator` for the placement (ADR-0087): the body carries it, and the
+//! head and hair are posed by it, taking its pose and `Transform` every
+//! tick. `Hiker` is on the body, next to the `Animator`. `hiker_system`
+//! (after "physics", before "animation") does three things to it, from
+//! the lowest-id `FirstPerson` body:
 //!
 //! - **Places it**: feet on the ground under the capsule (`feet` below its
 //!   centre). The capsule's round bottom stands on a slope uphill of the
@@ -20,7 +21,8 @@
 //!   so the feet roughly keep pace while it speeds up and slows down
 //!   (the clips are in place: no root motion, hiker P1).
 //!
-//! Clips are written by hash (hiker P3), three times a switch (P2).
+//! Clips are named as the import named them (`idle`, `walk`, `run`), from
+//! the `Animator`'s set.
 //!
 //! The speed is `FirstPerson::velocity`, what the player is pushing with,
 //! not what got through: walking into a trunk walks on the spot.
@@ -42,12 +44,14 @@ pub enum Gait {
     Run,
 }
 
-/// A part of the hiker's model. Every value must be finite, the speeds,
-/// `turn_rate` and `fade` positive (`SCENE_COMPONENT_ERROR` otherwise).
+/// The hiker, on the entity with its `Animator`. Every value must be
+/// finite, the speeds, `turn_rate` and `fade` positive
+/// (`SCENE_COMPONENT_ERROR` otherwise).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "HikerFields")]
 pub struct Hiker {
-    /// The clips' hashes (the import's fragment lists them by name).
+    /// The clips' names in the `Animator`'s set: `idle`, `walk` and `run`
+    /// by default, as the import names Rocketbox's.
     pub idle: String,
     pub walk: String,
     pub run: String,
@@ -73,8 +77,11 @@ impl engine_cli::registry::Named for Hiker {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HikerFields {
+    #[serde(default = "default_idle")]
     idle: String,
+    #[serde(default = "default_walk")]
     walk: String,
+    #[serde(default = "default_run")]
     run: String,
     #[serde(default = "default_walk_speed")]
     walk_speed: f32,
@@ -90,6 +97,15 @@ struct HikerFields {
     gait: Gait,
 }
 
+fn default_idle() -> String {
+    "idle".to_string()
+}
+fn default_walk() -> String {
+    "walk".to_string()
+}
+fn default_run() -> String {
+    "run".to_string()
+}
 fn default_walk_speed() -> f32 {
     1.40
 }
@@ -211,9 +227,10 @@ fn turn_toward(from: f32, to: f32, step: f32) -> f32 {
     from + delta.clamp(-step, step)
 }
 
-/// Places, turns and animates every `Hiker` part from the lowest-id
+/// Places, turns and animates every `Hiker` from the lowest-id
 /// `FirstPerson` body. Runs after "physics" (this tick's position) and
-/// before "animation" (which samples the clip it writes).
+/// before "animation" (which samples the clip it writes and poses the
+/// other parts with it).
 pub fn hiker_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let mut bodies: Vec<_> = args
         .world
@@ -259,9 +276,9 @@ mod tests {
 
     fn hiker(gait: Gait) -> Hiker {
         Hiker {
-            idle: "idle".into(),
-            walk: "walk".into(),
-            run: "run".into(),
+            idle: default_idle(),
+            walk: default_walk(),
+            run: default_run(),
             walk_speed: default_walk_speed(),
             run_speed: default_run_speed(),
             turn_rate: default_turn_rate(),
@@ -310,8 +327,12 @@ mod tests {
 
     #[test]
     fn bad_values_fail_to_load_naming_the_field() {
-        let json = |extra: &str| format!(r#"{{"idle": "i", "walk": "w", "run": "r"{extra}}}"#);
-        assert!(serde_json::from_str::<Hiker>(&json("")).is_ok());
+        let json = |extra: &str| format!(r#"{{"idle": "i"{extra}}}"#);
+        let hiker = serde_json::from_str::<Hiker>(&json("")).unwrap();
+        assert_eq!(
+            (&*hiker.idle, &*hiker.walk, &*hiker.run),
+            ("i", "walk", "run")
+        );
         for (extra, field) in [
             (r#", "fade": 0.0"#, "fade"),
             (r#", "turn_rate": -1.0"#, "turn_rate"),

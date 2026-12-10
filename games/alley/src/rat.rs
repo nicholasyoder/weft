@@ -78,7 +78,8 @@ pub struct Rat {
     /// Metres from the player's body (on the ground) that make the rat
     /// bolt. 0 never does.
     pub wary: f32,
-    /// The clips (store hashes, from `scenes/kit/rat.toml`).
+    /// The clips, by their names in the `Animator`'s set (ADR-0087):
+    /// `scurry` and `sniff` by default, as `scenes/kit/rat.toml` has them.
     pub scurry_clip: String,
     pub sniff_clip: String,
     /// The one-shot it plays where it is when it bolts (a store hash; a
@@ -113,7 +114,9 @@ struct RatFields {
     hide: [f32; 2],
     #[serde(default)]
     wary: f32,
+    #[serde(default = "scurry")]
     scurry_clip: String,
+    #[serde(default = "sniff")]
     sniff_clip: String,
     #[serde(default)]
     squeak: Option<String>,
@@ -133,6 +136,14 @@ struct RatFields {
 
 fn yes() -> bool {
     true
+}
+
+fn scurry() -> String {
+    "scurry".to_string()
+}
+
+fn sniff() -> String {
+    "sniff".to_string()
 }
 
 fn one() -> f32 {
@@ -480,7 +491,7 @@ mod tests {
         serde_json::from_str(
             r#"{"path": [[0, 0], [0, 4], [3, 4]], "speed": 1.0, "flee_speed": 2.0,
                 "gait": 0.12, "run": [1, 1], "sniff": [0.5, 0.5], "hide": [2, 2],
-                "wary": 1.5, "scurry_clip": "s", "sniff_clip": "n"}"#,
+                "wary": 1.5}"#,
         )
         .unwrap()
     }

@@ -88,7 +88,7 @@ pub struct ImportedPart {
     pub double_sided: bool,
     pub tangent_hash: Option<String>,
     /// Content hash of this part's own `engine_assets::skin::SkinData` —
-    /// `Some` only for a primitive under the file's one skinned mesh node
+    /// `Some` only for a primitive under a mesh node on the file's one skin
     /// (see ADR-0015/ADR-0020). Skin data is per-primitive (JOINTS_0/
     /// WEIGHTS_0 are vertex attributes), unlike `skeleton_hash`/`clip_hash`
     /// on `ImportedAsset`, which are shared by every skinned part.
@@ -289,7 +289,7 @@ impl NodeTransform {
 /// primitive reachable from the default scene, plus the skeleton/clip
 /// shared by whichever part(s) are skinned (`skin_hash` lives on the part
 /// itself — see `ImportedPart`). `skeleton_hash`/`clip_hash` are `Some`
-/// only when the file's one skinned mesh node has a glTF skin attached
+/// only when a mesh node carries the file's one glTF skin
 /// (see ADR-0015/ADR-0020).
 #[derive(Debug)]
 pub struct ImportedAsset {
@@ -317,14 +317,14 @@ pub struct ImportedClip {
 /// (see ADR-0020 — multi-mesh/multi-primitive import; previously limited to
 /// one mesh/one primitive per ADR-0005). Each primitive becomes its own
 /// `ImportedPart` (mesh + metallic-roughness PBR material, ready to paste
-/// into a scene file). At most one mesh node in the file may carry a glTF
-/// skin; when one does, every primitive under that node also gets skinning
-/// data, and the file's (at most one) skeleton/animation clip are imported
-/// once and shared by them — see ADR-0015. A mesh referenced by more than
-/// one node (instancing), or more than one skinned mesh node, is a
-/// structured `ASSET_GLTF_UNSUPPORTED` error rather than silently picking
-/// one — the same scope-limiting pattern the per-primitive checks below
-/// already use.
+/// into a scene file). A file may have at most one glTF skin, which any
+/// number of mesh nodes may carry (a body and its clothes, ADR-0087);
+/// every primitive under them gets skinning data, and the skin's skeleton
+/// and the file's clips are imported once and shared by them — see
+/// ADR-0015. A mesh referenced by more than one node (instancing), or a
+/// second skin, is a structured `ASSET_GLTF_UNSUPPORTED` error rather than
+/// silently picking one — the same scope-limiting pattern the
+/// per-primitive checks below already use.
 pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, AssetError> {
     import_gltf_with(path, store, GltfImportOptions::default())
 }
@@ -360,18 +360,16 @@ pub fn import_gltf_with(
     if mesh_nodes.is_empty() {
         return Err(unsupported(&label, "glTF file contains no meshes"));
     }
-    if mesh_nodes.iter().filter(|n| n.skin.is_some()).count() > 1 {
-        return Err(unsupported(
-            &label,
-            "more than one skinned mesh node — only a single skin is supported",
-        ));
-    }
 
     let mut parts = Vec::new();
     // How many primitives each part's mesh has, by part, for naming.
     let mut primitive_counts = Vec::new();
     let mut skeleton_hash = None;
     let mut clips = Vec::new();
+    // The file's one skin's joint order, built (with its skeleton and
+    // clips) at the first node that uses it and shared by every other: a
+    // character's clothes are skinned nodes on the body's skin (ADR-0087).
+    let mut skin_ordering: Option<JointOrdering> = None;
 
     for mesh_node in &mesh_nodes {
         let mesh = document
@@ -399,28 +397,25 @@ pub fn import_gltf_with(
         let mirrored = Mat3::from_mat4(transform).determinant() < 0.0;
 
         // Joint ordering/skeleton/clip depend only on the skin, not on any
-        // one primitive, so compute them once per skinned mesh node and
-        // share across every primitive under it.
-        let ordering = match &mesh_node.skin {
-            Some(skin) => {
-                let ordering = JointOrdering::build(&document, skin);
-                let skeleton = ordering.build_skeleton(skin, &buffers, &label)?;
-                skeleton_hash = Some(store.put(&skeleton::encode(&skeleton)?)?);
+        // one primitive or node, so compute them once and share them
+        // across every primitive of every node skinned on it.
+        if let (Some(skin), None) = (&mesh_node.skin, &skin_ordering) {
+            let ordering = JointOrdering::build(&document, skin);
+            let skeleton = ordering.build_skeleton(skin, &buffers, &label)?;
+            skeleton_hash = Some(store.put(&skeleton::encode(&skeleton)?)?);
 
-                let names = crate::naming::clip_names(&document);
-                for (animation, name) in document.animations().zip(names) {
-                    let clip = build_animation_clip(&animation, &buffers, &ordering, &label)?;
-                    clips.push(ImportedClip {
-                        name,
-                        hash: store.put(&crate::animation::encode(&clip)?)?,
-                        duration: clip.duration,
-                    });
-                }
-
-                Some(ordering)
+            let names = crate::naming::clip_names(&document);
+            for (animation, name) in document.animations().zip(names) {
+                let clip = build_animation_clip(&animation, &buffers, &ordering, &label)?;
+                clips.push(ImportedClip {
+                    name,
+                    hash: store.put(&crate::animation::encode(&clip)?)?,
+                    duration: clip.duration,
+                });
             }
-            None => None,
-        };
+            skin_ordering = Some(ordering);
+        }
+        let ordering = mesh_node.skin.as_ref().and(skin_ordering.as_ref());
 
         let primitive_count = mesh.primitives().len();
         for (prim_idx, primitive) in mesh.primitives().enumerate() {

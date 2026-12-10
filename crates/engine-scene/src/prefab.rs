@@ -38,9 +38,24 @@ const SCATTER: &str = "Scatter";
 /// it spawns.
 const SWAY: &str = "Sway";
 
+/// Animates a placement (ADR-0087). Like `Sway`, it belongs to a
+/// placement: one character's skinned meshes share one skeleton, so a
+/// multi-part instance sets it once. The expansion puts it on the
+/// placement's first skinned entity and a `PosedBy` naming that entity on
+/// each other skinned one.
+const ANIMATOR: &str = "Animator";
+
+/// What a placement's other skinned entities get in place of its
+/// `Animator`: the entity whose animator poses them.
+const POSED_BY: &str = "PosedBy";
+
 /// The components that belong to a placement rather than to one entity.
 fn placement(component: &str) -> bool {
-    component == TRANSFORM || component == GROUNDED || component == SCATTER || component == SWAY
+    component == TRANSFORM
+        || component == GROUNDED
+        || component == SCATTER
+        || component == SWAY
+        || component == ANIMATOR
 }
 
 type Components = BTreeMap<String, toml::Value>;
@@ -536,38 +551,103 @@ impl Library {
         )
         .map_err(|(part, reason)| instance_error(part.as_deref(), reason))?;
 
-        self.instantiate(prefab_name, &entity.components, &entity.parts)
-            .into_iter()
-            .map(|leaf| {
-                let name = join(&entity.name, &leaf.path);
-                let (components, anchor) =
-                    layer(&leaf.layers, &leaf.frames).map_err(|reason| match reason {
-                        LayerError::Transform(source) => SceneError::ComponentDeserializeFailed {
-                            path: path_str.to_string(),
-                            entity: name.clone(),
-                            prefab: Some(leaf.prefab.to_string()),
-                            component: TRANSFORM.to_string(),
-                            source,
-                        },
-                        LayerError::Shear => instance_error(
-                            (!leaf.path.is_empty()).then_some(leaf.path.as_str()),
-                            format!(
-                                "places prefab '{prefab_name}' with a non-uniform scale over a \
-                             rotated part ('{name}', through {}); the composed Transform would \
-                             shear, which a Transform can't represent. Use a uniform scale, or \
-                             drop the part's rotation",
-                                leaf.chain.join(" -> ")
-                            ),
-                        ),
-                    })?;
-                Ok(Expanded {
-                    name,
+        let mut expanded = Vec::new();
+        // Per entity: the placement its `Animator` belongs to (ADR-0087),
+        // as the part path of the frame that set it.
+        let mut animated = Vec::new();
+        for leaf in self.instantiate(prefab_name, &entity.components, &entity.parts) {
+            let name = join(&entity.name, &leaf.path);
+            let layered = layer(&leaf.layers, &leaf.frames).map_err(|reason| match reason {
+                LayerError::Transform(source) => SceneError::ComponentDeserializeFailed {
+                    path: path_str.to_string(),
+                    entity: name.clone(),
                     prefab: Some(leaf.prefab.to_string()),
-                    components,
-                    anchor,
-                })
-            })
-            .collect()
+                    component: TRANSFORM.to_string(),
+                    source,
+                },
+                LayerError::Shear => instance_error(
+                    (!leaf.path.is_empty()).then_some(leaf.path.as_str()),
+                    format!(
+                        "places prefab '{prefab_name}' with a non-uniform scale over a \
+                         rotated part ('{name}', through {}); the composed Transform would \
+                         shear, which a Transform can't represent. Use a uniform scale, or \
+                         drop the part's rotation",
+                        leaf.chain.join(" -> ")
+                    ),
+                ),
+            })?;
+            animated.push(
+                layered
+                    .animator_frame
+                    .map(|frame| frame_placement(&leaf.path, frame)),
+            );
+            expanded.push(Expanded {
+                name,
+                prefab: Some(leaf.prefab.to_string()),
+                components: layered.components,
+                anchor: layered.anchor,
+            });
+        }
+        one_animator_per_placement(&mut expanded, &animated);
+        Ok(expanded)
+    }
+}
+
+/// The part path of the placement a frame at `frame` (an index into a
+/// leaf's frames) belongs to, for the leaf at `path`. A leaf's frames come
+/// two to a level, the placing part's (or the instance's) components and
+/// its prefab's, outermost first, then a plain part's own: so a frame's
+/// level is `frame / 2`, and its placement the first that many segments of
+/// the path (`""` for the whole instance).
+fn frame_placement(path: &str, frame: usize) -> String {
+    path.split('/')
+        .take(frame / 2)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// One `Animator` per animated placement (ADR-0087): of the entities whose
+/// `Animator` came from one placement (`animated`, per entity), the first
+/// with a skinned `MeshRef` (else the first) keeps it, and every other
+/// skinned one gets a `PosedBy` naming it instead (unless it names one
+/// itself). The rest just lose it.
+fn one_animator_per_placement(expanded: &mut [Expanded], animated: &[Option<String>]) {
+    let skinned = |e: &Expanded| {
+        e.components
+            .get("MeshRef")
+            .and_then(|m| m.get("skin"))
+            .is_some_and(|skin| !skin.is_null())
+    };
+    let mut placements: Vec<&String> = Vec::new();
+    for placement in animated.iter().flatten() {
+        if !placements.contains(&placement) {
+            placements.push(placement);
+        }
+    }
+    for placement in placements {
+        let members: Vec<usize> = (0..expanded.len())
+            .filter(|&i| animated[i].as_ref() == Some(placement))
+            .collect();
+        let leader = members
+            .iter()
+            .copied()
+            .find(|&i| skinned(&expanded[i]))
+            .unwrap_or(members[0]);
+        let leader_name = expanded[leader].name.clone();
+        for &i in &members {
+            if i == leader {
+                continue;
+            }
+            let posed = skinned(&expanded[i]);
+            let components = &mut expanded[i].components;
+            components.remove(ANIMATOR);
+            if posed && !components.contains_key(POSED_BY) {
+                components.insert(
+                    POSED_BY.to_string(),
+                    serde_json::json!({ "animator": leader_name }),
+                );
+            }
+        }
     }
 }
 
@@ -638,6 +718,17 @@ enum LayerError {
     Shear,
 }
 
+/// One entity's components, flattened from its layers and frames.
+struct Layered {
+    components: BTreeMap<String, Value>,
+    /// For a `Grounded` entity, the composed `Transform` of the placement
+    /// that set it (ADR-0075).
+    anchor: Option<Transform>,
+    /// For an animated entity, the index of the innermost frame that set
+    /// its `Animator` (ADR-0087): the placement it animates.
+    animator_frame: Option<usize>,
+}
+
 /// Flattens component `layers`, ordered by precedence: the instance's
 /// overrides first (they win), the prefab's shared components last. Every
 /// component but `Transform` merges field by field: a field set in a
@@ -653,10 +744,14 @@ enum LayerError {
 /// outer frame's fields winning, and anchored at the innermost frame that
 /// sets it. That frame's composed `Transform` is returned with the
 /// components: the placement every entity it spawns settles with.
+///
+/// `Animator` (ADR-0087) merges through the frames too, and the innermost
+/// frame that sets it is returned: the placement it animates, which
+/// `one_animator_per_placement` gives one animator.
 fn layer(
     layers: &[&BTreeMap<String, toml::Value>],
     frames: &[&BTreeMap<String, toml::Value>],
-) -> Result<(BTreeMap<String, Value>, Option<Transform>), LayerError> {
+) -> Result<Layered, LayerError> {
     let mut components: BTreeMap<String, Value> = BTreeMap::new();
     for layer in layers.iter().rev() {
         for (name, value) in layer.iter() {
@@ -728,8 +823,16 @@ fn layer(
         }
         components.insert(SWAY.to_string(), sway);
     }
+    let animator_frame = frames.iter().rposition(|f| f.contains_key(ANIMATOR));
+    if let Some(animator) = merge_frames(frames, ANIMATOR) {
+        components.insert(ANIMATOR.to_string(), animator);
+    }
     let Some(innermost) = frames.iter().rposition(|f| f.contains_key(GROUNDED)) else {
-        return Ok((components, None));
+        return Ok(Layered {
+            components,
+            anchor: None,
+            animator_frame,
+        });
     };
     let grounded = merge_frames(frames, GROUNDED).expect("a frame sets it");
     components.insert(GROUNDED.to_string(), grounded);
@@ -739,7 +842,11 @@ fn layer(
             anchor = compose(&anchor, &parse_transform(t)?).ok_or(LayerError::Shear)?;
         }
     }
-    Ok((components, Some(anchor)))
+    Ok(Layered {
+        components,
+        anchor: Some(anchor),
+        animator_frame,
+    })
 }
 
 /// `component` merged field by field through `frames` (outermost first),

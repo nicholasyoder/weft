@@ -39,13 +39,39 @@ fn entities_fragment(imported: &engine_assets::ImportedAsset) -> String {
             imported.parts.len()
         ));
     }
+    // The first skinned part carries the Animator, and the others are
+    // posed by it (ADR-0087).
+    let animated = animated(imported).then(|| {
+        imported
+            .parts
+            .iter()
+            .find(|p| p.skin_hash.is_some())
+            .map(|p| p.name.as_str())
+    });
     for part in &imported.parts {
         fragment.push_str(&format!("[[entity]]\nname = \"{}\"\n\n", part.name));
         fragment.push_str("[entity.components.Transform]\nposition = [0.0, 0.0, 0.0]\n\n");
-        component_tables(&mut fragment, "entity.components", part, imported);
+        component_tables(&mut fragment, "entity.components", part);
+        match animated.flatten() {
+            Some(first) if part.skin_hash.is_some() && part.name == first => {
+                animator_tables(&mut fragment, "entity.components", imported);
+            }
+            Some(first) if part.skin_hash.is_some() => {
+                fragment.push_str(&format!(
+                    "\n[entity.components.PosedBy]\nanimator = \"{first}\"\n"
+                ));
+            }
+            _ => {}
+        }
         fragment.push('\n');
     }
     fragment
+}
+
+/// Whether the fragment has an `Animator`: the file has a skeleton and at
+/// least one clip.
+fn animated(imported: &engine_assets::ImportedAsset) -> bool {
+    imported.skeleton_hash.is_some() && !imported.clips.is_empty()
 }
 
 fn prefab_fragment(imported: &engine_assets::ImportedAsset, name: &str) -> String {
@@ -54,15 +80,19 @@ fn prefab_fragment(imported: &engine_assets::ImportedAsset, name: &str) -> Strin
          # prefab = \"{name}\" and a Transform (ADR-0035, ADR-0057).\n",
         imported.parts.len()
     );
+    let shared = format!("prefab.{name}.components");
     if let [part] = imported.parts.as_slice() {
-        component_tables(
-            &mut fragment,
-            &format!("prefab.{name}.components"),
-            part,
-            imported,
-        );
+        component_tables(&mut fragment, &shared, part);
+        if part.skin_hash.is_some() && animated(imported) {
+            animator_tables(&mut fragment, &shared, imported);
+        }
         fragment.push('\n');
         return fragment;
+    }
+    // A placement's Animator poses all its skinned parts (ADR-0087).
+    if imported.parts.iter().any(|p| p.skin_hash.is_some()) && animated(imported) {
+        animator_tables(&mut fragment, &shared, imported);
+        fragment.push('\n');
     }
     for part in &imported.parts {
         fragment.push_str(&format!(
@@ -73,7 +103,6 @@ fn prefab_fragment(imported: &engine_assets::ImportedAsset, name: &str) -> Strin
             &mut fragment,
             &format!("prefab.{name}.part.components"),
             part,
-            imported,
         );
         fragment.push('\n');
     }
@@ -104,15 +133,19 @@ fn kit_fragment(imported: &engine_assets::ImportedAsset) -> String {
             vec3(bounds.max),
             vec3(parts[0].node_transform.translation),
         ));
+        let shared = format!("prefab.{node}.components");
+        let skinned = parts.iter().any(|p| p.skin_hash.is_some()) && animated(imported);
         if let [part] = parts {
-            component_tables(
-                &mut fragment,
-                &format!("prefab.{node}.components"),
-                part,
-                imported,
-            );
+            component_tables(&mut fragment, &shared, part);
+            if skinned {
+                animator_tables(&mut fragment, &shared, imported);
+            }
             fragment.push('\n');
             continue;
+        }
+        if skinned {
+            animator_tables(&mut fragment, &shared, imported);
+            fragment.push('\n');
         }
         for part in parts {
             let primitive = part
@@ -126,7 +159,6 @@ fn kit_fragment(imported: &engine_assets::ImportedAsset) -> String {
                 &mut fragment,
                 &format!("prefab.{node}.part.components"),
                 part,
-                imported,
             );
             fragment.push('\n');
         }
@@ -152,14 +184,9 @@ fn vec3_toml(v: [f32; 3]) -> String {
     format!("[{:.6}, {:.6}, {:.6}]", v[0], v[1], v[2])
 }
 
-/// A part's `MeshRef`, `Material` and (skinned) `Animator` tables, each
-/// headed `[<c>.<Component>]`.
-fn component_tables(
-    out: &mut String,
-    c: &str,
-    part: &engine_assets::ImportedPart,
-    imported: &engine_assets::ImportedAsset,
-) {
+/// A part's `MeshRef` and `Material` tables, each headed
+/// `[<c>.<Component>]`.
+fn component_tables(out: &mut String, c: &str, part: &engine_assets::ImportedPart) {
     out.push_str(&format!(
         "[{c}.MeshRef]\nmesh = {{ asset = \"{}\" }}\n",
         part.mesh_hash
@@ -281,25 +308,26 @@ fn component_tables(
     if part.double_sided {
         out.push_str("double_sided = true\n");
     }
-    if let (true, Some(skeleton_hash), Some(clip_hash)) = (
-        part.skin_hash.is_some(),
-        &imported.skeleton_hash,
-        &imported.clip_hash,
-    ) {
-        out.push('\n');
-        // A file with several animations lists them all (ADR-0061); the
-        // Animator plays the first. One clip keeps the fragment as it was.
-        if imported.clips.len() > 1 {
-            out.push_str("# Clips (ADR-0061); write one's hash to `clip` to play it:\n");
-            for clip in &imported.clips {
-                out.push_str(&format!(
-                    "#   {} ({:.3} s): \"{}\"\n",
-                    clip.name, clip.duration, clip.hash
-                ));
-            }
-        }
+}
+
+/// The `Animator` that poses every skinned part (ADR-0087), headed
+/// `[<c>.Animator]`: the skeleton, every clip by the name the import gave
+/// it (with its length), and the first clip playing.
+fn animator_tables(out: &mut String, c: &str, imported: &engine_assets::ImportedAsset) {
+    let (Some(skeleton_hash), Some(first)) = (&imported.skeleton_hash, imported.clips.first())
+    else {
+        return;
+    };
+    out.push_str(&format!(
+        "\n# One Animator poses every skinned part (ADR-0087); write a clip's\n\
+         # name to `clip` to play it.\n\
+         [{c}.Animator]\nskeleton = \"{skeleton_hash}\"\nclip = \"{}\"\n\n[{c}.Animator.clips]\n",
+        first.name
+    ));
+    for clip in &imported.clips {
         out.push_str(&format!(
-            "[{c}.Animator]\nskeleton = \"{skeleton_hash}\"\nclip = \"{clip_hash}\"\n"
+            "{} = \"{}\"  # {:.3} s\n",
+            clip.name, clip.hash, clip.duration
         ));
     }
 }

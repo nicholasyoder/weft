@@ -244,7 +244,7 @@ fn bad_wind_or_sway_fails_with_stable_codes() {
     let hash = "0".repeat(64);
     let path = variant(
         sway,
-        &format!("{sway}\ncomponents.Animator = {{ skeleton = \"{hash}\", clip = \"{hash}\" }}"),
+        &format!("{sway}\ncomponents.Animator = {{ skeleton = \"{hash}\", clip = \"c\", clips = {{ c = \"{hash}\" }} }}"),
     );
     let (cmd, _) = render_command(&path, 1);
     let error = error(cmd);

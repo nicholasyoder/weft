@@ -2,8 +2,8 @@
 # (crates/engine-assets/tests/fixtures/skinned.gltf) plays "bend" (the
 # forearm from 0 to 90 degrees about Z over a second), and at tick 30
 # switch_clip.lua writes "wave" (the same forearm from 0 to -90 degrees, a
-# second animation added to that file), which the Animator's `fade`
-# crossfades into over a quarter second.
+# second animation added to that file), by name (ADR-0087), which the
+# Animator's `fade` crossfades into over a quarter second.
 
 [[entity]]
 name = "camera"
@@ -24,7 +24,8 @@ skin = "26862da01b41fbe9b918231e97458add2d9dbc7b79ba2ee3ca3814e9586e8959"
 color = [1.0, 1.0, 1.0]
 [entity.components.Animator]
 skeleton = "1fed23f7a2ee38ca01b083f25a621bb7f93873ba69cb6899414af925809c9b98"
-clip = "632d2405c7df15af61d7abcfdc9d882f6045ebff71b95512c091299b998832b3"
+clip = "bend"
+clips = { bend = "632d2405c7df15af61d7abcfdc9d882f6045ebff71b95512c091299b998832b3", wave = "f8e3c0d55588bd1951f4f2cb19664718a5335f71edc572d65320a4a08be68746" }
 fade = 0.25
 [entity.components.Script]
 path = "tests/fixtures/scripts/switch_clip.lua"

@@ -63,7 +63,7 @@ A rat's joints change every tick. With `in_light_probes = false` (ADR-0059), a s
 - **Support `STEP` by expanding it to linear keys** (a duplicate key at each step). Possible, and the format would carry it, but nothing needs it yet. Failing loudly costs nothing until something does.
 - **Detect a clip change from a hidden resource** instead of `sampled` on the component. That's state a dump wouldn't show, so a world loaded from a dump would cut where the original faded.
 - **Blend the skinning matrices** instead of the local poses. Cheaper, but a blend of matrices shrinks a limb mid-swing. Local TRS blending keeps bone lengths.
-- **A clip-name lookup in `Animator`** (`clip = "scurry"`). The store is content-addressed and a clip is a hash everywhere else. The generated library lists the names beside the hashes for a script to copy.
+- **A clip-name lookup in `Animator`** (`clip = "scurry"`). The store is content-addressed and a clip is a hash everywhere else. The generated library lists the names beside the hashes for a script to copy. *(Revisited by [ADR-0087](0087-one-animator-per-skeleton-and-clips-by-name.md) as of 2026-12-10: `Animator.clips` maps names to hashes, written by the import, and `clip` names one.)*
 
 ## Consequences
 

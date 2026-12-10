@@ -4,7 +4,7 @@
 //! exactly these; a game's `Game` starts from them and adds its own
 //! registrations (see `crate::game` and ADR-0029).
 
-use engine_anim::{animation_step, Animator, JointPalette};
+use engine_anim::{animation_step, Animator, JointPalette, PosedBy};
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
@@ -94,6 +94,10 @@ impl Named for Animator {
 impl Named for JointPalette {
     const NAME: &'static str = "JointPalette";
 }
+/// A skinned mesh posed by another entity's `Animator` (ADR-0087).
+impl Named for PosedBy {
+    const NAME: &'static str = "PosedBy";
+}
 impl Named for AudioSource {
     const NAME: &'static str = "AudioSource";
 }
@@ -159,6 +163,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("Collider", load::<Collider>, dump::<Collider>);
     registry.register("Animator", load::<Animator>, dump::<Animator>);
     registry.register("JointPalette", load::<JointPalette>, dump::<JointPalette>);
+    registry.register("PosedBy", load::<PosedBy>, dump::<PosedBy>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
     registry.register("AudioSpatial", load::<AudioSpatial>, dump::<AudioSpatial>);
@@ -192,6 +197,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("ParticleEmitter", &["Transform"]);
     registry.require("AudioSpatial", &["Transform"]);
     registry.require("Animator", &["MeshRef"]);
+    registry.require("PosedBy", &["Transform", "MeshRef"]);
     registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
     registry.require("FirstPersonCamera", &["Transform", "Camera"]);
     registry.require("Terrain", &["Transform"]);
@@ -200,7 +206,11 @@ pub fn components() -> ComponentRegistry {
     registry.require("Sway", &["Transform", "MeshRef"]);
     // A skinned mesh is posed by its joints, which the wind's bend in the
     // vertex stage doesn't compose with (ADR-0082).
-    registry.exclude("Sway", &["Animator"]);
+    registry.exclude("Sway", &["Animator", "PosedBy"]);
+    // A posed mesh takes its animator's pose and placement every tick
+    // (ADR-0087): it has no clock of its own, and a body would fight the
+    // placement it's given.
+    registry.exclude("PosedBy", &["Animator", "RigidBody", "Collider"]);
     // A scatter draws its mesh at every placement (ADR-0078); these would
     // act once, at the entity, which a scene listing placements can't
     // mean. A script, a game's own component and `Grounded` (which
@@ -211,6 +221,7 @@ pub fn components() -> ComponentRegistry {
             "RigidBody",
             "Collider",
             "Animator",
+            "PosedBy",
             "Camera",
             "Light",
             "LightProbe",

@@ -73,7 +73,7 @@ name = "rat"
 components.Transform = {{}}
 components.MeshRef = {{ mesh = {{ asset = "{hash}" }} }}
 components.Material = {{ color = [1, 1, 1] }}
-components.Animator = {{ skeleton = "{hash}", clip = "{hash}" }}
+components.Animator = {{ skeleton = "{hash}", clip = "c", clips = {{ c = "{hash}" }} }}
 
 [[system]]
 name = "animation"
