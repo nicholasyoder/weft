@@ -106,6 +106,8 @@ pub struct RenderContext {
     /// Whether the main pass draws cutouts and crossfades depth first
     /// (`set_depth_prepass`).
     depth_prepass: bool,
+    /// The factor on the camera's screen sizes (`set_detail`, ADR-XXXX).
+    detail: crate::Detail,
     /// The sim's time, in seconds, of the world the next frame draws: what
     /// the wind's motion follows (ADR-0082). 0 until set.
     sim_time: f64,
@@ -170,6 +172,7 @@ impl RenderContext {
             gpu_culling: true,
             culled_on_gpu: None,
             depth_prepass: true,
+            detail: crate::Detail::default(),
             sim_time: 0.0,
             last_timing: None,
             shadow_targets: 0,
@@ -220,6 +223,21 @@ impl RenderContext {
     /// world is from; 0 until set.
     pub fn set_sim_time(&mut self, seconds: f64) {
         self.sim_time = seconds;
+    }
+
+    /// Scales every screen size the camera's levels of detail are chosen
+    /// by (ADR-XXXX): meshes', impostors', terrain chunks' and scatter
+    /// cells'. `Detail::Scale(1.0)`, the default, draws what the importer
+    /// budgeted for. `RENDER_INVALID_DETAIL` for a scale that isn't finite
+    /// and positive.
+    pub fn set_detail(&mut self, detail: crate::Detail) -> Result<(), RenderError> {
+        self.detail = detail.validate()?;
+        Ok(())
+    }
+
+    /// The detail setting (`set_detail`).
+    pub fn detail(&self) -> crate::Detail {
+        self.detail
     }
 
     /// What this context's GPU times come from: `"passes"`, `"sections"`
@@ -380,7 +398,7 @@ fn render_offscreen(
     let mut cpu = CpuTimes::default();
     let start = Instant::now();
     let mut since = start;
-    let scene = extract_scene(
+    let mut scene = extract_scene(
         world,
         width,
         height,
@@ -389,6 +407,7 @@ fn render_offscreen(
         &mut ctx.terrain.geometries,
         Some(assets_dir),
     )?;
+    scene.lod_scale *= ctx.detail.factor(height);
     cpu.extract = lap(&mut since);
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
@@ -502,7 +521,7 @@ pub(crate) fn draw_to_surface(
     environment: EnvironmentSettings,
     (cpu, since): (&mut CpuTimes, &mut Instant),
 ) -> Result<(wgpu::CommandBuffer, Option<Pending>), RenderError> {
-    let scene = extract_scene(
+    let mut scene = extract_scene(
         world,
         width,
         height,
@@ -511,6 +530,7 @@ pub(crate) fn draw_to_surface(
         &mut ctx.terrain.geometries,
         Some(assets_dir),
     )?;
+    scene.lod_scale *= ctx.detail.factor(height);
     cpu.extract = lap(since);
     let mut encoder = ctx
         .core

@@ -87,6 +87,8 @@ pub enum RenderError {
         "can't render at {width}x{height} — each side must be from 1 to {max} pixels on this GPU"
     )]
     InvalidSize { width: u32, height: u32, max: u32 },
+    #[error("detail {0:?} must be a finite number greater than 0, or \"resolution\"")]
+    InvalidDetail(String),
     #[error("failed to find a compatible GPU adapter: {0}")]
     AdapterRequestFailed(String),
     #[error("failed to create a GPU device: {0}")]
@@ -217,6 +219,7 @@ impl RenderError {
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
             Self::TooManyParticles(_) => "RENDER_TOO_MANY_PARTICLES",
             Self::InvalidSize { .. } => "RENDER_INVALID_SIZE",
+            Self::InvalidDetail(_) => "RENDER_INVALID_DETAIL",
             Self::AdapterRequestFailed(_) => "RENDER_ADAPTER_ERROR",
             Self::DeviceRequestFailed(_) => "RENDER_DEVICE_ERROR",
             Self::DeviceLost(_) => "RENDER_DEVICE_LOST",

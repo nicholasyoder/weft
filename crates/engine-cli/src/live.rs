@@ -60,7 +60,11 @@ pub fn play(
     backends: wgpu::Backends,
     max_ticks: Option<u64>,
     (frame_times, gpu_times): (bool, bool),
+    detail: engine_render::Detail,
 ) -> Result<PlaySummary, CliError> {
+    let detail = detail
+        .validate()
+        .map_err(|e| CliError::from_render_error(&e))?;
     let (sim, dumpers, host) = build(game, scene, seed, assets_dir)?;
     let components = &(game.components)();
 
@@ -88,6 +92,7 @@ pub fn play(
         print_frame_times: frame_times.then(Instant::now),
         gpu_times,
         gpu_timestamps: None,
+        detail,
     };
 
     event_loop
@@ -186,6 +191,8 @@ struct App<'a> {
     /// Whether frames are timed on the GPU too.
     gpu_times: bool,
     gpu_timestamps: Option<&'static str>,
+    /// The detail setting (`--detail`, ADR-XXXX).
+    detail: engine_render::Detail,
 }
 
 /// Live input gathered from window and device events between sim ticks.
@@ -398,6 +405,9 @@ impl ApplicationHandler for App<'_> {
         match WindowRenderer::new(window.clone(), self.width, self.height, self.backends) {
             Ok(mut renderer) => {
                 renderer.set_gpu_timing(self.gpu_times);
+                renderer
+                    .set_detail(self.detail)
+                    .expect("checked when play started");
                 self.renderer = Some(renderer);
             }
             Err(e) => {

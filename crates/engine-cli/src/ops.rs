@@ -169,6 +169,44 @@ pub struct RenderRequest {
     /// (`stats.timing.gpu_ms`). Defaults to true; false leaves every GPU
     /// value null.
     pub gpu_times: Option<bool>,
+    /// The detail setting (ADR-XXXX): a factor on every screen size the
+    /// camera's levels of detail are chosen by (above 1 finer levels draw
+    /// further out), or `"resolution"` for the image's height over 1,080.
+    /// Defaults to 1, the importer's budget at any resolution.
+    pub detail: Option<DetailParam>,
+}
+
+/// `render`'s and `play`'s `detail`: a number, or `"resolution"`.
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum DetailParam {
+    Scale(f64),
+    Mode(String),
+}
+
+impl DetailParam {
+    /// The CLI's `--detail`: a number, else a mode.
+    pub fn parse(arg: &str) -> Self {
+        match arg.trim().parse::<f64>() {
+            Ok(scale) => Self::Scale(scale),
+            Err(_) => Self::Mode(arg.to_string()),
+        }
+    }
+
+    /// The setting, or `RENDER_INVALID_DETAIL` (`context.detail`).
+    pub fn detail(&self) -> Result<engine_render::Detail, CliError> {
+        let detail = match self {
+            Self::Scale(scale) => engine_render::Detail::Scale(*scale as f32).validate(),
+            Self::Mode(mode) => mode.parse(),
+        };
+        detail.map_err(|e| {
+            let given = match self {
+                Self::Scale(scale) => json!(scale),
+                Self::Mode(mode) => json!(mode),
+            };
+            CliError::from_render_error(&e).with_context(json!({ "detail": given }))
+        })
+    }
 }
 
 /// `mix`: a scene file run, its audio mixed down to a WAV file.
@@ -356,6 +394,7 @@ pub struct RenderResponse {
     pub to: PathBuf,
     pub width: u32,
     pub height: u32,
+    pub detail: engine_render::Detail,
     pub report: engine_render::RenderReport,
 }
 
@@ -368,6 +407,7 @@ impl Response for RenderResponse {
                 "to": self.to.display().to_string(),
                 "width": self.width,
                 "height": self.height,
+                "detail": self.detail,
                 "stats": self.report,
             }),
             self.recording,
@@ -736,6 +776,10 @@ impl Game {
             frames: request.frames.unwrap_or(DEFAULT_FRAMES),
             moving: request.moving.unwrap_or(false),
             gpu: request.gpu_times.unwrap_or(true),
+            detail: match &request.detail {
+                Some(detail) => detail.detail()?,
+                None => engine_render::Detail::default(),
+            },
         };
         let report = self.render_with_inputs(
             &scene,
@@ -753,6 +797,7 @@ impl Game {
             to: request.to,
             width,
             height,
+            detail: repeat.detail,
             report,
         })
     }
@@ -1134,6 +1179,7 @@ impl Game {
         backends: wgpu::Backends,
         max_ticks: Option<u64>,
         frame_times: (bool, bool),
+        detail: engine_render::Detail,
     ) -> Result<live::PlaySummary, CliError> {
         live::play(
             self,
@@ -1144,6 +1190,7 @@ impl Game {
             backends,
             max_ticks,
             frame_times,
+            detail,
         )
     }
 }

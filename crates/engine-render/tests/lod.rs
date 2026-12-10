@@ -10,8 +10,8 @@ use engine_assets::mesh::MeshData;
 use engine_assets::AssetStore;
 use engine_core::Transform;
 use engine_render::{
-    render_scene_with_context, Camera, EnvironmentSettings, Light, LightKind, LodLevel, Material,
-    MeshKind, MeshLod, MeshRef, RenderContext, RenderStats,
+    render_scene_with_context, Camera, Detail, EnvironmentSettings, Light, LightKind, LodLevel,
+    Material, MeshKind, MeshLod, MeshRef, RenderContext, RenderStats,
 };
 use glam::Vec3;
 
@@ -336,6 +336,58 @@ fn a_reused_context_draws_each_level_and_crossfade_as_a_fresh_one_does() {
     let fresh = render(&store, &world);
     assert!(reused.0 == fresh.0);
     assert_eq!(reused.1, fresh.1);
+}
+
+/// The detail setting (ADR-XXXX) multiplies every screen size the camera
+/// chooses levels by: twice the detail draws, at a screen size of 0.25,
+/// the level a size of 0.5 does; half draws at 0.6 what 0.3 does; and
+/// `Resolution` at 96 pixels high is 96 / 1080 of each size. A reused
+/// context draws what a fresh one with the same setting does, on the GPU's
+/// culling and the CPU's.
+#[test]
+fn the_detail_setting_scales_the_screen_sizes_levels_are_chosen_by() {
+    let store = store();
+    let unshadowed = |d: f32, subject| {
+        let mut world = scene(&store, d, subject);
+        for (_, light) in world.query_mut::<&mut Light>() {
+            light.casts_shadow = false;
+        }
+        world
+    };
+    let with = |detail: Detail, world: &hecs::World, gpu: bool| {
+        let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+        ctx.set_gpu_culling(gpu);
+        ctx.set_detail(detail).unwrap();
+        render_with(&mut ctx, &store, world)
+    };
+    let mut reused = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    for (size, detail, level, plain) in [
+        (0.25, Detail::Scale(2.0), 0, Subject::Plain(&store.full)),
+        (0.25, Detail::Scale(1.0), 1, Subject::Plain(&store.half)),
+        (0.6, Detail::Scale(0.5), 1, Subject::Plain(&store.half)),
+        (0.6, Detail::Resolution, 2, Subject::Nothing),
+        (0.6, Detail::Scale(1.0), 0, Subject::Plain(&store.full)),
+    ] {
+        let world = unshadowed(distance(size), Subject::Lod);
+        let (expected, _) = render(&store, &unshadowed(distance(size), plain));
+        for gpu in [true, false] {
+            let (image, stats) = with(detail, &world, gpu);
+            assert!(image == expected, "{detail} at {size}: not level {level}");
+            let mut levels = [0; 5];
+            levels[0] = 1;
+            if level < 2 {
+                levels[level] += 1;
+            }
+            assert_eq!(stats.main.levels, levels, "{detail} at {size}");
+        }
+        reused.set_detail(detail).unwrap();
+        let (image, _) = render_with(&mut reused, &store, &world);
+        assert!(image == expected, "{detail} at {size}: a reused context");
+    }
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let err = reused.set_detail(Detail::Scale(bad)).unwrap_err();
+        assert_eq!(err.code(), "RENDER_INVALID_DETAIL");
+    }
 }
 
 #[test]

@@ -55,6 +55,7 @@ pub fn play(
         wgpu::Backends::PRIMARY,
         max_ticks,
         (false, false),
+        engine_cli::Detail::default(),
     )?;
     Ok(())
 }

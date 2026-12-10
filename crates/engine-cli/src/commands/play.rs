@@ -12,18 +12,22 @@ pub fn run(
     (width, height): (u32, u32),
     max_ticks: Option<u64>,
     frame_times: (bool, bool),
+    detail: &crate::ops::DetailParam,
     format: OutputFormat,
 ) -> ExitCode {
-    let result = game.play(
-        scene,
-        seed,
-        assets_dir,
-        width,
-        height,
-        wgpu::Backends::PRIMARY,
-        max_ticks,
-        frame_times,
-    );
+    let result = detail.detail().and_then(|detail| {
+        game.play(
+            scene,
+            seed,
+            assets_dir,
+            width,
+            height,
+            wgpu::Backends::PRIMARY,
+            max_ticks,
+            frame_times,
+            detail,
+        )
+    });
 
     match result {
         Ok(summary) => {

@@ -113,6 +113,12 @@ impl WindowRenderer {
         self.ctx.set_sim_time(seconds);
     }
 
+    /// Scales the screen sizes levels of detail are chosen by
+    /// ([`RenderContext::set_detail`]).
+    pub fn set_detail(&mut self, detail: crate::Detail) -> Result<(), RenderError> {
+        self.ctx.set_detail(detail)
+    }
+
     /// What GPU times come from ([`RenderContext::gpu_timestamps`]).
     pub fn gpu_timestamps(&self) -> Option<&'static str> {
         self.ctx.gpu_timestamps()

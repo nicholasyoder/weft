@@ -1,5 +1,6 @@
 mod batch;
 mod components;
+mod detail;
 mod drawables;
 mod error;
 mod gpu;
@@ -24,6 +25,7 @@ pub use components::{
     MeshLod, MeshRef, Text, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE,
     LOD_MIN_RATIO, MAX_IMPOSTOR_VIEWS, MAX_LOD_LEVELS,
 };
+pub use detail::Detail;
 pub use engine_core::{EnvironmentSettings, Haze, HazeColor, Sway, SwayPivot, Wind};
 pub use error::RenderError;
 pub use gpu::{
@@ -42,12 +44,14 @@ pub use window::WindowRenderer;
 /// With `moving`, each frame first forgets what the views saw
 /// ([`RenderContext::forget_views`]), as a moving camera would. `gpu`
 /// (the default) times frames on the GPU too
-/// ([`RenderContext::set_gpu_timing`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ([`RenderContext::set_gpu_timing`]). `detail` scales the screen sizes
+/// levels of detail are chosen by ([`RenderContext::set_detail`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameRepeat {
     pub frames: u32,
     pub moving: bool,
     pub gpu: bool,
+    pub detail: Detail,
 }
 
 impl Default for FrameRepeat {
@@ -56,6 +60,7 @@ impl Default for FrameRepeat {
             frames: 1,
             moving: false,
             gpu: true,
+            detail: Detail::default(),
         }
     }
 }
@@ -90,6 +95,7 @@ pub fn render_scene_to_png(
 ) -> Result<RenderReport, RenderError> {
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN)?;
     ctx.set_gpu_timing(repeat.gpu);
+    ctx.set_detail(repeat.detail)?;
     ctx.set_sim_time(sim_time);
     let mut timings = Vec::new();
     let mut image = None;

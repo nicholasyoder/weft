@@ -15,7 +15,7 @@ pub mod testbed;
 pub mod watch;
 
 /// How `render` repeats a frame to time it (ADR-0075).
-pub use engine_render::FrameRepeat;
+pub use engine_render::{Detail, FrameRepeat};
 
 pub use game::Game;
 pub use import::{
@@ -25,10 +25,10 @@ pub use import::{
 pub use ops::{
     run_and_dump, run_and_dump_snapshots, run_and_dump_snapshots_with_assets_dir,
     run_and_dump_with_assets_dir, verify_scenario_determinism,
-    verify_scenario_determinism_with_assets_dir, DeterminismFailure, DeterminismResult,
-    ImportRequest, ImportResponse, InspectRequest, InspectResponse, MixRequest, MixResponse,
-    RenderRequest, RenderResponse, ReplayRequest, ReplayResponse, Response, RunRequest,
-    RunResponse, TestRequest, TestResponse,
+    verify_scenario_determinism_with_assets_dir, DetailParam, DeterminismFailure,
+    DeterminismResult, ImportRequest, ImportResponse, InspectRequest, InspectResponse, MixRequest,
+    MixResponse, RenderRequest, RenderResponse, ReplayRequest, ReplayResponse, Response,
+    RunRequest, RunResponse, TestRequest, TestResponse,
 };
 pub(crate) use sim::step_and_dispatch_with_input;
 pub use sim::{script_file, SimSource};

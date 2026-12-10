@@ -86,6 +86,22 @@ fn cases() -> Vec<(&'static str, Value)> {
         ),
         (
             "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 32, "height": 24, "detail": 0.5 }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 32, "height": 24, "detail": "resolution" }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "detail": "fast" }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "detail": 0 }),
+        ),
+        (
+            "weft_render",
             json!({ "scene": RENDER, "to": png, "frames": 0 }),
         ),
         (

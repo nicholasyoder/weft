@@ -16,8 +16,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::commands::{self, OutputFormat};
 use crate::diagnostics::{catch_panic, CliError};
 use crate::ops::{
-    ImportRequest, InspectRequest, MixRequest, RenderRequest, ReplayRequest, RunRequest,
-    TestRequest, DEFAULT_FRAMES, DEFAULT_SAMPLE_RATE, DEFAULT_SEED, DEFAULT_TICKS,
+    DetailParam, ImportRequest, InspectRequest, MixRequest, RenderRequest, ReplayRequest,
+    RunRequest, TestRequest, DEFAULT_FRAMES, DEFAULT_SAMPLE_RATE, DEFAULT_SEED, DEFAULT_TICKS,
 };
 use crate::Game;
 
@@ -107,6 +107,11 @@ enum Command {
         /// GPU value is null.
         #[arg(long)]
         no_gpu_times: bool,
+        /// Scale every screen size levels of detail are chosen by: above 1
+        /// finer levels draw further out, below 1 coarser ones nearer.
+        /// `resolution` is the image's height over 1,080.
+        #[arg(long, default_value = "1")]
+        detail: String,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -135,6 +140,9 @@ enum Command {
         /// Don't time the passes on the GPU (see `render --no-gpu-times`).
         #[arg(long)]
         no_gpu_times: bool,
+        /// The levels of detail's scale (see `render --detail`).
+        #[arg(long, default_value = "1")]
+        detail: String,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -508,6 +516,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             frames,
             moving,
             no_gpu_times,
+            detail,
             format,
         } => commands::render::run(
             game,
@@ -523,6 +532,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
                 frames: Some(frames),
                 moving: Some(moving),
                 gpu_times: Some(!no_gpu_times),
+                detail: Some(DetailParam::parse(&detail)),
             },
             format,
         ),
@@ -557,6 +567,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             max_ticks,
             frame_times,
             no_gpu_times,
+            detail,
             format,
         } => commands::play::run(
             game,
@@ -566,6 +577,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             (width, height),
             max_ticks,
             (frame_times, !no_gpu_times),
+            &DetailParam::parse(&detail),
             format,
         ),
         Command::Import {
