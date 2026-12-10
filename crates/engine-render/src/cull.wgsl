@@ -23,14 +23,27 @@ fn in_frustum(planes: array<vec4<f32>, 6>, inst: Instance) -> bool {
     return true;
 }
 
-// `CascadeReceivers::reached_by`: the sphere at its start or swept down
-// the light inside every plane.
+// `CascadeReceivers::reached_by`: some point of the segment the sphere's
+// centre sweeps down the light within `radius` of every plane at once,
+// the segment clipped by each plane in turn.
 fn reaches_region(view: View, center: vec3<f32>, radius: f32) -> bool {
     let end = center + view.sweep.xyz;
+    var t0 = 0.0;
+    var t1 = 1.0;
     for (var p = 0u; p < 6u; p++) {
         let plane = view.region[p];
         let n = plane.xyz;
-        if (max(dot(n, center), dot(n, end)) + plane.w < -radius) {
+        let a = dot(n, center) + plane.w + radius;
+        let b = dot(n, end) + plane.w + radius;
+        if (a < 0.0 && b < 0.0) {
+            return false;
+        }
+        if (a < 0.0) {
+            t0 = max(t0, a / (a - b));
+        } else if (b < 0.0) {
+            t1 = min(t1, a / (a - b));
+        }
+        if (t0 > t1) {
             return false;
         }
     }

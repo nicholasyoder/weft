@@ -1261,39 +1261,61 @@ impl LayerVolume<'_> {
 
 /// Which drawables changed since the last frame, and whether a shadow
 /// layer's casters did: a layer's *dirt* goes up whenever a changed
-/// drawable's bounds, before or after, reach its volume.
+/// drawable that casts a shadow, before or after, reaches its volume.
+/// One that casts none (`MeshRef.casts_shadow = false`, or hidden) draws
+/// nothing into any layer, so it changing (an animated character
+/// without a shadow) dirties none.
 #[derive(Default)]
 pub(super) struct LayerWatch {
-    /// The drawables' stamps and bounds as last seen, and the structure.
+    /// The drawables' stamps and what they cast as last seen, and the
+    /// structure.
     stamps: Vec<u64>,
-    bounds: Vec<Option<WorldBounds>>,
+    casters: Vec<Caster>,
     structure: u64,
     list: u64,
     /// Each layer's dirt.
     dirt: HashMap<ShadowLayer, u64>,
     /// The drawables changed this frame (`None`: every one).
     changed: Option<Vec<usize>>,
-    /// The bounds the drawables changed this frame had before.
-    old_bounds: Vec<Option<WorldBounds>>,
+    /// What the drawables changed this frame cast before.
+    old_casters: Vec<Caster>,
     /// Each layer's answer to "might it hold a swaying caster?", for the
     /// view (its view-projection and cone, in bits) and the list it was
     /// found for.
     sway: HashMap<ShadowLayer, (Vec<u32>, u64, bool)>,
 }
 
+/// What a drawable can draw into a shadow layer: nothing, or depth
+/// within its bounds (`None`: anywhere, as it's never culled).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Caster {
+    Nothing,
+    Within(Option<WorldBounds>),
+}
+
+impl Caster {
+    fn reaches(&self, volume: &LayerVolume) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Within(bounds) => volume.holds(bounds.as_ref()),
+        }
+    }
+}
+
 impl LayerWatch {
     /// Finds what changed since the last frame (`stamps`, `structure` and
-    /// `list` are the drawable cache's, `bounds` the tables').
+    /// `list` are the drawable cache's, `bounds` and `shadow_class` the
+    /// tables').
     pub(super) fn update(
         &mut self,
         stamps: &[u64],
         structure: u64,
         list: u64,
-        bounds: &[Option<WorldBounds>],
+        (bounds, shadow_class): (&[Option<WorldBounds>], &[Option<u32>]),
     ) {
         if self.list == list {
             self.changed = Some(Vec::new());
-            self.old_bounds.clear();
+            self.old_casters.clear();
             return;
         }
         self.changed = match self.structure == structure && self.stamps.len() == stamps.len() {
@@ -1306,25 +1328,34 @@ impl LayerWatch {
         };
         self.structure = structure;
         self.list = list;
-        let old = std::mem::replace(&mut self.bounds, bounds.to_vec());
+        let casters = bounds
+            .iter()
+            .zip(shadow_class)
+            .map(|(&b, class)| match class {
+                Some(_) => Caster::Within(b),
+                None => Caster::Nothing,
+            })
+            .collect();
+        let old = std::mem::replace(&mut self.casters, casters);
         self.stamps = stamps.to_vec();
-        self.old_bounds = match &self.changed {
+        self.old_casters = match &self.changed {
             Some(changed) => changed
                 .iter()
-                .map(|&i| old.get(i).copied().flatten())
+                .map(|&i| old.get(i).copied().unwrap_or(Caster::Nothing))
                 .collect(),
             None => Vec::new(),
         };
     }
 
     /// `layer`'s dirt after this frame's changes: up by one when any
-    /// drawable that changed reached `volume` before or after.
+    /// drawable that changed cast into `volume` before or does after.
     pub(super) fn dirt(&mut self, layer: ShadowLayer, volume: &LayerVolume) -> u64 {
         let touched = match &self.changed {
             None => true,
-            Some(changed) => changed.iter().zip(&self.old_bounds).any(|(&i, old)| {
-                volume.holds(old.as_ref()) || volume.holds(self.bounds[i].as_ref())
-            }),
+            Some(changed) => changed
+                .iter()
+                .zip(&self.old_casters)
+                .any(|(&i, old)| old.reaches(volume) || self.casters[i].reaches(volume)),
         };
         let dirt = self.dirt.entry(layer).or_insert(0);
         *dirt += u64::from(touched);

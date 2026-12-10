@@ -604,13 +604,34 @@ const CASCADE_RECEIVER_MARGIN_TEXELS: f32 = 10.0;
 
 impl CascadeReceivers {
     /// Whether a caster's `sphere`, swept down the light, reaches the
-    /// receivers: inside every plane at its start or its end.
+    /// receivers: whether some point of the segment its centre sweeps is
+    /// within `radius` of every plane at once. The segment is clipped by
+    /// each plane in turn, so one that passes beside the region (inside
+    /// one plane only before it, and another only after it) is left out.
+    /// Conservative: every point of the swept sphere in the region has
+    /// its centre within `radius` inside every plane.
     pub(super) fn reached_by(&self, (center, radius): (Vec3, f32)) -> bool {
         let end = center + self.sweep;
-        self.planes.iter().all(|p| {
+        let (mut from, mut to) = (0.0f32, 1.0f32);
+        for p in &self.planes {
             let n = p.truncate();
-            n.dot(center).max(n.dot(end)) + p.w >= -radius
-        })
+            let a = n.dot(center) + p.w + radius;
+            let b = n.dot(end) + p.w + radius;
+            if a < 0.0 && b < 0.0 {
+                return false;
+            }
+            // Where the segment crosses this plane, entering (`a < 0`) or
+            // leaving (`b < 0`) its inside.
+            if a < 0.0 {
+                from = from.max(a / (a - b));
+            } else if b < 0.0 {
+                to = to.min(a / (a - b));
+            }
+            if from > to {
+                return false;
+            }
+        }
+        true
     }
 
     /// In bits, for a view's key (ADR-0058).
@@ -1158,6 +1179,32 @@ mod tests {
         assert!(overhead.iter().all(|r| !r.reached_by(side)));
     }
 
+    /// A caster just ahead of the camera, its shadow thrown forward and
+    /// steeply down (a third-person character under a high sun), passes
+    /// under the far cascades' slices: by the time its sweep is as far
+    /// ahead as they start, it's far below the view. Each plane alone
+    /// has the sweep inside it at one end, so only clipping the sweep by
+    /// every plane at once leaves it out (hiker P16), and it stays out of
+    /// those cascades however it moves.
+    #[test]
+    fn a_caster_whose_sweep_passes_under_a_slice_does_not_reach_it() {
+        let camera = Vec3::new(0.0, 1.7, 0.0);
+        let sun = Vec3::new(-0.5548, -0.7420, -0.3775);
+        let regions = receivers(camera, sun);
+        let character = (Vec3::new(0.0, 0.9, -3.6), 0.95);
+        assert!(regions[0].reached_by(character));
+        for (i, region) in regions.iter().enumerate().skip(2) {
+            assert!(!region.reached_by(character), "cascade {i}");
+            // Inside every plane at its start or its end, one plane at a
+            // time: what the test was before.
+            let end = character.0 + region.sweep;
+            assert!(region.planes.iter().all(|p| {
+                let n = p.truncate();
+                n.dot(character.0).max(n.dot(end)) + p.w >= -character.1
+            }));
+        }
+    }
+
     /// Leaving out casters whose shadows can't be seen changes no pixel
     /// (ADR-0076): a cube behind the camera, its shadow thrown away from
     /// the view, isn't drawn into any cascade, and the frame is exactly
@@ -1311,6 +1358,26 @@ mod tests {
         assert_eq!((drawn, views), (10, 10), "four cascades and six faces");
         assert_eq!(frame(&world).0, 0, "nothing changed");
         world.get::<&mut Transform>(mover).unwrap().position.y += 0.25;
+        let drawn = frame(&world).0;
+        assert!((1..10).contains(&drawn), "{drawn} redrawn");
+        assert_eq!(frame(&world).0, 0, "nothing changed again");
+        // A mesh that casts no shadow, or is hidden, draws into no layer:
+        // moving it (an animated character without a shadow) redraws
+        // none (hiker P16).
+        let mut no_shadow = cube(Vec3::new(3.0, 1.0, 1.0));
+        no_shadow.1.casts_shadow = false;
+        let no_shadow = world.spawn(no_shadow);
+        let mut hidden = cube(Vec3::new(3.0, 1.0, -1.0));
+        hidden.1.visible = false;
+        let hidden = world.spawn(hidden);
+        frame(&world);
+        assert_eq!(frame(&world).0, 0, "nothing changed");
+        for entity in [no_shadow, hidden] {
+            world.get::<&mut Transform>(entity).unwrap().position.y += 0.25;
+            assert_eq!(frame(&world).0, 0, "a mesh without a shadow moved");
+        }
+        // One that stops casting leaves the layers it was in.
+        world.get::<&mut MeshRef>(mover).unwrap().casts_shadow = false;
         let drawn = frame(&world).0;
         assert!((1..10).contains(&drawn), "{drawn} redrawn");
         assert_eq!(frame(&world).0, 0, "nothing changed again");

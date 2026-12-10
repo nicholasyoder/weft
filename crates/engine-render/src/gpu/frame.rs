@@ -621,9 +621,12 @@ fn gpu_views(
     if !fits {
         return None;
     }
-    gpu_cull
-        .watch
-        .update(&cache.stamps, cache.structure, cache.list, &tables.bounds);
+    gpu_cull.watch.update(
+        &cache.stamps,
+        cache.structure,
+        cache.list,
+        (&tables.bounds, &tables.shadow_class),
+    );
     let (view_proj, camera_pos) = (scene.view_proj, scene.camera_pos);
     let mut frame = tables.template.clone();
     let main_view = frame.view(ViewUniform {
