@@ -27,7 +27,7 @@ pub struct ImportResult {
     pub skeleton_hash: Option<String>,
     pub clip_hash: Option<String>,
     /// Every clip a glTF's animations became, `clip_hash` first
-    /// (ADR-0061): `{name, hash, duration}`.
+    /// (ADR-0061): `{name, hash, duration, root_motion}`.
     pub clips: Vec<ImportedClipSummary>,
     pub audio_hash: Option<String>,
     /// Set when importing an `.hdr`/`.exr` environment map (ADR-0025).
@@ -74,6 +74,39 @@ pub struct ImportedClipSummary {
     pub hash: String,
     /// Seconds.
     pub duration: f32,
+    /// The ground motion it carries start to end (ADR-0088), or `null`
+    /// for a skeleton with no joint to take it from.
+    pub root_motion: Option<ClipRootMotion>,
+}
+
+/// A clip's ground motion, start to end, in the skeleton's space
+/// (ADR-0088): `x` and `z` metres, `turn` radians about +Y (positive turns
+/// +Z toward +X), with `distance` (metres over the ground) and `speed`
+/// (that over the clip's length) for reading.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct ClipRootMotion {
+    pub x: f32,
+    pub z: f32,
+    pub turn: f32,
+    pub distance: f32,
+    pub speed: f32,
+}
+
+impl ClipRootMotion {
+    pub fn of(motion: engine_assets::animation::GroundMotion, duration: f32) -> Self {
+        let distance = motion.x.hypot(motion.z);
+        Self {
+            x: motion.x,
+            z: motion.z,
+            turn: motion.yaw,
+            distance,
+            speed: if duration > 0.0 {
+                distance / duration
+            } else {
+                0.0
+            },
+        }
+    }
 }
 
 /// One imported glTF part, as `ImportResult::parts` reports it (ADR-0057).
@@ -385,6 +418,7 @@ pub fn import_asset_with(
                         name: c.name.clone(),
                         hash: c.hash.clone(),
                         duration: c.duration,
+                        root_motion: c.root_motion.map(|m| ClipRootMotion::of(m, c.duration)),
                     })
                     .collect(),
                 parts,

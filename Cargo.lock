@@ -904,6 +904,7 @@ dependencies = [
 name = "engine-controller"
 version = "0.1.0"
 dependencies = [
+ "engine-anim",
  "engine-core",
  "engine-physics",
  "glam 0.33.6",

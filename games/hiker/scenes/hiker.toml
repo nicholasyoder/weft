@@ -12,9 +12,11 @@
 # the trail's; keep them in step with games/trail/scenes/trail.toml.
 #
 # System order: "first_person" stages the body's move that "physics"
-# consumes; "hiker" puts the model on the body's new position and picks
-# its clip, which "animation" samples the same tick and poses the head
-# and hair with; "orbit_camera" puts the camera behind it.
+# consumes, by the ground the clips covered the tick before (ADR-0088);
+# "hiker" puts the model on the body's new position and picks its clip,
+# which "animation" samples the same tick, leaving its motion for the
+# next, and poses the head and hair with; "orbit_camera" puts the camera
+# behind it.
 
 prefab_files = ["hillside.toml"]
 
@@ -54,28 +56,32 @@ casts_shadow = true
 # the first skinned part, carries it, and the head and hair are posed by
 # it, taking its pose and Transform every tick. The Animator's clips are
 # the import's (`engine import --prefab hiker`, assets-src/rocketbox.toml),
-# by the names it gave them. The Hiker component that drives the
-# character (src/hiker.rs) is on the body, next to the Animator, and
-# picks the idle, walk and run by name.
+# by the names it gave them, each with the ground motion it carries. With
+# root_motion = "controller" (ADR-0088) the pose stays over the entity and
+# the motion is left for the player's capsule, which is MovedBy this
+# animator, to move by. The Hiker component that drives the character
+# (src/hiker.rs) is on the body, next to the Animator, and picks the
+# idle, the walk and run and their starts and stops by name.
 [prefab.hiker.components.Animator]
-skeleton = "c6e726a44d61bd0462ca6ca013cab6de4b24ebc7c2de2ebb07016660873ec881"
+skeleton = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08"
 clip = "idle"
+root_motion = "controller"
 
 [prefab.hiker.components.Animator.clips]
-idle = "ddeb0b91753e6122206e5cabe3d83079b1eb4e94af6694dca9b4990abec1f304"  # 11.667 s
-idle_look = "fedf63b2d281cd9dbf87b28bc6e039fa0b0c1556f02c9038c23d87271251298d"  # 4.633 s
-walk = "a9fd6cfefd54c91bec7c78e7cb42fcc7726c0acbdbc51709de26b1ca58f78461"  # 1.067 s
-run = "69b9fa7536234f7f18a82def171796b3d36dd10b4a9f2ca889e83eb0433b5050"  # 0.767 s
-walk_start = "06a8bb5e69bab09c9ec03e014457e4c882d27af753a0c9d4cd524c9f6589d1e1"  # 0.967 s
-walk_stop = "78d018d9e1fcb98166d157218f321c807f4c53596258bb17fc136837ef4f701e"  # 2.000 s
-run_start = "f36e7a893a37cac40a66015bbf8adade8c588721b6f0b5dc4c4440d0826787e7"  # 0.633 s
-run_stop = "ac824a10c6623f72467234ca69ad2bb073b9a2deff3ed3904a42f05d5faeb631"  # 1.267 s
-walk_to_run = "851bd084070e8ba18db528bb317d9ce4179c22e99b20c686b0a115cc486056e8"  # 0.933 s
-run_to_walk = "af4289d2457067a4860a4fda9465cdf4cd3074efece5d3afc9df48bce6dfa3c6"  # 0.800 s
-turn_left_90 = "f0f8695f311802526b1e97a959ba40baa15022fbdb3230cabae53e0c9ab3ac0f"  # 2.333 s
-turn_right_90 = "b22cd1b81db9671af9c1e37c072fb8538ab4503b881471192c26d42bd48b4f52"  # 2.167 s
-turn_left_180 = "85705715388cfeec86f4f14c101a6178c1772b0a0115af35f79e428688f8aa7a"  # 2.433 s
-turn_right_180 = "d5e74582bb0e69aeda74965c089a995dd456d1d28f4ff1add428c47677e3c4fc"  # 2.367 s
+idle = "bc3a682f283acb412855e194b846d34187834330e6133ea5d183217cce8ba596"  # 11.667 s
+idle_look = "69ce27175c8d75e2e3b2b145c7f720b09d5cf186e6f872b58fa58b9a777aaa85"  # 4.633 s
+walk = "14e569ced992b94ed5480a6656bf25c5adb0383547ba139be5b359937a29a14d"  # 1.067 s, moves 1.50 m
+run = "dd0d1a8bc842c20b8a75b5752c0f85da9eacac3fa9c7b1b521f06b06fdb70c36"  # 0.767 s, moves 2.36 m
+walk_start = "fd81f5f2923d586f18bae8e22bc2496d77ff26fc3d0bd67e0bdb35fbee455684"  # 0.967 s, moves 0.61 m
+walk_stop = "137ba95d734928b2f9d66dd936672bf9c1d66d3e5832b95d56cbe6a0ad532a5a"  # 2.000 s, moves 1.39 m
+run_start = "feb4fb642e015e0091847686c43b5151a2cdc260edb79dfbc665364801cb6f89"  # 0.633 s, moves 0.57 m
+run_stop = "983ce9eb041c5f5360d4183eb6f29f1ceccdd9ae02d99d22d1a7032ce6bf4030"  # 1.267 s, moves 1.63 m
+walk_to_run = "d7a53aa76a6fefeb2e0fb282331e472b70a5a0d0d6ab3488f42c63d91fe149d3"  # 0.933 s, moves 1.64 m
+run_to_walk = "43f0a60295bdb6ee19ff4a207950f3305be8d0370aff8fddb6f857b3c9601cb8"  # 0.800 s, moves 2.09 m
+turn_left_90 = "d5fcdc9ccdcb4d99b364347b9dc9863f4e2dd748d8d5ec3c9181fb60b7109da2"  # 2.333 s, turns 90°
+turn_right_90 = "fb0d19a94db0b552b0212f4734d1583cb9c9be553c8455062229b23ac470410e"  # 2.167 s, turns -90°
+turn_left_180 = "59fdc5460dee570afbc1d077dc62959c08f5870e886ded97850974d024901664"  # 2.433 s, turns 180°
+turn_right_180 = "63de920a6b31539a8d22d9d8a05115180a14b706726db5943ed9353b79831e30"  # 2.367 s, moves 0.07 m, turns -179°
 
 [[prefab.hiker.part]]
 name = "body"
@@ -84,7 +90,7 @@ walk_speed = 1.40
 run_speed = 3.07
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "4ecd75a32cea3897ebcce3d54fad3225fb5f16310e873904b99db582b6f696f3" }
-skin = "7f56f7680e5bab6fa30f10a5857cf9522c091d50fabdf7065efb154ea8c15701"
+skin = "0d23a2fe8d1e840624c532a475ed9bcfc2af48f4905fe3f13811692a3cd635a1"
 tangent = "141d0389cee70f55b4486ed3283d834ecb221686d92852c768458724b64cccc5"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
@@ -98,7 +104,7 @@ normal_texture = "cd84f883fcb5fe696321a9f0c30cf26ad31322efbc9ce32921eb9921966092
 name = "head"
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "c66720a6b9cb1c24e9fb22472afb8f5761888bfcb99e4e4d16a928ac0735c0de" }
-skin = "ae3f83da10acf5af8d385e704d43029f95e9203250f72c9fe36d2ff610583356"
+skin = "5d88d2be1f534e91902b3efd03f2fd097bea245c2e46e486d78e3b8204946fd8"
 tangent = "c8df7793b4b659001dd4fc67c9399bc09ab58724b466d7aa0675a0b5c630971f"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
@@ -113,7 +119,7 @@ normal_texture = "19cc0eca56c9cd4476df980ec51411ef1fbf14857ac6c5a59d726fd1f5b0c6
 name = "hair"
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "b31372c118ad8e120be24f2d4a035ef9a0e94dd0d1321e3c176da2ce2f31d564" }
-skin = "22f69ab315f234dacf4ae2041aa01980721049a3802f24d86fc6d5aef147945d"
+skin = "0707d4f7bbcb40d91380892d4c1d18285780c0f981f43bcb66e13d76eeed3d81"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
 texture = "4b5d3420c123c134e0e1beb816105e5231c1e5aba04e7ccdc2341ca3e2b7b14b"
@@ -124,9 +130,11 @@ double_sided = true
 
 # The body the player moves: the engine's first-person controller's
 # kinematic capsule (ADR-0046), 1.8 m tall like the hiker (1.81 m). Its yaw
-# and pitch are the camera's orbit (src/orbit.rs) and WASD moves relative
-# to them; walk and jog speeds are the walk and run clips' own (1.40 and
-# 3.07 m/s). At the bottom of the trail, the camera looking up it.
+# and pitch are the camera's orbit (src/orbit.rs) and WASD asks to go
+# relative to them, at the walk and run clips' own speeds (1.40 and 3.07
+# m/s); the clips carry it (MovedBy, ADR-0088), through the character
+# physics, so it still collides and climbs. At the bottom of the trail,
+# the camera looking up it.
 [[entity]]
 name = "player"
 [entity.components.Transform]
@@ -141,6 +149,8 @@ pitch = -0.12
 step_height = 0.25
 walk_speed = 1.40
 jog_speed = 3.07
+[entity.components.MovedBy]
+animator = "hiker/body"
 
 # The hiker, placed on the body every tick (src/hiker.rs moves the body
 # part; the head and hair follow it through the Animator). This is where

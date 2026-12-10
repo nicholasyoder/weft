@@ -39,6 +39,14 @@
 //!   (0.022° × sensitivity 3): a full turn is ~17 cm of mouse travel at
 //!   800 DPI, ~9 cm at 1600. Arrow keys turn at 100°/s.
 //!
+//! **Moved by clips** (ADR-0088): with a `MovedBy` naming an entity whose
+//! `Animator` has `root_motion = "controller"`, the body's move along the
+//! ground each tick is that animator's `RootMotion` from the tick before,
+//! through the same character physics (so it collides, slides and
+//! climbs), instead of `velocity`; gravity and jumps are as ever.
+//! `velocity` is still steered by the keys, what the player asks for,
+//! for a game to choose the clip from.
+//!
 //! Like the sandbox's controller, this is a no-op in batch commands:
 //! `Input`/`MouseDelta` only exist in the live loop, so `render`/`test`
 //! see the player standing still at its authored yaw/pitch.
@@ -394,6 +402,9 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
         for (entity, fp) in &mut bodies {
             fp.look(&controls, dt);
             fp.steer(&controls, dt);
+            // A body moved by an animator's clips (ADR-0088) goes where
+            // their ground motion went last tick, not at `velocity`.
+            let carried = engine_anim::moved_by(args.world, *entity)?;
 
             if controls.jump && !fp.jump_held && fp.grounded {
                 fp.vertical = fp.jump_speed();
@@ -402,7 +413,11 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             fp.jump_held = controls.jump;
             fp.vertical -= fp.gravity * dt;
 
-            let desired = Vec3::new(fp.velocity.x * dt, fp.vertical * dt, fp.velocity.y * dt);
+            let along = match carried {
+                Some(motion) => Vec2::new(motion.translation.x, motion.translation.z),
+                None => fp.velocity * dt,
+            };
+            let desired = Vec3::new(along.x, fp.vertical * dt, along.y);
             let result = state
                 .move_character_with(*entity, desired, &fp.character_settings())
                 .map_err(|e| e.named(args.world, *entity))?;
@@ -418,7 +433,9 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             // when something blocks the move: rapier already slides the
             // body along the obstacle, and a step-up needs the full push
             // to carry the body onto the ledge in one move (a push slowed
-            // to what got through never gets over it).
+            // to what got through never gets over it). Moved by clips, it's
+            // still what the player asks for, which a game reads to choose
+            // the clip.
         }
     }
 

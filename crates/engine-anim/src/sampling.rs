@@ -1,4 +1,4 @@
-use engine_assets::animation::{AnimationClip, JointTrack, Keyframes};
+use engine_assets::animation::{AnimationClip, GroundMotion, JointTrack};
 use engine_assets::skeleton::{Joint, Skeleton};
 use glam::{Mat4, Quat, Vec3};
 
@@ -29,16 +29,68 @@ pub fn sample_blend(
 ) -> Vec<Mat4> {
     let a = local_poses(skeleton, from.0, from.1);
     let b = local_poses(skeleton, to.0, to.1);
-    let blended: Vec<Pose> = a
-        .iter()
-        .zip(&b)
+    skinning_matrices(skeleton, &blend(&a, &b, weight))
+}
+
+/// A clip at a time, for [`sample_moving`].
+pub type ClipAt<'a> = (&'a AnimationClip, f32);
+
+/// The pose for an `Animator` whose root motion is on (ADR-0088): `to` at
+/// its time, blended from `from` by `weight` during a crossfade as
+/// [`sample_blend`] does, with each clip's root joint taken back over the
+/// ground by the clip's motion so far (so the pose stays over the
+/// entity), then every root moved by `offset`, the motion the entity
+/// hasn't yet been moved by. A clip without a root-motion track is sampled
+/// as authored. Equally pure.
+pub fn sample_moving(
+    skeleton: &Skeleton,
+    to: ClipAt,
+    from: Option<(ClipAt, f32)>,
+    offset: GroundMotion,
+) -> Vec<Mat4> {
+    let b = in_place_poses(skeleton, to.0, to.1);
+    let poses = match from {
+        Some(((clip, time), weight)) => blend(&in_place_poses(skeleton, clip, time), &b, weight),
+        None => b,
+    };
+    let mut world: Vec<Mat4> = Vec::with_capacity(skeleton.joints.len());
+    let offset = (offset != GroundMotion::IDENTITY).then(|| offset.to_mat4());
+    for (joint, pose) in skeleton.joints.iter().zip(&poses) {
+        let local =
+            Mat4::from_scale_rotation_translation(pose.scale, pose.rotation, pose.translation);
+        world.push(match (joint.parent, offset) {
+            (Some(parent), _) => world[parent as usize] * local,
+            (None, Some(offset)) => offset * local,
+            (None, None) => local,
+        });
+    }
+    with_inverse_binds(skeleton, world)
+}
+
+/// `clip`'s local poses at `time`, its root-motion joint taken back by the
+/// clip's ground motion from its start to `time` (ADR-0088).
+fn in_place_poses(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Pose> {
+    let mut poses = local_poses(skeleton, clip, time);
+    if let Some(motion) = &clip.root_motion {
+        if let Some(pose) = poses.get_mut(motion.joint as usize) {
+            let back = motion.sample(time).inverse();
+            pose.translation = back.apply(pose.translation);
+            pose.rotation = back.rotation() * pose.rotation;
+        }
+    }
+    poses
+}
+
+/// Two poses blended joint by joint by `weight` (0 is all `a`).
+fn blend(a: &[Pose], b: &[Pose], weight: f32) -> Vec<Pose> {
+    a.iter()
+        .zip(b)
         .map(|(a, b)| Pose {
             translation: a.translation.lerp(b.translation, weight),
             rotation: a.rotation.lerp(b.rotation, weight),
             scale: a.scale.lerp(b.scale, weight),
         })
-        .collect();
-    skinning_matrices(skeleton, &blended)
+        .collect()
 }
 
 /// One joint's local transform.
@@ -74,6 +126,11 @@ fn skinning_matrices(skeleton: &Skeleton, poses: &[Pose]) -> Vec<Mat4> {
         };
         world.push(world_matrix);
     }
+    with_inverse_binds(skeleton, world)
+}
+
+/// Each joint's world matrix times its inverse bind matrix.
+fn with_inverse_binds(skeleton: &Skeleton, world: Vec<Mat4>) -> Vec<Mat4> {
     world
         .into_iter()
         .zip(&skeleton.joints)
@@ -87,15 +144,15 @@ fn local_pose(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Pose {
     let rest = &joint.local_rest_transform;
     let translation = track
         .and_then(|t| t.translation.as_ref())
-        .map(|keys| sample_vec3(keys, time))
+        .map(|keys| keys.sample(time))
         .unwrap_or_else(|| Vec3::from(rest.translation));
     let rotation = track
         .and_then(|t| t.rotation.as_ref())
-        .map(|keys| sample_quat(keys, time))
+        .map(|keys| keys.sample(time))
         .unwrap_or_else(|| Quat::from_array(rest.rotation));
     let scale = track
         .and_then(|t| t.scale.as_ref())
-        .map(|keys| sample_vec3(keys, time))
+        .map(|keys| keys.sample(time))
         .unwrap_or_else(|| Vec3::from(rest.scale));
     Pose {
         translation,
@@ -104,54 +161,10 @@ fn local_pose(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Pose {
     }
 }
 
-/// The keyframe pair surrounding `time`: `(index_a, index_b, alpha)`.
-/// `index_b` is `None` when `time` is at or beyond either boundary — in
-/// that case the boundary keyframe's value should simply be held, not
-/// extrapolated, matching how the rest of the engine treats out-of-range
-/// input (clamp, not extrapolate).
-fn segment(times: &[f32], time: f32) -> (usize, Option<usize>, f32) {
-    let last = times.len() - 1;
-    if time <= times[0] {
-        return (0, None, 0.0);
-    }
-    if time >= times[last] {
-        return (last, None, 0.0);
-    }
-    for i in 0..last {
-        if time >= times[i] && time < times[i + 1] {
-            let span = times[i + 1] - times[i];
-            let alpha = if span > 0.0 {
-                (time - times[i]) / span
-            } else {
-                0.0
-            };
-            return (i, Some(i + 1), alpha);
-        }
-    }
-    (last, None, 0.0)
-}
-
-fn sample_vec3(keys: &Keyframes<[f32; 3]>, time: f32) -> Vec3 {
-    let (a, b, t) = segment(&keys.times, time);
-    let va = Vec3::from(keys.values[a]);
-    match b {
-        Some(bi) => va.lerp(Vec3::from(keys.values[bi]), t),
-        None => va,
-    }
-}
-
-fn sample_quat(keys: &Keyframes<[f32; 4]>, time: f32) -> Quat {
-    let (a, b, t) = segment(&keys.times, time);
-    let qa = Quat::from_array(keys.values[a]).normalize();
-    match b {
-        Some(bi) => qa.lerp(Quat::from_array(keys.values[bi]).normalize(), t),
-        None => qa,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_assets::animation::Keyframes;
 
     fn identity_trs() -> engine_assets::skeleton::Trs {
         engine_assets::skeleton::Trs {
@@ -191,6 +204,7 @@ mod tests {
                 rotation: None,
                 scale: None,
             }],
+            root_motion: None,
         };
         (skeleton, clip)
     }
@@ -236,6 +250,7 @@ mod tests {
         let clip = AnimationClip {
             duration: 1.0,
             tracks: vec![],
+            root_motion: None,
         };
         let matrices = sample(&skeleton, &clip, 0.5);
         assert_eq!(matrices[0].w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
@@ -266,6 +281,7 @@ mod tests {
         let clip = AnimationClip {
             duration: 1.0,
             tracks: vec![],
+            root_motion: None,
         };
         let matrices = sample(&skeleton, &clip, 0.0);
         assert_eq!(matrices[1].w_axis.truncate(), Vec3::new(10.0, 1.0, 0.0));

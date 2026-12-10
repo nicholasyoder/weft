@@ -2,33 +2,40 @@
 //! of the three skinned parts the import made (body, head, hair) with one
 //! `Animator` for the placement (ADR-0087): the body carries it, and the
 //! head and hair are posed by it, taking its pose and `Transform` every
-//! tick. `Hiker` is on the body, next to the `Animator`. `hiker_system`
-//! (after "physics", before "animation") does three things to it, from
-//! the lowest-id `FirstPerson` body:
+//! tick. `Hiker` is on the body, next to the `Animator`.
+//!
+//! **The clips carry the body** (ADR-0088): the `Animator` has
+//! `root_motion = "controller"` and the controller's capsule a `MovedBy`
+//! naming it, so each tick the engine's first-person controller moves the
+//! capsule, through the character physics, by the ground the clips
+//! covered the tick before, and the feet stay planted. WASD and Shift no
+//! longer set the speed: the controller's `velocity` is what the player
+//! asks for, and the hiker picks clips from it.
+//!
+//! `hiker_system` (after "physics", before "animation") does three things,
+//! from the lowest-id `FirstPerson` body:
 //!
 //! - **Places it**: feet on the ground under the capsule (`feet` below its
 //!   centre). The capsule's round bottom stands on a slope uphill of the
 //!   feet, so they float or sink a few centimetres there (no foot IK,
 //!   hiker P5).
-//! - **Turns it** toward where the body is going, at most `turn_rate`
-//!   radians a second, so A, S and D turn the hiker round rather than
-//!   strafing it. It's turned on the spot by rotating the model, with no
-//!   turn clip (hiker P4, P9).
-//! - **Picks its clip** by the body's speed: `idle`, `walk` or `run`, with
-//!   a little hysteresis, crossfaded over `fade` seconds, the new clip
-//!   from its start (no phase matching, hiker P4). Walking and running
-//!   play at the body's speed over the clip's own ground speed, clamped,
-//!   so the feet roughly keep pace while it speeds up and slows down
-//!   (the clips are in place: no root motion, hiker P1).
+//! - **Turns it** by the clips' own turn, then toward where the player
+//!   asks to go, at most `turn_rate` radians a second, so A, S and D turn
+//!   the hiker round rather than strafing it (spun, not a turn clip: M2,
+//!   hiker P1, P4).
+//! - **Picks its clip** ([`Hiker::next`]): from standing, `walk_start` or
+//!   `run_start`, then the loop when the start ends (it ends on the loop's
+//!   first frame, so that's a cut); between walk and run, a crossfade in
+//!   step (`Animator.sync`); letting go, `walk_stop` or `run_stop`, begun
+//!   in step with the loop (see [`Hiker::next`]), then the idle when it
+//!   ends (on the idle's first frame). The loops play at the asked speed
+//!   over their own, clamped, which the clips' motion follows.
 //!
-//! Clips are named as the import named them (`idle`, `walk`, `run`), from
-//! the `Animator`'s set.
-//!
-//! The speed is `FirstPerson::velocity`, what the player is pushing with,
-//! not what got through: walking into a trunk walks on the spot.
+//! Clips are named as the import named them, from the `Animator`'s set.
 
-use engine_anim::Animator;
+use engine_anim::{clip_info, Animator, RootMotion};
 use engine_controller::FirstPerson;
+use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::Transform;
 use glam::{EulerRot, Quat, Vec3};
@@ -40,8 +47,52 @@ use serde::{Deserialize, Serialize};
 pub enum Gait {
     #[default]
     Idle,
+    WalkStart,
+    Walk,
+    WalkStop,
+    RunStart,
+    Run,
+    RunStop,
+}
+
+impl Gait {
+    /// Going, or getting going.
+    fn moving(self) -> bool {
+        matches!(
+            self,
+            Gait::WalkStart | Gait::Walk | Gait::RunStart | Gait::Run
+        )
+    }
+
+    fn running(self) -> bool {
+        matches!(self, Gait::RunStart | Gait::Run | Gait::RunStop)
+    }
+
+    /// Whether its clip plays once (a start or a stop) rather than loops.
+    pub fn once(self) -> bool {
+        matches!(
+            self,
+            Gait::WalkStart | Gait::WalkStop | Gait::RunStart | Gait::RunStop
+        )
+    }
+}
+
+/// What the player's asking for, by speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    Stand,
     Walk,
     Run,
+}
+
+/// A change of clip: to `gait`, starting `time` seconds in, crossfaded
+/// over `fade` seconds (0 cuts), in step with the clip before if `sync`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Switch {
+    pub gait: Gait,
+    pub time: f32,
+    pub fade: f32,
+    pub sync: bool,
 }
 
 /// The hiker, on the entity with its `Animator`. Every value must be
@@ -50,18 +101,22 @@ pub enum Gait {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "HikerFields")]
 pub struct Hiker {
-    /// The clips' names in the `Animator`'s set: `idle`, `walk` and `run`
-    /// by default, as the import names Rocketbox's.
+    /// The clips' names in the `Animator`'s set, as the import names
+    /// Rocketbox's by default.
     pub idle: String,
     pub walk: String,
     pub run: String,
-    /// Metres a second the walk and run clips cover on the ground, as
-    /// they were before their root motion was taken out (rocketbox.toml).
+    pub walk_start: String,
+    pub walk_stop: String,
+    pub run_start: String,
+    pub run_stop: String,
+    /// Metres a second the walk and run clips cover on the ground
+    /// (`engine import` reports each clip's `root_motion.speed`).
     pub walk_speed: f32,
     pub run_speed: f32,
-    /// Radians a second the model turns toward where it's going.
+    /// Radians a second the model turns toward where it's asked to go.
     pub turn_rate: f32,
-    /// Seconds a clip change crossfades over.
+    /// Seconds a clip change crossfades over, where it isn't a cut.
     pub fade: f32,
     /// Metres from the body's centre down to the soles: the capsule's
     /// half-height and radius, and rapier's skin.
@@ -83,6 +138,14 @@ struct HikerFields {
     walk: String,
     #[serde(default = "default_run")]
     run: String,
+    #[serde(default = "default_walk_start")]
+    walk_start: String,
+    #[serde(default = "default_walk_stop")]
+    walk_stop: String,
+    #[serde(default = "default_run_start")]
+    run_start: String,
+    #[serde(default = "default_run_stop")]
+    run_stop: String,
     #[serde(default = "default_walk_speed")]
     walk_speed: f32,
     #[serde(default = "default_run_speed")]
@@ -105,6 +168,18 @@ fn default_walk() -> String {
 }
 fn default_run() -> String {
     "run".to_string()
+}
+fn default_walk_start() -> String {
+    "walk_start".to_string()
+}
+fn default_walk_stop() -> String {
+    "walk_stop".to_string()
+}
+fn default_run_start() -> String {
+    "run_start".to_string()
+}
+fn default_run_stop() -> String {
+    "run_stop".to_string()
 }
 fn default_walk_speed() -> f32 {
     1.40
@@ -154,6 +229,10 @@ impl TryFrom<HikerFields> for Hiker {
             idle: f.idle,
             walk: f.walk,
             run: f.run,
+            walk_start: f.walk_start,
+            walk_stop: f.walk_stop,
+            run_start: f.run_start,
+            run_stop: f.run_stop,
             walk_speed: f.walk_speed,
             run_speed: f.run_speed,
             turn_rate: f.turn_rate,
@@ -170,46 +249,99 @@ const STOP: f32 = 0.05;
 const START: f32 = 0.1;
 /// Half the gap around the walk-run midpoint where the gait holds.
 const RUN_BAND: f32 = 0.15;
+/// How far into the walk (seconds) a stop can still begin in step: the
+/// stop's first 0.55 s are the walk's first half-cycle, within 3.5 cm
+/// joint for joint on average (measured on Rocketbox's clips). Later in
+/// the cycle the stop waits for the walk to come round (at most 0.52 s).
+const WALK_STOP_IN_STEP: f32 = 0.55;
+/// The same for the run: its stop matches the run's first 0.05 s only.
+const RUN_STOP_IN_STEP: f32 = 0.05;
+/// The short crossfade into a stop begun in step, over poses within a few
+/// centimetres of each other.
+const STEP_FADE: f32 = 0.1;
 
 impl Hiker {
-    /// The gait for `speed`, given the one it's in: stopping and starting,
-    /// and walking and running, switch a little apart, so a speed on the
-    /// boundary doesn't flicker between clips.
-    pub fn choose(&self, speed: f32) -> Gait {
+    /// What `speed` asks for, given the gait it's in: stopping and
+    /// starting, and walking and running, switch a little apart, so a
+    /// speed on the boundary doesn't flicker between clips.
+    pub fn want(&self, speed: f32) -> Want {
         let middle = 0.5 * (self.walk_speed + self.run_speed);
-        let moving = match self.gait {
-            Gait::Idle => speed > START,
-            _ => speed >= STOP,
+        let moving = if self.gait.moving() {
+            speed >= STOP
+        } else {
+            speed > START
         };
         if !moving {
-            return Gait::Idle;
+            return Want::Stand;
         }
-        let running = match self.gait {
-            Gait::Run => speed > middle - RUN_BAND,
-            _ => speed > middle + RUN_BAND,
+        let running = if self.gait.running() {
+            speed > middle - RUN_BAND
+        } else {
+            speed > middle + RUN_BAND
         };
         if running {
-            Gait::Run
+            Want::Run
         } else {
-            Gait::Walk
+            Want::Walk
+        }
+    }
+
+    /// The clip change, if any, from the current gait toward `want`, with
+    /// the current clip `time` seconds in and `ended` (a start or a stop
+    /// played to its end). Rocketbox's starts end on their loop's first
+    /// frame and its stops on the idle's, so those switches cut.
+    pub fn next(&self, want: Want, time: f32, ended: bool) -> Option<Switch> {
+        let to = |gait, time, fade, sync| {
+            Some(Switch {
+                gait,
+                time,
+                fade,
+                sync,
+            })
+        };
+        let fade = self.fade;
+        match (self.gait, want) {
+            (Gait::Idle, Want::Walk) => to(Gait::WalkStart, 0.0, fade, false),
+            (Gait::Idle, Want::Run) => to(Gait::RunStart, 0.0, fade, false),
+            (Gait::WalkStart | Gait::RunStart, Want::Stand) => to(Gait::Idle, 0.0, fade, false),
+            (Gait::WalkStart, _) if ended => to(Gait::Walk, 0.0, 0.0, false),
+            (Gait::RunStart, _) if ended => to(Gait::Run, 0.0, 0.0, false),
+            (Gait::Walk, Want::Run) => to(Gait::Run, 0.0, fade, true),
+            (Gait::Run, Want::Walk) => to(Gait::Walk, 0.0, fade, true),
+            (Gait::Walk, Want::Stand) if time <= WALK_STOP_IN_STEP => {
+                to(Gait::WalkStop, time, STEP_FADE, false)
+            }
+            (Gait::Run, Want::Stand) if time <= RUN_STOP_IN_STEP => {
+                to(Gait::RunStop, time, STEP_FADE, false)
+            }
+            (Gait::WalkStop | Gait::RunStop, Want::Walk) => to(Gait::Walk, 0.0, fade, false),
+            (Gait::WalkStop | Gait::RunStop, Want::Run) => to(Gait::Run, 0.0, fade, false),
+            (Gait::WalkStop | Gait::RunStop, Want::Stand) if ended => {
+                to(Gait::Idle, 0.0, 0.0, false)
+            }
+            _ => None,
         }
     }
 
     pub fn clip(&self, gait: Gait) -> &str {
         match gait {
             Gait::Idle => &self.idle,
+            Gait::WalkStart => &self.walk_start,
             Gait::Walk => &self.walk,
+            Gait::WalkStop => &self.walk_stop,
+            Gait::RunStart => &self.run_start,
             Gait::Run => &self.run,
+            Gait::RunStop => &self.run_stop,
         }
     }
 
-    /// The clip's playback rate: a moving clip at the body's speed over
-    /// its own, within reason.
+    /// The clip's playback rate: a loop at the asked speed over its own,
+    /// within reason; a start, a stop and the idle as they are.
     pub fn playback(&self, gait: Gait, speed: f32) -> f32 {
         match gait {
-            Gait::Idle => 1.0,
             Gait::Walk => (speed / self.walk_speed).clamp(0.5, 1.25),
             Gait::Run => (speed / self.run_speed).clamp(0.7, 1.25),
+            _ => 1.0,
         }
     }
 }
@@ -230,7 +362,8 @@ fn turn_toward(from: f32, to: f32, step: f32) -> f32 {
 /// Places, turns and animates every `Hiker` from the lowest-id
 /// `FirstPerson` body. Runs after "physics" (this tick's position) and
 /// before "animation" (which samples the clip it writes and poses the
-/// other parts with it).
+/// other parts with it). Reads the clips' lengths from the store; without
+/// one (nothing is sampled then), a start or a stop counts as ended.
 pub fn hiker_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let mut bodies: Vec<_> = args
         .world
@@ -245,27 +378,64 @@ pub fn hiker_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let speed = velocity.length();
     let heading = Vec3::new(velocity.x, 0.0, velocity.y);
 
-    for (_, (hiker, transform, animator)) in args
+    let hikers: Vec<hecs::Entity> = args
         .world
-        .query::<(&mut Hiker, &mut Transform, &mut Animator)>()
+        .query::<(&Hiker, &Transform, &Animator)>()
         .iter()
-    {
-        transform.position = position - Vec3::Y * hiker.feet;
-        if speed > STOP {
-            let (yaw, _, _) = transform.rotation.to_euler(EulerRot::YXZ);
-            let yaw = turn_toward(yaw, facing(heading), hiker.turn_rate * args.dt);
-            transform.rotation = Quat::from_rotation_y(yaw);
-        }
+        .map(|(e, _)| e)
+        .collect();
+    for entity in hikers {
+        let (mut hiker, mut transform, mut animator, motion) = {
+            let mut q = args
+                .world
+                .query_one::<(&Hiker, &Transform, &Animator, Option<&RootMotion>)>(entity)
+                .expect("entity came from a query over these components");
+            let (h, t, a, m) = q.get().expect("entity has them");
+            (h.clone(), *t, a.clone(), m.copied().unwrap_or_default())
+        };
 
-        let gait = hiker.choose(speed);
-        let clip = hiker.clip(gait);
-        if animator.clip != clip {
-            animator.clip = clip.to_string();
-            animator.time = 0.0;
-            animator.fade = hiker.fade;
+        transform.position = position - Vec3::Y * hiker.feet;
+        // The clips' own turn the tick before (ADR-0088), which the pose
+        // is drawn ahead by, then toward where the player's going.
+        let (mut yaw, _, _) = transform.rotation.to_euler(EulerRot::YXZ);
+        yaw += motion.turn;
+        if speed > STOP {
+            yaw = turn_toward(yaw, facing(heading), hiker.turn_rate * args.dt);
         }
-        animator.speed = hiker.playback(gait, speed);
-        hiker.gait = gait;
+        transform.rotation = Quat::from_rotation_y(yaw);
+
+        let named = |e: SystemError| {
+            let label = entity_label(args.world, entity);
+            SystemError::new(e.code, format!("entity {label}'s Hiker: {}", e.message))
+                .with_entity(label)
+        };
+        // A start or a stop has ended once its clock reaches its length.
+        let ended = if hiker.gait.once() {
+            let info = clip_info(args.resources, &animator, &animator.clip).map_err(named)?;
+            info.is_none_or(|c| animator.time >= c.duration)
+        } else {
+            false
+        };
+        let want = hiker.want(speed);
+        if let Some(switch) = hiker.next(want, animator.time, ended) {
+            animator.clip = hiker.clip(switch.gait).to_string();
+            animator.time = switch.time;
+            animator.fade = switch.fade;
+            animator.sync = switch.sync;
+            animator.looping = !switch.gait.once();
+            hiker.gait = switch.gait;
+        }
+        animator.speed = hiker.playback(hiker.gait, speed);
+
+        if let Ok(mut t) = args.world.get::<&mut Transform>(entity) {
+            *t = transform;
+        }
+        if let Ok(mut a) = args.world.get::<&mut Animator>(entity) {
+            *a = animator;
+        }
+        if let Ok(mut h) = args.world.get::<&mut Hiker>(entity) {
+            *h = hiker;
+        }
     }
     Ok(())
 }
@@ -279,6 +449,10 @@ mod tests {
             idle: default_idle(),
             walk: default_walk(),
             run: default_run(),
+            walk_start: default_walk_start(),
+            walk_stop: default_walk_stop(),
+            run_start: default_run_start(),
+            run_stop: default_run_stop(),
             walk_speed: default_walk_speed(),
             run_speed: default_run_speed(),
             turn_rate: default_turn_rate(),
@@ -289,28 +463,90 @@ mod tests {
     }
 
     #[test]
-    fn the_gait_follows_the_speed_with_hysteresis() {
-        assert_eq!(hiker(Gait::Idle).choose(0.08), Gait::Idle);
-        assert_eq!(hiker(Gait::Walk).choose(0.08), Gait::Walk);
-        assert_eq!(hiker(Gait::Walk).choose(0.03), Gait::Idle);
-        assert_eq!(hiker(Gait::Idle).choose(0.13), Gait::Walk);
-        assert_eq!(hiker(Gait::Idle).choose(1.4), Gait::Walk);
+    fn what_the_speed_asks_for_has_hysteresis() {
+        assert_eq!(hiker(Gait::Idle).want(0.08), Want::Stand);
+        assert_eq!(hiker(Gait::Walk).want(0.08), Want::Walk);
+        assert_eq!(hiker(Gait::WalkStart).want(0.08), Want::Walk);
+        assert_eq!(hiker(Gait::WalkStop).want(0.08), Want::Stand);
+        assert_eq!(hiker(Gait::Walk).want(0.03), Want::Stand);
+        assert_eq!(hiker(Gait::Idle).want(0.13), Want::Walk);
+        assert_eq!(hiker(Gait::Idle).want(1.4), Want::Walk);
         // Walk and run switch either side of 2.235 m/s.
-        assert_eq!(hiker(Gait::Walk).choose(2.3), Gait::Walk);
-        assert_eq!(hiker(Gait::Walk).choose(2.4), Gait::Run);
-        assert_eq!(hiker(Gait::Run).choose(2.2), Gait::Run);
-        assert_eq!(hiker(Gait::Run).choose(2.0), Gait::Walk);
-        assert_eq!(hiker(Gait::Idle).choose(3.07), Gait::Run);
-        assert_eq!(hiker(Gait::Run).choose(0.0), Gait::Idle);
+        assert_eq!(hiker(Gait::Walk).want(2.3), Want::Walk);
+        assert_eq!(hiker(Gait::Walk).want(2.4), Want::Run);
+        assert_eq!(hiker(Gait::Run).want(2.2), Want::Run);
+        assert_eq!(hiker(Gait::Run).want(2.0), Want::Walk);
+        assert_eq!(hiker(Gait::Idle).want(3.07), Want::Run);
+        assert_eq!(hiker(Gait::Run).want(0.0), Want::Stand);
     }
 
     #[test]
-    fn moving_clips_play_at_the_bodys_pace() {
+    fn starts_lead_into_the_loops_and_stops_into_the_idle() {
+        let gait = |h: Hiker, want, time, ended| h.next(want, time, ended).map(|s| s.gait);
+        assert_eq!(
+            gait(hiker(Gait::Idle), Want::Walk, 3.0, false),
+            Some(Gait::WalkStart)
+        );
+        assert_eq!(
+            gait(hiker(Gait::Idle), Want::Run, 3.0, false),
+            Some(Gait::RunStart)
+        );
+        assert_eq!(gait(hiker(Gait::Idle), Want::Stand, 3.0, false), None);
+        // A start plays to its end, then the loop from its top, cut.
+        assert_eq!(gait(hiker(Gait::WalkStart), Want::Walk, 0.5, false), None);
+        let into_walk = hiker(Gait::WalkStart)
+            .next(Want::Walk, 0.967, true)
+            .unwrap();
+        assert_eq!(
+            (into_walk.gait, into_walk.time, into_walk.fade),
+            (Gait::Walk, 0.0, 0.0)
+        );
+        assert_eq!(
+            gait(hiker(Gait::RunStart), Want::Run, 0.633, true),
+            Some(Gait::Run)
+        );
+        // Let go during a start: back to the idle.
+        assert_eq!(
+            gait(hiker(Gait::WalkStart), Want::Stand, 0.2, false),
+            Some(Gait::Idle)
+        );
+        // Walk and run cross in step.
+        let up = hiker(Gait::Walk).next(Want::Run, 0.4, false).unwrap();
+        assert!(up.sync && up.gait == Gait::Run && up.fade > 0.0);
+        assert!(hiker(Gait::Run).next(Want::Walk, 0.4, false).unwrap().sync);
+        // A stop begins in step: early in the walk at the walk's time,
+        // late in it once the walk comes round.
+        let stop = hiker(Gait::Walk).next(Want::Stand, 0.3, false).unwrap();
+        assert_eq!(
+            (stop.gait, stop.time, stop.sync),
+            (Gait::WalkStop, 0.3, false)
+        );
+        assert_eq!(gait(hiker(Gait::Walk), Want::Stand, 0.8, false), None);
+        assert_eq!(gait(hiker(Gait::Run), Want::Stand, 0.4, false), None);
+        assert_eq!(
+            gait(hiker(Gait::Run), Want::Stand, 0.01, false),
+            Some(Gait::RunStop)
+        );
+        // A stop plays to its end, then the idle, cut; asked to go again,
+        // it walks.
+        assert_eq!(gait(hiker(Gait::WalkStop), Want::Stand, 1.0, false), None);
+        let idle = hiker(Gait::WalkStop).next(Want::Stand, 2.0, true).unwrap();
+        assert_eq!((idle.gait, idle.fade), (Gait::Idle, 0.0));
+        assert_eq!(
+            gait(hiker(Gait::RunStop), Want::Walk, 0.5, false),
+            Some(Gait::Walk)
+        );
+        assert!(Gait::WalkStop.once() && !Gait::Walk.once() && !Gait::Idle.once());
+    }
+
+    #[test]
+    fn loops_play_at_the_asked_pace() {
         let h = hiker(Gait::Walk);
         assert_eq!(h.playback(Gait::Walk, 1.4), 1.0);
         assert_eq!(h.playback(Gait::Walk, 0.2), 0.5);
         assert!((h.playback(Gait::Run, 3.07) - 1.0).abs() < 1e-6);
         assert_eq!(h.playback(Gait::Idle, 0.0), 1.0);
+        assert_eq!(h.playback(Gait::WalkStart, 0.3), 1.0);
     }
 
     #[test]
@@ -330,8 +566,8 @@ mod tests {
         let json = |extra: &str| format!(r#"{{"idle": "i"{extra}}}"#);
         let hiker = serde_json::from_str::<Hiker>(&json("")).unwrap();
         assert_eq!(
-            (&*hiker.idle, &*hiker.walk, &*hiker.run),
-            ("i", "walk", "run")
+            (&*hiker.idle, &*hiker.walk, &*hiker.run, &*hiker.walk_stop),
+            ("i", "walk", "run", "walk_stop")
         );
         for (extra, field) in [
             (r#", "fade": 0.0"#, "fade"),

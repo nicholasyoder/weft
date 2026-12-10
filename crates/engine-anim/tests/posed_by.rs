@@ -44,6 +44,7 @@ fn store(name: &str) -> (PathBuf, String, BTreeMap<String, String>) {
             }),
             scale: None,
         }],
+        root_motion: None,
     };
     let skeleton = store.put(&skeleton::encode(&skeleton).unwrap()).unwrap();
     let hash = store.put(&animation::encode(&clip).unwrap()).unwrap();

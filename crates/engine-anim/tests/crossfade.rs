@@ -37,6 +37,7 @@ fn clip(to: f32) -> AnimationClip {
             }),
             scale: None,
         }],
+        root_motion: None,
     }
 }
 

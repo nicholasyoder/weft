@@ -5,11 +5,12 @@
 //!
 //! Stepping the scene reads the ground's heightmap (ADR-0070) and the
 //! hiker's clips from a store, so each run gets one holding the trail's
-//! committed heightmap and the fixture store's skeleton and walk clip
-//! (`tests/fixtures/store`). The idle clip the hiker stands in is 1.46 MB
-//! (hiker P13), too big for a fixture, so the commands that step run a
-//! copy of the scene, written per test binary, whose `idle` is the walk:
-//! the hiker walks on the spot. Everything else is the real scene.
+//! committed heightmap and the fixture store's skeleton and walk, walk
+//! start and walk stop clips (`tests/fixtures/store`). The idle clip the
+//! hiker stands in is 1.46 MB (hiker P13), too big for a fixture, so the
+//! commands that step run a copy of the scene, written per test binary,
+//! whose `idle` is the walk: standing, the hiker walks off, carried by
+//! the clip (ADR-0088). Everything else is the real scene.
 
 use std::path::{Path, PathBuf};
 
@@ -22,8 +23,11 @@ use serde_json::{json, Map, Value};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/hiker.toml");
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store");
-const IDLE: &str = "ddeb0b91753e6122206e5cabe3d83079b1eb4e94af6694dca9b4990abec1f304";
-const WALK: &str = "a9fd6cfefd54c91bec7c78e7cb42fcc7726c0acbdbc51709de26b1ca58f78461";
+const IDLE: &str = "bc3a682f283acb412855e194b846d34187834330e6133ea5d183217cce8ba596";
+const WALK: &str = "14e569ced992b94ed5480a6656bf25c5adb0383547ba139be5b359937a29a14d";
+const SKELETON: &str = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08";
+const WALK_START: &str = "fd81f5f2923d586f18bae8e22bc2496d77ff26fc3d0bd67e0bdb35fbee455684";
+const WALK_STOP: &str = "137ba95d734928b2f9d66dd936672bf9c1d66d3e5832b95d56cbe6a0ad532a5a";
 
 fn scratch() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -42,10 +46,7 @@ fn store() -> &'static str {
         let store = engine_assets::AssetStore::new(&dir);
         let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
         engine_assets::import_heightmap(&png, &store).unwrap();
-        for hash in [
-            "c6e726a44d61bd0462ca6ca013cab6de4b24ebc7c2de2ebb07016660873ec881",
-            WALK,
-        ] {
+        for hash in [SKELETON, WALK, WALK_START, WALK_STOP] {
             let shard = dir.join(&hash[..2]);
             std::fs::create_dir_all(&shard).unwrap();
             std::fs::copy(
@@ -147,6 +148,17 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
         "the copy's idle is the walk"
     );
     assert_eq!(animator["clips"].as_object().unwrap().len(), 14);
+    // The clips carry the player's capsule (ADR-0088): the animator
+    // leaves its motion, which the capsule is moved by.
+    assert_eq!(animator["root_motion"], "controller");
+    assert_eq!(player["MovedBy"]["animator"], "hiker/body");
+    let motion = &hiker["RootMotion"];
+    let forward = vec3(&motion["translation"]);
+    let step = forward[0].hypot(forward[2]) * 60.0;
+    assert!(
+        (0.5..2.5).contains(&step),
+        "the copy's idle walks: {motion}"
+    );
     for part in ["body", "head", "hair"] {
         let c = &named(&world, &format!("hiker/{part}"))["components"];
         assert_eq!(c["ScenePrefab"], "hiker");
@@ -290,9 +302,9 @@ fn the_hillside_is_the_trails() {
     }
 }
 
-/// The fixture store holds the skeleton and the walk clip, the hashes the
-/// scene plays, and nothing else, so a re-imported hiker with new hashes
-/// fails here first.
+/// The fixture store holds the skeleton and the walk, walk start and walk
+/// stop clips, the hashes the scene plays, and nothing else, so a
+/// re-imported hiker with new hashes fails here first.
 #[test]
 fn the_fixture_store_holds_the_skeleton_and_the_walk() {
     let scene = std::fs::read_to_string(SCENE).unwrap();
@@ -307,8 +319,11 @@ fn the_fixture_store_holds_the_skeleton_and_the_walk() {
             files += 1;
         }
     }
-    assert_eq!(files, 2);
+    assert_eq!(files, 4);
     assert!(scene.contains(&format!("walk = \"{WALK}\"")));
+    assert!(scene.contains(&format!("walk_start = \"{WALK_START}\"")));
+    assert!(scene.contains(&format!("walk_stop = \"{WALK_STOP}\"")));
+    assert!(scene.contains(&format!("skeleton = \"{SKELETON}\"")));
     assert!(scene.contains(&format!("idle = \"{IDLE}\"")));
 }
 

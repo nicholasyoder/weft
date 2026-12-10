@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine_assets::animation::AnimationClip;
+use engine_assets::animation::{AnimationClip, GroundMotion};
 use engine_assets::skeleton::Skeleton;
 use engine_assets::{animation, skeleton, AssetError, AssetStore};
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, JointPalette, Transform};
 
-use crate::components::{Animator, ClipTime, Fading, PosedBy};
+use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 use crate::sampling;
 
 /// Lazily-decoded skeleton/clip data, held in a `Sim`'s `Resources` bag —
@@ -131,6 +131,20 @@ pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
             }
         }
     }
+    if let Some(motion) = &clip.root_motion {
+        let keys = &motion.keys;
+        if keys.times.is_empty()
+            || keys.values.len() != keys.times.len()
+            || keys.times.iter().any(|t| !t.is_finite())
+            || keys.times.windows(2).any(|w| w[1] < w[0])
+            || keys.values.iter().flatten().any(|v| !v.is_finite())
+        {
+            return fail(
+                "its root motion isn't keys of finite values at finite, non-decreasing times"
+                    .to_string(),
+            );
+        }
+    }
     Ok(())
 }
 
@@ -153,16 +167,39 @@ pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
 /// case. A clip name the `Animator`'s set doesn't have is
 /// `ANIMATION_UNKNOWN_CLIP`, a `PosedBy` naming no animator
 /// `ANIMATION_UNKNOWN_ANIMATOR`, either way with the entity named.
+///
+/// With `Animator.root_motion` on (ADR-0088), the clips' ground motion
+/// over the tick (blended across a crossfade, accumulated across a loop's
+/// wrap, scaled by `speed`) is taken out of the pose and moves the
+/// entity's `Transform` (`"transform"`), or is left in its `RootMotion`
+/// with the pose drawn ahead by it (`"controller"`) for a `MovedBy` body's
+/// controller to move by next tick. A clip stored without its ground
+/// motion is then `ANIMATION_NO_ROOT_MOTION`.
 pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     if let Some(assets_dir) = args.resources.get::<AssetsDir>() {
         let store = AssetStore::new(assets_dir.0.clone());
         let cache = args.resources.get_or_insert_with(AnimCache::default);
         sample_all(args.world, cache, &store, args.dt)?;
+    } else {
+        // Nothing plays, so nothing moves: no `RootMotion` is left for a
+        // body to keep moving by (ADR-0088).
+        let stale: Vec<hecs::Entity> = args
+            .world
+            .query::<&RootMotion>()
+            .with::<&Animator>()
+            .iter()
+            .map(|(e, _)| e)
+            .collect();
+        for entity in stale {
+            let _ = args.world.remove_one::<RootMotion>(entity);
+        }
     }
     follow(args.world)
 }
 
-/// Samples every `Animator` once and writes its entity's `JointPalette`.
+/// Samples every `Animator` once and writes its entity's `JointPalette`,
+/// and with root motion on (ADR-0088) moves its `Transform` or leaves the
+/// motion in its `RootMotion`.
 fn sample_all(
     world: &mut hecs::World,
     cache: &mut AnimCache,
@@ -191,7 +228,7 @@ fn sample_all(
             )
             .with_entity(label)
         };
-        let matrices = {
+        let (matrices, motion, mode) = {
             let mut animator = world.get::<&mut Animator>(entity).expect(
                 "entity came from a query over &Animator taken moments ago on this same world",
             );
@@ -200,13 +237,41 @@ fn sample_all(
             let hash = animator.clip_hash(&animator.clip).map_err(unknown_clip)?;
             let clip = cache.clip(store, hash).map_err(named)?;
             let skeleton = cache.skeleton(store, &animator.skeleton).map_err(named)?;
+            let mode = animator.root_motion;
+            let moving = mode != RootMotionMode::Off;
+            let no_motion = |name: &str| {
+                let label = label();
+                SystemError::new(
+                    "ANIMATION_NO_ROOT_MOTION",
+                    format!(
+                        "entity {label}'s Animator has root_motion = \"{}\", but its clip \
+                         '{name}' was stored without its ground motion (imported before \
+                         root motion was); import it again",
+                        serde_json::to_value(mode)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_default()
+                    ),
+                )
+                .with_entity(label)
+            };
+            if moving && clip.root_motion.is_none() {
+                return Err(no_motion(&animator.clip));
+            }
 
             // A changed `clip` (ADR-0061): with a fade, the clip it was
             // playing becomes the outgoing side of a crossfade, from where
             // it was; without one, it's a cut. A clip changed again mid-fade
-            // starts a fresh fade from the one that was fading in.
+            // starts a fresh fade from the one that was fading in. With
+            // `sync` the new clip starts at the old one's phase (ADR-0088).
             if let Some(sampled) = &animator.sampled {
                 if sampled.clip != animator.clip {
+                    if animator.sync {
+                        let hash = animator.clip_hash(&sampled.clip).map_err(unknown_clip)?;
+                        let old = cache.clip(store, hash).map_err(named)?;
+                        let phase = sampled.time / old.duration.max(f32::EPSILON);
+                        animator.time = phase * clip.duration;
+                    }
                     animator.fading = (animator.fade > 0.0).then(|| Fading {
                         clip: sampled.clip.clone(),
                         time: sampled.time,
@@ -220,6 +285,11 @@ fn sample_all(
             } else {
                 0.0
             };
+            let to_motion = clip
+                .root_motion
+                .as_ref()
+                .filter(|_| moving)
+                .map(|m| motion_over(m, clip.duration, animator.time, step, animator.looping));
             animator.time = advance(animator.time, step, clip.duration, animator.looping);
 
             let mut outgoing = None;
@@ -227,7 +297,21 @@ fn sample_all(
                 let hash = animator.clip_hash(&fading.clip).map_err(unknown_clip)?;
                 outgoing = Some(cache.clip(store, hash).map_err(named)?);
             }
+            let mut from_motion = None;
             if let (Some(fading), Some(from)) = (&mut animator.fading, &outgoing) {
+                if moving {
+                    let m = from
+                        .root_motion
+                        .as_ref()
+                        .ok_or_else(|| no_motion(&fading.clip))?;
+                    from_motion = Some(motion_over(
+                        m,
+                        from.duration,
+                        fading.time,
+                        step,
+                        animator.looping,
+                    ));
+                }
                 fading.time = advance(fading.time, step, from.duration, animator.looping);
                 fading.elapsed += dt;
             }
@@ -244,28 +328,248 @@ fn sample_all(
                 time: animator.time,
             });
 
-            match (&animator.fading, outgoing) {
+            let blend = match (&animator.fading, outgoing) {
                 (Some(fading), Some(from)) => {
                     let t = (fading.elapsed / animator.fade).clamp(0.0, 1.0);
                     // Smoothstep: the fade eases in and out of both poses.
                     let weight = t * t * (3.0 - 2.0 * t);
-                    sampling::sample_blend(
-                        &skeleton,
-                        (&from, fading.time),
-                        (&clip, animator.time),
-                        weight,
-                    )
+                    Some((from, fading.time, weight))
                 }
-                _ => sampling::sample(&skeleton, &clip, animator.time),
-            }
+                _ => None,
+            };
+            let motion = match (to_motion, from_motion, &blend) {
+                (Some(to), Some(from), Some((_, _, weight))) => from.lerp(to, *weight),
+                (Some(to), _, _) => to,
+                _ => GroundMotion::IDENTITY,
+            };
+            let matrices = match (mode, blend) {
+                (RootMotionMode::Off, Some((from, from_time, weight))) => sampling::sample_blend(
+                    &skeleton,
+                    (&from, from_time),
+                    (&clip, animator.time),
+                    weight,
+                ),
+                (RootMotionMode::Off, None) => sampling::sample(&skeleton, &clip, animator.time),
+                (_, blend) => {
+                    // With a controller, the pose is drawn ahead of the
+                    // entity by the motion it'll be moved by next tick.
+                    let offset = if mode == RootMotionMode::Controller {
+                        motion
+                    } else {
+                        GroundMotion::IDENTITY
+                    };
+                    let from = blend
+                        .as_ref()
+                        .map(|(from, time, weight)| ((&**from, *time), *weight));
+                    sampling::sample_moving(&skeleton, (&clip, animator.time), from, offset)
+                }
+            };
+            (matrices, motion, mode)
         };
 
         let palette = JointPalette {
             matrices: matrices.into_iter().map(|m| m.to_cols_array_2d()).collect(),
         };
         let _ = world.insert_one(entity, palette);
+        apply_root_motion(world, entity, mode, motion);
     }
     Ok(())
+}
+
+/// What the animator's tick of ground motion does to its entity
+/// (ADR-0088): with `transform`, moves it; with `controller`, leaves it in
+/// `RootMotion`, in world terms, for a body's controller; with `off`, takes
+/// away a `RootMotion` left from before, so nothing moves by a stale one.
+fn apply_root_motion(
+    world: &mut hecs::World,
+    entity: hecs::Entity,
+    mode: RootMotionMode,
+    motion: GroundMotion,
+) {
+    if mode == RootMotionMode::Off {
+        if world.get::<&RootMotion>(entity).is_ok() {
+            let _ = world.remove_one::<RootMotion>(entity);
+        }
+        return;
+    }
+    let Ok(transform) = world.get::<&Transform>(entity).map(|t| *t) else {
+        return;
+    };
+    let delta = RootMotion {
+        translation: transform.rotation * (transform.scale * motion.translation()),
+        turn: motion.yaw,
+    };
+    if mode == RootMotionMode::Transform {
+        let moved = Transform {
+            position: transform.position + delta.translation,
+            rotation: (transform.rotation * motion.rotation()).normalize(),
+            scale: transform.scale,
+        };
+        set(world, entity, moved);
+    }
+    set(world, entity, delta);
+}
+
+/// The ground motion a clip makes over `step` seconds of its clock from
+/// `time` (ADR-0088): `R(from)⁻¹ · C^n · R(to)`, where `R` is its motion
+/// since its start, `C` one whole loop and `n` how many times the clock
+/// wrapped. Writing `time` never moves anything: the motion starts from
+/// wherever the clock is.
+fn motion_over(
+    motion: &engine_assets::animation::RootMotion,
+    duration: f32,
+    time: f32,
+    step: f32,
+    looping: bool,
+) -> GroundMotion {
+    let d = duration.max(f32::EPSILON);
+    let to = advance(time, step, duration, looping);
+    let (from, wraps) = if looping {
+        let from = time.rem_euclid(d);
+        let laps = |a: f32, b: f32| ((a - b) / d).round() as i64;
+        (from, laps(time + step, to) - laps(time, from))
+    } else {
+        (time.clamp(0.0, d), 0)
+    };
+    motion
+        .sample(from)
+        .inverse()
+        .then(motion.cycle().repeated(wraps))
+        .then(motion.sample(to))
+}
+
+/// What a clip in an `Animator`'s set is (ADR-0088): its length, and the
+/// ground motion it carries from start to end. The hook a controller reads
+/// a clip's speed from, to drive the body from the clip or the clip from
+/// the body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipInfo {
+    /// Seconds.
+    pub duration: f32,
+    /// In the skeleton's space (before the entity's `Transform`); `None`
+    /// for a clip stored before root motion was.
+    pub root_motion: Option<GroundMotion>,
+}
+
+impl ClipInfo {
+    /// Metres a second over the ground, start to end, in the skeleton's
+    /// units: how fast the clip carries the body at speed 1.
+    pub fn ground_speed(&self) -> Option<f32> {
+        let m = self.root_motion?;
+        Some(m.translation().length() / self.duration.max(f32::EPSILON))
+    }
+}
+
+/// The clip named `name` in `animator`'s set, read from the store (and
+/// cached, like the animation system's own reads). `None` without an
+/// `AssetsDir`, where nothing is sampled either. Fails with
+/// `ANIMATION_UNKNOWN_CLIP` for a name not in the set, or the asset's own
+/// error; neither names an entity, which the caller adds.
+pub fn clip_info(
+    resources: &mut engine_core::Resources,
+    animator: &Animator,
+    name: &str,
+) -> Result<Option<ClipInfo>, SystemError> {
+    let Some(assets_dir) = resources.get::<AssetsDir>() else {
+        return Ok(None);
+    };
+    let store = AssetStore::new(assets_dir.0.clone());
+    let hash = animator
+        .clip_hash(name)
+        .map_err(|why| SystemError::new("ANIMATION_UNKNOWN_CLIP", format!("the Animator {why}")))?;
+    let cache = resources.get_or_insert_with(AnimCache::default);
+    let clip = cache.clip(&store, hash)?;
+    Ok(Some(ClipInfo {
+        duration: clip.duration,
+        root_motion: clip.root_motion.as_ref().map(|m| m.cycle()),
+    }))
+}
+
+/// The ground motion that moves `body` this tick (ADR-0088): `None` when
+/// it has no [`MovedBy`], else the `RootMotion` its animator left last
+/// tick (zero before the animator's first tick). Fails with
+/// `ANIMATION_UNKNOWN_ANIMATOR` when the name matches no entity with an
+/// `Animator` (or two), and `ANIMATION_ROOT_MOTION_MODE` when that
+/// animator's `root_motion` isn't `"controller"`, both naming `body`.
+pub fn moved_by(
+    world: &hecs::World,
+    body: hecs::Entity,
+) -> Result<Option<RootMotion>, SystemError> {
+    let Ok(name) = world.get::<&MovedBy>(body).map(|m| m.animator.clone()) else {
+        return Ok(None);
+    };
+    let leader = animator_named(world, &animators_by_name(world), &name, body, "MovedBy")?;
+    let mode = world
+        .get::<&Animator>(leader)
+        .map(|a| a.root_motion)
+        .unwrap_or_default();
+    if mode != RootMotionMode::Controller {
+        let label = entity_label(world, body);
+        return Err(SystemError::new(
+            "ANIMATION_ROOT_MOTION_MODE",
+            format!(
+                "entity {label}'s MovedBy names animator '{name}', whose root_motion is \
+                 \"{}\", not \"controller\": set it to \"controller\" so its motion is \
+                 left for this body to move by",
+                serde_json::to_value(mode)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default()
+            ),
+        )
+        .with_entity(label));
+    }
+    Ok(Some(
+        world
+            .get::<&RootMotion>(leader)
+            .map(|m| *m)
+            .unwrap_or_default(),
+    ))
+}
+
+/// Animators by the name `inspect` gives them; `None` for a name two
+/// share.
+fn animators_by_name(world: &hecs::World) -> HashMap<String, Option<hecs::Entity>> {
+    let animators: Vec<hecs::Entity> = world
+        .query::<&Animator>()
+        .iter()
+        .map(|(entity, _)| entity)
+        .collect();
+    let mut by_name: HashMap<String, Option<hecs::Entity>> = HashMap::new();
+    for entity in animators {
+        by_name
+            .entry(entity_label(world, entity))
+            .and_modify(|e| *e = None)
+            .or_insert(Some(entity));
+    }
+    by_name
+}
+
+/// The animator `follower`'s `component` (`PosedBy`, `MovedBy`) names, or
+/// `ANIMATION_UNKNOWN_ANIMATOR` naming the follower.
+fn animator_named(
+    world: &hecs::World,
+    by_name: &HashMap<String, Option<hecs::Entity>>,
+    name: &str,
+    follower: hecs::Entity,
+    component: &str,
+) -> Result<hecs::Entity, SystemError> {
+    match by_name.get(name) {
+        Some(Some(leader)) => Ok(*leader),
+        found => {
+            let label = entity_label(world, follower);
+            let why = if found.is_some() {
+                "more than one entity with an Animator has that name"
+            } else {
+                "no entity with an Animator has that name"
+            };
+            Err(SystemError::new(
+                "ANIMATION_UNKNOWN_ANIMATOR",
+                format!("entity {label}'s {component} names animator '{name}', but {why}"),
+            )
+            .with_entity(label))
+        }
+    }
 }
 
 /// Every `PosedBy` entity takes its animator's `Transform` and
@@ -280,38 +584,9 @@ fn follow(world: &mut hecs::World) -> Result<(), SystemError> {
     if followers.is_empty() {
         return Ok(());
     }
-    // Animators by the name `inspect` gives them; `None` for a name two
-    // share.
-    let animators: Vec<hecs::Entity> = world
-        .query::<&Animator>()
-        .iter()
-        .map(|(entity, _)| entity)
-        .collect();
-    let mut by_name: HashMap<String, Option<hecs::Entity>> = HashMap::new();
-    for entity in animators {
-        by_name
-            .entry(entity_label(world, entity))
-            .and_modify(|e| *e = None)
-            .or_insert(Some(entity));
-    }
-
+    let by_name = animators_by_name(world);
     for (follower, name) in followers {
-        let leader = match by_name.get(&name) {
-            Some(Some(leader)) => *leader,
-            found => {
-                let label = entity_label(world, follower);
-                let why = if found.is_some() {
-                    "more than one entity with an Animator has that name"
-                } else {
-                    "no entity with an Animator has that name"
-                };
-                return Err(SystemError::new(
-                    "ANIMATION_UNKNOWN_ANIMATOR",
-                    format!("entity {label}'s PosedBy names animator '{name}', but {why}"),
-                )
-                .with_entity(label));
-            }
-        };
+        let leader = animator_named(world, &by_name, &name, follower, "PosedBy")?;
         let transform = world.get::<&Transform>(leader).ok().map(|t| *t);
         let palette = world
             .get::<&JointPalette>(leader)
@@ -372,6 +647,7 @@ mod tests {
                 rotation: Some(Keyframes { times, values }),
                 scale: None,
             }],
+            root_motion: None,
         }
     }
 

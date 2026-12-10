@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M0 signed off on 2026-12-10 after the user's play-test of the release build (`cargo run --release -p hiker`): "looks pretty good". Next is M1, blocked on the engine items listed under it (`/ROADMAP.md`, "Hiker M1 blockers"); the first, one animator and clips by name, is done (phase 94).
+**Now:** M0 signed off on 2026-12-10 after the user's play-test of the release build (`cargo run --release -p hiker`): "looks pretty good". Next is M1, blocked on the engine items listed under it (`/ROADMAP.md`, "Hiker M1 blockers"); one animator and clips by name (phase 94) and root motion (phase 95) are done.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -40,13 +40,13 @@ Walking, running, starting, stopping and turning look like a person doing them: 
 
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M1 blockers"):
 - [x] One animator per skeleton (P2), and clips by name (P3) (phase 94, ADR-0087)
-- [ ] Root motion (P1)
+- [x] Root motion (P1), and phase-matched switching between loops (P4) (phase 95, ADR-0088)
 - [ ] A third-person controller and camera in the engine, with a shape-cast in physics and Lua (P9, P11, P14, P18)
 - [ ] Input in recordings, so a walk renders and tests headless (P15)
 - [ ] Mouse scroll, for the camera's distance (P12)
 - [ ] Why the raised view costs twice the trail's frame (P16)
 
-Game-side: the controller and camera moved onto the engine's; the start, stop and turn clips played from the gait choice.
+Game-side: the controller and camera moved onto the engine's; the start, stop and turn clips played from the gait choice. Done for starts and stops (phase 95): the capsule `MovedBy` the animator, `Hiker` choosing walk_start/run_start, the loops (walk ↔ run in step) and walk_stop/run_stop begun in step, cut to the idle when they end; turns are M2.
 
 ### M2 — On the slope (proposed)
 
@@ -72,10 +72,10 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 
 | ID | Found | Pain point | Sev | Triage |
 |---|---|---|---|---|
-| P1 | M0 | No root motion. Rocketbox's locomotion carries the body over the ground (walk 1.50 m a cycle, run 2.36 m, walk_start 0.61 m, walk_stop 1.39 m, the turns 90° and 180°), and the engine can only play a clip in place, so the asset hook takes the motion out and prints it for the game to apply. Walk and run loop cleanly at a matching capsule speed, but anything that changes speed or heading slides: a start or a stop from the speed curve, and turning on the spot is the model spun at 9 rad/s with the idle playing (the turn clips take 2.2–2.4 s and aren't used). | high | engine → root motion (hiker M1; turns in M2) |
+| P1 | M0 | No root motion. Rocketbox's locomotion carries the body over the ground (walk 1.50 m a cycle, run 2.36 m, walk_start 0.61 m, walk_stop 1.39 m, the turns 90° and 180°), and the engine can only play a clip in place, so the asset hook takes the motion out and prints it for the game to apply. Walk and run loop cleanly at a matching capsule speed, but anything that changes speed or heading slides: a start or a stop from the speed curve, and turning on the spot is the model spun at 9 rad/s with the idle playing (the turn clips take 2.2–2.4 s and aren't used). | high | engine → root motion: **done for walk, run, starts and stops** (phase 95, ADR-0088; the clips carry the capsule through the character physics, ~97.5% of their motion on the trail); turning on the spot from the turn clips is M2 |
 | P2 | M0 | One character is three entities, each with its own `Animator` on the same skeleton (the import makes a part per mesh and the Rocketbox mesh has three materials). Every clip switch is written three times, the pose is sampled three times a tick (3 × 80 joints), and the game's `Hiker` component is repeated on every part. Nothing stops the parts drifting apart if one is written differently. | high | **closed** (engine [ADR-0087](../../docs/decisions/0087-one-animator-per-skeleton-and-clips-by-name.md); game 2026-12-10): the prefab's one `Animator` is on the body, the head and hair are `PosedBy` it (its pose and `Transform`, sampled once a tick), and `Hiker` is on the body alone |
 | P3 | M0 | Clips are referenced by hash. The import's fragment lists them by name in a comment, repeated once per part (14 lines × 3); the scene copies them into its own comment and into `Hiker`'s `idle`/`walk`/`run`. A re-export with new hashes means editing them by hand. | med | **closed** (engine [ADR-0087](../../docs/decisions/0087-one-animator-per-skeleton-and-clips-by-name.md); game 2026-12-10): `Animator.clips` holds the import's 14 clips by name, pasted from `engine import --prefab hiker`; `clip` and `Hiker`'s `idle`/`walk`/`run` are names |
-| P4 | M0 | Animation is one clip at a time and a two-way crossfade. No phase matching (walk → run starts the run from frame 0 whatever foot is down), no blend by speed between walk and run, no layers or additive clips, no state machine, no events (end of a clip, a foot down), so a start or stop clip can't hand over when it ends. | high | engine → state machine, layers, sync and events (hiker M3; phase-matched switching with M1's root motion if it's cheap) |
+| P4 | M0 | Animation is one clip at a time and a two-way crossfade. No phase matching (walk → run starts the run from frame 0 whatever foot is down), no blend by speed between walk and run, no layers or additive clips, no state machine, no events (end of a clip, a foot down), so a start or stop clip can't hand over when it ends. | high | engine → state machine, layers, sync groups and events (hiker M3); phase-matched switching between loops is done (`Animator.sync`, phase 95), and the hiker hands a start or stop over by its length (`clip_info`) |
 | P5 | M0 | No foot IK. On the trail's ~28% steepest slope, with a stride of ~0.7 m, the uphill foot of a stance sinks ~10 cm into the ground and the downhill one floats ~10 cm; the capsule's round bottom also stands ~1 cm high there. On the gentle start it's barely visible. | high | engine → foot IK on terrain (hiker M2) |
 | P6 | M0 | Nothing attaches to a joint: no way to put a backpack on the spine, a hat on the head or a pole in the hand and have it follow the pose. | med | engine → attachments (hiker M3) |
 | P7 | M0 | No skinned levels of detail (`--lod` skips skinned parts), and textures go into the store at their source size: seven 2,048² maps, 37.8 MB of PNG in the store and ~150 MB of uncompressed RGBA8 on the GPU with mips, for a 7,836-triangle character usually 5 m away. The meshes themselves are 72 KB. | med | engine → skinned LOD, texture size at import (hiker M4) |

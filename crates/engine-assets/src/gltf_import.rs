@@ -3,7 +3,7 @@ use std::path::Path;
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 
-use crate::animation::{AnimationClip, JointTrack, Keyframes};
+use crate::animation::{AnimationClip, GroundMotion, JointTrack, Keyframes, RootMotion};
 use crate::error::AssetError;
 use crate::mesh::{self, MeshData};
 use crate::skeleton::{self, Joint, Skeleton, Trs};
@@ -311,6 +311,9 @@ pub struct ImportedClip {
     pub hash: String,
     /// Seconds: its last keyframe's time.
     pub duration: f32,
+    /// The ground motion it carries from start to end (ADR-0088), in the
+    /// skeleton's space: `None` without a joint to take it from.
+    pub root_motion: Option<GroundMotion>,
 }
 
 /// Imports every mesh primitive reachable from a glTF file's default scene
@@ -406,11 +409,14 @@ pub fn import_gltf_with(
 
             let names = crate::naming::clip_names(&document);
             for (animation, name) in document.animations().zip(names) {
-                let clip = build_animation_clip(&animation, &buffers, &ordering, &label)?;
+                let mut clip = build_animation_clip(&animation, &buffers, &ordering, &label)?;
+                // The clip's ground motion (ADR-0088), from its root joint.
+                clip.root_motion = RootMotion::extract(&clip, &skeleton);
                 clips.push(ImportedClip {
                     name,
                     hash: store.put(&crate::animation::encode(&clip)?)?,
                     duration: clip.duration,
+                    root_motion: clip.root_motion.as_ref().map(RootMotion::cycle),
                 });
             }
             skin_ordering = Some(ordering);
@@ -1280,6 +1286,7 @@ fn build_animation_clip(
     Ok(AnimationClip {
         duration,
         tracks: tracks_sorted_by_joint(tracks),
+        root_motion: None,
     })
 }
 

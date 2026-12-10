@@ -326,10 +326,31 @@ fn animator_tables(out: &mut String, c: &str, imported: &engine_assets::Imported
     ));
     for clip in &imported.clips {
         out.push_str(&format!(
-            "{} = \"{}\"  # {:.3} s\n",
-            clip.name, clip.hash, clip.duration
+            "{} = \"{}\"  # {:.3} s{}\n",
+            clip.name,
+            clip.hash,
+            clip.duration,
+            motion_note(clip.root_motion)
         ));
     }
+}
+
+/// What a clip's comment says of its ground motion (ADR-0088): how far
+/// it moves and turns start to end, when it does.
+fn motion_note(motion: Option<engine_assets::animation::GroundMotion>) -> String {
+    let Some(m) = motion else {
+        return String::new();
+    };
+    let distance = m.x.hypot(m.z);
+    let degrees = m.yaw.to_degrees();
+    let mut note = String::new();
+    if distance >= 0.005 {
+        note.push_str(&format!(", moves {distance:.2} m"));
+    }
+    if degrees.abs() >= 0.5 {
+        note.push_str(&format!(", turns {degrees:.0}°"));
+    }
+    note
 }
 
 pub(crate) fn texture_fragment(hash: &str) -> String {

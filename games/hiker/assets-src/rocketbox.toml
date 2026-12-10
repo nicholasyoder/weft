@@ -13,10 +13,11 @@
 #
 # Clips are Rocketbox's male set on the same Biped rig. Rocketbox ships
 # locomotion only with root motion (`all_animations_max_motextr_xy`, turns
-# in `..._xyz`); idles are in `..._static`. The hook takes every clip in
-# place (tools/asset-fetch/rigs/rocketbox.py) and prints each one's root
-# motion; per clip: its source, seconds, and the ground motion taken out
-# (the game's to apply). Loops (idle, idle_look, walk, run) close; every
+# in `..._xyz`); idles are in `..._static`. The hook (tools/asset-fetch/
+# rigs/rocketbox.py) keeps it on a `root` joint it adds as the pelvis's
+# parent, keyed with the MotionExtractionHelper's ground track, and prints
+# it; the import stores it as each clip's root motion (ADR-0088). Per clip:
+# its source, seconds, and its ground motion. Loops (idle, idle_look, walk, run) close; every
 # transition starts and ends on walk's or run's first frame, or idle's:
 #
 #   idle           m_idle_neutral_01       11.667 s  none

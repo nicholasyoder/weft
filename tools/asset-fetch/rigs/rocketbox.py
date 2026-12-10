@@ -30,13 +30,16 @@ What the FBXs are, and what this does about it:
   rotation relative to its parent, and the pelvis's whole transform, so
   the avatar keeps its own bone lengths. Locomotion is root motion on the
   `Bip01` object, and Rocketbox's `MotionExtractionHelper` holds its
-  ground-plane part (x, y and yaw). The clip is taken **in place**: the
-  helper's motion since the first frame is removed, so a walk stays over
-  the origin and a turn ends facing where it started: the pelvis keeps
-  facing forward while the head and feet lead the turn, and the game
-  turns the entity by the clip's yaw as it plays. The hook prints each
-  clip's root motion (metres forward and to the left, degrees turned
-  left). The pelvis's bob and sway stay.
+  ground-plane part (x, y and yaw). **The motion is kept on a joint of
+  its own** (ADR-0088): a `root` bone is added at the origin under the
+  feet as the pelvis's parent (no vertex weights), keyed with the
+  helper's motion since the first frame, and the pelvis is keyed relative
+  to it. `engine import` takes a clip's root motion from the skeleton's
+  first root joint, so it reads exactly the helper's smooth ground track
+  and turn, while the pelvis's bob, sway and hip turn stay in the pose.
+  A static clip (no helper) leaves `root` at the origin. The hook prints
+  each clip's root motion (metres forward and to the left, degrees turned
+  left), which the import also reports.
 - Each clip is keyed at 30 fps on every frame, linear, as one action on
   its own NLA track named after it, which the exporter writes as one glTF
   animation; `engine import` stores each as a clip, in the args' order
@@ -56,6 +59,8 @@ ROUGH_MAX = 0.92
 ROUGH_SLOPE = 1.1
 ROUGH_MIN = 0.35
 HAIR_ROUGHNESS = 0.65
+# The joint the clips' ground motion is keyed on (ADR-0088).
+ROOT = "root"
 
 
 def fail(msg):
@@ -88,9 +93,33 @@ def normalize_transforms(arm, mesh):
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     mesh.parent = arm
     mesh.matrix_parent_inverse = Matrix()
+    add_root(arm)
     for pb in arm.pose.bones:
         pb.rotation_mode = "QUATERNION"
         pb.matrix_basis = Matrix()
+
+
+def add_root(arm):
+    """A `root` bone at the origin, its rest the identity (along +Y, no
+    roll), made the parent of the rig's one root (the pelvis): the joint
+    the clips' ground motion is keyed on."""
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    bones = arm.data.edit_bones
+    roots = [b for b in bones if b.parent is None]
+    if len(roots) != 1:
+        fail(f"expected one root joint, found {[b.name for b in roots]}")
+    if ROOT in bones:
+        fail(f"the rig already has a bone named {ROOT}")
+    root = bones.new(ROOT)
+    root.head = (0.0, 0.0, 0.0)
+    root.tail = (0.0, 0.1, 0.0)
+    root.roll = 0.0
+    roots[0].parent = root
+    roots[0].use_connect = False
+    bpy.ops.object.mode_set(mode="OBJECT")
 
 
 def limit_weights(mesh):
@@ -245,7 +274,7 @@ def bake_clip(arm, name, path):
     if act is None:
         fail(f"{path}: no animation on its rig")
     start, end = (int(round(x)) for x in act.frame_range)
-    missing = [b.name for b in arm.data.bones if b.name not in src.pose.bones]
+    missing = [b.name for b in arm.data.bones if b.name != ROOT and b.name not in src.pose.bones]
     if missing:
         fail(f"{path}: the clip's rig lacks joints {missing}")
 
@@ -263,14 +292,20 @@ def bake_clip(arm, name, path):
     for f in frames:
         scene.frame_set(f)
         hf = flat(helper.matrix_world) if helper else Matrix()
-        strip = h0 @ hf.inverted()
+        # The helper's motion since the first frame, which `root` carries.
+        moved = hf @ h0.inverted()
+        strip = moved.inverted()
         root_motion.append((hf.translation - h0.translation, h0.to_quaternion().rotation_difference(hf.to_quaternion())))
         posed = {pb.name: pb.matrix for pb in src.pose.bones}
         for b in bones:
-            if b.parent is None:
-                # Into the avatar's armature space (the identity object),
+            if b.name == ROOT:
+                # Its rest is the identity, so its basis is the motion.
+                t, q, _ = moved.decompose()
+            elif b.parent is None or b.parent.name == ROOT:
+                # The pelvis, into the avatar's armature space (the
+                # identity object), relative to `root`: the clip's pose
                 # with the helper's ground motion since the first frame
-                # taken off.
+                # taken off, which `root` puts back.
                 # The source is in centimetres under a 0.01 object scale,
                 # so `world` is in metres; its scale is dropped.
                 world = strip @ src.matrix_world @ posed[b.name]
@@ -299,7 +334,7 @@ def bake_clip(arm, name, path):
         path_loc = f'pose.bones["{b.name}"].location'
         for i in range(4):
             key(action, arm, path_rot, i, xs, [q[i] for q in rot[b.name]], b.name)
-        if b.parent is None:
+        if b.parent is None or b.parent.name == ROOT:
             for i in range(3):
                 key(action, arm, path_loc, i, xs, [t[i] for t in loc[b.name]], b.name)
     arm.animation_data.action = None
@@ -313,7 +348,7 @@ def bake_clip(arm, name, path):
     for a in actions:
         bpy.data.actions.remove(a)
 
-    # The root motion taken out, in the character's terms (it faces -Y in
+    # The root motion `root` carries, in the character's terms (it faces -Y in
     # Blender, +X is its left; a left turn is counterclockwise from above,
     # +Y in the engine): metres forward and left, degrees turned left.
     moved, turned = root_motion[-1]

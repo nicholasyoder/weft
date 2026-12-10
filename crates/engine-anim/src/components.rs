@@ -37,6 +37,19 @@ pub struct Animator {
     pub time: f32,
     /// Seconds a change of `clip` crossfades over (ADR-0061); 0 cuts.
     pub fade: f32,
+    /// What the clips' ground motion does (ADR-0088): `off` (the default)
+    /// plays them as authored, their root moving away from the entity;
+    /// `transform` moves the entity's `Transform` by it every tick;
+    /// `controller` leaves it in [`RootMotion`] for a body's controller
+    /// to move by on the next tick (a [`MovedBy`] body). Either way but
+    /// `off`, the pose stays over the entity.
+    #[serde(default, skip_serializing_if = "RootMotionMode::is_off")]
+    pub root_motion: RootMotionMode,
+    /// Whether a change of `clip` starts the new clip at the phase the old
+    /// one was at (its time over its length), instead of at `time`
+    /// (ADR-0088): a walk's stride carried into the run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync: bool,
     /// Written by `animation_step`, not authored: the clip it sampled last
     /// tick (by name) and how far into it, which is how it tells that
     /// `clip` changed, and where the outgoing clip was.
@@ -65,6 +78,8 @@ impl Animator {
             speed: 1.0,
             time: 0.0,
             fade: 0.0,
+            root_motion: RootMotionMode::Off,
+            sync: false,
             sampled: None,
             fading: None,
         }
@@ -112,6 +127,65 @@ impl TryFrom<PosedByFields> for PosedBy {
     }
 }
 
+/// What an [`Animator`]'s clips' ground motion does (ADR-0088).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootMotionMode {
+    /// The clip as authored: its root moves away from the entity.
+    #[default]
+    Off,
+    /// The motion moves the entity's `Transform`, every tick.
+    Transform,
+    /// The motion is left in the entity's [`RootMotion`] for a body's
+    /// controller to move by on the next tick; the pose is drawn ahead
+    /// of the entity by it until then.
+    Controller,
+}
+
+impl RootMotionMode {
+    pub fn is_off(&self) -> bool {
+        *self == RootMotionMode::Off
+    }
+}
+
+/// The ground motion an [`Animator`]'s clips made over its last tick
+/// (ADR-0088), written by `animation_step` when its `root_motion` isn't
+/// `off`: `translation` in world space (metres, the entity's rotation and
+/// scale applied), `turn` in radians about the entity's up (positive
+/// turns +Z toward +X). With `root_motion = "transform"` it's already
+/// applied; with `"controller"` it's for a body's controller to move by
+/// on the next tick (see [`MovedBy`]). Its velocity is `translation / dt`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootMotion {
+    pub translation: glam::Vec3,
+    pub turn: f32,
+}
+
+/// A body moved by another entity's clips (ADR-0088): its controller
+/// (`FirstPerson`) moves it, through the character physics, by the
+/// [`RootMotion`] of the `Animator` on the entity named `animator`
+/// (named as `inspect` names it), whose `root_motion` must be
+/// `"controller"`, instead of by its own walking speed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PosedByFields")]
+pub struct MovedBy {
+    pub animator: String,
+}
+
+impl TryFrom<PosedByFields> for MovedBy {
+    type Error = String;
+
+    fn try_from(f: PosedByFields) -> Result<Self, String> {
+        if f.animator.is_empty() {
+            return Err("MovedBy animator must name an entity with an Animator".to_string());
+        }
+        Ok(MovedBy {
+            animator: f.animator,
+        })
+    }
+}
+
 /// A clip (by name) and a time in it, seconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +220,10 @@ struct AnimatorFields {
     time: f32,
     #[serde(default)]
     fade: f32,
+    #[serde(default)]
+    root_motion: RootMotionMode,
+    #[serde(default)]
+    sync: bool,
     #[serde(default)]
     sampled: Option<ClipTime>,
     #[serde(default)]
@@ -188,6 +266,8 @@ impl TryFrom<AnimatorFields> for Animator {
             speed: f.speed,
             time: f.time,
             fade: f.fade,
+            root_motion: f.root_motion,
+            sync: f.sync,
             sampled: f.sampled,
             fading: f.fading,
         };
