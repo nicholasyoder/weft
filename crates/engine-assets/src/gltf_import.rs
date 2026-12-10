@@ -599,13 +599,6 @@ pub fn import_gltf_with(
             } else {
                 None
             };
-            let tangent_hash = match &tangents {
-                Some(tangents) => Some(store.put(&tangent::encode(&TangentData {
-                    tangents: tangents.clone(),
-                })?)?),
-                None => None,
-            };
-
             // Tangents, bounds and levels come from the file's own
             // precision, and each is quantized only as it's stored
             // (ADR-0084): within that error of what's drawn, and levels
@@ -620,11 +613,31 @@ pub fn import_gltf_with(
             let triangles = mesh_data.indices.len() / 3;
             // Levels of detail (ADR-0068): never for a skinned mesh, whose
             // levels would need their own skin data.
-            let lods = match options.lod && mesh_node.skin.is_none() {
+            let mut lods = match options.lod && mesh_node.skin.is_none() {
                 true => store_lods(&mesh_data, tangents.as_deref(), store)?,
                 false => Vec::new(),
             };
-            let mesh_hash = store.put(&mesh::encode(&mesh_data)?)?;
+            // A mesh with more triangles than the reference screen has
+            // pixels draws its first level within them instead (ADR-XXXX),
+            // and isn't stored.
+            let counts: Vec<usize> = lods.iter().map(|l| l.triangles).collect();
+            let (mesh_hash, tangent_hash, triangles) =
+                match crate::lod::finest_in_budget(triangles, &counts) {
+                    Some(k) => {
+                        let level = lods.drain(..=k).next_back().expect("k is a level");
+                        (level.mesh_hash, level.tangent_hash, level.triangles)
+                    }
+                    None => (
+                        store.put(&mesh::encode(&mesh_data)?)?,
+                        match &tangents {
+                            Some(tangents) => Some(store.put(&tangent::encode(&TangentData {
+                                tangents: tangents.clone(),
+                            })?)?),
+                            None => None,
+                        },
+                        triangles,
+                    ),
+                };
 
             let skin_hash = match (&mesh_node.skin, &ordering) {
                 (Some(_), Some(ordering)) => {

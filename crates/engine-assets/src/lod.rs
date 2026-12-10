@@ -71,6 +71,15 @@ pub const REFERENCE_HEIGHT: f32 = 1080.0;
 /// (its bounding square, `(size * REFERENCE_HEIGHT)^2`).
 pub const TRIANGLES_PER_PIXEL: f32 = 1.0;
 
+/// The most triangles any level drawn may have (ADR-XXXX): the pixels of
+/// the reference screen (1920 × 1080, at [`TRIANGLES_PER_PIXEL`]). However
+/// near a sphere comes, it covers no more of the screen than all of it, so
+/// a level with more triangles than that never meets the budget. A mesh
+/// over it with a level under it draws that level as its own mesh
+/// ([`finest_in_budget`]).
+pub const MAX_TRIANGLES: usize =
+    (REFERENCE_HEIGHT * REFERENCE_HEIGHT * 16.0 / 9.0 * TRIANGLES_PER_PIXEL) as usize;
+
 /// A simplified level takes over only once its error projects to at most
 /// this many pixels of the reference screen.
 pub const MAX_ERROR_PIXELS: f32 = 1.0;
@@ -172,6 +181,17 @@ pub fn generate(mesh: &MeshData, tangents: Option<&[[f32; 4]]>) -> Vec<LodLevel>
         levels.push(next);
     }
     levels
+}
+
+/// For a mesh of `triangles` over [`MAX_TRIANGLES`] whose generated
+/// levels have `levels` triangles (finest first), the index of the first
+/// level within it, which is drawn in the mesh's place, the levels before
+/// it dropped. `None` when the mesh is within the budget, or no level is.
+pub fn finest_in_budget(triangles: usize, levels: &[usize]) -> Option<usize> {
+    match triangles > MAX_TRIANGLES {
+        true => levels.iter().position(|&t| t <= MAX_TRIANGLES),
+        false => None,
+    }
 }
 
 /// The screen size below which each level takes over, for a mesh of
@@ -583,6 +603,25 @@ mod tests {
     #[test]
     fn a_small_mesh_gets_no_levels() {
         assert!(generate(&cards(20), None).is_empty());
+    }
+
+    #[test]
+    fn a_mesh_over_the_screens_pixels_draws_its_first_level_within_them() {
+        assert_eq!(MAX_TRIANGLES, 2_073_600);
+        // fir_tree_01's twigs: a's 4.07 million draw their first level, b's
+        // 2.2 million theirs, c's 446,000 their own.
+        let a = [1_016_532, 254_134, 63_535];
+        assert_eq!(finest_in_budget(4_066_119, &a), Some(0));
+        assert_eq!(finest_in_budget(2_207_296, &[551_825, 137_958]), Some(0));
+        assert_eq!(finest_in_budget(446_074, &[111_556]), None);
+        assert_eq!(finest_in_budget(MAX_TRIANGLES, &[1]), None);
+        // Over it by far: the first level that fits.
+        assert_eq!(
+            finest_in_budget(40_000_000, &[10_000_000, 2_500_000, 625_000]),
+            Some(2)
+        );
+        // No level fits: the mesh is all there is.
+        assert_eq!(finest_in_budget(9_000_000, &[3_000_000]), None);
     }
 
     #[test]
