@@ -419,6 +419,47 @@ fn the_camera_orbits_behind_and_is_kept_out_of_the_ground() {
     assert!(above.distance > 5.0, "the camera is under the ground");
 }
 
+/// ADR-0089: the tick's scroll zooms the orbit, a notch (one line) away
+/// from the player 15% closer, within the orbit's range; no scroll leaves
+/// the distance where it was.
+#[test]
+fn the_wheel_zooms_the_camera_within_its_range() {
+    // Walking: the fixture store has the walk's clips, not the idle's.
+    let mut sim = load();
+    hold(&mut sim, &[KeyCode::W]);
+    sim.run(5).unwrap();
+    let distance = |sim: &Sim| {
+        let mut q = sim.world.query::<&OrbitCamera>();
+        q.iter().next().expect("no orbit camera").1.distance
+    };
+    let scroll = |sim: &mut Sim, lines: f32| {
+        let mut input = Input::default();
+        input.set_held(KeyCode::W, true);
+        input.set_scroll(lines);
+        sim.resources.insert(input);
+        sim.step().unwrap();
+    };
+    assert_eq!(distance(&sim), 3.6);
+
+    scroll(&mut sim, 2.0);
+    let near = 3.6 * 0.85 * 0.85;
+    assert!((distance(&sim) - near).abs() < 1e-4, "{}", distance(&sim));
+    let pivot = body(&sim) + Vec3::Y * 0.65;
+    let (eye, _) = camera(&sim);
+    assert!(
+        ((eye - pivot).length() - (near * near + 0.25).sqrt()).abs() < 0.01,
+        "{}",
+        eye - pivot
+    );
+
+    scroll(&mut sim, 0.0);
+    assert!((distance(&sim) - near).abs() < 1e-4);
+    scroll(&mut sim, -30.0);
+    assert_eq!(distance(&sim), 8.0);
+    scroll(&mut sim, 30.0);
+    assert_eq!(distance(&sim), 1.5);
+}
+
 #[test]
 fn running_and_letting_go_runs_then_stops_to_the_idle() {
     let mut sim = load();

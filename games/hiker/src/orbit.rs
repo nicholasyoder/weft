@@ -15,22 +15,31 @@
 //! ray passes beside, and the firs' crowns have no collider, so the camera
 //! goes into them (hiker P11). Being pulled in and let out is instant:
 //! nothing smooths it.
+//!
+//! The mouse wheel zooms: each line of `Input::scroll` (a notch) away from
+//! the player brings the camera [`ZOOM_PER_LINE`] of the way closer, and
+//! one toward them takes it back out, between `min_distance` and
+//! `max_distance` (ADR-0089).
 
 use engine_controller::FirstPerson;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{Camera, Transform};
+use engine_core::{Camera, Input, Transform};
 use engine_physics::PhysicsState;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Marks the camera that orbits the (lowest-id) `FirstPerson` body. Every
-/// value must be finite, `distance` positive and `min_pitch` below
-/// `max_pitch` (`SCENE_COMPONENT_ERROR` otherwise).
+/// value must be finite, `0 < min_distance <= distance <= max_distance`
+/// and `min_pitch` below `max_pitch` (`SCENE_COMPONENT_ERROR` otherwise).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "OrbitFields")]
 pub struct OrbitCamera {
     /// Metres from the pivot back to the camera, with nothing in the way.
+    /// The wheel changes it.
     pub distance: f32,
+    /// The range the wheel zooms `distance` over.
+    pub min_distance: f32,
+    pub max_distance: f32,
     /// Metres from the body's centre up to the pivot.
     pub pivot: f32,
     /// Metres the camera sits right of the pivot (negative: left).
@@ -51,6 +60,10 @@ impl engine_cli::registry::Named for OrbitCamera {
 struct OrbitFields {
     #[serde(default = "default_distance")]
     distance: f32,
+    #[serde(default = "default_min_distance")]
+    min_distance: f32,
+    #[serde(default = "default_max_distance")]
+    max_distance: f32,
     #[serde(default = "default_pivot")]
     pivot: f32,
     #[serde(default = "default_shoulder")]
@@ -65,6 +78,12 @@ struct OrbitFields {
 
 fn default_distance() -> f32 {
     3.0
+}
+fn default_min_distance() -> f32 {
+    1.5
+}
+fn default_max_distance() -> f32 {
+    8.0
 }
 fn default_pivot() -> f32 {
     0.65
@@ -88,6 +107,8 @@ impl TryFrom<OrbitFields> for OrbitCamera {
     fn try_from(f: OrbitFields) -> Result<Self, String> {
         for (name, value) in [
             ("distance", f.distance),
+            ("min_distance", f.min_distance),
+            ("max_distance", f.max_distance),
             ("pivot", f.pivot),
             ("shoulder", f.shoulder),
             ("min_pitch", f.min_pitch),
@@ -100,10 +121,15 @@ impl TryFrom<OrbitFields> for OrbitCamera {
                 ));
             }
         }
-        if f.distance <= 0.0 || f.clearance < 0.0 {
+        if f.min_distance <= 0.0
+            || f.distance < f.min_distance
+            || f.distance > f.max_distance
+            || f.clearance < 0.0
+        {
             return Err(format!(
-                "OrbitCamera distance must be positive and clearance non-negative (got {} and {})",
-                f.distance, f.clearance
+                "OrbitCamera needs 0 < min_distance <= distance <= max_distance and a \
+                 non-negative clearance (got {} <= {} <= {}, clearance {})",
+                f.min_distance, f.distance, f.max_distance, f.clearance
             ));
         }
         if f.min_pitch >= f.max_pitch
@@ -119,6 +145,8 @@ impl TryFrom<OrbitFields> for OrbitCamera {
         }
         Ok(OrbitCamera {
             distance: f.distance,
+            min_distance: f.min_distance,
+            max_distance: f.max_distance,
             pivot: f.pivot,
             shoulder: f.shoulder,
             min_pitch: f.min_pitch,
@@ -131,6 +159,16 @@ impl TryFrom<OrbitFields> for OrbitCamera {
 /// The closest the camera is pulled in to the pivot.
 const NEAREST: f32 = 0.3;
 
+/// How much one line of scroll away from the player shortens the
+/// distance: a notch brings the camera 15% closer, one back undoes it.
+pub const ZOOM_PER_LINE: f32 = 0.15;
+
+/// `distance` after `lines` of scroll, kept in the orbit's range.
+fn zoomed(orbit: &OrbitCamera, lines: f32) -> f32 {
+    (orbit.distance * (1.0 - ZOOM_PER_LINE).powf(lines))
+        .clamp(orbit.min_distance, orbit.max_distance)
+}
+
 /// Where the camera goes and what it looks at, for a body at `centre`
 /// viewed along `forward` (yaw `yaw`), with nothing in the way.
 fn rig(orbit: &OrbitCamera, centre: Vec3, yaw: f32, forward: Vec3) -> (Vec3, Vec3, Vec3) {
@@ -141,9 +179,16 @@ fn rig(orbit: &OrbitCamera, centre: Vec3, yaw: f32, forward: Vec3) -> (Vec3, Vec
     (pivot, eye, target)
 }
 
-/// Places every `OrbitCamera` behind the lowest-id `FirstPerson` body.
-/// Runs after "physics" (this tick's position).
+/// Zooms every `OrbitCamera` by this tick's scroll and places them behind
+/// the lowest-id `FirstPerson` body. Runs after "physics" (this tick's
+/// position).
 pub fn orbit_camera_system(args: &mut SystemArgs) -> Result<(), SystemError> {
+    let scroll = args.resources.get::<Input>().map_or(0.0, Input::scroll);
+    if scroll != 0.0 {
+        for (_, orbit) in args.world.query::<&mut OrbitCamera>().iter() {
+            orbit.distance = zoomed(orbit, scroll);
+        }
+    }
     let Some((orbit, _)) = args
         .world
         .query::<(&OrbitCamera, &Camera)>()
@@ -221,11 +266,24 @@ mod tests {
     fn bad_values_fail_to_load() {
         for json in [
             r#"{"distance": 0.0}"#,
+            r#"{"distance": 9.0}"#,
+            r#"{"distance": 1.0}"#,
+            r#"{"min_distance": 0.0, "distance": 1.0}"#,
             r#"{"min_pitch": 0.5, "max_pitch": 0.2}"#,
             r#"{"max_pitch": 2.0}"#,
             r#"{"zoom": 1.0}"#,
         ] {
             assert!(serde_json::from_str::<OrbitCamera>(json).is_err(), "{json}");
         }
+    }
+
+    #[test]
+    fn scroll_zooms_by_a_share_a_line_within_the_range() {
+        let orbit: OrbitCamera = serde_json::from_str(r#"{"distance": 4.0}"#).unwrap();
+        assert!((zoomed(&orbit, 1.0) - 3.4).abs() < 1e-5);
+        assert!((zoomed(&orbit, -1.0) - 4.0 / 0.85).abs() < 1e-5);
+        assert_eq!(zoomed(&orbit, 0.0), 4.0);
+        assert_eq!(zoomed(&orbit, 20.0), 1.5);
+        assert_eq!(zoomed(&orbit, -20.0), 8.0);
     }
 }

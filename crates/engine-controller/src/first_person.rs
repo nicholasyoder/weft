@@ -48,7 +48,7 @@
 //! for a game to choose the clip from.
 //!
 //! Like the sandbox's controller, this is a no-op in batch commands:
-//! `Input`/`MouseDelta` only exist in the live loop, so `render`/`test`
+//! `Input` only exists in the live loop, so `render`/`test`
 //! see the player standing still at its authored yaw/pitch.
 
 use engine_core::scheduler::{SystemArgs, SystemError};
@@ -331,7 +331,7 @@ impl FirstPerson {
 }
 
 /// What the player is asking for this tick, read from the live loop's
-/// `Input` and `MouseDelta`. All zero in batch commands.
+/// `Input` (keys and mouse motion). All zero in batch commands.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Controls {
     /// Raw mouse counts, +X right, +Y down.
@@ -345,14 +345,12 @@ struct Controls {
 }
 
 impl Controls {
-    fn read(input: Option<&Input>, mouse: Option<&engine_core::MouseDelta>) -> Self {
-        let mouse = mouse.map_or(Vec2::ZERO, |m| Vec2::new(m.dx, m.dy));
+    fn read(input: Option<&Input>) -> Self {
         let Some(input) = input else {
-            return Self {
-                mouse,
-                ..Self::default()
-            };
+            return Self::default();
         };
+        let motion = input.mouse_delta();
+        let mouse = Vec2::new(motion.dx, motion.dy);
         let axis = |neg: KeyCode, pos: KeyCode| {
             f32::from(u8::from(input.is_held(pos))) - f32::from(u8::from(input.is_held(neg)))
         };
@@ -374,10 +372,7 @@ impl Controls {
 /// targets `move_character_with` stages.
 pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let dt = args.dt;
-    let controls = Controls::read(
-        args.resources.get::<Input>(),
-        args.resources.get::<engine_core::MouseDelta>(),
-    );
+    let controls = Controls::read(args.resources.get::<Input>());
 
     let mut bodies: Vec<(hecs::Entity, FirstPerson)> = args
         .world

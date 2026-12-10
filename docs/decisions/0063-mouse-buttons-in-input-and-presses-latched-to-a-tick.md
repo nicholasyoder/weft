@@ -38,6 +38,6 @@ What there was to fit:
 
 ## Revisit when
 
-- A game wants scroll (a zoom, an inventory wheel): add a per-tick `MouseDelta`-style scroll value and choose its unit, and give Lua the deltas.
+- A game wants scroll (a zoom, an inventory wheel): add a per-tick `MouseDelta`-style scroll value and choose its unit, and give Lua the deltas. Done for the hiker's zoom: [ADR-0089](0089-one-input-a-tick-with-mouse-motion-and-scroll-in-lines.md).
 - Several games hand-roll the same edge tracking for keys and buttons: add `pressed`/`released` edges to `Input` for both.
 - Gamepads arrive: decide whether they join `Input` or get their own resource.

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use crate::mouse::MouseDelta;
+
 /// A general-purpose keyboard key set — letters, digits, arrows, and the
 /// common control/modifier keys a real control scheme needs, not just the
 /// WASD+Space+Escape set the first windowed/live milestone got away with
@@ -73,16 +75,22 @@ pub enum MouseButton {
     Forward,
 }
 
-/// Which keys and mouse buttons are held this tick. Not an ECS
-/// component (one per `Sim`, like `rng`/a physics resource, not per-entity)
-/// and never scene-authored or `engine inspect`-dumped — input is wall-clock
-/// live state, not simulation state. Lives in `Resources` (see ADR-0008)
-/// exactly like `engine-physics`'s physics state, reusing that mechanism
-/// with zero new plumbing.
-#[derive(Debug, Default, Clone)]
+/// Everything the player did for one tick: the keys and mouse buttons
+/// held, and the mouse motion and scroll since the previous tick (ADR-0089).
+/// Not an ECS component (one per `Sim`, like `rng`/a physics resource, not
+/// per-entity) and never scene-authored or `engine inspect`-dumped — input
+/// is wall-clock live state, not simulation state. Lives in `Resources`
+/// (see ADR-0008); scripts get the same value through `DispatchCtx`.
+///
+/// Held keys and buttons are state; the motion and scroll are per-tick
+/// deltas, gathered between two ticks and handed whole to the next one by
+/// the live loop. One `Input` per tick is the whole of a tick's input.
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Input {
     held: HashSet<KeyCode>,
     buttons: HashSet<MouseButton>,
+    mouse_delta: MouseDelta,
+    scroll: f32,
 }
 
 impl Input {
@@ -113,17 +121,49 @@ impl Input {
         }
     }
 
-    /// Everything held in `self` or in `other`. The live loop hands a tick
-    /// the keys and buttons held now plus any pressed since the last tick,
-    /// so a press and release between two ticks (a touchpad tap) still
-    /// reaches one tick (ADR-0063).
+    /// Raw relative mouse motion this tick, in the device's counts: +X
+    /// right, +Y down. Zero with no mouse, as in every batch command.
+    pub fn mouse_delta(&self) -> MouseDelta {
+        self.mouse_delta
+    }
+
+    pub fn set_mouse_delta(&mut self, delta: MouseDelta) {
+        self.mouse_delta = delta;
+    }
+
+    /// The vertical scroll this tick, in lines (a wheel's notch is one):
+    /// positive away from the player (wheel forward, two fingers pushed
+    /// up), negative toward them. A touchpad's pixels are converted at
+    /// [`SCROLL_PIXELS_PER_LINE`] logical pixels a line (ADR-0089).
+    pub fn scroll(&self) -> f32 {
+        self.scroll
+    }
+
+    pub fn set_scroll(&mut self, lines: f32) {
+        self.scroll = lines;
+    }
+
+    /// Everything held in `self` or in `other`, and both one's motion and
+    /// scroll added together. The live loop hands a tick the keys and
+    /// buttons held now plus any pressed since the last tick, so a press
+    /// and release between two ticks (a touchpad tap) still reaches one
+    /// tick (ADR-0063).
     pub fn union(&self, other: &Input) -> Input {
         Input {
             held: self.held.union(&other.held).copied().collect(),
             buttons: self.buttons.union(&other.buttons).copied().collect(),
+            mouse_delta: MouseDelta {
+                dx: self.mouse_delta.dx + other.mouse_delta.dx,
+                dy: self.mouse_delta.dy + other.mouse_delta.dy,
+            },
+            scroll: self.scroll + other.scroll,
         }
     }
 }
+
+/// Logical pixels of touchpad (pixel-precise) scroll that make one line of
+/// [`Input::scroll`]: what a browser scrolls a page for one line of text.
+pub const SCROLL_PIXELS_PER_LINE: f32 = 20.0;
 
 #[cfg(test)]
 mod tests {
@@ -167,5 +207,20 @@ mod tests {
         assert!(both.is_held(KeyCode::E));
         assert!(both.is_button_held(MouseButton::Left));
         assert!(!both.is_button_held(MouseButton::Right));
+    }
+
+    #[test]
+    fn motion_and_scroll_start_at_zero_and_add_in_a_union() {
+        let mut a = Input::default();
+        assert_eq!(a.scroll(), 0.0);
+        assert_eq!(a.mouse_delta(), MouseDelta::default());
+        a.set_scroll(1.0);
+        a.set_mouse_delta(MouseDelta { dx: 2.0, dy: -1.0 });
+        let mut b = Input::default();
+        b.set_scroll(-0.25);
+        b.set_mouse_delta(MouseDelta { dx: 1.0, dy: 0.5 });
+        let both = a.union(&b);
+        assert_eq!(both.scroll(), 0.75);
+        assert_eq!(both.mouse_delta(), MouseDelta { dx: 3.0, dy: -0.5 });
     }
 }

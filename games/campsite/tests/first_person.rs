@@ -184,11 +184,12 @@ fn w_walks_where_the_player_faces_and_the_mouse_turns_the_view() {
 
     // Mouse right turns right (yaw decreases), so the camera looks toward
     // +X. 1366 counts is a quarter turn at the default sensitivity.
-    hold(&mut sim, &[]);
-    sim.resources.insert(MouseDelta {
+    let mut input = Input::default();
+    input.set_mouse_delta(MouseDelta {
         dx: 1366.0,
         dy: 0.0,
     });
+    sim.resources.insert(input);
     sim.step().unwrap();
     let (eye, camera) = eye(&sim);
     let look = camera.target - eye.position;

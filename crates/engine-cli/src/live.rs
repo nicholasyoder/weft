@@ -20,7 +20,8 @@ use engine_scene::ComponentRegistry;
 use engine_script::ScriptHost;
 use winit::application::ApplicationHandler;
 use winit::event::{
-    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton as WinitMouseButton, WindowEvent,
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton as WinitMouseButton,
+    MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
@@ -192,38 +193,64 @@ struct App<'a> {
 struct LiveInput {
     /// Keys and buttons down right now.
     held: Input,
-    /// Keys and buttons pressed since the last tick, even if already
-    /// released: the next tick sees them held, so a press and release
-    /// between two ticks (a touchpad tap, a quick click on a fast display)
-    /// isn't lost (ADR-0063).
-    pressed: Input,
-    /// Raw mouse motion accumulated since the last sim tick consumed it —
-    /// handed to the next tick whole, then reset (see `run_due_ticks`), so
-    /// no motion is lost on a frame that runs no tick or applied twice on a
-    /// frame that runs several.
-    mouse_delta: MouseDelta,
+    /// What happened since the last tick: the keys and buttons pressed,
+    /// even if already released, so a press and release between two ticks
+    /// (a touchpad tap, a quick click on a fast display) isn't lost
+    /// (ADR-0063); and the mouse motion and scroll gathered, handed to the
+    /// next tick whole (ADR-0089), so none is lost on a frame that runs no
+    /// tick or applied twice on a frame that runs several.
+    since_tick: Input,
 }
 
 impl LiveInput {
     fn set_key(&mut self, key: KeyCode, down: bool) {
         self.held.set_held(key, down);
         if down {
-            self.pressed.set_held(key, true);
+            self.since_tick.set_held(key, true);
         }
     }
 
     fn set_button(&mut self, button: MouseButton, down: bool) {
         self.held.set_button_held(button, down);
         if down {
-            self.pressed.set_button_held(button, true);
+            self.since_tick.set_button_held(button, true);
         }
     }
 
-    /// What the next tick sees: held now or pressed since the last tick.
-    /// Clears the presses and the motion, which belong to that tick only.
-    fn take_tick(&mut self) -> (Input, MouseDelta) {
-        let input = self.held.union(&std::mem::take(&mut self.pressed));
-        (input, std::mem::take(&mut self.mouse_delta))
+    fn add_motion(&mut self, dx: f32, dy: f32) {
+        let m = self.since_tick.mouse_delta();
+        self.since_tick.set_mouse_delta(MouseDelta {
+            dx: m.dx + dx,
+            dy: m.dy + dy,
+        });
+    }
+
+    fn add_scroll(&mut self, lines: f32) {
+        self.since_tick.set_scroll(self.since_tick.scroll() + lines);
+    }
+
+    /// What the next tick sees: held now or pressed since the last tick,
+    /// and the motion and scroll since it. Clears the presses and the
+    /// deltas, which belong to that tick only.
+    fn take_tick(&mut self) -> Input {
+        self.held.union(&std::mem::take(&mut self.since_tick))
+    }
+}
+
+/// A wheel or touchpad's vertical scroll in lines, positive away from the
+/// player (ADR-0089). winit's `LineDelta` is lines already (a wheel notch
+/// is one); its `PixelDelta` (touchpads, precise wheels) is physical
+/// pixels, made logical with the window's scale factor and then lines at
+/// `SCROLL_PIXELS_PER_LINE`. winit's sign is already the right one:
+/// positive moves the content down, as a wheel turned away does. The
+/// horizontal part is dropped.
+fn scroll_lines(delta: MouseScrollDelta, scale_factor: f64) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(position) => {
+            (position.y / scale_factor.max(f64::MIN_POSITIVE)) as f32
+                / engine_core::SCROLL_PIXELS_PER_LINE
+        }
     }
 }
 
@@ -306,11 +333,11 @@ const MAX_TICKS_PER_FRAME: u32 = 5;
 
 /// Runs every whole `sim.dt` the accumulator has banked, through `step`.
 ///
-/// Each tick gets its own `Input` and `MouseDelta` from `LiveInput::
-/// take_tick`, inserted into `Resources` and handed to `step` (which
-/// passes it on to scripts). Mouse motion is a delta, so it goes to
-/// exactly one tick: all the motion gathered since the last tick goes to
-/// the next tick, and the following ticks in the same frame see zero. A
+/// Each tick gets its own `Input` from `LiveInput::take_tick`, inserted
+/// into `Resources` and handed to `step` (which passes it on to scripts).
+/// Mouse motion and scroll are deltas, so they go to exactly one tick: all
+/// gathered since the last tick goes to the next tick, and the following
+/// ticks in the same frame see zero (ADR-0089). A
 /// frame that banks no whole tick keeps its motion for the next one. A key
 /// or button pressed since the last tick is held for the next tick even if
 /// it was already released, the same idea for presses (ADR-0063). Inserting
@@ -338,9 +365,8 @@ fn run_due_ticks(
             *accumulator = 0.0;
             break;
         }
-        let (input, mouse_delta) = live.take_tick();
+        let input = live.take_tick();
         sim.resources.insert(input.clone());
-        sim.resources.insert(mouse_delta);
         step(sim, &input)?;
         *accumulator -= sim.dt;
         if max_ticks.is_some_and(|m| sim.tick >= m) {
@@ -396,7 +422,7 @@ impl ApplicationHandler for App<'_> {
         window.set_cursor_visible(false);
         // Discard any synthetic motion the grab call itself may have
         // generated before the first real frame.
-        self.input.mouse_delta = MouseDelta::default();
+        self.input.since_tick.set_mouse_delta(MouseDelta::default());
 
         self.window = Some(window);
         self.last_instant = Some(Instant::now());
@@ -409,8 +435,7 @@ impl ApplicationHandler for App<'_> {
         event: DeviceEvent,
     ) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            self.input.mouse_delta.dx += dx as f32;
-            self.input.mouse_delta.dy += dy as f32;
+            self.input.add_motion(dx as f32, dy as f32);
         }
     }
 
@@ -439,6 +464,10 @@ impl ApplicationHandler for App<'_> {
                     self.input
                         .set_button(button, state == ElementState::Pressed);
                 }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                self.input.add_scroll(scroll_lines(delta, scale));
             }
             WindowEvent::Resized(size) => {
                 self.width = size.width;
@@ -554,12 +583,12 @@ mod tests {
         .0
     }
 
-    /// Regression test (campsite P22): mouse motion reaches the sim once,
-    /// whole, however frames and ticks line up. Frames that bank no tick
+    /// Regression test (campsite P22): mouse motion and scroll (ADR-0089)
+    /// reach the sim once, whole, however frames and ticks line up. Frames that bank no tick
     /// keep their motion; a frame that runs several ticks gives it to the
     /// first only.
     #[test]
-    fn mouse_motion_reaches_exactly_one_tick() {
+    fn mouse_motion_and_scroll_reach_exactly_one_tick() {
         let mut sim = basic_sim();
         let dt = sim.dt;
         let mut accumulator = 0.0;
@@ -567,7 +596,8 @@ mod tests {
         let mut seen = Vec::new();
         let mut frame = |sim: &mut Sim, accumulator: &mut f32, pending: &mut LiveInput| {
             run_due_ticks(sim, accumulator, pending, None, |sim, _| {
-                seen.push(*sim.resources.get::<MouseDelta>().unwrap());
+                let input = sim.resources.get::<Input>().unwrap();
+                seen.push((input.mouse_delta(), input.scroll()));
                 sim.step()
                     .map_err(|(name, e)| CliError::from_system_error(&name, sim.tick, &e))
             })
@@ -577,7 +607,8 @@ mod tests {
         // Two fast frames that bank less than a tick: nothing runs, and
         // their motion waits.
         for dx in [3.0, 4.0] {
-            pending.mouse_delta.dx += dx;
+            pending.add_motion(dx, 0.0);
+            pending.add_scroll(1.0);
             accumulator += dt * 0.4;
             assert_eq!(
                 frame(&mut sim, &mut accumulator, &mut pending),
@@ -588,16 +619,19 @@ mod tests {
 
         // A slow frame that banks two ticks: the first gets all the
         // motion so far, the second none.
-        pending.mouse_delta.dx += 5.0;
-        pending.mouse_delta.dy -= 1.0;
+        pending.add_motion(5.0, -1.0);
+        pending.add_scroll(-0.5);
         accumulator += dt * 1.7;
         frame(&mut sim, &mut accumulator, &mut pending);
         assert_eq!(sim.tick, 2);
         assert_eq!(
             seen,
-            [MouseDelta { dx: 12.0, dy: -1.0 }, MouseDelta::default()]
+            [
+                (MouseDelta { dx: 12.0, dy: -1.0 }, 1.5),
+                (MouseDelta::default(), 0.0)
+            ]
         );
-        assert_eq!(pending.mouse_delta, MouseDelta::default());
+        assert_eq!(pending.since_tick, Input::default());
     }
 
     /// ADR-0063: a click (or key tap) pressed and released between two
@@ -679,5 +713,22 @@ mod tests {
         assert_eq!(ran.unwrap(), DueTicks::Ran);
         assert_eq!(sim.tick, u64::from(MAX_TICKS_PER_FRAME));
         assert_eq!(accumulator, 0.0);
+    }
+
+    /// ADR-0089: a wheel's lines pass through; a touchpad's physical
+    /// pixels become logical ones and then lines; the sign is winit's.
+    #[test]
+    fn scroll_is_lines_whatever_the_device_reports() {
+        assert_eq!(
+            scroll_lines(MouseScrollDelta::LineDelta(3.0, 1.0), 2.0),
+            1.0
+        );
+        assert_eq!(
+            scroll_lines(MouseScrollDelta::LineDelta(0.0, -2.0), 1.0),
+            -2.0
+        );
+        let pixels = |y| MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, y));
+        assert_eq!(scroll_lines(pixels(40.0), 2.0), 1.0);
+        assert_eq!(scroll_lines(pixels(-20.0), 1.0), -1.0);
     }
 }

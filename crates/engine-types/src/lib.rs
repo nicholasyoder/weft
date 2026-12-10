@@ -28,7 +28,7 @@ pub use audio_settings::AudioSettings;
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
 pub use environment_settings::{EnvironmentSettings, Haze, HazeColor, Wind};
 pub use ground::{GroundAnchor, Grounded, MAX_GROUNDED_FEET};
-pub use input::{Input, KeyCode, MouseButton};
+pub use input::{Input, KeyCode, MouseButton, SCROLL_PIXELS_PER_LINE};
 pub use joint_palette::JointPalette;
 pub use mouse::MouseDelta;
 pub use scatter::{

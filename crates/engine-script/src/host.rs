@@ -393,6 +393,17 @@ impl ScriptHost {
             })?;
             engine_table.set("mouse_held", mouse_held_fn)?;
 
+            // This tick's deltas (ADR-0089): the mouse's raw motion, as two
+            // numbers (+x right, +y down), and the scroll in lines,
+            // positive away from the player. Zero in batch commands.
+            let mouse_delta_fn = scope.create_function(|_, ()| {
+                let delta = input.mouse_delta();
+                Ok((f64::from(delta.dx), f64::from(delta.dy)))
+            })?;
+            engine_table.set("mouse_delta", mouse_delta_fn)?;
+            let scroll_fn = scope.create_function(|_, ()| Ok(f64::from(input.scroll())))?;
+            engine_table.set("scroll", scroll_fn)?;
+
             let play_sound_fn =
                 scope.create_function(|_, (clip, volume): (String, Option<f64>)| {
                     let volume = volume.unwrap_or(1.0);

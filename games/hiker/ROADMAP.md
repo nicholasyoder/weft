@@ -43,10 +43,10 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M1 blockers"):
 - [x] Root motion (P1), and phase-matched switching between loops (P4) (phase 95, ADR-0088)
 - [ ] A third-person controller and camera in the engine, with a shape-cast in physics and Lua (P9, P11, P14, P18)
 - [ ] Input in recordings, so a walk renders and tests headless (P15)
-- [ ] Mouse scroll, for the camera's distance (P12)
+- [x] Mouse scroll, for the camera's distance (P12) (phase 96, ADR-0089)
 - [ ] Why the raised view costs twice the trail's frame (P16)
 
-Game-side: the controller and camera moved onto the engine's; the start, stop and turn clips played from the gait choice. Done for starts and stops (phase 95): the capsule `MovedBy` the animator, `Hiker` choosing walk_start/run_start, the loops (walk ↔ run in step) and walk_stop/run_stop begun in step, cut to the idle when they end; turns are M2.
+Game-side: the controller and camera moved onto the engine's; the start, stop and turn clips played from the gait choice. Done for starts and stops (phase 95): the capsule `MovedBy` the animator, `Hiker` choosing walk_start/run_start, the loops (walk ↔ run in step) and walk_stop/run_stop begun in step, cut to the idle when they end; turns are M2. The wheel zooms the orbit camera (phase 96).
 
 ### M2 — On the slope (proposed)
 
@@ -83,7 +83,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P9 | M0 | There's no third-person controller or camera in the engine, only first person (ADR-0046). The sandbox has its own third-person code (`games/sandbox/src/camera_follow.rs`, `player_control.rs`), and the hiker now has a third, built around `FirstPerson`. | high | engine → a third-person controller and camera (hiker M1) |
 | P10 | M0 | `engine test … \| head` (any command whose stdout is closed early) ends in `INTERNAL_PANIC` ("failed printing to stdout: Broken pipe") instead of exiting quietly. | low | engine → Known issues |
 | P11 | M0 | The camera can only be kept out of things with one ray (`PhysicsState::cast_ray`; Lua has `engine.raycast`): no shape-cast or sweep in physics or Lua. A thin ray misses a trunk the camera's near plane still clips beside it, and the firs' crowns have no collider at all, so the camera goes into them. | high | engine → shape-casts in physics and Lua (hiker M1) |
-| P12 | M0 | No mouse scroll, so the camera's distance can't be zoomed; no gamepad; Lua can't read `MouseDelta`, so a camera can't be scripted. | med | engine → mouse scroll (hiker M1); gamepad and Lua's mouse stay in the backlog |
+| P12 | M0 | No mouse scroll, so the camera's distance can't be zoomed; no gamepad; Lua can't read `MouseDelta`, so a camera can't be scripted. | med | engine → mouse scroll (hiker M1); **closed** 2026-12-10 (phase 96, ADR-0089): scroll in lines, Lua reads the mouse's motion and scroll, the wheel zooms the orbit (1.5–8 m); gamepad stays in the backlog |
 | P13 | M0 | Clips are stored as every key of every joint: 128 KB a second, 4.37 MB for the 14 clips' 34 s; the 11.7 s idle alone is 1.46 MB, too big for the tests' fixture store. Stepping a scene samples its clips, so the CLI tests run a copy of the scene whose idle is the walk, and the walk tests hold W from the first tick (the alley's P53, again). | med | engine → clip compression (hiker M4); stepping without animation assets is already in the backlog (alley P53) |
 | P14 | M0 | `FirstPerson` as a third-person body: Shift runs only while W is held (Shift with A, S or D walks), since it jogs only moving forward; its pitch limit is ±1.5, clamped to the orbit's range by the camera system after the fact; its `velocity` is the push, not what got through, so walking into a trunk plays the walk on the spot. | med | engine → with the third-person controller (P9) |
 | P15 | M0 | A headless command has no input: a recording with `inputs` is `RECORDING_INVALID` (not replayed yet), so a walking frame can't be rendered or a walk run through `test`/MCP. The `m0-walk` screenshot started the body at walking speed with acceleration and braking set to 0. Judging foot-slide and turns (M1) needs it. | high | engine → input in recordings (hiker M1) |

@@ -712,6 +712,48 @@ fn engine_mouse_held_observes_the_buttons_a_script_is_dispatched_with() {
 }
 
 #[test]
+fn engine_mouse_delta_and_scroll_read_the_ticks_deltas() {
+    // ADR-0089: the tick's mouse motion and scroll, from the same `Input`
+    // as `engine.key_held`; zero with no input.
+    let dir = std::env::temp_dir().join(format!(
+        "engine-script-test-mousedelta-{}",
+        std::process::id()
+    ));
+    let path = write_script(
+        &dir,
+        "reads_deltas.lua",
+        "function on_tick(components, tick, dt)\n  local dx, dy = engine.mouse_delta()\n  return { Counter = { value = math.floor(dx * 100 + dy * 10 + engine.scroll() * 2) } }\nend\n",
+    );
+
+    let mut world = hecs::World::new();
+    let entity = world.spawn((
+        Counter { value: 7 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+    ));
+
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    host.load_file(&path).unwrap();
+    let mut rng = engine_core::rng::seeded(1);
+
+    let errors = dispatch_once(&mut world, &registry, &mut rng, &mut host, 0);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(world.get::<&Counter>(entity).unwrap().value, 0);
+
+    let mut moved = engine_core::Input::default();
+    moved.set_mouse_delta(engine_core::MouseDelta { dx: 3.0, dy: -2.0 });
+    moved.set_scroll(1.5);
+    let errors = dispatch_once_with_input(&mut world, &registry, &mut rng, &mut host, 1, &moved);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(world.get::<&Counter>(entity).unwrap().value, 283);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn engine_mouse_held_rejects_an_unrecognized_button_name() {
     let dir = std::env::temp_dir().join(format!(
         "engine-script-test-mouseheld-bad-{}",

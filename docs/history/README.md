@@ -126,3 +126,4 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 93 — Fourth vertical slice scaffold: the hiker — done (2026-12-09)](phases-77-96.md#phase-93--fourth-vertical-slice-scaffold-the-hiker--done-2026-12-09)
 - [Phase 94 — One animator per skeleton, and clips by name — done (2026-12-10)](phases-77-96.md#phase-94--one-animator-per-skeleton-and-clips-by-name--done-2026-12-10)
 - [Phase 95 — Root motion — done (2026-12-10)](phases-77-96.md#phase-95--root-motion--done-2026-12-10)
+- [Phase 96 — Mouse scroll, and the mouse in Lua — done (2026-12-10)](phases-77-96.md#phase-96--mouse-scroll-and-the-mouse-in-lua--done-2026-12-10)

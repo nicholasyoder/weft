@@ -11,6 +11,7 @@ pub use engine_types::{
     SoundEventQueue, Sway, SwayPivot, Terrain, TerrainLayer, Tonemap, Transform, Wind,
     DEFAULT_MSAA, DEFAULT_SCATTER_CELL, DEFAULT_SHADOW_DISTANCE, MAX_GROUNDED_FEET,
     MAX_SCATTER_PLACEMENTS, MAX_SWAY_FREQUENCY, MAX_TERRAIN_LAYERS, MIN_SWAY_FREQUENCY,
+    SCROLL_PIXELS_PER_LINE,
 };
 pub use hecs;
 pub use name::{entity_label, SceneName};

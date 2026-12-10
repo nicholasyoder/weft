@@ -492,3 +492,24 @@ The package is now textures (82 MB: JPEG 38, PNG 44 with the 16 impostor atlases
 - "animation" runs after "physics", so the body moves by the motion one tick late; drawing the pose ahead by that same motion makes it exact without reordering any scene, and is what keeps starts and stops planted (a lagging body slid ~2 cm at each).
 - `walk_stop` replays the walk's first half before stopping, so a stop asked in the walk's second half waits for it to come round (at most 0.52 s), and the walk carries on to the stop's 1.39 m less what was walked in step: a stop takes longer than the old 12 m/s² brake. A feel question for M1's play-test.
 - The odd tick on the trail the character physics mostly blocks (6% of the motion at worst) is a one-frame slip root motion shows and a speed curve hid; noted in ADR-0088's revisit list.
+
+---
+
+## Phase 96 — Mouse scroll, and the mouse in Lua — **done** (2026-12-10)
+
+**Goal**: the third Hiker M1 blocker (*hiker P12*, and the backlog's *campsite P13*). Mouse scroll as a per-tick delta, readable from systems and Lua, in the shape input in recordings can feed; the hiker's wheel zooms its orbit camera. See [ADR-0089](../decisions/0089-one-input-a-tick-with-mouse-motion-and-scroll-in-lines.md).
+
+- **One `Input` a tick** (engine-types): `Input` holds the keys and buttons held and, now, the mouse's motion and scroll since the previous tick: `mouse_delta()`/`set_mouse_delta()` and `scroll()`/`set_scroll()`. `union` adds the deltas. `MouseDelta` is only the motion's type, no longer a resource; the first-person controller, the sandbox's mouse look and the campsite's test read and set it on `Input`. — **done**
+- **Scroll in lines** (engine-cli's live loop): `WindowEvent::MouseWheel` is gathered with the presses and motion since the last tick and handed whole to the next one (`LiveInput.since_tick`). Vertical only, positive away from the player (winit's sign); `LineDelta` as is, `PixelDelta` divided by the window's scale factor and by `SCROLL_PIXELS_PER_LINE` (20). — **done**
+- **Lua**: `engine.mouse_delta()` returns the tick's `dx, dy`, `engine.scroll()` its lines, from the same `Input` as `engine.key_held`; zeros in batch commands. — **done**
+- **The hiker zooms**: `OrbitCamera` gains `min_distance` and `max_distance` (1.5 and 8 m by default, `0 < min ≤ distance ≤ max` checked at load); each line of scroll away brings the camera 15% closer, toward the player takes it out, the distance kept on the component. NOTES.md lists the wheel. — **done**
+
+**Definition of done**:
+- Tests: `live.rs` (motion and scroll reach exactly one tick however frames and ticks line up; a wheel's lines and a touchpad's pixels at two scale factors become lines), `engine-script/tests/host.rs` (`engine.mouse_delta()` and `engine.scroll()` read the dispatched `Input`, zero without), unit tests for `Input`'s deltas and the orbit's zoom and range checks, and `games/hiker/tests/walk.rs` (scrolling two lines brings the walking hiker's camera to 0.85² of 3.6 m, placed there; no scroll keeps it; ±30 lines clamp to 8 and 1.5 m).
+- Gate: `cargo nextest run --workspace` (1,150 tests), doc-tests, clippy `-D warnings` and fmt are clean.
+- To judge in play: the zoom's 15% a notch and a touchpad's 20 pixels a line.
+
+**Implementation notes**:
+- Motion moved into `Input` rather than scroll joining `MouseDelta` so a tick's input is one value: the next item, input in recordings, stores one `Input` per tick and inserts it, and scripts already receive it.
+- A test that inserts one `Input` and steps several ticks applies its motion and scroll every tick, as a lingering `MouseDelta` resource did; the live loop replaces it each tick.
+- The zoom is instant, like the ray's pull-in; easing it belongs to the engine's third-person camera, the next item.
