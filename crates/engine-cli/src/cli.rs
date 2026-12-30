@@ -316,7 +316,11 @@ fn usage_error(e: &clap::Error, json: bool) -> ExitCode {
             | ErrorKind::DisplayVersion
             | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
     ) {
-        e.exit();
+        return match e.print() {
+            Ok(()) => ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(0)),
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(err) => panic!("failed printing to stdout: {err}"),
+        };
     }
     let rendered = e.render().to_string();
     let mut lines = rendered.lines();
@@ -330,7 +334,7 @@ fn usage_error(e: &clap::Error, json: bool) -> ExitCode {
     CliError::invalid_args(&snake_case(&format!("{:?}", e.kind())), argument, message).print(json);
     if !json {
         let rest: Vec<&str> = lines.collect();
-        eprintln!("{}", rest.join("\n"));
+        commands::writeln_stderr(&rest.join("\n"));
     }
     ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2))
 }

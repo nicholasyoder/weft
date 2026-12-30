@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::commands::OutputFormat;
+use crate::commands::{writeln_stdout, OutputFormat};
 use crate::diagnostics::CliError;
 use crate::package::PackageOptions;
 
@@ -37,9 +37,9 @@ pub fn run(
             if format.is_json() {
                 let mut json = serde_json::to_value(&report).expect("the report serializes");
                 json["status"] = "ok".into();
-                println!("{json}");
+                writeln_stdout(&json.to_string());
             } else {
-                println!(
+                writeln_stdout(&format!(
                     "packaged '{}' ({} build) into '{}': {} prefab file(s), {} script(s), {} asset(s), {:.1} MB; run '{}'",
                     report.game,
                     report.profile,
@@ -49,7 +49,7 @@ pub fn run(
                     report.assets.len(),
                     report.bytes as f64 / 1_000_000.0,
                     out.join(&report.binary).display(),
-                );
+                ));
             }
             ExitCode::SUCCESS
         }

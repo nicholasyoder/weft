@@ -4,6 +4,7 @@
 //! exit code (ADR-0081). Nothing here checks an argument or builds the
 //! JSON: the operation does, for the CLI and MCP alike.
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crate::diagnostics::CliError;
@@ -31,11 +32,43 @@ impl OutputFormat {
     }
 }
 
+/// Writes `text` to stdout and flushes it. Returns `false` when the output
+/// pipe closed (`BrokenPipe`), so a CLI piped to `head` exits quietly rather
+/// than panicking into `INTERNAL_PANIC` (hiker P10).
+pub(crate) fn write_stdout(text: &str) -> bool {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
+        Err(e) => panic!("failed printing to stdout: {e}"),
+    }
+}
+
+/// Like [`write_stdout`], with a trailing newline.
+pub(crate) fn writeln_stdout(text: &str) -> bool {
+    let mut out = io::stdout().lock();
+    match out
+        .write_all(text.as_bytes())
+        .and_then(|()| out.write_all(b"\n"))
+        .and_then(|()| out.flush())
+    {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
+        Err(e) => panic!("failed printing to stdout: {e}"),
+    }
+}
+
+/// Writes `line` to stderr, ignoring a closed pipe so reporting an error or
+/// warning can't itself panic.
+pub(crate) fn writeln_stderr(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "{line}");
+}
+
 /// How a command prints a response.
 pub(crate) enum Print<R> {
     /// The JSON on one line under `--format json`, else these lines for a
     /// human.
-    JsonOr(fn(&R)),
+    JsonOr(fn(&R) -> String),
     /// The JSON, pretty-printed, whatever the format: `inspect` and
     /// `replay`, whose output is the dump.
     PrettyJson,
@@ -43,7 +76,7 @@ pub(crate) enum Print<R> {
 
 /// Prints an operation's outcome: the response on stdout as `print` says,
 /// or the error on stderr. Fails the process on an error or a response
-/// that didn't pass.
+/// that didn't pass; exits quietly when stdout closes (`BrokenPipe`).
 pub(crate) fn finish<R: Response>(
     result: Result<R, CliError>,
     format: OutputFormat,
@@ -52,14 +85,14 @@ pub(crate) fn finish<R: Response>(
     match result {
         Ok(response) => {
             let passed = response.passed();
-            match print {
+            let text = match print {
                 Print::JsonOr(human) if !format.is_json() => human(&response),
-                Print::JsonOr(_) => println!("{}", response.into_json()),
-                Print::PrettyJson => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&response.into_json())
-                        .expect("a JSON value serializes")
-                ),
+                Print::JsonOr(_) => response.into_json().to_string(),
+                Print::PrettyJson => serde_json::to_string_pretty(&response.into_json())
+                    .expect("a JSON value serializes"),
+            };
+            if !writeln_stdout(&text) {
+                return ExitCode::SUCCESS;
             }
             if passed {
                 ExitCode::SUCCESS

@@ -19,7 +19,7 @@ use std::time::Duration;
 use notify::RecursiveMode;
 use notify_debouncer_mini::{new_debouncer, DebouncedEventKind};
 
-use crate::commands::OutputFormat;
+use crate::commands::{writeln_stdout, OutputFormat};
 use crate::diagnostics::{catch_panic, CliError};
 use crate::ops::{ResolvedRun, Response, RunRequest};
 
@@ -37,7 +37,9 @@ pub fn run(game: &crate::Game, request: RunRequest, format: OutputFormat) -> Exi
     };
     let scene_dir = watch_dir(run.root());
 
-    let mut watch_paths = build_run_and_print(game, &run, format, "run");
+    let Some(mut watch_paths) = build_run_and_print(game, &run, format, "run") else {
+        return ExitCode::SUCCESS;
+    };
 
     // Created once and kept alive for the whole `watch` session — never
     // dropped/recreated per iteration. Dropping it around each rerun (the
@@ -91,7 +93,9 @@ pub fn run(game: &crate::Game, request: RunRequest, format: OutputFormat) -> Exi
         // observed — without this, a caller (or a test) editing a file
         // immediately after the "run"/"reload" line races the `watch()`
         // calls above and can miss the very next edit.
-        print_watching_event(format, &keys);
+        if !print_watching_event(format, &keys) {
+            return ExitCode::SUCCESS;
+        }
 
         let changed = loop {
             match rx.recv() {
@@ -116,71 +120,71 @@ pub fn run(game: &crate::Game, request: RunRequest, format: OutputFormat) -> Exi
         // A failed reload is reported (see build_run_and_print) but never
         // ends the loop: it watches what it reached and waits for the edit
         // that fixes it.
-        watch_paths = build_run_and_print(game, &run, format, "reload");
+        let Some(next) = build_run_and_print(game, &run, format, "reload") else {
+            return ExitCode::SUCCESS;
+        };
+        watch_paths = next;
     }
 }
 
 /// Builds+runs the scene once, prints a `{"event": event_name, ...}` line
 /// (success or structured error), and returns the paths to watch: the
 /// scene file plus every script and prefab file the run reached, whether
-/// it succeeded or not.
+/// it succeeded or not. Returns `None` if stdout closed (`BrokenPipe`).
 fn build_run_and_print(
     game: &crate::Game,
     run: &ResolvedRun,
     format: OutputFormat,
     event_name: &str,
-) -> Vec<PathBuf> {
+) -> Option<Vec<PathBuf>> {
     let mut reached = Vec::new();
     // A panic is one more failed run: report it and keep watching.
     let result = catch_panic(|| game.run_resolved(run.clone(), &mut reached));
     reached.push(run.root().to_path_buf());
-    match result.and_then(|result| result) {
+    let line = match result.and_then(|result| result) {
         Ok(response) => {
             if format.is_json() {
                 let mut json = response.into_json();
                 json["event"] = event_name.into();
-                println!("{json}");
+                json.to_string()
             } else {
-                println!(
+                format!(
                     "[{event_name}] ran '{}' for {} ticks at seed {}",
                     response.scene.display(),
                     response.ticks,
                     response.seed
-                );
+                )
             }
         }
         Err(e) => {
             if format.is_json() {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "event": event_name,
-                        "status": "error",
-                        "code": e.code,
-                        "message": e.message,
-                        "context": e.context,
-                    })
-                );
+                serde_json::json!({
+                    "event": event_name,
+                    "status": "error",
+                    "code": e.code,
+                    "message": e.message,
+                    "context": e.context,
+                })
+                .to_string()
             } else {
-                println!("[{event_name}] error[{}]: {}", e.code, e.message);
+                format!("[{event_name}] error[{}]: {}", e.code, e.message)
             }
         }
-    }
-    reached
+    };
+    writeln_stdout(&line).then_some(reached)
 }
 
-fn print_watching_event(format: OutputFormat, paths: &HashSet<PathBuf>) {
-    if format.is_json() {
-        println!(
-            "{}",
-            serde_json::json!({
-                "event": "watching",
-                "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            })
-        );
+fn print_watching_event(format: OutputFormat, paths: &HashSet<PathBuf>) -> bool {
+    let line = if format.is_json() {
+        serde_json::json!({
+            "event": "watching",
+            "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+        })
+        .to_string()
     } else {
-        println!("[watching] {} path(s)", paths.len());
-    }
+        format!("[watching] {} path(s)", paths.len())
+    };
+    writeln_stdout(&line)
 }
 
 /// The deduplicated set of directories to watch (non-recursively) so that

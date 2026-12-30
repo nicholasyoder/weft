@@ -9,8 +9,8 @@ pub fn run(game: &crate::Game, request: RenderRequest, format: OutputFormat) -> 
         format,
         Print::JsonOr(|r: &RenderResponse| {
             let stats = &r.report.stats;
-            println!(
-                "rendered '{}' ({}x{}) to '{}': {} drawables in {} draws ({} culled), {} shadow draws over {} views",
+            format!(
+                "rendered '{}' ({}x{}) to '{}': {} drawables in {} draws ({} culled), {} shadow draws over {} views\n{}",
                 r.scene.display(),
                 r.width,
                 r.height,
@@ -20,8 +20,8 @@ pub fn run(game: &crate::Game, request: RenderRequest, format: OutputFormat) -> 
                 stats.main.culled,
                 stats.shadow.draws,
                 stats.shadow.views,
-            );
-            println!("{}", timing_line(&r.report.timing));
+                timing_line(&r.report.timing),
+            )
         }),
     )
 }

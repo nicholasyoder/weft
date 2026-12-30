@@ -167,4 +167,4 @@ Not scheduled. Revisit only when the stated trigger happens.
 
 Places where the code doesn't do what its own docs, tests or design claim, or debt that's cheap now and expensive later. Fix these before building new things on top of them, and remove each item once it's fixed (`git log` is the record).
 
-- [ ] **A closed stdout is a panic.** `engine test … | head` (any command whose output pipe closes early) ends in `INTERNAL_PANIC` ("failed printing to stdout: Broken pipe") rather than exiting quietly, as a Unix filter would. (*hiker P10*)
+None open.

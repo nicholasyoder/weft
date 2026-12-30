@@ -723,9 +723,9 @@ impl CliError {
 
     pub fn print(&self, json: bool) {
         if json {
-            eprintln!("{}", serde_json::json!({ "error": self }));
+            crate::commands::writeln_stderr(&serde_json::json!({ "error": self }).to_string());
         } else {
-            eprintln!("error[{}]: {}", self.code, self.message);
+            crate::commands::writeln_stderr(&format!("error[{}]: {}", self.code, self.message));
         }
     }
 }

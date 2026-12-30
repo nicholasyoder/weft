@@ -11,12 +11,12 @@ pub fn run(game: &crate::Game, request: RunRequest, watch: bool, format: OutputF
         game.run_op(request),
         format,
         Print::JsonOr(|r: &RunResponse| {
-            println!(
+            format!(
                 "ran '{}' for {} ticks at seed {}",
                 r.scene.display(),
                 r.ticks,
                 r.seed
-            );
+            )
         }),
     )
 }

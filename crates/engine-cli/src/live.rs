@@ -156,7 +156,9 @@ fn build(
             ));
         }
         Err(e) => {
-            eprintln!("warning: no audio device available, continuing with no sound ({e})");
+            crate::commands::writeln_stderr(&format!(
+                "warning: no audio device available, continuing with no sound ({e})"
+            ));
         }
     }
 
@@ -426,7 +428,9 @@ impl ApplicationHandler for App<'_> {
         // keep going" posture as a missing audio device below.
         if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
             if let Err(e) = window.set_cursor_grab(CursorGrabMode::Confined) {
-                eprintln!("warning: cursor grab not supported on this platform, continuing without mouse-look capture ({e})");
+                crate::commands::writeln_stderr(&format!(
+                    "warning: cursor grab not supported on this platform, continuing without mouse-look capture ({e})"
+                ));
             }
         }
         window.set_cursor_visible(false);
@@ -547,7 +551,7 @@ impl ApplicationHandler for App<'_> {
             if printed.elapsed().as_secs_f32() >= 1.0 {
                 *printed = Instant::now();
                 if let Some(line) = self.frame_times.line() {
-                    eprintln!("{line}");
+                    crate::commands::writeln_stderr(&line);
                 }
             }
         }

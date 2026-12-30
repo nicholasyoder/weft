@@ -8,13 +8,13 @@ pub fn run(game: &crate::Game, request: MixRequest, format: OutputFormat) -> Exi
         game.mix_op(request),
         format,
         Print::JsonOr(|r: &MixResponse| {
-            println!(
+            format!(
                 "mixed '{}' ({} ticks @ {}Hz) to '{}'",
                 r.scene.display(),
                 r.ticks,
                 r.sample_rate,
                 r.to.display()
-            );
+            )
         }),
     )
 }

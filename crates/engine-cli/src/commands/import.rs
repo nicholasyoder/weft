@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::commands::OutputFormat;
+use crate::commands::{write_stdout, writeln_stdout, OutputFormat};
 use crate::diagnostics::CliError;
 use crate::ops::{ImportRequest, Response};
 
@@ -31,15 +31,15 @@ pub fn run(
     if format.is_json() {
         let mut json = response.into_json();
         json["out"] = serde_json::json!(out.map(|p| p.display().to_string()));
-        println!("{json}");
+        writeln_stdout(&json.to_string());
     } else if let Some(out) = out {
-        println!(
+        writeln_stdout(&format!(
             "imported '{}' -> '{}'",
             response.input.display(),
             out.display()
-        );
+        ));
     } else {
-        print!("{}", response.result.fragment);
+        write_stdout(&response.result.fragment);
     }
     ExitCode::SUCCESS
 }

@@ -7,15 +7,15 @@ pub fn run(game: &crate::Game, request: TestRequest, format: OutputFormat) -> Ex
     finish(game.test_op(request), format, Print::JsonOr(human))
 }
 
-fn human(response: &TestResponse) {
+fn human(response: &TestResponse) -> String {
     match response {
         TestResponse::Pass {
             source,
             seed,
             ticks,
             ..
-        } => println!("PASS: '{source}' is deterministic over {ticks} ticks at seed {seed}"),
-        TestResponse::Fail { failure, .. } => println!(
+        } => format!("PASS: '{source}' is deterministic over {ticks} ticks at seed {seed}"),
+        TestResponse::Fail { failure, .. } => format!(
             "FAIL: '{}' is NOT deterministic — two runs with the same seed produced different world state",
             failure.source
         ),

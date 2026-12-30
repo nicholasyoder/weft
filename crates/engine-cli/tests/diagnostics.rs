@@ -219,3 +219,46 @@ fn a_recording_that_cant_be_replayed_as_written_is_a_structured_error() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Regression test for hiker P10: piping a CLI command into a reader that
+/// closes early (`engine test ... | head`) must exit quietly with no stderr
+/// output rather than panicking into `INTERNAL_PANIC` ("Broken pipe").
+#[test]
+fn closed_stdout_exits_quietly_without_panicking() {
+    for args in [
+        &["test", "--scenario", "basic", "--ticks", "5"][..],
+        &[
+            "test",
+            "--scenario",
+            "basic",
+            "--ticks",
+            "5",
+            "--format",
+            "json",
+        ][..],
+        &["inspect", "--scenario", "basic", "--ticks", "5"][..],
+        &["run", "tests/fixtures/scenes/basic.toml", "--ticks", "5"][..],
+        &["--help"][..],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine-testbed"))
+            .args(args)
+            .stdout(std::process::Stdio::from(writer))
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "`engine-testbed {}` failed on closed stdout ({:?}): {stderr}",
+            args.join(" "),
+            output.status,
+        );
+        assert!(
+            stderr.is_empty(),
+            "`engine-testbed {}` printed to stderr on closed stdout: {stderr}",
+            args.join(" "),
+        );
+    }
+}
