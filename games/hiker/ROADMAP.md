@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M1 signed off on 2026-12-30 after the user's play-test of the release build: "looks good". M0 was signed off on 2026-12-10. M2's blockers are still provisional (below).
+**Now:** M1 signed off on 2026-12-30 after the user's play-test of the release build: "looks good". M0 was signed off on 2026-12-10. Next is M2, blocked on the engine items listed under it (`/ROADMAP.md`, "Hiker M2 blockers").
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -50,11 +50,15 @@ Game-side: ✅ the controller and camera moved onto the engine's; the start, sto
 
 In phase 98 the walk became a committed recording, `recordings/walk.toml` (ADR-0091): W held from standing for 3.5 s, the camera turned 45° left by the mouse over ticks 100–129, then let go. `tests/recording.rs` plays it headless with the fixture store: start, walk (through the turn) and stop in that order, the camera turned by exactly the recording's 675 counts and the hiker after it, and a planted toe sliding at most 0.25 m/s walking straight (the clips' own toe roll) and 0.41 m/s in the turn (P21); `hiker test --recording` runs it twice to tick 300 and matches the Rust run. Screenshots from it, `hiker render --recording recordings/walk.toml --ticks N` (1280×720, release): [`m1-walk`](screenshots/2026-12-30-m1-walk.jpg) (tick 90, walking up the path, the stride and the shadow on the gravel), [`m1-turn`](screenshots/2026-12-30-m1-turn.jpg) (tick 112, partway through the turn, the path swinging off to the right), [`m1-stop`](screenshots/2026-12-30-m1-stop.jpg) (tick 330, standing among the ferns after the stop, the path to the right). They replace M0's trick of starting the body at walking speed. From behind, a turn reads only as the world turning (P22).
 
-### M2 — On the slope (proposed)
+### M2 — On the slope
 
 The whole trail walked and run in third person: feet on the ground on a 28% slope, steps and roots climbed, turns on the spot played as turns.
 
-Unblocked when (engine, provisional): foot IK on terrain (P5), a step-up that holds at box corners and character settings on the body (campsite P24, ADR-0036), turn-in-place from the turn clips (P1, P4).
+Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M2 blockers"):
+- [ ] Foot IK on terrain (P5)
+- [ ] Turn-in-place from the turn clips, and turns while walking that plant the foot (P1, P4, P21)
+- [ ] A step-up that holds at box corners, and character settings on the body (campsite P24, ADR-0036)
+- [ ] A render from another viewpoint, to judge turns and feet from the side (P22)
 
 ### M3 — A hiker, not a mannequin (proposed)
 
@@ -95,5 +99,5 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P19 | M0 | A `FirstPerson` body placed a centimetre over the ground spends its first tick airborne (`grounded` starts false), at air acceleration, so the first tick of holding W is too slow to start the walk. The walk tests set `grounded` before stepping. | low | engine → with the third-person controller (P9); **closed** 2026-12-30 (phase 97, ADR-0090): either controller probes the ground with its own shape when it isn't grounded, and queries see a body from its first tick; the tests no longer set `grounded` |
 | P20 | M0 | No jump or fall clips: Space jumps the capsule and the hiker keeps walking (or idling) in the air. Rocketbox has jumps; they weren't converted. | low | game (M3) |
 | P21 | M1 | Turning while walking slides the planted foot. The controller turns the model about its origin at the body's turn rate, foot down or not, and the planted toe swings round with it. In the recorded walk's 45° turn it moves at up to 0.41 m/s, against 0.25 m/s walking straight (the clip's own toe roll); a sharper turn is worse (0.48 m/s at 89°). | med | engine → with turn clips and foot IK (M2: P1, P5); pinned by `tests/recording.rs` |
-| P22 | M1 | A turn can't be judged from the screenshots: the third-person camera is always behind the hiker, so in a render the turn reads as the world turning, and the hiker looks the same from behind in every frame. A render has no viewpoint of its own: seeing the turn from the side needs a scratch copy of the scene with the camera's `ThirdPersonCamera` removed and a fixed camera placed by hand. | med | engine → a render from another viewpoint (a `--camera` on `render`, or a named camera) |
+| P22 | M1 | A turn can't be judged from the screenshots: the third-person camera is always behind the hiker, so in a render the turn reads as the world turning, and the hiker looks the same from behind in every frame. A render has no viewpoint of its own: seeing the turn from the side needs a scratch copy of the scene with the camera's `ThirdPersonCamera` removed and a fixed camera placed by hand. | med | engine → a render from another viewpoint (a `--camera` on `render`, or a named camera) (hiker M2) |
 | P23 | M1 | The trail's terrain ends about 10 m either side of its start: turning 90° from the bottom of the path, either way, walks out of the wood to a bare edge with the haze beyond it. The recorded walk turns 45° to stay in the wood. | low | game: the trail's world (the hillside generator) |
