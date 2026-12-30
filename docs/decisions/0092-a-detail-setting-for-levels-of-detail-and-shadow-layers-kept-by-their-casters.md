@@ -1,7 +1,7 @@
-# ADR-XXXX: A detail setting for levels of detail, and shadow layers kept by their casters
+# ADR-0092: A detail setting for levels of detail, and shadow layers kept by their casters
 
 - **Status**: accepted
-- **Date**: 2026-12-10
+- **Date**: 2026-12-30
 
 ## Context
 
