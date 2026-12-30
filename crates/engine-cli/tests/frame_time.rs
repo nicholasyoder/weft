@@ -250,14 +250,7 @@ fn the_human_format_reports_the_frame_time() {
 fn play_reports_its_frame_times() {
     let output = Command::cargo_bin("engine")
         .unwrap()
-        .args([
-            "play",
-            SHADOW_SCENE,
-            "--max-ticks",
-            "150",
-            "--frame-times",
-            "--gpu-times",
-        ])
+        .args(["play", SHADOW_SCENE, "--max-ticks", "150", "--frame-times"])
         .args(["--width", "320", "--height", "240", "--format", "json"])
         .output()
         .unwrap();

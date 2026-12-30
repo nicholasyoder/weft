@@ -582,7 +582,7 @@ fn terrain_grid(
         .get::<&engine_core::Terrain>(entity)
         .map_err(|_| invalid("a terrain collider needs a Terrain on its entity".to_string()))?
         .clone();
-    terrain.validate().map_err(&invalid)?;
+    terrain.validate().map_err(invalid)?;
     if transform.scale != glam::Vec3::ONE {
         return Err(invalid(format!(
             "a terrain's Transform must have a scale of 1 (its size and height_range are its extent), got {:?}",
