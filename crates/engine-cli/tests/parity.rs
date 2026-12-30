@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 const BASIC: &str = "tests/fixtures/scenes/basic.toml";
 const RENDER: &str = "tests/fixtures/scenes/render_basic.toml";
+const TWO_CAMERAS: &str = "tests/fixtures/scenes/render_two_cameras.toml";
 const MIX: &str = "tests/fixtures/scenes/mix_no_script.toml";
 const MIX_ASSETS: &str = "tests/fixtures/assets";
 const RECORDING: &str = "tests/fixtures/basic.json";
@@ -99,6 +100,53 @@ fn cases() -> Vec<(&'static str, Value)> {
         (
             "weft_render",
             json!({ "scene": RENDER, "to": png, "detail": 0 }),
+        ),
+        // Alternate viewpoints (`camera`, ADR-0093): named camera, shorthand,
+        // structured object, relative_to, camera-less scene, and errors.
+        (
+            "weft_render",
+            json!({ "scene": TWO_CAMERAS, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": "camera-b", "gpu_times": false }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": TWO_CAMERAS, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": "missing-cam" }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": "-2.5,2,4@0,0,0@45", "gpu_times": false }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": { "position": [-2.5, 2.0, 4.0], "target": [0.0, 0.0, 0.0], "fov_y_degrees": 45.0 },
+                    "gpu_times": false }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": { "position": [0.0, 1.5, 4.0], "target": [0.0, 0.0, 0.0], "relative_to": "cube" },
+                    "gpu_times": false }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": { "position": [1.0, 1.0, 1.0], "target": [0.0, 0.0, 0.0], "relative_to": "ghost" } }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "camera": "1,2@0,0,0" }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "camera": { "position": [0.0, 0.0, 0.0], "target": [0.0, 0.0, 0.0] } }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": BASIC, "to": png, "width": 16, "height": 16, "ticks": 1,
+                    "camera": "0,2,5@0,0,0", "gpu_times": false }),
         ),
         (
             "weft_render",

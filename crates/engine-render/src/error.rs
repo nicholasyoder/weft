@@ -9,6 +9,16 @@ pub enum RenderError {
     NoCamera,
     #[error("scene has {0} Camera entities — exactly one is required to render")]
     MultipleCameras(usize),
+    /// `--camera` / `RenderContext::set_camera` named a camera entity or a
+    /// `relative_to` anchor that doesn't exist, lacks the required component,
+    /// or matches more than one entity (ADR-0093).
+    #[error("{reason}")]
+    UnknownCamera {
+        camera: String,
+        available: Vec<String>,
+        relative_to: bool,
+        reason: String,
+    },
     #[error("scene has {0} Light entities — at most {MAX_LIGHTS} are supported per scene")]
     TooManyLights(usize),
     #[error(
@@ -196,6 +206,7 @@ impl RenderError {
         match self {
             Self::NoCamera => "RENDER_NO_CAMERA",
             Self::MultipleCameras(_) => "RENDER_MULTIPLE_CAMERAS",
+            Self::UnknownCamera { .. } => "RENDER_UNKNOWN_CAMERA",
             Self::TooManyLights(_) => "RENDER_TOO_MANY_LIGHTS",
             Self::MultipleShadowCasters(_) => "RENDER_MULTIPLE_SHADOW_CASTERS",
             Self::ShadowBudgetExceeded { .. } => "RENDER_SHADOW_BUDGET_EXCEEDED",

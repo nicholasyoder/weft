@@ -205,7 +205,7 @@ impl WeftServer {
     /// PNG file — the same operation as `engine render`.
     #[tool(
         name = "weft_render",
-        description = "Load a scene file (or a recording, whose input drives it: a frame of a walk), run it, and render the final world state to a PNG file. Reports what the frame drew and how long it took (stats.timing: CPU ms per step, GPU ms per pass); frames > 1 renders that many and reports medians."
+        description = "Load a scene file (or a recording, whose input drives it: a frame of a walk), run it, and render the final world state to a PNG file. Optional `camera` selects a named Camera entity or renders from an explicit viewpoint (world space or relative to an entity). Reports what the frame drew and how long it took (stats.timing: CPU ms per step, GPU ms per pass); frames > 1 renders that many and reports medians."
     )]
     async fn render(&self, Parameters(r): Parameters<RenderRequest>) -> CallToolResult {
         self.blocking(move |s| reply(s.game.render_op(r))).await

@@ -1293,3 +1293,72 @@ fn render_of_two_blended_light_probes_matches_golden_image_within_tolerance() {
 fn render_of_a_box_projected_light_probe_matches_golden_image_within_tolerance() {
     assert_matches_golden_256(LIGHT_PROBE_PARALLAX_SCENE, LIGHT_PROBE_PARALLAX_GOLDEN);
 }
+
+/// Alternate viewpoints via `--camera` (ADR-0093, hiker P22):
+/// - Selecting a named camera from a multi-camera scene renders from it and
+///   matches an explicit `pos@target@fov` override with the same pose
+///   byte-for-byte.
+/// - Selecting the other named camera produces a distinct viewpoint.
+/// - `relative_to` adds its world-space offset to the named entity's final
+///   `Transform.position`, matching the equivalent world coordinates.
+/// - Leading negative coordinates (`-2.5,2,4@0,0,0`) parse cleanly on the CLI.
+#[test]
+fn render_camera_override_switches_viewpoints_and_matches_named_cameras() {
+    let two_cameras = "tests/fixtures/scenes/render_two_cameras.toml";
+    let render_with = |camera: &str| {
+        let out = scratch_png();
+        let output = Command::cargo_bin("engine")
+            .unwrap()
+            .env_remove("DISPLAY")
+            .args([
+                "render",
+                two_cameras,
+                "--to",
+                out.to_str().unwrap(),
+                "--width",
+                "64",
+                "--height",
+                "64",
+                "--ticks",
+                "1",
+                "--camera",
+                camera,
+                "--no-gpu-times",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "`engine render --camera {camera}` failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_file(&out).ok();
+        (bytes, json)
+    };
+
+    let (cam_a, json_a) = render_with("camera-a");
+    let (cam_b, json_b) = render_with("camera-b");
+    assert_eq!(json_a["camera"], "camera-a");
+    assert_eq!(json_b["camera"], "camera-b");
+    assert_ne!(
+        cam_a, cam_b,
+        "camera-a and camera-b look from opposite sides"
+    );
+
+    // Explicit world coordinates matching camera-a and camera-b (including a
+    // leading hyphen on camera-b's x = -2.5).
+    let (explicit_a, _) = render_with("2.5,2,4@0,0,0@45");
+    let (explicit_b, _) = render_with("-2.5,2,4@0,0,0@45");
+    assert_eq!(cam_a, explicit_a, "explicit view should match camera-a");
+    assert_eq!(cam_b, explicit_b, "explicit view should match camera-b");
+
+    // `cube` sits at [0, 0.5, 0], so `cube:2.5,1.5,4@0,-0.5,0@45` puts the
+    // camera at [2.5, 2.0, 4.0] looking at [0, 0, 0] — identical to camera-a.
+    let (relative_a, json_rel) = render_with("cube:2.5,1.5,4@0,-0.5,0@45");
+    assert_eq!(cam_a, relative_a, "relative_to cube should match camera-a");
+    assert_eq!(json_rel["camera"]["relative_to"], "cube");
+}

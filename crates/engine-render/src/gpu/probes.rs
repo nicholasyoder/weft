@@ -862,6 +862,7 @@ mod tests {
                 &mut cache,
                 &mut TerrainGeometries::default(),
                 None,
+                None,
             )
             .unwrap();
             probe_capture_key(&scene.probes, cache.probe_seen, &scene.lights)

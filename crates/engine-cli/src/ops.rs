@@ -169,11 +169,126 @@ pub struct RenderRequest {
     /// (`stats.timing.gpu_ms`). Defaults to true; false leaves every GPU
     /// value null.
     pub gpu_times: Option<bool>,
-    /// The detail setting (ADR-XXXX): a factor on every screen size the
+    /// The detail setting (ADR-0092): a factor on every screen size the
     /// camera's levels of detail are chosen by (above 1 finer levels draw
     /// further out), or `"resolution"` for the image's height over 1,080.
     /// Defaults to 1, the importer's budget at any resolution.
     pub detail: Option<DetailParam>,
+    /// Alternate viewpoint for this render (ADR-0093): a `Camera` entity's
+    /// `SceneName`, the shorthand `[entity:]px,py,pz@tx,ty,tz[@fov]`, or an
+    /// object `{position, target, relative_to?, fov_y_degrees?}` that
+    /// inherits optical and post-processing settings from the scene's camera.
+    pub camera: Option<CameraParam>,
+}
+
+/// `render`'s `camera` parameter (ADR-0093): a named `Camera` entity, a
+/// shorthand string `[entity:]px,py,pz@tx,ty,tz[@fov]`, or an explicit
+/// [`CameraViewSpec`] object.
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum CameraParam {
+    /// A `Camera` entity's `SceneName`, or shorthand `[entity:]px,py,pz@tx,ty,tz[@fov]`.
+    Spec(String),
+    /// An explicit viewpoint object, optionally relative to a named entity.
+    View(CameraViewSpec),
+}
+
+/// An explicit viewpoint for `render` / `weft_render` (ADR-0093).
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraViewSpec {
+    /// Camera position `[x, y, z]` (world space, or world offset from `relative_to`).
+    pub position: [f64; 3],
+    /// Point `[x, y, z]` to look at (world space, or world offset from `relative_to`).
+    pub target: [f64; 3],
+    /// Optional scene entity whose final `Transform.position` is added to
+    /// `position` and `target` in world space.
+    #[serde(default)]
+    pub relative_to: Option<String>,
+    /// Optional vertical field of view in degrees, in `(0, 180)`. Defaults to
+    /// the scene camera's (or 45° if the scene has none).
+    #[serde(default)]
+    pub fov_y_degrees: Option<f64>,
+}
+
+impl CameraParam {
+    /// Parses the CLI's `--camera`: a JSON object when it starts with `{`,
+    /// otherwise a camera name or shorthand string. Validation happens in
+    /// [`CameraParam::camera`] so CLI and MCP share one error path.
+    pub fn parse(arg: &str) -> Self {
+        let trimmed = arg.trim();
+        if trimmed.starts_with('{') {
+            if let Ok(view) = serde_json::from_str::<CameraViewSpec>(trimmed) {
+                return Self::View(view);
+            }
+        }
+        Self::Spec(arg.to_string())
+    }
+
+    /// Resolves this parameter into a validated [`engine_render::RenderCamera`],
+    /// or `RENDER_INVALID_CAMERA`.
+    pub fn camera(&self) -> Result<engine_render::RenderCamera, CliError> {
+        let to_vec3 = |arr: [f64; 3], field: &str| -> Result<glam::Vec3, CliError> {
+            let v = glam::Vec3::new(arr[0] as f32, arr[1] as f32, arr[2] as f32);
+            if !(arr.iter().all(|x| x.is_finite()) && v.is_finite()) {
+                return Err(CliError::from_render_error(
+                    &engine_render::RenderError::InvalidCamera {
+                        entity: engine_render::CAMERA_OVERRIDE_LABEL.to_string(),
+                        reason: format!("{field} must be three finite numbers"),
+                    },
+                ));
+            }
+            Ok(v)
+        };
+        match self {
+            Self::View(spec) => {
+                let position = to_vec3(spec.position, "position")?;
+                let target = to_vec3(spec.target, "target")?;
+                let fov_y_degrees = match spec.fov_y_degrees {
+                    Some(fov) => {
+                        let f = fov as f32;
+                        if !(fov.is_finite() && f.is_finite()) {
+                            return Err(CliError::from_render_error(
+                                &engine_render::RenderError::InvalidCamera {
+                                    entity: engine_render::CAMERA_OVERRIDE_LABEL.to_string(),
+                                    reason: format!(
+                                        "fov_y_degrees = {fov} — it must be above 0 and below 180"
+                                    ),
+                                },
+                            ));
+                        }
+                        Some(f)
+                    }
+                    None => None,
+                };
+                let camera = engine_render::RenderCamera::View {
+                    position,
+                    target,
+                    relative_to: spec.relative_to.clone(),
+                    fov_y_degrees,
+                };
+                camera
+                    .validate()
+                    .map_err(|e| CliError::from_render_error(&e))?;
+                Ok(camera)
+            }
+            Self::Spec(s) => {
+                let trimmed = s.trim();
+                if trimmed.starts_with('{') {
+                    let spec: CameraViewSpec = serde_json::from_str(trimmed).map_err(|e| {
+                        CliError::from_render_error(&engine_render::RenderError::InvalidCamera {
+                            entity: engine_render::CAMERA_OVERRIDE_LABEL.to_string(),
+                            reason: format!("invalid camera JSON: {e}"),
+                        })
+                    })?;
+                    return Self::View(spec).camera();
+                }
+                trimmed
+                    .parse::<engine_render::RenderCamera>()
+                    .map_err(|e| CliError::from_render_error(&e))
+            }
+        }
+    }
 }
 
 /// `render`'s and `play`'s `detail`: a number, or `"resolution"`.
@@ -385,8 +500,9 @@ impl Response for ReplayResponse {
 }
 
 /// What `render` answers: `{status: "ok", scene, to, width, height,
-/// stats}`, `stats` being what the frame drew and how long it took, plus
-/// `recording` when it ran one.
+/// detail, stats}`, `stats` being what the frame drew and how long it took,
+/// plus `recording` when it ran one and `camera` when an alternate viewpoint
+/// was used (ADR-0093).
 #[derive(Debug, Clone)]
 pub struct RenderResponse {
     pub scene: PathBuf,
@@ -395,12 +511,13 @@ pub struct RenderResponse {
     pub width: u32,
     pub height: u32,
     pub detail: engine_render::Detail,
+    pub camera: Option<engine_render::RenderCamera>,
     pub report: engine_render::RenderReport,
 }
 
 impl Response for RenderResponse {
     fn into_json(self) -> Value {
-        with_recording(
+        let mut json = with_recording(
             json!({
                 "status": "ok",
                 "scene": self.scene.display().to_string(),
@@ -411,7 +528,11 @@ impl Response for RenderResponse {
                 "stats": self.report,
             }),
             self.recording,
-        )
+        );
+        if let Some(camera) = self.camera {
+            json["camera"] = serde_json::to_value(camera).expect("RenderCamera serializes");
+        }
+        json
     }
 }
 
@@ -772,6 +893,11 @@ impl Game {
         let (default_width, default_height) = self.render_size();
         let width = request.width.unwrap_or(default_width);
         let height = request.height.unwrap_or(default_height);
+        let camera = request
+            .camera
+            .as_ref()
+            .map(CameraParam::camera)
+            .transpose()?;
         let repeat = engine_render::FrameRepeat {
             frames: request.frames.unwrap_or(DEFAULT_FRAMES),
             moving: request.moving.unwrap_or(false),
@@ -786,7 +912,9 @@ impl Game {
                     self.detail
                 }
             },
+            camera: camera.clone(),
         };
+        let detail = repeat.detail;
         let report = self.render_with_inputs(
             &scene,
             plan.seed,
@@ -803,7 +931,8 @@ impl Game {
             to: request.to,
             width,
             height,
-            detail: repeat.detail,
+            detail,
+            camera,
             report,
         })
     }

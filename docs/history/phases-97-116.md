@@ -70,3 +70,15 @@ Part of the [build log](README.md).
 **Implementation notes**:
 - Cascade 1 still redraws every tick with the hiker idling: its body's bounding sphere (0.94 m) really can reach that cascade's band. Per-joint bounds for the dirt test are in the ADR's revisit list.
 - The near fir's twig draws its 4M-triangle finest level within ~12 m and its 1M level to ~24 m: at any switch distances, near trees dominate, which a per-card simplified level would address.
+
+## Phase 100 — Render from another viewpoint (`--camera`) — **done** (2026-12-30)
+
+**Goal**: the fourth Hiker M2 blocker (*hiker P22*). Render any scene or recording from an alternate viewpoint without editing the scene file, so turns and foot placement on slopes can be judged from the side rather than only from behind the character. See [ADR-0093](../decisions/0093-render-from-another-viewpoint.md).
+
+- **`RenderCamera` in `engine-render`**: `RenderCamera::Named(String)` selects a `Camera` entity by `SceneName` (even in a multi-camera scene); `RenderCamera::View { position, target, relative_to, fov_y_degrees }` overrides the viewpoint while inheriting optical/post settings (`exposure`, `tonemap`, `msaa`, `bloom`, `near`, `far`, `shadow_distance`, and `fov_y_degrees` unless overridden) from the scene's camera (or standard defaults when none). `relative_to` adds a named entity's final `Transform.position` in world space so a side view tracks a moving character while keeping turns readable. Configured via `RenderContext::set_camera` and `FrameRepeat.camera`, never mutating the world. — **done**
+- **CLI and MCP (`render --camera` / `weft_render`'s `camera`)**: `CameraParam` accepts a camera name, shorthand `[entity:]px,py,pz@tx,ty,tz[@fov]` (with `allow_hyphen_values = true` on clap for negative coordinates), or a JSON object `{position, target, relative_to?, fov_y_degrees?}`. `render`'s JSON adds `camera` when given. — **done**
+- **Errors**: `RENDER_UNKNOWN_CAMERA` (`context.camera` + `context.available`, or `context.relative_to`) for a missing or ambiguous camera or `relative_to` anchor; `RENDER_INVALID_CAMERA` (`context.entity = "<camera>"`) for malformed or non-finite specs, `position == target`, or out-of-range FOV. — **done**
+
+**Definition of done**:
+- Tests: `engine-render` `camera.rs` parsing/validation units, `extract.rs` tests for named cameras, post-setting inheritance, `relative_to` ignoring entity rotation, camera-less worlds, and unknown/ambiguous errors; `engine-cli/tests/parity.rs` (9 new CLI/MCP parity cases covering every form and error); `engine-cli/tests/render.rs` GPU pixel test proving named cameras differ and match explicit world and `relative_to` viewpoints byte-for-byte.
+- Visual verification on Quadro RTX 5000: side-view render of `hiker` on the trail hillside using `--camera hiker/body:2.8,1.2,0@0,0.9,0`.

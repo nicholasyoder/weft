@@ -554,6 +554,20 @@ impl CliError {
             engine_render::RenderError::InvalidCamera { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }
+            engine_render::RenderError::UnknownCamera {
+                camera,
+                available,
+                relative_to,
+                ..
+            } => {
+                if *relative_to {
+                    error.with_context(serde_json::json!({ "relative_to": camera }))
+                } else {
+                    error.with_context(
+                        serde_json::json!({ "camera": camera, "available": available }),
+                    )
+                }
+            }
             engine_render::RenderError::InvalidMaterial { entity, .. }
             | engine_render::RenderError::InvalidTransform { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))

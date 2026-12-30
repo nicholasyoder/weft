@@ -106,8 +106,11 @@ pub struct RenderContext {
     /// Whether the main pass draws cutouts and crossfades depth first
     /// (`set_depth_prepass`).
     depth_prepass: bool,
-    /// The factor on the camera's screen sizes (`set_detail`, ADR-XXXX).
+    /// The factor on the camera's screen sizes (`set_detail`, ADR-0092).
     detail: crate::Detail,
+    /// Alternate viewpoint (`set_camera`, ADR-0093): `None` uses the scene's
+    /// single `Camera` entity.
+    camera: Option<crate::RenderCamera>,
     /// The sim's time, in seconds, of the world the next frame draws: what
     /// the wind's motion follows (ADR-0082). 0 until set.
     sim_time: f64,
@@ -173,6 +176,7 @@ impl RenderContext {
             culled_on_gpu: None,
             depth_prepass: true,
             detail: crate::Detail::default(),
+            camera: None,
             sim_time: 0.0,
             last_timing: None,
             shadow_targets: 0,
@@ -238,6 +242,25 @@ impl RenderContext {
     /// The detail setting (`set_detail`).
     pub fn detail(&self) -> crate::Detail {
         self.detail
+    }
+
+    /// Sets an alternate viewpoint for subsequent frames (ADR-0093): a named
+    /// `Camera` entity or an explicit position/target override, without
+    /// mutating the world. `None` restores the scene's single `Camera`.
+    pub fn set_camera(&mut self, camera: Option<crate::RenderCamera>) -> Result<(), RenderError> {
+        if let Some(ref cam) = camera {
+            cam.validate()?;
+        }
+        if self.camera != camera {
+            self.camera = camera;
+            self.forget_views();
+        }
+        Ok(())
+    }
+
+    /// The active camera override (`set_camera`).
+    pub fn camera(&self) -> Option<&crate::RenderCamera> {
+        self.camera.as_ref()
     }
 
     /// What this context's GPU times come from: `"passes"`, `"sections"`
@@ -406,6 +429,7 @@ fn render_offscreen(
         &mut ctx.drawable_cache,
         &mut ctx.terrain.geometries,
         Some(assets_dir),
+        ctx.camera.as_ref(),
     )?;
     scene.lod_scale *= ctx.detail.factor(height);
     cpu.extract = lap(&mut since);
@@ -529,6 +553,7 @@ pub(crate) fn draw_to_surface(
         &mut ctx.drawable_cache,
         &mut ctx.terrain.geometries,
         Some(assets_dir),
+        ctx.camera.as_ref(),
     )?;
     scene.lod_scale *= ctx.detail.factor(height);
     cpu.extract = lap(since);

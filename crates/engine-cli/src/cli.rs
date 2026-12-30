@@ -16,8 +16,9 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::commands::{self, OutputFormat};
 use crate::diagnostics::{catch_panic, CliError};
 use crate::ops::{
-    DetailParam, ImportRequest, InspectRequest, MixRequest, RenderRequest, ReplayRequest,
-    RunRequest, TestRequest, DEFAULT_FRAMES, DEFAULT_SAMPLE_RATE, DEFAULT_SEED, DEFAULT_TICKS,
+    CameraParam, DetailParam, ImportRequest, InspectRequest, MixRequest, RenderRequest,
+    ReplayRequest, RunRequest, TestRequest, DEFAULT_FRAMES, DEFAULT_SAMPLE_RATE, DEFAULT_SEED,
+    DEFAULT_TICKS,
 };
 use crate::Game;
 
@@ -112,6 +113,11 @@ enum Command {
         /// `resolution` is the image's height over 1,080.
         #[arg(long, default_value = "1")]
         detail: String,
+        /// Render from another viewpoint without editing the scene (ADR-0093):
+        /// a `Camera` entity's name, `[entity:]px,py,pz@tx,ty,tz[@fov]`, or
+        /// a JSON object `{"position":[...],"target":[...]}`.
+        #[arg(long, allow_hyphen_values = true)]
+        camera: Option<String>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -523,6 +529,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             moving,
             no_gpu_times,
             detail,
+            camera,
             format,
         } => commands::render::run(
             game,
@@ -539,6 +546,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
                 moving: Some(moving),
                 gpu_times: Some(!no_gpu_times),
                 detail: Some(DetailParam::parse(&detail)),
+                camera: camera.map(|s| CameraParam::parse(&s)),
             },
             format,
         ),

@@ -18,6 +18,7 @@ use super::uniforms::{
     GpuLight, GpuShadowView, LightingUniforms, ParticleInstance, SkyParams, GROUND_LOBE_VEC4S,
     HAZE_SKY_VEC4S, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
 };
+use crate::camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
 use crate::components::{Camera, Light, LightKind, LightProbe, Material, Text};
 use crate::drawables::{
     expand_levels, scatter_drawables, Drawable, DrawableCache, Item, SwayParams, INDEX_MASK,
@@ -224,7 +225,7 @@ fn occlusion_strength_for(entity: hecs::Entity, material: &Material) -> Result<f
 /// isn't positive, a `far` not beyond it, or a `fov_y_degrees` outside
 /// (0, 180).
 fn validate_camera(
-    entity: hecs::Entity,
+    entity: Option<hecs::Entity>,
     t: &Transform,
     camera: &Camera,
 ) -> Result<(), RenderError> {
@@ -253,10 +254,10 @@ fn validate_camera(
     } else {
         return Ok(());
     };
-    Err(RenderError::InvalidCamera {
-        entity: format!("{entity:?}"),
-        reason,
-    })
+    let entity = entity
+        .map(|e| format!("{e:?}"))
+        .unwrap_or_else(|| CAMERA_OVERRIDE_LABEL.to_string());
+    Err(RenderError::InvalidCamera { entity, reason })
 }
 
 /// The camera's view matrix, looking from `position` at `target`. Its up is
@@ -275,6 +276,9 @@ fn camera_view(position: Vec3, target: Vec3) -> Mat4 {
 
 /// `terrains` and `assets_dir` are where a `Terrain`'s heights are loaded
 /// from (ADR-0070); without an assets dir a terrain fails to draw.
+/// `camera_override`, when set, selects a named `Camera` entity or replaces
+/// the viewpoint (ADR-0093) without mutating `world`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn extract_scene(
     world: &hecs::World,
     width: u32,
@@ -283,6 +287,7 @@ pub(super) fn extract_scene(
     cache: &mut DrawableCache,
     terrains: &mut TerrainGeometries,
     assets_dir: Option<&Path>,
+    camera_override: Option<&RenderCamera>,
 ) -> Result<ExtractedScene, RenderError> {
     extract_by_id(
         world,
@@ -292,11 +297,135 @@ pub(super) fn extract_scene(
         cache,
         terrains,
         assets_dir,
+        camera_override,
     )
     .map_err(|e| e.naming_entities(world))
 }
 
+/// Resolves the active camera from `world` and an optional [`RenderCamera`]
+/// override (ADR-0093).
+fn resolve_camera(
+    world: &hecs::World,
+    cameras: &[(hecs::Entity, Transform, Camera)],
+    camera_override: Option<&RenderCamera>,
+) -> Result<(Option<hecs::Entity>, Transform, Camera), RenderError> {
+    match camera_override {
+        None => match cameras.len() {
+            0 => Err(RenderError::NoCamera),
+            1 => Ok((Some(cameras[0].0), cameras[0].1, cameras[0].2)),
+            n => Err(RenderError::MultipleCameras(n)),
+        },
+        Some(RenderCamera::Named(name)) => {
+            let mut available: Vec<String> = cameras
+                .iter()
+                .filter_map(|(e, _, _)| {
+                    world
+                        .get::<&engine_core::SceneName>(*e)
+                        .ok()
+                        .map(|n| n.0.clone())
+                })
+                .collect();
+            available.sort();
+            available.dedup();
+            let matches: Vec<_> = cameras
+                .iter()
+                .filter(|(e, _, _)| {
+                    world
+                        .get::<&engine_core::SceneName>(*e)
+                        .ok()
+                        .is_some_and(|n| n.0 == *name)
+                })
+                .copied()
+                .collect();
+            match matches.len() {
+                1 => Ok((Some(matches[0].0), matches[0].1, matches[0].2)),
+                0 => {
+                    let available_msg = if available.is_empty() {
+                        "scene has no named Camera entities".to_string()
+                    } else {
+                        format!("available: {}", available.join(", "))
+                    };
+                    Err(RenderError::UnknownCamera {
+                        camera: name.clone(),
+                        available,
+                        relative_to: false,
+                        reason: format!("no Camera entity named '{name}' ({available_msg})"),
+                    })
+                }
+                n => Err(RenderError::UnknownCamera {
+                    camera: name.clone(),
+                    available,
+                    relative_to: false,
+                    reason: format!(
+                        "camera '{name}' is ambiguous: {n} Camera entities share that name"
+                    ),
+                }),
+            }
+        }
+        Some(RenderCamera::View {
+            position,
+            target,
+            relative_to,
+            fov_y_degrees,
+        }) => {
+            let origin = match relative_to {
+                None => Vec3::ZERO,
+                Some(anchor) => {
+                    let mut matches: Vec<_> = world
+                        .query::<(&engine_core::SceneName, &Transform)>()
+                        .iter()
+                        .filter(|(_, (n, _))| n.0 == *anchor)
+                        .map(|(e, (_, t))| (e, *t))
+                        .collect();
+                    matches.sort_by_key(|(e, _)| e.to_bits());
+                    match matches.len() {
+                        1 => matches[0].1.position,
+                        0 => {
+                            return Err(RenderError::UnknownCamera {
+                                camera: anchor.clone(),
+                                available: Vec::new(),
+                                relative_to: true,
+                                reason: format!(
+                                    "camera relative_to '{anchor}' matched no entity with a Transform"
+                                ),
+                            });
+                        }
+                        n => {
+                            return Err(RenderError::UnknownCamera {
+                                camera: anchor.clone(),
+                                available: Vec::new(),
+                                relative_to: true,
+                                reason: format!(
+                                    "camera relative_to '{anchor}' is ambiguous: {n} entities share that name"
+                                ),
+                            });
+                        }
+                    }
+                }
+            };
+            let mut camera = cameras.first().map(|(_, _, c)| *c).unwrap_or(Camera {
+                target: Vec3::ZERO,
+                fov_y_degrees: 45.0,
+                near: 0.1,
+                far: 100.0,
+                exposure: 0.0,
+                tonemap: crate::components::Tonemap::default(),
+                msaa: crate::components::DEFAULT_MSAA,
+                bloom: 0.0,
+                shadow_distance: crate::components::DEFAULT_SHADOW_DISTANCE,
+            });
+            camera.target = origin + *target;
+            if let Some(fov) = fov_y_degrees {
+                camera.fov_y_degrees = *fov;
+            }
+            let transform = Transform::from_position(origin + *position);
+            Ok((None, transform, camera))
+        }
+    }
+}
+
 /// [`extract_scene`], its errors naming entities by raw id.
+#[allow(clippy::too_many_arguments)]
 fn extract_by_id(
     world: &hecs::World,
     width: u32,
@@ -305,6 +434,7 @@ fn extract_by_id(
     cache: &mut DrawableCache,
     terrains: &mut TerrainGeometries,
     assets_dir: Option<&Path>,
+    camera_override: Option<&RenderCamera>,
 ) -> Result<ExtractedScene, RenderError> {
     let mut cameras: Vec<_> = world
         .query::<(&Transform, &Camera)>()
@@ -312,11 +442,8 @@ fn extract_by_id(
         .map(|(e, (t, c))| (e, *t, *c))
         .collect();
     cameras.sort_by_key(|(e, _, _)| e.to_bits());
-    let (camera_entity, camera_transform, camera) = match cameras.len() {
-        0 => return Err(RenderError::NoCamera),
-        1 => cameras[0],
-        n => return Err(RenderError::MultipleCameras(n)),
-    };
+    let (camera_entity, camera_transform, camera) =
+        resolve_camera(world, &cameras, camera_override)?;
     validate_camera(camera_entity, &camera_transform, &camera)?;
     if !camera.exposure.is_finite() {
         return Err(RenderError::InvalidExposure(camera.exposure));
@@ -1233,5 +1360,151 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(error.code(), "RENDER_TOO_MANY_LIGHT_PROBES");
+    }
+
+    #[test]
+    fn camera_override_selects_named_camera_and_reports_unknown_or_ambiguous() {
+        let mut world = hecs::World::new();
+        let (ta, ca) = camera_at(Vec3::new(2.0, 1.0, 4.0));
+        let (tb, cb) = camera_at(Vec3::new(-3.0, 2.0, 5.0));
+        world.spawn((engine_core::SceneName("cam-a".into()), ta, ca));
+        world.spawn((engine_core::SceneName("cam-b".into()), tb, cb));
+
+        let extract_with = |world: &hecs::World, cam: Option<&RenderCamera>| {
+            super::extract_scene(
+                world,
+                16,
+                16,
+                EnvironmentSettings::default(),
+                &mut DrawableCache::default(),
+                &mut TerrainGeometries::default(),
+                None,
+                cam,
+            )
+        };
+        assert_eq!(
+            extract_with(&world, None).err().unwrap().code(),
+            "RENDER_MULTIPLE_CAMERAS"
+        );
+        let a = extract_with(&world, Some(&RenderCamera::Named("cam-a".into()))).unwrap();
+        let b = extract_with(&world, Some(&RenderCamera::Named("cam-b".into()))).unwrap();
+        assert_eq!(a.camera_pos, Vec3::new(2.0, 1.0, 4.0));
+        assert_eq!(b.camera_pos, Vec3::new(-3.0, 2.0, 5.0));
+
+        let missing = extract_with(&world, Some(&RenderCamera::Named("nope".into())))
+            .err()
+            .unwrap();
+        assert_eq!(missing.code(), "RENDER_UNKNOWN_CAMERA");
+        match missing {
+            RenderError::UnknownCamera {
+                camera,
+                available,
+                relative_to,
+                ..
+            } => {
+                assert_eq!(camera, "nope");
+                assert!(!relative_to);
+                assert_eq!(available, vec!["cam-a", "cam-b"]);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Duplicate name is also rejected loudly.
+        world.spawn((engine_core::SceneName("cam-a".into()), ta, ca));
+        let dup = extract_with(&world, Some(&RenderCamera::Named("cam-a".into())))
+            .err()
+            .unwrap();
+        assert_eq!(dup.code(), "RENDER_UNKNOWN_CAMERA");
+    }
+
+    #[test]
+    fn camera_view_override_inherits_post_settings_and_supports_relative_to() {
+        let mut world = hecs::World::new();
+        let (t, mut base) = camera_at(Vec3::new(0.0, 2.0, 5.0));
+        base.exposure = -0.9;
+        base.bloom = 0.08;
+        base.far = 500.0;
+        base.fov_y_degrees = 50.0;
+        world.spawn((engine_core::SceneName("camera".into()), t, base));
+        // Anchor entity rotated 90° — `relative_to` uses world-space offset so
+        // entity rotation does not spin the camera.
+        world.spawn((
+            engine_core::SceneName("hiker/body".into()),
+            Transform {
+                position: Vec3::new(10.0, 1.0, 20.0),
+                rotation: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+                scale: Vec3::ONE,
+            },
+        ));
+
+        let view = RenderCamera::View {
+            position: Vec3::new(3.0, 1.5, 0.0),
+            target: Vec3::new(0.0, 0.9, 0.0),
+            relative_to: Some("hiker/body".into()),
+            fov_y_degrees: None,
+        };
+        let scene = super::extract_scene(
+            &world,
+            32,
+            16,
+            EnvironmentSettings::default(),
+            &mut DrawableCache::default(),
+            &mut TerrainGeometries::default(),
+            None,
+            Some(&view),
+        )
+        .unwrap();
+        assert_eq!(scene.camera_pos, Vec3::new(13.0, 2.5, 20.0));
+        assert_eq!(scene.tonemap.exposure, -0.9);
+        assert_eq!(scene.tonemap.bloom, 0.08);
+
+        // Unknown `relative_to` fails with RENDER_UNKNOWN_CAMERA (`relative_to: true`).
+        let bad_anchor = RenderCamera::View {
+            position: Vec3::new(1.0, 1.0, 1.0),
+            target: Vec3::ZERO,
+            relative_to: Some("missing".into()),
+            fov_y_degrees: None,
+        };
+        let err = super::extract_scene(
+            &world,
+            32,
+            16,
+            EnvironmentSettings::default(),
+            &mut DrawableCache::default(),
+            &mut TerrainGeometries::default(),
+            None,
+            Some(&bad_anchor),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code(), "RENDER_UNKNOWN_CAMERA");
+        assert!(matches!(
+            err,
+            RenderError::UnknownCamera {
+                relative_to: true,
+                ..
+            }
+        ));
+
+        // Works even on a world with no Camera entity at all.
+        let empty = hecs::World::new();
+        let standalone = RenderCamera::View {
+            position: Vec3::new(0.0, 2.0, 5.0),
+            target: Vec3::ZERO,
+            relative_to: None,
+            fov_y_degrees: Some(45.0),
+        };
+        let scene = super::extract_scene(
+            &empty,
+            16,
+            16,
+            EnvironmentSettings::default(),
+            &mut DrawableCache::default(),
+            &mut TerrainGeometries::default(),
+            None,
+            Some(&standalone),
+        )
+        .unwrap();
+        assert_eq!(scene.camera_pos, Vec3::new(0.0, 2.0, 5.0));
     }
 }

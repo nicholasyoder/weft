@@ -1,4 +1,5 @@
 mod batch;
+mod camera;
 mod components;
 mod detail;
 mod drawables;
@@ -20,6 +21,7 @@ use std::path::Path;
 use serde::Serialize;
 
 pub use batch::{PassStats, RenderStats};
+pub use camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
 pub use components::{
     AlphaMode, Camera, Impostor, Light, LightKind, LightProbe, LodLevel, Material, MeshKind,
     MeshLod, MeshRef, Text, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE,
@@ -46,12 +48,13 @@ pub use window::WindowRenderer;
 /// (the default) times frames on the GPU too
 /// ([`RenderContext::set_gpu_timing`]). `detail` scales the screen sizes
 /// levels of detail are chosen by ([`RenderContext::set_detail`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FrameRepeat {
     pub frames: u32,
     pub moving: bool,
     pub gpu: bool,
     pub detail: Detail,
+    pub camera: Option<RenderCamera>,
 }
 
 impl Default for FrameRepeat {
@@ -61,6 +64,7 @@ impl Default for FrameRepeat {
             moving: false,
             gpu: true,
             detail: Detail::default(),
+            camera: None,
         }
     }
 }
@@ -96,6 +100,7 @@ pub fn render_scene_to_png(
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN)?;
     ctx.set_gpu_timing(repeat.gpu);
     ctx.set_detail(repeat.detail)?;
+    ctx.set_camera(repeat.camera)?;
     ctx.set_sim_time(sim_time);
     let mut timings = Vec::new();
     let mut image = None;

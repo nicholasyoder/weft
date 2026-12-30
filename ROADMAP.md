@@ -58,7 +58,7 @@ Next, **Hiker M2 blockers** ([hiker](games/hiker/ROADMAP.md#m2--on-the-slope)): 
 - [ ] **Foot IK on terrain.** Each planted foot put on the ground under it, and the pelvis lowered to suit, so on the trail's ~28% slope the uphill foot stops sinking ~10 cm and the downhill one stops floating; the capsule's round bottom standing ~1 cm high goes with it. (*hiker P5*)
 - [ ] **Turn-in-place from the turn clips.** Turning on the spot plays the 90° and 180° turn clips, carried by their root motion's turn, instead of the model spun with the idle; a turn while walking plants its foot rather than swinging it round the origin (0.41 m/s in the recorded 45° turn against 0.25 straight). (*hiker P1, P4, P21*)
 - [ ] **A step-up that holds at box corners, and character settings on the body.** Rapier's autostep lifts a capsule sliding past a box's corner; the character settings move from per call onto the body ([ADR-0036](docs/decisions/0036-character-settings-and-half-space-ground.md)). (*campsite P24*)
-- [ ] **A render from another viewpoint** (a `--camera` on `render`, or a named camera), so a turn and the feet can be judged from the side, not only from behind the hiker. (*hiker P22*)
+- [x] **A render from another viewpoint** (`--camera` on `render` and `weft_render`'s `camera`: a named `Camera` entity, or an explicit viewpoint optionally relative to a named entity, phase 100, [ADR-0093](docs/decisions/0093-render-from-another-viewpoint.md)), so a turn and the feet can be judged from the side, not only from behind the hiker. (*hiker P22*)
 
 ### Not blocking a game milestone
 

@@ -26,6 +26,7 @@ pub(super) fn extract_scene(
         &mut DrawableCache::default(),
         &mut TerrainGeometries::default(),
         None,
+        None,
     )
 }
 

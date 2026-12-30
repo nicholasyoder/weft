@@ -135,3 +135,4 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 97 — A third-person controller and camera, with shape-casts — done (2026-12-30)](phases-97-116.md#phase-97--a-third-person-controller-and-camera-with-shape-casts--done-2026-12-30)
 - [Phase 98 — Input in recordings — done (2026-12-30)](phases-97-116.md#phase-98--input-in-recordings--done-2026-12-30)
 - [Phase 99 — The raised view's frame: shadow layers kept by their casters, and a detail setting — done (2026-12-30)](phases-97-116.md#phase-99--the-raised-views-frame-shadow-layers-kept-by-their-casters-and-a-detail-setting--done-2026-12-30)
+- [Phase 100 — Render from another viewpoint (`--camera`) — done (2026-12-30)](phases-97-116.md#phase-100--render-from-another-viewpoint---camera--done-2026-12-30)
