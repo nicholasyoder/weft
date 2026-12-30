@@ -778,7 +778,13 @@ impl Game {
             gpu: request.gpu_times.unwrap_or(true),
             detail: match &request.detail {
                 Some(detail) => detail.detail()?,
-                None => engine_render::Detail::default(),
+                None => {
+                    self.detail.validate().map_err(|e| {
+                        CliError::from_render_error(&e)
+                            .with_context(json!({ "detail": self.detail }))
+                    })?;
+                    self.detail
+                }
             },
         };
         let report = self.render_with_inputs(

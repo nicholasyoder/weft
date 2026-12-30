@@ -375,7 +375,7 @@ fn default_to_play(command: &clap::Command, args: &mut Vec<OsString>) {
 
 /// `Cli`'s clap command with `game`'s name and defaults applied: its
 /// assets dir, its default scene (which makes the positional `scene`
-/// optional), its resolution, and `mcp` hidden when the game has no MCP
+/// optional), its resolution and detail, and `mcp` hidden when the game has no MCP
 /// server wired in.
 fn command_for(game: &Game) -> clap::Command {
     let mut command = Cli::command().name(game.name).bin_name(game.name);
@@ -390,6 +390,7 @@ fn command_for(game: &Game) -> clap::Command {
         .map(|s| leak(s.display().to_string()));
     let (render_w, render_h) = game.render_size();
     let (play_w, play_h) = game.play_size();
+    let detail = leak(game.detail.to_string());
 
     for name in [
         "test", "run", "render", "play", "mix", "import", "inspect", "replay", "package",
@@ -414,7 +415,8 @@ fn command_for(game: &Game) -> clap::Command {
             if let Some((w, h)) = size {
                 sub = sub
                     .mut_arg("width", |a| a.default_value(leak(w.to_string())))
-                    .mut_arg("height", |a| a.default_value(leak(h.to_string())));
+                    .mut_arg("height", |a| a.default_value(leak(h.to_string())))
+                    .mut_arg("detail", |a| a.default_value(detail));
             }
             sub
         });
@@ -675,6 +677,7 @@ mod tests {
             .with_default_scene("/game/scenes/main.toml")
             .with_assets_dir("/game/assets")
             .with_resolution(1280, 720)
+            .with_detail(crate::Detail::Scale(0.8))
     }
 
     #[test]
@@ -685,10 +688,12 @@ mod tests {
                 assets_dir,
                 width,
                 height,
+                detail,
                 ..
             } => {
                 assert_eq!(assets_dir, PathBuf::from("assets"));
                 assert_eq!((width, height), (256, 256));
+                assert_eq!(detail, "1");
             }
             _ => panic!("expected render"),
         }
@@ -707,13 +712,23 @@ mod tests {
                 assets_dir,
                 width,
                 height,
+                detail,
                 ..
             } => {
                 assert_eq!(scene, Some(PathBuf::from("/game/scenes/main.toml")));
                 assert_eq!(assets_dir, PathBuf::from("/game/assets"));
                 assert_eq!((width, height), (1280, 720));
+                assert_eq!(detail, "0.8");
             }
             _ => panic!("expected render"),
+        }
+        match parse(&game, &["g", "play", "--detail", "resolution"]) {
+            Command::Play { detail, .. } => assert_eq!(detail, "resolution"),
+            _ => panic!("expected play"),
+        }
+        match parse(&game, &["g"]) {
+            Command::Play { detail, .. } => assert_eq!(detail, "0.8"),
+            _ => panic!("expected play"),
         }
         match parse(&game, &["g", "run", "other.toml", "--assets-dir", "a"]) {
             Command::Run {

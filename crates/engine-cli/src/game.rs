@@ -47,6 +47,10 @@ pub struct Game {
     /// Default `--width`/`--height` for `render` and `play` (and `weft_render`).
     /// `None` keeps the engine's defaults: 256×256 render, 1024×768 play.
     pub resolution: Option<(u32, u32)>,
+    /// Default `--detail` for `render` and `play` (and `weft_render`'s
+    /// `detail`): the factor on the screen sizes levels of detail are
+    /// chosen by (ADR-XXXX). The engine's is 1.
+    pub detail: engine_render::Detail,
     /// Serves this game's MCP tools over stdio — the `mcp` subcommand.
     /// `engine-cli` can't depend on `engine-mcp` (the dependency runs the
     /// other way), so a game binary that depends on both passes
@@ -83,6 +87,7 @@ impl Game {
             default_scene: None,
             assets_dir: PathBuf::from(crate::DEFAULT_ASSETS_DIR),
             resolution: None,
+            detail: engine_render::Detail::Scale(1.0),
             mcp: None,
             notes: None,
             script_root: None,
@@ -117,6 +122,13 @@ impl Game {
 
     pub fn with_resolution(mut self, width: u32, height: u32) -> Self {
         self.resolution = Some((width, height));
+        self
+    }
+
+    /// The game's default detail setting. Checked when used, like a
+    /// `--detail` given on the command line.
+    pub fn with_detail(mut self, detail: engine_render::Detail) -> Self {
+        self.detail = detail;
         self
     }
 

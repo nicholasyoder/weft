@@ -139,3 +139,27 @@ fn stock_engine_has_no_built_in_mcp_server() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// A game's default detail (ADR-XXXX) is what `render_op` uses when the
+/// request gives none, checked like a given one, before anything renders.
+#[test]
+fn a_games_default_detail_is_checked_when_render_uses_it() {
+    let request = || engine_cli::RenderRequest {
+        scene: Some("tests/fixtures/scenes/render_basic.toml".into()),
+        to: std::env::temp_dir().join("game-detail-unused.png"),
+        ..Default::default()
+    };
+    let bad = game().with_detail(engine_cli::Detail::Scale(0.0));
+    let error = bad.render_op(request()).unwrap_err();
+    assert_eq!(error.code, "RENDER_INVALID_DETAIL");
+    assert_eq!(error.context, serde_json::json!({ "detail": 0.0 }));
+    // A request's own detail wins over the game's, so this one is checked
+    // instead, and fails on its own value.
+    let error = bad
+        .render_op(engine_cli::RenderRequest {
+            detail: Some(engine_cli::DetailParam::parse("fast")),
+            ..request()
+        })
+        .unwrap_err();
+    assert_eq!(error.context, serde_json::json!({ "detail": "fast" }));
+}

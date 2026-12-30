@@ -270,6 +270,12 @@ impl ServerHandler for WeftServer {
              at the repo root for the full contract. Default assets_dir: '{}'.",
             self.game.assets_dir.display()
         );
+        if self.game.detail != engine_cli::Detail::default() {
+            instructions.push_str(&format!(
+                " Default detail (weft_render's `detail` when none is given): {}.",
+                self.game.detail
+            ));
+        }
         if let Some(scene) = &self.game.default_scene {
             instructions.push_str(&format!(
                 " Default scene (used by weft_run/weft_render/weft_mix when no scene is \

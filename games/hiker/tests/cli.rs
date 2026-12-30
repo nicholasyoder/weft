@@ -245,6 +245,23 @@ fn errors_keep_the_structured_envelope() {
     assert_eq!(error["error"]["code"], "SCENE_READ_ERROR");
 }
 
+/// The hiker draws at detail 0.8 unless told otherwise (ADR-XXXX): its
+/// 50° camera would choose every level 1.24× further out than the trail's
+/// 60°. `render` and `play` default to it, and their help says so.
+#[test]
+fn render_and_play_default_to_detail_0_8() {
+    assert_eq!(hiker::game().detail, engine_cli::Detail::Scale(0.8));
+    for sub in ["render", "play"] {
+        let output = hiker(&[sub, "--help"]);
+        assert!(output.status.success());
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            help.contains("[default: 0.8]"),
+            "`hiker {sub} --help`: {help}"
+        );
+    }
+}
+
 fn args(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(map) => map,
@@ -263,6 +280,10 @@ async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
         .and_then(|i| i.instructions.clone())
         .unwrap_or_default();
     assert!(instructions.contains("hiker"), "{instructions}");
+    assert!(
+        instructions.contains("Default detail (weft_render's `detail` when none is given): 0.8."),
+        "{instructions}"
+    );
 
     let inspect = client
         .call_tool(

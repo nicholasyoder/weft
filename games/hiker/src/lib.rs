@@ -39,7 +39,9 @@ pub fn registry() -> (ComponentRegistry, SystemRegistry) {
 
 /// The hiker as an `engine_cli::Game`: its registries, the default scene
 /// and asset store (absolute, so the binary works from any directory), a
-/// 1280×720 default for `render` and `play`, an MCP server over stdio as
+/// 1280×720 default for `render` and `play`, a detail of 0.8 (its 50°
+/// camera would otherwise draw every level 1.24× further out than the
+/// trail's 60° one, ADR-XXXX), an MCP server over stdio as
 /// `hiker mcp`, and `NOTES.md` (controls and credits) for `hiker package`.
 pub fn game() -> Game {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -50,6 +52,7 @@ pub fn game() -> Game {
         .with_default_scene(root.join("scenes/hiker.toml"))
         .with_assets_dir(root.join("assets"))
         .with_resolution(1280, 720)
+        .with_detail(engine_cli::Detail::Scale(0.8))
         .with_mcp(engine_mcp::serve_stdio)
         .with_notes(root.join("NOTES.md"))
 }
