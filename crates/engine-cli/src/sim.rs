@@ -10,13 +10,14 @@ use engine_scene::ComponentRegistry;
 use engine_script::{DispatchCtx, Script, ScriptHost};
 
 use crate::diagnostics::CliError;
+use crate::recording::InputTrack;
 use crate::{scenarios, Game};
 
 /// Where a `Sim` comes from: a hardcoded Rust scenario (Phase 0) or a
 /// text scene file (Phase 1). Every CLI command that runs a simulation
 /// takes one of these so `test`/`inspect`/`run`/`replay` share one
 /// build-and-error path regardless of source.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum SimSource {
     Scenario(String),
     Scene(PathBuf),
@@ -193,30 +194,33 @@ pub fn script_file(script_root: Option<&Path>, path: &Path) -> PathBuf {
     }
 }
 
-/// Advances `sim` by one tick, then — if `host` is present — dispatches
-/// every `Script`-tagged entity's function once. Any dispatch errors (there
-/// may be more than one — `ScriptHost::dispatch` deliberately doesn't stop
-/// at the first) become a hard `CliError` via `from_script_errors`, the same
-/// failure posture as any other bad scene: `test`/`run`/`replay` are meant
-/// to fail loudly, not limp on with partially-applied script output.
-/// `watch` mode (see `watch.rs`) handles the "don't crash on a bad edit"
-/// requirement at a different layer, by catching this `Err` per rerun
-/// instead of suppressing it here.
-pub(crate) fn step_and_dispatch(
+/// Advances `sim` by one tick with that tick's input from `inputs` (a
+/// recording's, ADR-0091; none without one): the `Input` is inserted into
+/// `Resources`, replacing the previous tick's, so motion and scroll never
+/// repeat, and handed to scripts, as `play` does for live input. Then, if
+/// `host` is present, every `Script`-tagged entity's function runs once.
+/// Any dispatch errors (there may be more than one — `ScriptHost::dispatch`
+/// deliberately doesn't stop at the first) become a hard `CliError` via
+/// `from_script_errors`, the same failure posture as any other bad scene:
+/// `test`/`run`/`replay` are meant to fail loudly, not limp on with
+/// partially-applied script output. `watch` mode (see `watch.rs`) handles
+/// the "don't crash on a bad edit" requirement at a different layer, by
+/// catching this `Err` per rerun instead of suppressing it here.
+pub(crate) fn step_recorded(
     sim: &mut Sim,
     dumpers: &[ComponentDumper],
     host: Option<&mut ScriptHost>,
     components: &ComponentRegistry,
+    inputs: &InputTrack,
 ) -> Result<(), CliError> {
-    step_and_dispatch_with_input(sim, dumpers, host, components, &Input::default())
+    let input = inputs.input(sim.tick);
+    sim.resources.insert(input.clone());
+    step_and_dispatch_with_input(sim, dumpers, host, components, &input)
 }
 
-/// Like `step_and_dispatch`, but takes a live `Input` instead of always
-/// using an empty default — what `live::play` needs (see ADR-0013) so
-/// scripts can see the same keyboard state native systems already read via
-/// `Resources`. Batch commands (`run`/`test`/`inspect`/`replay`) have no
-/// live input source, so `step_and_dispatch` just forwards a fixed, empty
-/// default here — deterministic, not undefined.
+/// Steps one tick and dispatches scripts with `input`, which the caller
+/// has already put in `Resources`: the live loop's (see ADR-0013), or a
+/// recording's through [`step_recorded`].
 pub(crate) fn step_and_dispatch_with_input(
     sim: &mut Sim,
     dumpers: &[ComponentDumper],

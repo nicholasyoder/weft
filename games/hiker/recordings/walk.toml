@@ -1,0 +1,26 @@
+# A walk up the trail with a start, a turn and a stop (ADR-0091), for
+# judging the hiker's feet and turns headless: `hiker render --recording
+# recordings/walk.toml --ticks N --to shot.png`, `hiker test --recording
+# ...`, or `weft_render` with `recording`. Ticks are 1/60 s, numbered from
+# 0 as systems see them.
+#
+#   0-209    W held: the walk's start from standing, then the walk.
+#   100-129  the mouse turns the camera left, 22.5 counts a tick: 675
+#            counts, 44.6° at the camera's 0.066° a count, off the path
+#            into the wood (90° either way reaches the terrain's edge). The
+#            hiker turns to walk the way the camera faces.
+#   210-     let go: the walk's stop, then the idle.
+version = 1
+scene = "../scenes/hiker.toml"
+seed = 1
+ticks = 360
+
+[[inputs]]
+at = 0
+for = 210
+hold = ["W"]
+
+[[inputs]]
+at = 100
+for = 30
+mouse = [-22.5, 0.0]

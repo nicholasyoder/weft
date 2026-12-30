@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "scene": "../scenes/reads_key_held.toml",
+  "seed": 1,
+  "ticks": 6,
+  "dump_every": 1,
+  "inputs": [{ "at": 2, "for": 2, "hold": ["W"] }]
+}

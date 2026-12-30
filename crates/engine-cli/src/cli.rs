@@ -30,12 +30,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run a scenario or scene twice and verify it produces byte-identical world state.
+    /// Run a scenario, scene or recording twice and verify it produces
+    /// byte-identical world state.
     Test {
-        #[arg(long, conflicts_with = "scene")]
+        #[arg(long, conflicts_with_all = ["scene", "recording"])]
         scenario: Option<String>,
-        #[arg(long, conflicts_with = "scenario")]
+        #[arg(long, conflicts_with_all = ["scenario", "recording"])]
         scene: Option<PathBuf>,
+        /// A recording (ADR-0091): its source, seed, ticks and each tick's
+        /// input. --seed and --ticks replace its own.
+        #[arg(long, conflicts_with_all = ["scenario", "scene"])]
+        recording: Option<PathBuf>,
         #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
         #[arg(long, default_value_t = DEFAULT_TICKS)]
@@ -49,7 +54,13 @@ enum Command {
     /// instead reruns the same budget from scratch whenever the scene file
     /// or a referenced Lua script changes, until the process is killed.
     Run {
-        scene: PathBuf,
+        /// The scene file (required without a default scene or --recording).
+        scene: Option<PathBuf>,
+        /// A recording (ADR-0091) to run instead of a scene: its scene,
+        /// seed, ticks and each tick's held keys, mouse motion and scroll.
+        /// --seed and --ticks replace its own.
+        #[arg(long, conflicts_with = "scene")]
+        recording: Option<PathBuf>,
         #[arg(long, default_value_t = DEFAULT_SEED)]
         seed: u64,
         #[arg(long, default_value_t = DEFAULT_TICKS)]
@@ -64,7 +75,13 @@ enum Command {
     /// Load a scene file, run it for N ticks, and render the final world
     /// state to a PNG. No window or display server required.
     Render {
-        scene: PathBuf,
+        /// The scene file (required without a default scene or --recording).
+        scene: Option<PathBuf>,
+        /// A recording (ADR-0091) to run instead of a scene: its scene,
+        /// seed, ticks and each tick's held keys, mouse motion and scroll.
+        /// --seed and --ticks replace its own.
+        #[arg(long, conflicts_with = "scene")]
+        recording: Option<PathBuf>,
         #[arg(long)]
         to: PathBuf,
         #[arg(long, default_value = "assets")]
@@ -125,7 +142,13 @@ enum Command {
     /// mixdown to a WAV file. No real audio device required — audio's
     /// equivalent of `render` (see ADR-0016).
     Mix {
-        scene: PathBuf,
+        /// The scene file (required without a default scene or --recording).
+        scene: Option<PathBuf>,
+        /// A recording (ADR-0091) to run instead of a scene: its scene,
+        /// seed, ticks and each tick's held keys, mouse motion and scroll.
+        /// --seed and --ticks replace its own.
+        #[arg(long, conflicts_with = "scene")]
+        recording: Option<PathBuf>,
         #[arg(long)]
         to: PathBuf,
         #[arg(long, default_value = "assets")]
@@ -258,14 +281,16 @@ where
         default_to_play(&command, &mut args);
     }
     let json = wants_json(&args);
-    let cli = command
-        .try_get_matches_from(args)
-        .and_then(|matches| Cli::from_arg_matches(&matches));
+    let cli = command.try_get_matches_from(args).and_then(|matches| {
+        Cli::from_arg_matches(&matches).map(|cli| (cli, Given::from(&matches)))
+    });
     match cli {
-        Ok(cli) => catch_panic(|| dispatch(game, cli.command)).unwrap_or_else(|e| {
-            e.print(json);
-            ExitCode::FAILURE
-        }),
+        Ok((cli, given)) => {
+            catch_panic(|| dispatch(game, cli.command, &given)).unwrap_or_else(|e| {
+                e.print(json);
+                ExitCode::FAILURE
+            })
+        }
         Err(e) => usage_error(&e, json),
     }
 }
@@ -363,6 +388,11 @@ fn command_for(game: &Game) -> clap::Command {
     ] {
         command = command.mut_subcommand(name, |mut sub| {
             sub = sub.mut_arg("assets_dir", |a| a.default_value(assets_dir));
+            // Without a default, `run`, `render` and `mix` need a scene
+            // or a recording (ADR-0091).
+            if scene.is_none() && matches!(name, "run" | "render" | "mix") {
+                sub = sub.mut_arg("scene", |a| a.required_unless_present("recording"));
+            }
             if let Some(scene) = scene {
                 if matches!(name, "run" | "render" | "play" | "mix" | "package") {
                     sub = sub.mut_arg("scene", |a| a.required(false).default_value(scene));
@@ -394,11 +424,42 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-fn dispatch(game: &Game, command: Command) -> ExitCode {
+/// Which of a subcommand's arguments were given on the command line, not
+/// filled in from a default. A request leaves an argument the caller
+/// didn't give `None` (ADR-0081), which is how a recording's own seed and
+/// ticks apply when `--seed` and `--ticks` aren't given (ADR-0091), and
+/// how the game's default scene doesn't conflict with `--recording`.
+struct Given(Vec<String>);
+
+impl From<&clap::ArgMatches> for Given {
+    fn from(matches: &clap::ArgMatches) -> Self {
+        let Some((_, sub)) = matches.subcommand() else {
+            return Given(Vec::new());
+        };
+        Given(
+            sub.ids()
+                .filter(|id| {
+                    sub.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+                })
+                .map(|id| id.to_string())
+                .collect(),
+        )
+    }
+}
+
+impl Given {
+    /// `value`, if `id` was given on the command line.
+    fn of<T>(&self, id: &str, value: T) -> Option<T> {
+        self.0.iter().any(|g| g == id).then_some(value)
+    }
+}
+
+fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
     match command {
         Command::Test {
             scenario,
             scene,
+            recording,
             seed,
             ticks,
             assets_dir,
@@ -408,14 +469,16 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
             TestRequest {
                 scenario,
                 scene,
-                seed: Some(seed),
-                ticks: Some(ticks),
+                recording,
+                seed: given.of("seed", seed),
+                ticks: given.of("ticks", ticks),
                 assets_dir: Some(assets_dir),
             },
             format,
         ),
         Command::Run {
             scene,
+            recording,
             seed,
             ticks,
             watch,
@@ -424,9 +487,10 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
         } => commands::run::run(
             game,
             RunRequest {
-                scene: Some(scene),
-                seed: Some(seed),
-                ticks: Some(ticks),
+                scene: given.of("scene", scene).flatten(),
+                recording,
+                seed: given.of("seed", seed),
+                ticks: given.of("ticks", ticks),
                 assets_dir: Some(assets_dir),
             },
             watch,
@@ -434,6 +498,7 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
         ),
         Command::Render {
             scene,
+            recording,
             to,
             assets_dir,
             seed,
@@ -447,11 +512,12 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
         } => commands::render::run(
             game,
             RenderRequest {
-                scene: Some(scene),
+                scene: given.of("scene", scene).flatten(),
+                recording,
                 to,
                 assets_dir: Some(assets_dir),
-                seed: Some(seed),
-                ticks: Some(ticks),
+                seed: given.of("seed", seed),
+                ticks: given.of("ticks", ticks),
                 width: Some(width),
                 height: Some(height),
                 frames: Some(frames),
@@ -462,6 +528,7 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
         ),
         Command::Mix {
             scene,
+            recording,
             to,
             assets_dir,
             seed,
@@ -471,11 +538,12 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
         } => commands::mix::run(
             game,
             MixRequest {
-                scene: Some(scene),
+                scene: given.of("scene", scene).flatten(),
+                recording,
                 to,
                 assets_dir: Some(assets_dir),
-                seed: Some(seed),
-                ticks: Some(ticks),
+                seed: given.of("seed", seed),
+                ticks: given.of("ticks", ticks),
                 sample_rate: Some(sample_rate),
             },
             format,
@@ -532,8 +600,8 @@ fn dispatch(game: &Game, command: Command) -> ExitCode {
                 scenario: source.scenario,
                 scene: source.scene,
                 recording: source.recording,
-                seed: Some(source.seed),
-                ticks: Some(source.ticks),
+                seed: given.of("seed", source.seed),
+                ticks: given.of("ticks", source.ticks),
                 assets_dir: Some(assets_dir),
             },
             format,
@@ -629,7 +697,7 @@ mod tests {
                 height,
                 ..
             } => {
-                assert_eq!(scene, PathBuf::from("/game/scenes/main.toml"));
+                assert_eq!(scene, Some(PathBuf::from("/game/scenes/main.toml")));
                 assert_eq!(assets_dir, PathBuf::from("/game/assets"));
                 assert_eq!((width, height), (1280, 720));
             }
@@ -639,7 +707,7 @@ mod tests {
             Command::Run {
                 scene, assets_dir, ..
             } => {
-                assert_eq!(scene, PathBuf::from("other.toml"));
+                assert_eq!(scene, Some(PathBuf::from("other.toml")));
                 assert_eq!(assets_dir, PathBuf::from("a"));
             }
             _ => panic!("expected run"),
@@ -673,5 +741,45 @@ mod tests {
             parse(&game, &["g", "inspect"]),
             Command::Inspect { .. }
         ));
+    }
+
+    /// What the command line gave, as opposed to a default: a recording's
+    /// seed and ticks apply unless `--seed`/`--ticks` are given, and a
+    /// game's default scene doesn't conflict with `--recording` (ADR-0091).
+    #[test]
+    fn only_arguments_on_the_command_line_are_given() {
+        let given = |game: &Game, args: &[&str]| {
+            Given::from(&command_for(game).try_get_matches_from(args).unwrap()).0
+        };
+        let game = game_with_defaults();
+        let ids = given(
+            &game,
+            &["g", "render", "--recording", "r.toml", "--to", "o.png"],
+        );
+        assert!(!ids.contains(&"scene".to_string()), "{ids:?}");
+        assert!(!ids.contains(&"seed".to_string()) && !ids.contains(&"ticks".to_string()));
+        let ids = given(
+            &game,
+            &["g", "inspect", "--recording", "r.toml", "--ticks", "5"],
+        );
+        assert!(ids.contains(&"ticks".to_string()) && !ids.contains(&"seed".to_string()));
+        let ids = given(
+            &Game::engine(),
+            &["engine", "mix", "s.toml", "--to", "o.wav"],
+        );
+        assert!(ids.contains(&"scene".to_string()), "{ids:?}");
+        // The stock engine needs a scene or a recording, not both.
+        let engine = command_for(&Game::engine());
+        assert!(engine
+            .clone()
+            .try_get_matches_from(["engine", "run", "--recording", "r.toml"])
+            .is_ok());
+        assert!(engine
+            .clone()
+            .try_get_matches_from(["engine", "run", "s.toml", "--recording", "r.toml"])
+            .is_err());
+        assert!(command_for(&game)
+            .try_get_matches_from(["g", "run", "s.toml", "--recording", "r.toml"])
+            .is_err());
     }
 }

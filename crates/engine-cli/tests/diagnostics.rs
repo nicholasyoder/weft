@@ -190,15 +190,18 @@ fn a_sample_rate_outside_the_supported_range_is_a_structured_error() {
     assert!(!out.exists());
 }
 
-/// A recording this engine would replay wrongly (another version, inputs it
-/// doesn't replay, a zero `dump_every`) fails naming the field.
+/// A recording this engine would replay wrongly (another version, an
+/// input past its last tick, a zero `dump_every`) fails naming the field.
 #[test]
 fn a_recording_that_cant_be_replayed_as_written_is_a_structured_error() {
     let dir = std::env::temp_dir().join(format!("engine-cli-recording-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (field, edit) in [
         ("version", r#""version": 2"#),
-        ("inputs", r#""inputs": [{"key": "Space"}]"#),
+        (
+            "inputs[0].at",
+            r#""inputs": [{"at": 5, "hold": ["Space"]}]"#,
+        ),
         ("dump_every", r#""dump_every": 0"#),
     ] {
         let mut recording = serde_json::json!({
@@ -208,7 +211,7 @@ fn a_recording_that_cant_be_replayed_as_written_is_a_structured_error() {
         for (k, v) in patch.as_object().unwrap() {
             recording[k] = v.clone();
         }
-        let path = dir.join(format!("{field}.json"));
+        let path = dir.join(format!("{}.json", field.replace(['[', ']', '.'], "_")));
         std::fs::write(&path, recording.to_string()).unwrap();
         let value = json_error(&["replay", path.to_str().unwrap()]);
         assert_eq!(value["error"]["code"], "RECORDING_INVALID", "{value}");

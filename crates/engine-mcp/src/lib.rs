@@ -165,7 +165,7 @@ impl WeftServer {
     /// world state — the same operation as `engine run`.
     #[tool(
         name = "weft_run",
-        description = "Load a scene file, run it for N ticks, and return the final world state."
+        description = "Load a scene file (or a recording: a scene, seed, ticks and each tick's held keys, mouse motion and scroll), run it for N ticks, and return the final world state."
     )]
     async fn run(&self, Parameters(r): Parameters<RunRequest>) -> CallToolResult {
         self.blocking(move |s| reply(s.game.run_op(r))).await
@@ -175,7 +175,7 @@ impl WeftServer {
     /// world state — the same operation as `engine test`.
     #[tool(
         name = "weft_test",
-        description = "Run a scenario or scene twice and verify it is deterministic."
+        description = "Run a scenario, scene or recording (with its input) twice and verify it is deterministic."
     )]
     async fn test(&self, Parameters(r): Parameters<TestRequest>) -> CallToolResult {
         self.blocking(move |s| reply(s.game.test_op(r))).await
@@ -205,7 +205,7 @@ impl WeftServer {
     /// PNG file — the same operation as `engine render`.
     #[tool(
         name = "weft_render",
-        description = "Load a scene file, run it, and render the final world state to a PNG file. Reports what the frame drew and how long it took (stats.timing: CPU ms per step, GPU ms per pass); frames > 1 renders that many and reports medians."
+        description = "Load a scene file (or a recording, whose input drives it: a frame of a walk), run it, and render the final world state to a PNG file. Reports what the frame drew and how long it took (stats.timing: CPU ms per step, GPU ms per pass); frames > 1 renders that many and reports medians."
     )]
     async fn render(&self, Parameters(r): Parameters<RenderRequest>) -> CallToolResult {
         self.blocking(move |s| reply(s.game.render_op(r))).await
@@ -216,7 +216,7 @@ impl WeftServer {
     /// device is used or required (see ADR-0016).
     #[tool(
         name = "weft_mix",
-        description = "Load a scene file, run it, and write the resulting audio mixdown to a WAV file. No real audio device required."
+        description = "Load a scene file (or a recording), run it, and write the resulting audio mixdown to a WAV file. No real audio device required."
     )]
     async fn mix(&self, Parameters(r): Parameters<MixRequest>) -> CallToolResult {
         self.blocking(move |s| reply(s.game.mix_op(r))).await

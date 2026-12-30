@@ -15,9 +15,9 @@ fn human(response: &TestResponse) {
             ticks,
             ..
         } => println!("PASS: '{source}' is deterministic over {ticks} ticks at seed {seed}"),
-        TestResponse::Fail(fail) => println!(
+        TestResponse::Fail { failure, .. } => println!(
             "FAIL: '{}' is NOT deterministic — two runs with the same seed produced different world state",
-            fail.source
+            failure.source
         ),
     }
 }

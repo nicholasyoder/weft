@@ -1,0 +1,9 @@
+# "Shift" isn't a key name ("LeftShift" is): RECORDING_UNKNOWN_INPUT.
+version = 1
+scenario = "basic"
+seed = 1
+ticks = 10
+
+[[inputs]]
+at = 2
+hold = ["W", "Shift"]

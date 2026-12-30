@@ -287,12 +287,18 @@ impl CliError {
         .with_context(serde_json::json!({ "path": path }))
     }
 
-    pub fn recording_parse_failed(path: &str, source: &serde_json::Error) -> Self {
+    /// A recording that isn't valid JSON or TOML, or has a field that
+    /// isn't a recording's. `context.line` is where, when known.
+    pub fn recording_parse_failed(
+        path: &str,
+        source: &dyn std::fmt::Display,
+        line: Option<usize>,
+    ) -> Self {
         Self::new(
             "RECORDING_PARSE_ERROR",
             format!("failed to parse recording file '{path}': {source}"),
         )
-        .with_context(serde_json::json!({ "path": path }))
+        .with_context(serde_json::json!({ "path": path, "line": line }))
     }
 
     pub fn recording_invalid_source(path: &str) -> Self {
@@ -303,15 +309,65 @@ impl CliError {
         .with_context(serde_json::json!({ "path": path }))
     }
 
+    /// `run`, `render` or `mix` given a recording of a scenario: they take
+    /// a scene file.
+    pub fn recording_needs_scene(path: &str, operation: &str, scenario: &str) -> Self {
+        Self::new(
+            "RECORDING_INVALID_SOURCE",
+            format!(
+                "`{operation}` takes a scene file, and recording file '{path}' names the \
+                 scenario '{scenario}'"
+            ),
+        )
+        .with_context(serde_json::json!({ "path": path, "scenario": scenario }))
+    }
+
     /// A recording this engine can't replay as written: a `version` other
-    /// than 1, recorded `inputs` (not replayed yet), or a `dump_every` of
-    /// 0. `context.field` names which.
+    /// than 1 or a `dump_every` of 0. `context.field` names which.
     pub fn recording_invalid(path: &str, field: &str, why: &str) -> Self {
         Self::new(
             "RECORDING_INVALID",
             format!("recording file '{path}' can't be replayed: {why}"),
         )
         .with_context(serde_json::json!({ "path": path, "field": field }))
+    }
+
+    /// A recording's input entry that can't be replayed (ADR-0091): it
+    /// lasts no ticks, runs past the recording's last tick, does nothing,
+    /// or moves the mouse or wheel by a non-finite amount. `context.field`
+    /// is the entry's field (`inputs[2].at`), `entry` its index.
+    pub fn recording_invalid_input(path: &str, field: &str, entry: usize, why: &str) -> Self {
+        Self::new(
+            "RECORDING_INVALID",
+            format!("recording file '{path}' can't be replayed: {field}: {why}"),
+        )
+        .with_context(serde_json::json!({ "path": path, "field": field, "entry": entry }))
+    }
+
+    /// A recording's input holding a key or mouse button with no such
+    /// name. `context.available` lists the names there are (exact case).
+    pub fn recording_unknown_input(
+        path: &str,
+        field: &str,
+        entry: usize,
+        name: &str,
+        kind: &str,
+        available: impl Iterator<Item = &'static str>,
+    ) -> Self {
+        Self::new(
+            "RECORDING_UNKNOWN_INPUT",
+            format!(
+                "recording file '{path}': {field}: '{name}' isn't a {kind} name (names are \
+                 exact case, like \"W\", \"LeftShift\" or \"Left\")"
+            ),
+        )
+        .with_context(serde_json::json!({
+            "path": path,
+            "field": field,
+            "entry": entry,
+            "name": name,
+            "available": available.collect::<Vec<_>>(),
+        }))
     }
 
     /// `context` always has `path`; an unknown component or system also

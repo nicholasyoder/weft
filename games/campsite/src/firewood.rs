@@ -150,7 +150,8 @@ pub(crate) fn looked_at(
     Ok(hit.map(|hit| hit.entity))
 }
 
-/// Whether E (use) is held this tick. Batch commands have no `Input`.
+/// Whether E (use) is held this tick: never in a batch command without a
+/// recording (ADR-0091).
 pub(crate) fn use_pressed(resources: &Resources) -> bool {
     resources
         .get::<Input>()

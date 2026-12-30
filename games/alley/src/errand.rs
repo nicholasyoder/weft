@@ -22,8 +22,9 @@
 //!
 //! A click is the left mouse button (ADR-0063), held-only like a key, so
 //! a pickup or a door needs a fresh press: holding it does one thing, not
-//! everything the view sweeps across. Batch commands have no `Input`, so
-//! nothing happens in them but the prompt following the view.
+//! everything the view sweeps across. A batch command holds nothing but
+//! what a recording holds (ADR-0091), so without one nothing happens in
+//! it but the prompt following the view.
 //!
 //! Everything is a pure function of the ticks and the input: a door's
 //! progress is `seconds` of ticks counted from its click, and a notice
@@ -442,8 +443,8 @@ fn near_key(
     Ok(None)
 }
 
-/// Whether the left button is held this tick. Batch commands have no
-/// `Input`.
+/// Whether the left button is held this tick: never in a batch command
+/// without a recording (ADR-0091).
 fn click_held(resources: &Resources) -> bool {
     resources
         .get::<Input>()

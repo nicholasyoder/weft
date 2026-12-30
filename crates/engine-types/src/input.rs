@@ -62,6 +62,82 @@ pub enum KeyCode {
     RightAlt,
 }
 
+/// Every `KeyCode` and its name: the variant's, exact case, as scripts
+/// (`engine.key_held("LeftShift")`) and recordings (ADR-0091) write it.
+const KEY_NAMES: [(KeyCode, &str); 50] = [
+    (KeyCode::A, "A"),
+    (KeyCode::B, "B"),
+    (KeyCode::C, "C"),
+    (KeyCode::D, "D"),
+    (KeyCode::E, "E"),
+    (KeyCode::F, "F"),
+    (KeyCode::G, "G"),
+    (KeyCode::H, "H"),
+    (KeyCode::I, "I"),
+    (KeyCode::J, "J"),
+    (KeyCode::K, "K"),
+    (KeyCode::L, "L"),
+    (KeyCode::M, "M"),
+    (KeyCode::N, "N"),
+    (KeyCode::O, "O"),
+    (KeyCode::P, "P"),
+    (KeyCode::Q, "Q"),
+    (KeyCode::R, "R"),
+    (KeyCode::S, "S"),
+    (KeyCode::T, "T"),
+    (KeyCode::U, "U"),
+    (KeyCode::V, "V"),
+    (KeyCode::W, "W"),
+    (KeyCode::X, "X"),
+    (KeyCode::Y, "Y"),
+    (KeyCode::Z, "Z"),
+    (KeyCode::Digit0, "Digit0"),
+    (KeyCode::Digit1, "Digit1"),
+    (KeyCode::Digit2, "Digit2"),
+    (KeyCode::Digit3, "Digit3"),
+    (KeyCode::Digit4, "Digit4"),
+    (KeyCode::Digit5, "Digit5"),
+    (KeyCode::Digit6, "Digit6"),
+    (KeyCode::Digit7, "Digit7"),
+    (KeyCode::Digit8, "Digit8"),
+    (KeyCode::Digit9, "Digit9"),
+    (KeyCode::Up, "Up"),
+    (KeyCode::Down, "Down"),
+    (KeyCode::Left, "Left"),
+    (KeyCode::Right, "Right"),
+    (KeyCode::Space, "Space"),
+    (KeyCode::Enter, "Enter"),
+    (KeyCode::Tab, "Tab"),
+    (KeyCode::Escape, "Escape"),
+    (KeyCode::LeftShift, "LeftShift"),
+    (KeyCode::RightShift, "RightShift"),
+    (KeyCode::LeftControl, "LeftControl"),
+    (KeyCode::RightControl, "RightControl"),
+    (KeyCode::LeftAlt, "LeftAlt"),
+    (KeyCode::RightAlt, "RightAlt"),
+];
+
+impl KeyCode {
+    /// The key named `name` (the variant's name, exact case), if any.
+    pub fn from_name(name: &str) -> Option<KeyCode> {
+        KEY_NAMES.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
+    }
+
+    /// This key's name, as [`KeyCode::from_name`] reads it.
+    pub fn name(self) -> &'static str {
+        KEY_NAMES
+            .iter()
+            .find(|(k, _)| *k == self)
+            .map(|(_, n)| *n)
+            .expect("every KeyCode is in KEY_NAMES")
+    }
+
+    /// Every key's name, in declaration order: what an error lists.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        KEY_NAMES.iter().map(|(_, n)| *n)
+    }
+}
+
 /// A mouse button (ADR-0063). Like `KeyCode`, a plain enum with no
 /// windowing-crate dependency; the live loop maps winit's buttons onto it.
 /// `Back`/`Forward` are the thumb buttons; anything else winit reports
@@ -73,6 +149,39 @@ pub enum MouseButton {
     Middle,
     Back,
     Forward,
+}
+
+/// Every `MouseButton` and its name, as [`KEY_NAMES`] for keys.
+const BUTTON_NAMES: [(MouseButton, &str); 5] = [
+    (MouseButton::Left, "Left"),
+    (MouseButton::Right, "Right"),
+    (MouseButton::Middle, "Middle"),
+    (MouseButton::Back, "Back"),
+    (MouseButton::Forward, "Forward"),
+];
+
+impl MouseButton {
+    /// The button named `name` (the variant's name, exact case), if any.
+    pub fn from_name(name: &str) -> Option<MouseButton> {
+        BUTTON_NAMES
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(b, _)| *b)
+    }
+
+    /// This button's name, as [`MouseButton::from_name`] reads it.
+    pub fn name(self) -> &'static str {
+        BUTTON_NAMES
+            .iter()
+            .find(|(b, _)| *b == self)
+            .map(|(_, n)| *n)
+            .expect("every MouseButton is in BUTTON_NAMES")
+    }
+
+    /// Every button's name, in declaration order.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        BUTTON_NAMES.iter().map(|(_, n)| *n)
+    }
 }
 
 /// Everything the player did for one tick: the keys and mouse buttons
@@ -168,6 +277,19 @@ pub const SCROLL_PIXELS_PER_LINE: f32 = 20.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_key_and_button_round_trips_its_name() {
+        for name in KeyCode::names() {
+            assert_eq!(KeyCode::from_name(name).unwrap().name(), name);
+        }
+        for name in MouseButton::names() {
+            assert_eq!(MouseButton::from_name(name).unwrap().name(), name);
+        }
+        assert_eq!(KeyCode::names().count(), 50);
+        assert_eq!(KeyCode::from_name("w"), None, "exact case");
+        assert_eq!(MouseButton::from_name("left"), None);
+    }
 
     #[test]
     fn key_starts_unheld() {

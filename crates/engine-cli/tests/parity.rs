@@ -25,6 +25,10 @@ const MIX_ASSETS: &str = "tests/fixtures/assets";
 const RECORDING: &str = "tests/fixtures/basic.json";
 const BAD_RECORDING: &str = "tests/fixtures/recording_invalid_source.json";
 const GLTF: &str = "tests/fixtures/gltf/box_textured.gltf";
+const WALK: &str = "tests/fixtures/recordings/walk.toml";
+const KEYS: &str = "tests/fixtures/recordings/reads_key_held.json";
+const SCENARIO: &str = "tests/fixtures/recordings/scenario.toml";
+const UNKNOWN_KEY: &str = "tests/fixtures/recordings/unknown_key.toml";
 
 fn scratch(name: &str) -> String {
     let dir = std::env::temp_dir().join(format!("engine-cli-parity-{}", std::process::id()));
@@ -54,6 +58,27 @@ fn cases() -> Vec<(&'static str, Value)> {
         ("weft_inspect", json!({ "scenario": "basic", "ticks": 0 })),
         ("weft_replay", json!({ "recording": RECORDING })),
         ("weft_replay", json!({ "recording": BAD_RECORDING })),
+        // Recordings with input (ADR-0091), through every operation.
+        ("weft_run", json!({ "recording": WALK })),
+        (
+            "weft_run",
+            json!({ "recording": WALK, "ticks": 45, "seed": 2 }),
+        ),
+        ("weft_run", json!({ "recording": SCENARIO })),
+        ("weft_run", json!({ "recording": "does-not-exist.toml" })),
+        ("weft_test", json!({ "recording": WALK, "ticks": 50 })),
+        ("weft_inspect", json!({ "recording": WALK, "ticks": 41 })),
+        ("weft_inspect", json!({ "recording": UNKNOWN_KEY })),
+        ("weft_replay", json!({ "recording": KEYS })),
+        (
+            "weft_render",
+            json!({ "recording": WALK, "to": png, "width": 16, "height": 16, "ticks": 50,
+                    "gpu_times": false }),
+        ),
+        (
+            "weft_mix",
+            json!({ "recording": WALK, "to": wav, "ticks": 20 }),
+        ),
         (
             "weft_render",
             json!({ "scene": RENDER, "to": png, "width": 32, "height": 24, "ticks": 2,

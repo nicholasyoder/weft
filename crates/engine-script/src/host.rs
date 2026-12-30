@@ -420,7 +420,7 @@ impl ScriptHost {
 
             let input = ctx.input;
             let key_held_fn = scope.create_function(|_, name: String| {
-                let key = parse_key_name(&name).ok_or_else(|| {
+                let key = KeyCode::from_name(&name).ok_or_else(|| {
                     mlua::Error::RuntimeError(format!(
                         "engine.key_held: '{name}' is not a recognized key name"
                     ))
@@ -430,7 +430,7 @@ impl ScriptHost {
             engine_table.set("key_held", key_held_fn)?;
 
             let mouse_held_fn = scope.create_function(|_, name: String| {
-                let button = parse_mouse_button_name(&name).ok_or_else(|| {
+                let button = MouseButton::from_name(&name).ok_or_else(|| {
                     mlua::Error::RuntimeError(format!(
                         "engine.mouse_held: '{name}' is not a recognized mouse button name \
                              (Left, Right, Middle, Back, Forward)"
@@ -671,79 +671,6 @@ fn decode_entity_id(id: f64, context: &str) -> mlua::Result<hecs::Entity> {
     }
     hecs::Entity::from_bits(id as u64).ok_or_else(|| {
         mlua::Error::RuntimeError(format!("{context}: '{id}' is not a valid entity id"))
-    })
-}
-
-/// Parses an `engine.key_held` argument against `KeyCode`'s variant names
-/// (see ADR-0013) — exact-case match, same convention scene files already
-/// use for component names.
-fn parse_key_name(name: &str) -> Option<KeyCode> {
-    use KeyCode::*;
-    Some(match name {
-        "A" => A,
-        "B" => B,
-        "C" => C,
-        "D" => D,
-        "E" => E,
-        "F" => F,
-        "G" => G,
-        "H" => H,
-        "I" => I,
-        "J" => J,
-        "K" => K,
-        "L" => L,
-        "M" => M,
-        "N" => N,
-        "O" => O,
-        "P" => P,
-        "Q" => Q,
-        "R" => R,
-        "S" => S,
-        "T" => T,
-        "U" => U,
-        "V" => V,
-        "W" => W,
-        "X" => X,
-        "Y" => Y,
-        "Z" => Z,
-        "Digit0" => Digit0,
-        "Digit1" => Digit1,
-        "Digit2" => Digit2,
-        "Digit3" => Digit3,
-        "Digit4" => Digit4,
-        "Digit5" => Digit5,
-        "Digit6" => Digit6,
-        "Digit7" => Digit7,
-        "Digit8" => Digit8,
-        "Digit9" => Digit9,
-        "Up" => Up,
-        "Down" => Down,
-        "Left" => Left,
-        "Right" => Right,
-        "Space" => Space,
-        "Enter" => Enter,
-        "Tab" => Tab,
-        "Escape" => Escape,
-        "LeftShift" => LeftShift,
-        "RightShift" => RightShift,
-        "LeftControl" => LeftControl,
-        "RightControl" => RightControl,
-        "LeftAlt" => LeftAlt,
-        "RightAlt" => RightAlt,
-        _ => return None,
-    })
-}
-
-/// Parses an `engine.mouse_held` argument against `MouseButton`'s variant
-/// names, exact case like `parse_key_name` (ADR-0063).
-fn parse_mouse_button_name(name: &str) -> Option<MouseButton> {
-    Some(match name {
-        "Left" => MouseButton::Left,
-        "Right" => MouseButton::Right,
-        "Middle" => MouseButton::Middle,
-        "Back" => MouseButton::Back,
-        "Forward" => MouseButton::Forward,
-        _ => return None,
     })
 }
 

@@ -28,3 +28,25 @@ Part of the [build log](README.md).
 - The yaw wraps only past ±π, so a scene's yaw reads back as written.
 - All the input both controllers use is read in their own systems, and the camera's look and zoom are component state in the dump: input in recordings, next, only needs to supply one `Input` a tick.
 - The hiker's walk test's planted-toe check now needs three ticks in a row under the threshold: a toe still landing at the stop read as a slide.
+
+## Phase 98 — Input in recordings — **done** (2026-12-30)
+
+**Goal**: the fifth Hiker M1 blocker (*hiker P15*). A headless run of held keys and mouse motion by tick, so `test`, `render` and MCP can replay a walk: for judging foot-slide and turns from screenshots and pinning them in tests. See [ADR-0091](../decisions/0091-input-in-recordings-spans-of-held-keys-and-motion-by-tick.md).
+
+- **The form** (engine-cli `recording.rs`): a recording is TOML (JSON when named `.json`). `[[inputs]]` entries hold `hold` keys and `buttons` from tick `at` for `for` ticks, or move the `mouse` (`[dx, dy]`) and `scroll` by an amount each tick. A tick's `Input` is every entry covering it unioned (motion and scroll added). A tick no entry covers holds nothing, and so does every tick past the end. Unknown fields are refused, and `scene` resolves against the recording's directory. — **done**
+- **Every batch tick gets its `Input`**: one step path, `step_recorded`, puts the tick's `Input` in `Resources` (replacing the last, so motion never repeats) and hands it to scripts. Without a recording it's empty, which every reader already read as no input. — **done**
+- **The operations**: `recording` on `run`, `test`, `render` and `mix`, beside `inspect` and `replay`. Its seed and ticks are defaults that a request's replace, and responses carry `recording`. `run --watch --recording` rereads the recording each run and watches it and its scene. A scenario recording given to `run`, `render` or `mix` is `RECORDING_INVALID_SOURCE`. — **done**
+- **The CLI's explicit arguments** (`Given`): a subcommand's arguments that came from defaults reach the request as `None`, so a recording's seed and ticks apply and a game's default scene doesn't conflict with `--recording`. `inspect --recording` no longer ignores `--seed` and `--ticks`. Without a default scene, `run`, `render` and `mix` require a scene or `--recording`. — **done**
+- **Errors**: `RECORDING_INVALID` for an input entry (`context.field` like `inputs[2].at`, `entry`); the new `RECORDING_UNKNOWN_INPUT` (`name`, `available`); `RECORDING_PARSE_ERROR` with `context.line`. — **done**
+- **Key names in one place**: `KeyCode::from_name`/`name`/`names` and `MouseButton`'s, in engine-types. Lua's `engine.key_held`/`mouse_held` use them. — **done**
+- **The hiker's walk**: `games/hiker/recordings/walk.toml` (W from standing, the camera turned 45° left over ticks 100–129, let go at tick 210). `tests/recording.rs` pins its gaits, its turn and its planted toes. The `m1-walk`, `m1-turn` and `m1-stop` screenshots were rendered from it. — **done**
+
+**Definition of done**:
+- Tests: engine-cli `recording.rs` units (overlapping spans and their end, the directory-relative scene, every bad entry by field, parse lines in TOML and JSON), `cli.rs`'s explicit-argument test, `tests/recording_inputs.rs` (through the real `engine`: a first-person walk and turn, motion each tick's own (ten ticks of 20 counts = one of 200), seed and ticks replacing the recording's, a script reading the keys tick by tick, `test`/`render`/`mix` with a recording, every error), `tests/parity.rs` (ten more cases with recordings, CLI and MCP identical), `tests/diagnostics.rs` (an input past the last tick), engine-types' name round trip, and the hiker's `tests/recording.rs` (start → walk → stop, the camera turned by exactly 675 counts and the body after it, planted toes ≤ 0.3 m/s straight and < 0.48 m/s in the turn, the stop ending at rest; `hiker test --recording` deterministic to tick 300 and equal to the Rust run).
+- Gate: `cargo nextest run --workspace` (1,170 tests), doc-tests, clippy `-D warnings` and fmt are clean.
+- Screenshots (1280×720, release, `hiker render --recording recordings/walk.toml --ticks N`): `games/hiker/screenshots/2026-12-30-m1-{walk,turn,stop}.jpg` at ticks 90, 112 and 330.
+
+**Implementation notes**:
+- A planted toe slides 0.25 m/s at most walking straight, and 0.41 m/s in the 45° turn (0.48 at 89°). The model is spun about its origin with a foot down (hiker P21).
+- Every frame is taken from behind, so the turn reads as the world turning (P22). Turning 90° either way at the trail's start walks out to the terrain's edge (P23), so the recording turns 45°.
+- clap fills in defaults before the request is built, so the CLI reads each argument's value source (`ValueSource::CommandLine`) rather than changing the flags' types. `--help` still shows the defaults. A game's default scene still fills `scene` in clap, so it has to be dropped when not given, or it would conflict with `--recording` in the operation.

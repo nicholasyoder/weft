@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 
 use crate::diagnostics::{self, CliError};
 use crate::import::{import_asset_with, ImportOptions, ImportResult};
-use crate::recording::Recording;
-use crate::sim::{step_and_dispatch, Built, SimSource};
+use crate::recording::{InputTrack, Recording};
+use crate::sim::{step_recorded, Built, SimSource};
 use crate::{live, Game, DEFAULT_ASSETS_DIR};
 
 /// `seed` when a request gives none.
@@ -60,9 +60,15 @@ pub struct RunRequest {
     /// Path to the scene file to load and run. Optional when the game has
     /// a default scene, which is then used.
     pub scene: Option<PathBuf>,
-    /// Seed for the deterministic RNG. Defaults to 1.
+    /// Path to a recording file (ADR-0091): the scene, seed and ticks to
+    /// run and every tick's held keys and buttons, mouse motion and
+    /// scroll. Conflicts with `scene`; `seed` and `ticks`, when given,
+    /// replace the recording's (ticks past its last hold nothing).
+    pub recording: Option<PathBuf>,
+    /// Seed for the deterministic RNG. Defaults to 1, or the recording's.
     pub seed: Option<u64>,
-    /// Number of ticks to run, at least 1. Defaults to 60.
+    /// Number of ticks to run, at least 1. Defaults to 60, or the
+    /// recording's.
     pub ticks: Option<u64>,
     /// Content-addressed asset store directory. Defaults to the game's
     /// ("assets" for the engine).
@@ -77,9 +83,15 @@ pub struct TestRequest {
     pub scenario: Option<String>,
     /// Path to a scene file. Conflicts with `scenario`.
     pub scene: Option<PathBuf>,
-    /// Seed for the deterministic RNG. Defaults to 1.
+    /// Path to a recording file (ADR-0091): the scenario or scene, seed
+    /// and ticks to run and every tick's held keys and buttons, mouse
+    /// motion and scroll. Conflicts with `scenario` and `scene`; `seed`
+    /// and `ticks`, when given, replace the recording's.
+    pub recording: Option<PathBuf>,
+    /// Seed for the deterministic RNG. Defaults to 1, or the recording's.
     pub seed: Option<u64>,
-    /// Number of ticks to run, at least 1. Defaults to 60.
+    /// Number of ticks to run, at least 1. Defaults to 60, or the
+    /// recording's.
     pub ticks: Option<u64>,
     /// Content-addressed asset store directory. Defaults to the game's
     /// ("assets" for the engine).
@@ -94,12 +106,15 @@ pub struct InspectRequest {
     pub scenario: Option<String>,
     /// Path to a scene file. Conflicts with `scenario` and `recording`.
     pub scene: Option<PathBuf>,
-    /// Path to a recording file, whose own seed and ticks are used.
-    /// Conflicts with `scenario` and `scene`.
+    /// Path to a recording file (ADR-0091): the scenario or scene, seed
+    /// and ticks to run and every tick's held keys and buttons, mouse
+    /// motion and scroll. Conflicts with `scenario` and `scene`; `seed`
+    /// and `ticks`, when given, replace the recording's.
     pub recording: Option<PathBuf>,
-    /// Seed for the deterministic RNG. Defaults to 1.
+    /// Seed for the deterministic RNG. Defaults to 1, or the recording's.
     pub seed: Option<u64>,
-    /// Number of ticks to run, at least 1. Defaults to 60.
+    /// Number of ticks to run, at least 1. Defaults to 60, or the
+    /// recording's.
     pub ticks: Option<u64>,
     /// Content-addressed asset store directory. Defaults to the game's
     /// ("assets" for the engine).
@@ -122,14 +137,20 @@ pub struct RenderRequest {
     /// Path to the scene file to load, run, and render. Optional when the
     /// game has a default scene, which is then used.
     pub scene: Option<PathBuf>,
+    /// Path to a recording file (ADR-0091): the scene, seed and ticks to
+    /// run and every tick's held keys and buttons, mouse motion and
+    /// scroll. Conflicts with `scene`; `seed` and `ticks`, when given,
+    /// replace the recording's (ticks past its last hold nothing).
+    pub recording: Option<PathBuf>,
     /// Path to write the rendered PNG to.
     pub to: PathBuf,
     /// Content-addressed asset store directory. Defaults to the game's
     /// ("assets" for the engine).
     pub assets_dir: Option<PathBuf>,
-    /// Seed for the deterministic RNG. Defaults to 1.
+    /// Seed for the deterministic RNG. Defaults to 1, or the recording's.
     pub seed: Option<u64>,
-    /// Number of ticks to run, at least 1. Defaults to 60.
+    /// Number of ticks to run, at least 1. Defaults to 60, or the
+    /// recording's.
     pub ticks: Option<u64>,
     /// Output image width in pixels. Defaults to the game's (256 for the
     /// engine).
@@ -156,14 +177,20 @@ pub struct MixRequest {
     /// Path to the scene file to load, run, and mix down to a WAV file.
     /// Optional when the game has a default scene, which is then used.
     pub scene: Option<PathBuf>,
+    /// Path to a recording file (ADR-0091): the scene, seed and ticks to
+    /// run and every tick's held keys and buttons, mouse motion and
+    /// scroll. Conflicts with `scene`; `seed` and `ticks`, when given,
+    /// replace the recording's (ticks past its last hold nothing).
+    pub recording: Option<PathBuf>,
     /// Path to write the mixed-down WAV file to.
     pub to: PathBuf,
     /// Content-addressed asset store directory. Defaults to the game's
     /// ("assets" for the engine).
     pub assets_dir: Option<PathBuf>,
-    /// Seed for the deterministic RNG. Defaults to 1.
+    /// Seed for the deterministic RNG. Defaults to 1, or the recording's.
     pub seed: Option<u64>,
-    /// Number of ticks to run, at least 1. Defaults to 60.
+    /// Number of ticks to run, at least 1. Defaults to 60, or the
+    /// recording's.
     pub ticks: Option<u64>,
     /// Output sample rate in Hz, 8000 to 192000. Defaults to 44100.
     pub sample_rate: Option<u32>,
@@ -199,10 +226,12 @@ pub struct ImportRequest {
     pub heightmap: Option<bool>,
 }
 
-/// What `run` answers: `{status: "ok", scene, seed, ticks, world}`.
+/// What `run` answers: `{status: "ok", scene, seed, ticks, world}`, plus
+/// `recording` when it ran one.
 #[derive(Debug, Clone)]
 pub struct RunResponse {
     pub scene: PathBuf,
+    pub recording: Option<PathBuf>,
     pub seed: u64,
     pub ticks: u64,
     pub world: Value,
@@ -210,14 +239,26 @@ pub struct RunResponse {
 
 impl Response for RunResponse {
     fn into_json(self) -> Value {
-        json!({
-            "status": "ok",
-            "scene": self.scene.display().to_string(),
-            "seed": self.seed,
-            "ticks": self.ticks,
-            "world": self.world,
-        })
+        with_recording(
+            json!({
+                "status": "ok",
+                "scene": self.scene.display().to_string(),
+                "seed": self.seed,
+                "ticks": self.ticks,
+                "world": self.world,
+            }),
+            self.recording,
+        )
     }
+}
+
+/// `json` with a `recording` key when a request ran one (ADR-0091), and
+/// unchanged when it didn't.
+fn with_recording(mut json: Value, recording: Option<PathBuf>) -> Value {
+    if let Some(recording) = recording {
+        json["recording"] = recording.display().to_string().into();
+    }
+    json
 }
 
 /// What `test` answers: a pass with the world dump, or the two dumps that
@@ -227,12 +268,16 @@ pub enum TestResponse {
     /// `{status: "pass", source, seed, ticks, world}`.
     Pass {
         source: String,
+        recording: Option<PathBuf>,
         seed: u64,
         ticks: u64,
         world: Value,
     },
     /// `{status: "fail", source, reason: "nondeterministic", run_a, run_b}`.
-    Fail(DeterminismFailure),
+    Fail {
+        failure: DeterminismFailure,
+        recording: Option<PathBuf>,
+    },
 }
 
 impl Response for TestResponse {
@@ -240,23 +285,30 @@ impl Response for TestResponse {
         match self {
             TestResponse::Pass {
                 source,
+                recording,
                 seed,
                 ticks,
                 world,
-            } => json!({
-                "status": "pass",
-                "source": source,
-                "seed": seed,
-                "ticks": ticks,
-                "world": world,
-            }),
-            TestResponse::Fail(fail) => json!({
-                "status": "fail",
-                "source": fail.source,
-                "reason": "nondeterministic",
-                "run_a": fail.json_a,
-                "run_b": fail.json_b,
-            }),
+            } => with_recording(
+                json!({
+                    "status": "pass",
+                    "source": source,
+                    "seed": seed,
+                    "ticks": ticks,
+                    "world": world,
+                }),
+                recording,
+            ),
+            TestResponse::Fail { failure, recording } => with_recording(
+                json!({
+                    "status": "fail",
+                    "source": failure.source,
+                    "reason": "nondeterministic",
+                    "run_a": failure.json_a,
+                    "run_b": failure.json_b,
+                }),
+                recording,
+            ),
         }
     }
 
@@ -295,10 +347,12 @@ impl Response for ReplayResponse {
 }
 
 /// What `render` answers: `{status: "ok", scene, to, width, height,
-/// stats}`, `stats` being what the frame drew and how long it took.
+/// stats}`, `stats` being what the frame drew and how long it took, plus
+/// `recording` when it ran one.
 #[derive(Debug, Clone)]
 pub struct RenderResponse {
     pub scene: PathBuf,
+    pub recording: Option<PathBuf>,
     pub to: PathBuf,
     pub width: u32,
     pub height: u32,
@@ -307,21 +361,26 @@ pub struct RenderResponse {
 
 impl Response for RenderResponse {
     fn into_json(self) -> Value {
-        json!({
-            "status": "ok",
-            "scene": self.scene.display().to_string(),
-            "to": self.to.display().to_string(),
-            "width": self.width,
-            "height": self.height,
-            "stats": self.report,
-        })
+        with_recording(
+            json!({
+                "status": "ok",
+                "scene": self.scene.display().to_string(),
+                "to": self.to.display().to_string(),
+                "width": self.width,
+                "height": self.height,
+                "stats": self.report,
+            }),
+            self.recording,
+        )
     }
 }
 
-/// What `mix` answers: `{status: "ok", scene, to, sample_rate, ticks}`.
+/// What `mix` answers: `{status: "ok", scene, to, sample_rate, ticks}`,
+/// plus `recording` when it ran one.
 #[derive(Debug, Clone)]
 pub struct MixResponse {
     pub scene: PathBuf,
+    pub recording: Option<PathBuf>,
     pub to: PathBuf,
     pub sample_rate: u32,
     pub ticks: u64,
@@ -329,13 +388,16 @@ pub struct MixResponse {
 
 impl Response for MixResponse {
     fn into_json(self) -> Value {
-        json!({
-            "status": "ok",
-            "scene": self.scene.display().to_string(),
-            "to": self.to.display().to_string(),
-            "sample_rate": self.sample_rate,
-            "ticks": self.ticks,
-        })
+        with_recording(
+            json!({
+                "status": "ok",
+                "scene": self.scene.display().to_string(),
+                "to": self.to.display().to_string(),
+                "sample_rate": self.sample_rate,
+                "ticks": self.ticks,
+            }),
+            self.recording,
+        )
     }
 }
 
@@ -353,22 +415,121 @@ impl Response for ImportResponse {
     }
 }
 
-/// A `run` request with its defaults applied and its arguments checked:
-/// what `run --watch` reruns on every edit.
+/// What a request runs, its defaults applied and its arguments checked
+/// (ADR-0091): the source, seed and ticks, and every tick's input, which
+/// is a recording's when the request gave one and none otherwise.
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedRun {
-    pub(crate) scene: PathBuf,
+pub(crate) struct Planned {
+    pub(crate) source: SimSource,
     pub(crate) seed: u64,
     pub(crate) ticks: u64,
-    pub(crate) assets_dir: PathBuf,
+    pub(crate) inputs: InputTrack,
+    pub(crate) recording: Option<PathBuf>,
+}
+
+impl Planned {
+    /// A request's `recording`, else its `given` source, else `fallback`'s:
+    /// at most one of the two (`SIM_SOURCE_CONFLICT`, naming `names`). A
+    /// given `seed` or `ticks` replaces the recording's.
+    fn new(
+        recording: Option<PathBuf>,
+        given: Option<SimSource>,
+        names: &str,
+        seed: Option<u64>,
+        ticks: Option<u64>,
+        fallback: impl FnOnce() -> Result<SimSource, CliError>,
+    ) -> Result<Self, CliError> {
+        match (recording, given) {
+            (Some(_), Some(_)) => Err(source_conflict(names)),
+            (Some(path), None) => {
+                let recorded = Recording::load(&path)?;
+                Ok(Planned {
+                    source: recorded.source(),
+                    seed: seed.unwrap_or(recorded.seed),
+                    ticks: checked_ticks(Some(ticks.unwrap_or(recorded.ticks)))?,
+                    inputs: recorded.track().clone(),
+                    recording: Some(path),
+                })
+            }
+            (None, given) => Ok(Planned {
+                source: match given {
+                    Some(source) => source,
+                    None => fallback()?,
+                },
+                seed: seed.unwrap_or(DEFAULT_SEED),
+                ticks: checked_ticks(ticks)?,
+                inputs: InputTrack::default(),
+                recording: None,
+            }),
+        }
+    }
+
+    /// The scene file `run`, `render` and `mix` (`operation`) take: a
+    /// recording of a scenario is `RECORDING_INVALID_SOURCE`.
+    fn scene(&self, operation: &str) -> Result<PathBuf, CliError> {
+        match &self.source {
+            SimSource::Scene(path) => Ok(path.clone()),
+            SimSource::Scenario(name) => Err(CliError::recording_needs_scene(
+                &self
+                    .recording
+                    .as_deref()
+                    .unwrap_or(Path::new(""))
+                    .display()
+                    .to_string(),
+                operation,
+                name,
+            )),
+        }
+    }
+}
+
+/// Two sources given where one may be.
+fn source_conflict(names: &str) -> CliError {
+    CliError::new(
+        "SIM_SOURCE_CONFLICT",
+        format!("specify at most one of {names}"),
+    )
+}
+
+/// A `run` request with what can be checked before running checked: what
+/// `run --watch` reruns on every edit. A recording is read again on every
+/// run, so an edit to it reruns with the edit.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedRun {
+    scene: Option<PathBuf>,
+    recording: Option<PathBuf>,
+    seed: Option<u64>,
+    ticks: Option<u64>,
+    assets_dir: PathBuf,
+}
+
+impl ResolvedRun {
+    /// The file the run starts from: the recording, else the scene.
+    pub(crate) fn root(&self) -> &Path {
+        self.recording
+            .as_deref()
+            .or(self.scene.as_deref())
+            .expect("resolve gives a run a scene or a recording")
+    }
 }
 
 impl RunRequest {
     pub(crate) fn resolve(self, game: &Game) -> Result<ResolvedRun, CliError> {
+        if self.scene.is_some() && self.recording.is_some() {
+            return Err(source_conflict("`scene` or `recording`"));
+        }
+        if self.ticks == Some(0) {
+            return Err(CliError::invalid_ticks(0));
+        }
+        let scene = match self.recording {
+            Some(_) => None,
+            None => Some(game.scene_or_default(self.scene)?),
+        };
         Ok(ResolvedRun {
-            scene: game.scene_or_default(self.scene)?,
-            seed: self.seed.unwrap_or(DEFAULT_SEED),
-            ticks: checked_ticks(self.ticks)?,
+            scene,
+            recording: self.recording,
+            seed: self.seed,
+            ticks: self.ticks,
             assets_dir: game.assets_dir_or_default(self.assets_dir),
         })
     }
@@ -402,22 +563,51 @@ impl Game {
         assets_dir.unwrap_or_else(|| self.assets_dir.clone())
     }
 
-    /// A `scenario`/`scene` pair: at most one, and with neither the game's
-    /// [`Game::default_source`]. Both is `SIM_SOURCE_CONFLICT`.
-    fn source_or_default(
-        &self,
+    /// A `scenario`/`scene` pair as given: at most one
+    /// (`SIM_SOURCE_CONFLICT`), and `None` for neither.
+    fn source_given(
         scenario: Option<String>,
         scene: Option<PathBuf>,
-    ) -> Result<SimSource, CliError> {
+    ) -> Result<Option<SimSource>, CliError> {
         match (scenario, scene) {
-            (Some(_), Some(_)) => Err(CliError::new(
-                "SIM_SOURCE_CONFLICT",
-                "specify at most one of `scenario` or `scene`",
-            )),
-            (_, Some(scene)) => Ok(SimSource::Scene(scene)),
-            (Some(scenario), None) => Ok(SimSource::Scenario(scenario)),
-            (None, None) => Ok(self.default_source()),
+            (Some(_), Some(_)) => Err(source_conflict("`scenario` or `scene`")),
+            (_, Some(scene)) => Ok(Some(SimSource::Scene(scene))),
+            (Some(scenario), None) => Ok(Some(SimSource::Scenario(scenario))),
+            (None, None) => Ok(None),
         }
+    }
+
+    /// What a `test` or `inspect` request runs: its recording, scenario or
+    /// scene, and with none of them the game's [`Game::default_source`].
+    fn plan_source(
+        &self,
+        recording: Option<PathBuf>,
+        scenario: Option<String>,
+        scene: Option<PathBuf>,
+        seed: Option<u64>,
+        ticks: Option<u64>,
+    ) -> Result<Planned, CliError> {
+        let given = Self::source_given(scenario, scene)?;
+        let names = "`scenario`, `scene` or `recording`";
+        Planned::new(recording, given, names, seed, ticks, || {
+            Ok(self.default_source())
+        })
+    }
+
+    /// What a `run`, `render` or `mix` request runs: its recording or
+    /// scene, else the game's default scene.
+    fn plan_scene(
+        &self,
+        recording: Option<PathBuf>,
+        scene: Option<PathBuf>,
+        seed: Option<u64>,
+        ticks: Option<u64>,
+    ) -> Result<Planned, CliError> {
+        let given = scene.map(SimSource::Scene);
+        let names = "`scene` or `recording`";
+        Planned::new(recording, given, names, seed, ticks, || {
+            self.scene_or_default(None).map(SimSource::Scene)
+        })
     }
 
     /// `run` / `weft_run`.
@@ -427,68 +617,78 @@ impl Game {
     }
 
     /// A resolved `run`, adding the files it reached to `reached` (for
-    /// `--watch`, ADR-0081).
+    /// `--watch`, ADR-0081): with a recording, the scene it names too.
     pub(crate) fn run_resolved(
         &self,
         run: ResolvedRun,
         reached: &mut Vec<PathBuf>,
     ) -> Result<RunResponse, CliError> {
+        let plan = self.plan_scene(run.recording, run.scene, run.seed, run.ticks)?;
+        let scene = plan.scene("run")?;
+        if plan.recording.is_some() {
+            reached.push(scene.clone());
+        }
         let world = self.run_and_dump_reaching(
-            SimSource::Scene(run.scene.clone()),
-            run.seed,
-            run.ticks,
+            plan.source.clone(),
+            plan.seed,
+            plan.ticks,
+            &plan.inputs,
             &run.assets_dir,
             reached,
         )?;
         Ok(RunResponse {
-            scene: run.scene,
-            seed: run.seed,
-            ticks: run.ticks,
+            scene,
+            recording: plan.recording,
+            seed: plan.seed,
+            ticks: plan.ticks,
             world,
         })
     }
 
     /// `test` / `weft_test`.
     pub fn test_op(&self, request: TestRequest) -> Result<TestResponse, CliError> {
-        let source = self.source_or_default(request.scenario, request.scene)?;
-        let seed = request.seed.unwrap_or(DEFAULT_SEED);
-        let ticks = checked_ticks(request.ticks)?;
+        let plan = self.plan_source(
+            request.recording,
+            request.scenario,
+            request.scene,
+            request.seed,
+            request.ticks,
+        )?;
         let assets_dir = self.assets_dir_or_default(request.assets_dir);
-        let label = source.label();
-        match self.verify_determinism(source, seed, ticks, &assets_dir) {
+        match self.verify_planned(&plan, &assets_dir) {
             Ok(world) => Ok(TestResponse::Pass {
-                source: label,
-                seed,
-                ticks,
+                source: plan.source.label(),
+                recording: plan.recording,
+                seed: plan.seed,
+                ticks: plan.ticks,
                 world,
             }),
             Err(DeterminismResult::Error(e)) => Err(e),
-            Err(DeterminismResult::Mismatch(fail)) => Ok(TestResponse::Fail(fail)),
+            Err(DeterminismResult::Mismatch(failure)) => Ok(TestResponse::Fail {
+                failure,
+                recording: plan.recording,
+            }),
         }
     }
 
     /// `inspect` / `weft_inspect`.
     pub fn inspect_op(&self, request: InspectRequest) -> Result<InspectResponse, CliError> {
-        let (source, seed, ticks) = match request.recording {
-            Some(_) if request.scenario.is_some() || request.scene.is_some() => {
-                return Err(CliError::new(
-                    "SIM_SOURCE_CONFLICT",
-                    "specify at most one of `scenario`, `scene` or `recording`",
-                ));
-            }
-            Some(path) => {
-                let recording = Recording::load(&path)?;
-                (recording.source(), recording.seed, recording.ticks)
-            }
-            None => (
-                self.source_or_default(request.scenario, request.scene)?,
-                request.seed.unwrap_or(DEFAULT_SEED),
-                request.ticks.unwrap_or(DEFAULT_TICKS),
-            ),
-        };
-        let ticks = checked_ticks(Some(ticks))?;
+        let plan = self.plan_source(
+            request.recording,
+            request.scenario,
+            request.scene,
+            request.seed,
+            request.ticks,
+        )?;
         let assets_dir = self.assets_dir_or_default(request.assets_dir);
-        let world = self.run_and_dump(source, seed, ticks, &assets_dir)?;
+        let world = self.run_and_dump_reaching(
+            plan.source,
+            plan.seed,
+            plan.ticks,
+            &plan.inputs,
+            &assets_dir,
+            &mut Vec::new(),
+        )?;
         Ok(InspectResponse { world })
     }
 
@@ -498,28 +698,36 @@ impl Game {
         let ticks = checked_ticks(Some(recording.ticks))?;
         let assets_dir = self.assets_dir_or_default(request.assets_dir);
         let source = recording.source();
+        let inputs = recording.track();
         Ok(match recording.dump_every {
-            Some(every) => ReplayResponse::Snapshots(self.run_and_dump_snapshots(
+            Some(every) => ReplayResponse::Snapshots(self.snapshots_with_inputs(
                 source,
                 recording.seed,
                 ticks,
+                inputs,
                 every,
                 &assets_dir,
             )?),
-            None => ReplayResponse::World(self.run_and_dump(
+            None => ReplayResponse::World(self.run_and_dump_reaching(
                 source,
                 recording.seed,
                 ticks,
+                inputs,
                 &assets_dir,
+                &mut Vec::new(),
             )?),
         })
     }
 
     /// `render` / `weft_render`.
     pub fn render_op(&self, request: RenderRequest) -> Result<RenderResponse, CliError> {
-        let scene = self.scene_or_default(request.scene)?;
-        let seed = request.seed.unwrap_or(DEFAULT_SEED);
-        let ticks = checked_ticks(request.ticks)?;
+        let plan = self.plan_scene(
+            request.recording,
+            request.scene,
+            request.seed,
+            request.ticks,
+        )?;
+        let scene = plan.scene("render")?;
         let assets_dir = self.assets_dir_or_default(request.assets_dir);
         let (default_width, default_height) = self.render_size();
         let width = request.width.unwrap_or(default_width);
@@ -529,10 +737,11 @@ impl Game {
             moving: request.moving.unwrap_or(false),
             gpu: request.gpu_times.unwrap_or(true),
         };
-        let report = self.render_scene_timed(
+        let report = self.render_with_inputs(
             &scene,
-            seed,
-            ticks,
+            plan.seed,
+            plan.ticks,
+            &plan.inputs,
             (width, height),
             &assets_dir,
             &request.to,
@@ -540,6 +749,7 @@ impl Game {
         )?;
         Ok(RenderResponse {
             scene,
+            recording: plan.recording,
             to: request.to,
             width,
             height,
@@ -549,17 +759,30 @@ impl Game {
 
     /// `mix` / `weft_mix`.
     pub fn mix_op(&self, request: MixRequest) -> Result<MixResponse, CliError> {
-        let scene = self.scene_or_default(request.scene)?;
-        let seed = request.seed.unwrap_or(DEFAULT_SEED);
-        let ticks = checked_ticks(request.ticks)?;
+        let plan = self.plan_scene(
+            request.recording,
+            request.scene,
+            request.seed,
+            request.ticks,
+        )?;
+        let scene = plan.scene("mix")?;
         let assets_dir = self.assets_dir_or_default(request.assets_dir);
         let sample_rate = request.sample_rate.unwrap_or(DEFAULT_SAMPLE_RATE);
-        self.mix_scene(&scene, seed, ticks, sample_rate, &assets_dir, &request.to)?;
+        self.mix_with_inputs(
+            &scene,
+            plan.seed,
+            plan.ticks,
+            &plan.inputs,
+            sample_rate,
+            &assets_dir,
+            &request.to,
+        )?;
         Ok(MixResponse {
             scene,
+            recording: plan.recording,
             to: request.to,
             sample_rate,
-            ticks,
+            ticks: plan.ticks,
         })
     }
 
@@ -612,10 +835,12 @@ impl Game {
         ticks: u64,
         assets_dir: &Path,
     ) -> Result<serde_json::Value, CliError> {
-        self.run_and_dump_reaching(source, seed, ticks, assets_dir, &mut Vec::new())
+        let none = InputTrack::default();
+        self.run_and_dump_reaching(source, seed, ticks, &none, assets_dir, &mut Vec::new())
     }
 
-    /// Like `run_and_dump`, but adds every file the run reached to
+    /// Like `run_and_dump`, with each tick's input from `inputs` (a
+    /// recording's, ADR-0091), and adding every file the run reached to
     /// `reached`, even when it fails: every prefab file the scene read
     /// (ADR-0035) and every `.lua` script it references, but not the scene
     /// path itself — callers already have that. Lets `watch` build its
@@ -626,6 +851,7 @@ impl Game {
         source: impl Into<SimSource>,
         seed: u64,
         ticks: u64,
+        inputs: &InputTrack,
         assets_dir: &Path,
         reached: &mut Vec<PathBuf>,
     ) -> Result<serde_json::Value, CliError> {
@@ -639,7 +865,7 @@ impl Game {
             .build_reaching(self, seed, assets_dir, reached)?;
         let components = (self.components)();
         for _ in 0..ticks {
-            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+            step_recorded(&mut sim, &dumpers, host.as_mut(), &components, inputs)?;
         }
         Ok(engine_core::inspect::sim_to_json(&sim, seed, &dumpers))
     }
@@ -656,6 +882,21 @@ impl Game {
         dump_every: u64,
         assets_dir: &Path,
     ) -> Result<Vec<serde_json::Value>, CliError> {
+        let none = InputTrack::default();
+        self.snapshots_with_inputs(source, seed, ticks, &none, dump_every, assets_dir)
+    }
+
+    /// [`Game::run_and_dump_snapshots`] with each tick's input from
+    /// `inputs`.
+    pub(crate) fn snapshots_with_inputs(
+        &self,
+        source: impl Into<SimSource>,
+        seed: u64,
+        ticks: u64,
+        inputs: &InputTrack,
+        dump_every: u64,
+        assets_dir: &Path,
+    ) -> Result<Vec<serde_json::Value>, CliError> {
         if dump_every == 0 {
             return Err(CliError::invalid_dump_every());
         }
@@ -668,7 +909,7 @@ impl Game {
         let components = (self.components)();
         let mut snapshots = Vec::new();
         for t in 1..=ticks {
-            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+            step_recorded(&mut sim, &dumpers, host.as_mut(), &components, inputs)?;
             if t % dump_every == 0 || t == ticks {
                 snapshots.push(engine_core::inspect::sim_to_json(&sim, seed, &dumpers));
             }
@@ -710,6 +951,24 @@ impl Game {
         scene: &Path,
         seed: u64,
         ticks: u64,
+        size: (u32, u32),
+        assets_dir: &Path,
+        to: &Path,
+        repeat: engine_render::FrameRepeat,
+    ) -> Result<engine_render::RenderReport, CliError> {
+        let none = InputTrack::default();
+        self.render_with_inputs(scene, seed, ticks, &none, size, assets_dir, to, repeat)
+    }
+
+    /// [`Game::render_scene_timed`] with each tick's input from `inputs`
+    /// (a recording's, ADR-0091): a frame of a walk.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_with_inputs(
+        &self,
+        scene: &Path,
+        seed: u64,
+        ticks: u64,
+        inputs: &InputTrack,
         (width, height): (u32, u32),
         assets_dir: &Path,
         to: &Path,
@@ -726,7 +985,7 @@ impl Game {
         } = SimSource::Scene(scene.to_path_buf()).build_with_scripts(self, seed, assets_dir)?;
         let components = (self.components)();
         for _ in 0..ticks {
-            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+            step_recorded(&mut sim, &dumpers, host.as_mut(), &components, inputs)?;
         }
         let environment = sim
             .resources
@@ -750,7 +1009,7 @@ impl Game {
     /// `render_scene`, but structurally different in one load-bearing way:
     /// audio unfolds *across* the whole run (looping music from tick 0, a
     /// one-shot at an arbitrary tick), so the `Mixdown` renders `dt`
-    /// seconds of samples every tick, interleaved with `step_and_dispatch`,
+    /// seconds of samples every tick, interleaved with the steps,
     /// rather than deferring to a single snapshot at the end the way
     /// `render_scene` does (see ADR-0016). Shared by every `mix` CLI
     /// command and `weft_mix` (see ADR-0007). A sample rate outside
@@ -760,6 +1019,22 @@ impl Game {
         scene: &Path,
         seed: u64,
         ticks: u64,
+        sample_rate: u32,
+        assets_dir: &Path,
+        to: &Path,
+    ) -> Result<(), CliError> {
+        let none = InputTrack::default();
+        self.mix_with_inputs(scene, seed, ticks, &none, sample_rate, assets_dir, to)
+    }
+
+    /// [`Game::mix_scene`] with each tick's input from `inputs`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mix_with_inputs(
+        &self,
+        scene: &Path,
+        seed: u64,
+        ticks: u64,
+        inputs: &InputTrack,
         sample_rate: u32,
         assets_dir: &Path,
         to: &Path,
@@ -778,7 +1053,7 @@ impl Game {
         ));
         let components = (self.components)();
         for _ in 0..ticks {
-            step_and_dispatch(&mut sim, &dumpers, host.as_mut(), &components)?;
+            step_recorded(&mut sim, &dumpers, host.as_mut(), &components, inputs)?;
         }
         let state = sim
             .resources
@@ -803,13 +1078,38 @@ impl Game {
         ticks: u64,
         assets_dir: &Path,
     ) -> Result<serde_json::Value, DeterminismResult> {
-        let source = source.into();
-        let json_a = self
-            .run_and_dump(source.clone(), seed, ticks, assets_dir)
-            .map_err(DeterminismResult::Error)?;
-        let json_b = self
-            .run_and_dump(source.clone(), seed, ticks, assets_dir)
-            .map_err(DeterminismResult::Error)?;
+        let plan = Planned {
+            source: source.into(),
+            seed,
+            ticks,
+            inputs: InputTrack::default(),
+            recording: None,
+        };
+        self.verify_planned(&plan, assets_dir)
+    }
+
+    /// [`Game::verify_determinism`] of what a request planned, its inputs
+    /// included.
+    fn verify_planned(
+        &self,
+        plan: &Planned,
+        assets_dir: &Path,
+    ) -> Result<serde_json::Value, DeterminismResult> {
+        let run = || {
+            let (source, inputs) = (plan.source.clone(), &plan.inputs);
+            self.run_and_dump_reaching(
+                source,
+                plan.seed,
+                plan.ticks,
+                inputs,
+                assets_dir,
+                &mut Vec::new(),
+            )
+            .map_err(DeterminismResult::Error)
+        };
+        let source = &plan.source;
+        let json_a = run()?;
+        let json_b = run()?;
         if json_a == json_b {
             Ok(json_a)
         } else {

@@ -4,8 +4,8 @@
 /// motion gathered since the last tick to the next tick, and zero to any
 /// further ticks that frame, so motion is neither dropped on a frame that
 /// runs no tick nor applied twice on a frame that runs several
-/// (`engine_cli::live::run_due_ticks`). Batch commands have no `Input`,
-/// so no motion.
+/// (`engine_cli::live::run_due_ticks`). A batch command's ticks have a
+/// recording's motion (ADR-0091), or none.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct MouseDelta {
     pub dx: f32,

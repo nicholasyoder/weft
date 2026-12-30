@@ -35,7 +35,7 @@ pub fn run(game: &crate::Game, request: RunRequest, format: OutputFormat) -> Exi
             return ExitCode::FAILURE;
         }
     };
-    let scene_dir = watch_dir(&run.scene);
+    let scene_dir = watch_dir(run.root());
 
     let mut watch_paths = build_run_and_print(game, &run, format, "run");
 
@@ -133,7 +133,7 @@ fn build_run_and_print(
     let mut reached = Vec::new();
     // A panic is one more failed run: report it and keep watching.
     let result = catch_panic(|| game.run_resolved(run.clone(), &mut reached));
-    reached.push(run.scene.clone());
+    reached.push(run.root().to_path_buf());
     match result.and_then(|result| result) {
         Ok(response) => {
             if format.is_json() {
@@ -143,9 +143,9 @@ fn build_run_and_print(
             } else {
                 println!(
                     "[{event_name}] ran '{}' for {} ticks at seed {}",
-                    run.scene.display(),
-                    run.ticks,
-                    run.seed
+                    response.scene.display(),
+                    response.ticks,
+                    response.seed
                 );
             }
         }

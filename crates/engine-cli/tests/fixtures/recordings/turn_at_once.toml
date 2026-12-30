@@ -1,0 +1,14 @@
+# walk.toml's turn as one tick's motion: the same 200 counts at tick 40.
+version = 1
+scene = "../scenes/first_person.toml"
+seed = 1
+ticks = 90
+
+[[inputs]]
+at = 30
+for = 40
+hold = ["W"]
+
+[[inputs]]
+at = 40
+mouse = [200.0, 0.0]

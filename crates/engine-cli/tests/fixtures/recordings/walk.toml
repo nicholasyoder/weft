@@ -1,0 +1,17 @@
+# A first-person walk (ADR-0091): the player lands, walks forward from
+# tick 30, turns right with the mouse over ticks 40-49, and lets go at
+# tick 70. Paths are against this file's directory.
+version = 1
+scene = "../scenes/first_person.toml"
+seed = 1
+ticks = 90
+
+[[inputs]]
+at = 30
+for = 40
+hold = ["W"]
+
+[[inputs]]
+at = 40
+for = 10
+mouse = [20.0, 0.0]
