@@ -339,6 +339,7 @@ impl PhysicsState {
             .angular_damping(now.body.angular_damping);
             let collider = build_collider(&now.collider, terrains.get(&entity));
             let (body_handle, collider_handle) = self.world.insert(body_builder, collider);
+            self.index_for_queries(collider_handle);
             self.bodies.insert(entity, body_handle);
             self.colliders.insert(entity, collider_handle);
             self.entity_by_collider.insert(collider_handle, entity);
@@ -346,6 +347,18 @@ impl PhysicsState {
             self.unstepped.insert(entity);
         }
         Ok(())
+    }
+
+    /// Puts a collider's current bounds into the broad phase's tree now,
+    /// rather than at the next step, so a query made before then (a
+    /// controller's look at the ground under a body on its first tick, a
+    /// script's raycast in tick 0) finds it (ADR-0090). Rapier folds it
+    /// into its next update as an ordinary change.
+    fn index_for_queries(&mut self, collider: rp::ColliderHandle) {
+        let aabb = self.world.colliders[collider].compute_aabb();
+        self.world
+            .broad_phase
+            .set_aabb(&self.world.integration_parameters, collider, aabb);
     }
 
     /// Applies a registered body's changed components to its rapier body
@@ -381,6 +394,7 @@ impl PhysicsState {
         if old.collider != now.collider || old.terrain != now.terrain {
             let built = build_collider(&now.collider, grid).build();
             let collider = &mut self.world.colliders[collider_handle];
+            let reshaped = !old.same_shape(&now) || old.collider.offset != now.collider.offset;
             if !old.same_shape(&now) {
                 collider.set_shape(built.shared_shape().clone());
             }
@@ -389,6 +403,9 @@ impl PhysicsState {
             collider.set_friction(now.collider.friction);
             collider.set_sensor(now.collider.sensor);
             collider.set_collision_groups(built.collision_groups());
+            if reshaped {
+                self.index_for_queries(collider_handle);
+            }
             // What rests on it, or in it, reacts: a floor made a sensor
             // drops what sleeps on it.
             let touching: Vec<rp::RigidBodyHandle> = self

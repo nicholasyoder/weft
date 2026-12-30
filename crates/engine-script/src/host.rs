@@ -371,6 +371,53 @@ impl ScriptHost {
             )?;
             engine_table.set("raycast", raycast_fn)?;
 
+            // A sphere or upright capsule swept along a direction
+            // (ADR-0090): `engine.shape_cast({kind = "sphere", radius =
+            // 0.2}, origin, direction, max_distance)`. Like raycast, the
+            // calling entity's body is skipped; sensors never hit.
+            let shape_cast_fn = scope.create_function(
+                |lua_ctx,
+                 (shape, origin, direction, max_distance): (
+                    mlua::Value,
+                    mlua::Value,
+                    mlua::Value,
+                    f32,
+                )| {
+                    let shape: engine_physics::CastShape =
+                        lua_ctx.from_value(shape).map_err(|e| {
+                            mlua::Error::RuntimeError(format!(
+                                "engine.shape_cast: the shape must be {{kind = \"sphere\", radius}} \
+                                 or {{kind = \"capsule\", half_height, radius}}: {e}"
+                            ))
+                        })?;
+                    let origin: glam::Vec3 = lua_ctx.from_value(origin)?;
+                    let direction: glam::Vec3 = lua_ctx.from_value(direction)?;
+                    let resources = resources_cell.borrow();
+                    let physics = physics_of(&resources, "engine.shape_cast")?;
+                    let exclude = physics.has_body(entity).then_some(entity);
+                    let Some(hit) = physics
+                        .cast_shape(
+                            shape,
+                            origin,
+                            glam::Quat::IDENTITY,
+                            direction,
+                            max_distance,
+                            exclude,
+                        )
+                        .map_err(|e| physics_error("engine.shape_cast", e))?
+                    else {
+                        return Ok(mlua::Value::Nil);
+                    };
+                    let result = lua_ctx.create_table()?;
+                    result.set("id", hit.entity.to_bits().get() as f64)?;
+                    result.set("distance", hit.distance)?;
+                    result.set("point", lua_ctx.to_value(&hit.point)?)?;
+                    result.set("normal", lua_ctx.to_value(&hit.normal)?)?;
+                    Ok(mlua::Value::Table(result))
+                },
+            )?;
+            engine_table.set("shape_cast", shape_cast_fn)?;
+
             let input = ctx.input;
             let key_held_fn = scope.create_function(|_, name: String| {
                 let key = parse_key_name(&name).ok_or_else(|| {
@@ -591,7 +638,8 @@ fn dump_entity(
     map
 }
 
-/// The scene's physics, for `engine.overlapping`/`engine.raycast`: an error
+/// The scene's physics, for `engine.overlapping`/`engine.raycast`/
+/// `engine.shape_cast`: an error
 /// in a scene without the `physics` system (ADR-0080), which would answer
 /// every query with nothing.
 fn physics_of<'a>(

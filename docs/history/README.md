@@ -127,3 +127,9 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 94 — One animator per skeleton, and clips by name — done (2026-12-10)](phases-77-96.md#phase-94--one-animator-per-skeleton-and-clips-by-name--done-2026-12-10)
 - [Phase 95 — Root motion — done (2026-12-10)](phases-77-96.md#phase-95--root-motion--done-2026-12-10)
 - [Phase 96 — Mouse scroll, and the mouse in Lua — done (2026-12-10)](phases-77-96.md#phase-96--mouse-scroll-and-the-mouse-in-lua--done-2026-12-10)
+
+### [Phases 97–116: Hiker M1](phases-97-116.md)
+
+The engine's third-person controller and camera, and the rest of the hiker's M1 blockers (2026-12-30 on).
+
+- [Phase 97 — A third-person controller and camera, with shape-casts — done (2026-12-30)](phases-97-116.md#phase-97--a-third-person-controller-and-camera-with-shape-casts--done-2026-12-30)

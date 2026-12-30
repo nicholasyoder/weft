@@ -1,5 +1,5 @@
-//! A fourth game-specific component, alongside `player_control`,
-//! `camera_follow`, and `hud`'s `Pickup` — a marker the `lever.lua` script
+//! A game-specific component, alongside `moving_platform` and `hud`'s
+//! `Pickup` — a marker the `lever.lua` script
 //! (see ADR-0018's `engine.raycast`/`engine.query`/`engine.despawn`) looks
 //! up by name to find "the gate entity" without hardcoding an entity id.
 //! `scripts/lever.lua` is the first real, live use of `engine.raycast` in

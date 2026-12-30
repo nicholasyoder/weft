@@ -1,0 +1,74 @@
+# The shared third-person controller, its camera and a shape-cast from Lua
+# (engine-controller, ADR-0090) are built in: the stock `engine` binary
+# loads a scene that uses them. A capsule body placed 1.5 cm over a
+# half-space ground (it stands from its first tick, hiker P19), carrying
+# a model by name; a pillar behind it, which the camera's sphere cast
+# pulls the camera in short of; and a script sweeping a sphere down onto
+# the pillar.
+
+[[entity]]
+name = "ground"
+[entity.components.Transform]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "half_space" }
+
+[[entity]]
+name = "pillar"
+[entity.components.Transform]
+position = [0.0, 1.0, 2.0]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "box", half_extents = [2.0, 1.0, 0.5] }
+
+[[entity]]
+name = "trigger"
+[entity.components.Transform]
+position = [0.0, 5.0, 2.0]
+[entity.components.RigidBody]
+body_type = "fixed"
+[entity.components.Collider]
+shape = { kind = "sphere", radius = 1.0 }
+sensor = true
+
+[[entity]]
+name = "player"
+[entity.components.Transform]
+position = [0.0, 0.933, 0.0]
+[entity.components.RigidBody]
+body_type = "kinematic_position_based"
+[entity.components.Collider]
+shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.ThirdPerson]
+model = "figure"
+model_offset = [0.0, -0.915, 0.0]
+
+[[entity]]
+name = "figure"
+[entity.components.Transform]
+
+[[entity]]
+name = "camera"
+[entity.components.Transform]
+[entity.components.Camera]
+target = [0.0, 0.0, -1.0]
+[entity.components.ThirdPersonCamera]
+distance = 3.0
+shoulder = 0.0
+
+[[entity]]
+name = "sweeper"
+[entity.components.Transform]
+position = [10.0, 0.0, 0.0]
+[entity.components.Script]
+path = "tests/fixtures/scripts/sweep_down.lua"
+function = "on_tick"
+
+[[system]]
+name = "third_person"
+[[system]]
+name = "physics"
+[[system]]
+name = "third_person_camera"

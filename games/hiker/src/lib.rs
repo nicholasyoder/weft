@@ -9,44 +9,27 @@
 //! `scenes/kit` are links to the trail's generated libraries), so the
 //! registry starts from the trail's, which knows its firs' `Perch`.
 //!
-//! The game's own code is a deliberately thin third-person controller
-//! around the engine's first-person one (engine-controller, ADR-0046),
-//! whose `FirstPerson` body already does camera-relative WASD, Shift,
-//! Space, gravity and stepping through the character physics: its yaw and
-//! pitch are the camera's orbit here. [`hiker`] puts the character's model
-//! on that body, turns it to face where it goes and picks its clip by
-//! speed; [`orbit`] puts the camera behind it. What they can't do well is
-//! the slice's pain-point log.
-
-pub mod hiker;
-pub mod orbit;
+//! The game has no code of its own now: the character is the engine's
+//! third-person controller (engine-controller, ADR-0090), a `ThirdPerson`
+//! capsule carried by the hiker's clips (`MovedBy`, ADR-0088) that places
+//! and turns the hiker's model and picks its clip from a `Locomotion`, and
+//! a `ThirdPersonCamera` behind it. The scene sets them up; what they
+//! can't do well is the slice's pain-point log.
 
 use std::path::Path;
 
-use engine_cli::registry::{dump, load};
 use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
-use hiker::Hiker;
-use orbit::OrbitCamera;
 
-/// The trail's components (engine-cli's base, which include the
-/// first-person controller, plus the trail's own) and the hiker's.
+/// The trail's components: engine-cli's base, which include the
+/// controllers, plus the trail's own.
 pub fn components() -> ComponentRegistry {
-    let mut components = trail::components();
-    components.register("Hiker", load::<Hiker>, dump::<Hiker>);
-    components.register("OrbitCamera", load::<OrbitCamera>, dump::<OrbitCamera>);
-    components
-        .require("Hiker", &["Transform", "Animator"])
-        .require("OrbitCamera", &["Transform", "Camera"]);
-    components
+    trail::components()
 }
 
-/// The trail's systems plus the hiker's.
+/// The trail's systems.
 pub fn systems() -> SystemRegistry {
-    let mut systems = trail::systems();
-    systems.register("hiker", hiker::hiker_system);
-    systems.register("orbit_camera", orbit::orbit_camera_system);
-    systems
+    trail::systems()
 }
 
 /// Both registries, for code that loads a scene directly.

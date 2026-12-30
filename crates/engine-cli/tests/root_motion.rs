@@ -399,11 +399,13 @@ fn a_capsule_moved_by_the_clips_walks_and_a_wall_stops_it() {
     assert!(close(root_in_pose(walker), [0.0, 0.0, 2.0 / 60.0], 1e-4));
     // The capsule went where the clip did, a tick behind: 59 ticks' worth,
     // less what rapier's character controller loses moving along ground
-    // it's pulled into (a few percent, as at a plain walking speed).
+    // it's pulled into (a few percent, as at a plain walking speed; ~7%
+    // here, placed 2 mm up, inside its skin, with the floor seen from the
+    // first tick: ADR-0090).
     let player = vec3(&named(&world, "player")["Transform"]["position"]);
     let clip = 59.0 * 2.0 / 60.0;
     assert!(
-        (clip * 0.94..=clip + 1e-3).contains(&player[2]) && player[0].abs() < 1e-3,
+        (clip * 0.92..=clip + 1e-3).contains(&player[2]) && player[0].abs() < 1e-3,
         "{player:?}"
     );
 

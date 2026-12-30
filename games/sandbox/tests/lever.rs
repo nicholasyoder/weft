@@ -8,12 +8,12 @@
 //! real, dispatch scripts directly" style as `tests/pickup.rs`/`tests/
 //! hud.rs`.
 
+use engine_controller::ThirdPerson;
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, Transform};
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::{DispatchCtx, Script, ScriptError, ScriptHost};
 use sandbox::gate::Gate;
-use sandbox::player_control::PlayerControl;
 
 const SCENE: &str = "scenes/playground.toml";
 // "lever" sits at [0.0, 0.6, -6.3]; comfortably inside lever.lua's
@@ -65,11 +65,11 @@ fn held(key: KeyCode) -> Input {
 fn move_player(sim: &mut Sim, position: glam::Vec3) {
     let player = sim
         .world
-        .query::<&PlayerControl>()
+        .query::<&ThirdPerson>()
         .iter()
         .next()
         .map(|(e, _)| e)
-        .expect("playground.toml should have a PlayerControl entity");
+        .expect("playground.toml should have a ThirdPerson entity");
     sim.world.get::<&mut Transform>(player).unwrap().position = position;
 }
 

@@ -65,8 +65,10 @@ impl ComponentRegistry {
     /// to load with `SCENE_MISSING_COMPONENT`, instead of being skipped by
     /// whichever system needed the pair (a `RigidBody` without a
     /// `Transform`, left out of physics). Declare it for a component that
-    /// does nothing, silently, without its companions. Calling it again for
-    /// the same component adds to its list.
+    /// does nothing, silently, without its companions. A need written
+    /// `"A|B"` is met by either (ADR-0090: a `MovedBy` body's controller,
+    /// first- or third-person), and is reported missing as written.
+    /// Calling it again for the same component adds to its list.
     pub fn require(
         &mut self,
         component: &'static str,
@@ -137,7 +139,8 @@ impl ComponentRegistry {
             let mut missing: Vec<&'static str> = Vec::new();
             for &(_, needs) in self.requires.iter().filter(|(c, _)| *c == component) {
                 for &need in needs {
-                    if !has(need) && !missing.contains(&need) {
+                    // `A|B`: either will do.
+                    if !need.split('|').any(&has) && !missing.contains(&need) {
                         missing.push(need);
                     }
                 }
@@ -225,6 +228,25 @@ mod tests {
         assert_eq!(
             registry.first_missing(has(&["Body", "Door", "Transform"])),
             Some(("Body", vec!["Shape"]))
+        );
+    }
+
+    #[test]
+    fn a_need_with_alternatives_is_met_by_either() {
+        let mut registry = ComponentRegistry::new();
+        registry.require("MovedBy", &["FirstPerson|ThirdPerson"]);
+        let has = |present: &'static [&'static str]| move |name: &str| present.contains(&name);
+        assert_eq!(
+            registry.first_missing(has(&["MovedBy", "ThirdPerson"])),
+            None
+        );
+        assert_eq!(
+            registry.first_missing(has(&["MovedBy", "FirstPerson"])),
+            None
+        );
+        assert_eq!(
+            registry.first_missing(has(&["MovedBy"])),
+            Some(("MovedBy", vec!["FirstPerson|ThirdPerson"]))
         );
     }
 

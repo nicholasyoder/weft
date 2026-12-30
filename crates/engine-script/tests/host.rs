@@ -666,6 +666,130 @@ fn engine_raycast_reports_a_hit_and_always_excludes_the_caller() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// ADR-0090: `engine.shape_cast` sweeps a sphere or an upright capsule,
+/// skipping the caller's own body and every sensor; a bad shape fails the
+/// call with `PHYSICS_INVALID_QUERY` in its message.
+#[test]
+fn engine_shape_cast_sweeps_a_sphere_and_a_capsule_past_the_caller() {
+    let dir = std::env::temp_dir().join(format!(
+        "engine-script-test-shapecast-{}",
+        std::process::id()
+    ));
+    // The caller is a body standing right on the sweep's line: it is
+    // skipped. The sphere (0.5) touches the box's top (y = 1) after 3.5
+    // m; the capsule (0.5 + 0.3 below its centre) after 3.2 m.
+    let path = write_script(
+        &dir,
+        "sweeps.lua",
+        "function on_tick(components, tick, dt)\n  local ball = engine.shape_cast({kind = \"sphere\", radius = 0.5}, {0, 5, 0}, {0, -1, 0}, 100)\n  local pill = engine.shape_cast({kind = \"capsule\", half_height = 0.5, radius = 0.3}, {0, 5, 0}, {0, -2, 0}, 100)\n  local miss = engine.shape_cast({kind = \"sphere\", radius = 0.5}, {0, 5, 0}, {0, 1, 0}, 100)\n  local v = math.floor(ball.distance * 10 + 0.5) * 1000 + math.floor(pill.distance * 10 + 0.5)\n  if miss ~= nil then v = -1 end\n  return { Counter = { value = v } }\nend\n",
+    );
+    let bad = write_script(
+        &dir,
+        "bad_shape.lua",
+        "function on_tick(components, tick, dt)\n  engine.shape_cast({kind = \"sphere\", radius = 0}, {0, 5, 0}, {0, -1, 0}, 100)\n  return {}\nend\n",
+    );
+    let unknown = write_script(
+        &dir,
+        "unknown_shape.lua",
+        "function on_tick(components, tick, dt)\n  engine.shape_cast({kind = \"box\"}, {0, 5, 0}, {0, -1, 0}, 100)\n  return {}\nend\n",
+    );
+
+    let mut sim = engine_core::sim::Sim::new(0, 1.0 / 60.0);
+    sim.scheduler_mut()
+        .add_system("physics", engine_physics::physics_step);
+    let body = |shape| {
+        (
+            engine_physics::RigidBody {
+                body_type: engine_physics::BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            engine_physics::Collider::new(shape),
+        )
+    };
+    let scripted = sim.world.spawn((
+        Counter { value: 0 },
+        Script {
+            path: path.display().to_string(),
+            function: "on_tick".to_string(),
+        },
+        engine_core::Transform::from_position(glam::Vec3::new(0.0, 3.0, 0.0)),
+    ));
+    sim.world
+        .insert(
+            scripted,
+            body(engine_physics::ColliderShape::Sphere { radius: 0.3 }),
+        )
+        .unwrap();
+    let ground = sim
+        .world
+        .spawn((engine_core::Transform::from_position(glam::Vec3::ZERO),));
+    sim.world
+        .insert(
+            ground,
+            body(engine_physics::ColliderShape::Box {
+                half_extents: glam::Vec3::ONE,
+            }),
+        )
+        .unwrap();
+    // A sensor across the line: a sweep goes through it.
+    let mut sensor =
+        engine_physics::Collider::new(engine_physics::ColliderShape::Sphere { radius: 0.4 });
+    sensor.sensor = true;
+    sim.world.spawn((
+        engine_core::Transform::from_position(glam::Vec3::new(0.0, 2.0, 0.0)),
+        engine_physics::RigidBody {
+            body_type: engine_physics::BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        sensor,
+    ));
+    for script in [&bad, &unknown] {
+        sim.world.spawn((
+            Counter { value: 0 },
+            Script {
+                path: script.display().to_string(),
+                function: "on_tick".to_string(),
+            },
+        ));
+    }
+    sim.step().unwrap();
+
+    let registry = registry();
+    let mut host = ScriptHost::new().unwrap();
+    for script in [&path, &bad, &unknown] {
+        host.load_file(script).unwrap();
+    }
+    let errors = host.dispatch(DispatchCtx {
+        world: &mut sim.world,
+        components: &registry,
+        dumpers: DUMPERS,
+        rng: &mut sim.rng,
+        input: &engine_core::Input::default(),
+        resources: &mut sim.resources,
+        tick: sim.tick,
+        dt: sim.dt,
+    });
+    let messages: Vec<String> = errors.iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(
+        sim.world.get::<&Counter>(scripted).unwrap().value,
+        35032,
+        "{messages:?}"
+    );
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages[0].contains("[PHYSICS_INVALID_QUERY]"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].contains("engine.shape_cast: the shape must be"),
+        "{messages:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn engine_mouse_held_observes_the_buttons_a_script_is_dispatched_with() {
     // ADR-0063: `engine.mouse_held` reads the same `Input` as

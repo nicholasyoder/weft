@@ -1,6 +1,6 @@
 //! Headless test of the sandbox's own `moving_platform_system` — no window
 //! or GPU needed. Drives `Sim::run()` directly, same pattern as
-//! `tests/player_control.rs`.
+//! the other sandbox tests.
 
 use engine_core::sim::Sim;
 use engine_physics::{physics_step, BodyType, Collider, ColliderShape, RigidBody};

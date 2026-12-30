@@ -7,9 +7,8 @@
 -- everywhere else it's only been exercised by engine-physics's own unit
 -- tests. Casting from the lever toward the player (rather than from the
 -- player's facing direction) sidesteps needing quaternion math in Lua:
--- PlayerControl's facing only updates while moving (see
--- games/sandbox/src/player_control.rs), so it isn't a reliable "aim"
--- vector on its own.
+-- the player's facing (the engine's ThirdPerson, ADR-0090) only turns
+-- while moving, so it isn't a reliable "aim" vector on its own.
 --
 -- The gate itself is found by its Gate marker component (games/sandbox/src/
 -- gate.rs), not a hardcoded entity id, and despawned by explicit id
@@ -35,7 +34,7 @@ function on_tick(components, tick, dt, self_id)
     end
 
     local origin = components.Transform.position
-    local players = engine.query({ "PlayerControl", "Transform" })
+    local players = engine.query({ "ThirdPerson", "Transform" })
     for _, player in ipairs(players) do
         local to_player = {
             player.Transform.position[1] - origin[1],

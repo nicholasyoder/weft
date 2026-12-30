@@ -52,10 +52,12 @@
 //! see the player standing still at its authored yaw/pitch.
 
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{Camera, Input, KeyCode, Transform};
+use engine_core::{Camera, Input, Transform};
 use engine_physics::{CharacterSettings, PhysicsError, PhysicsState};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+
+use crate::common::{ground_under, steer, Controls, Rates};
 
 /// Every value must be finite; speeds, accelerations, `jump_height`,
 /// `gravity` and `step_height` must also be non-negative. A scene file
@@ -303,7 +305,7 @@ impl FirstPerson {
     /// Moves `velocity` toward what the keys ask for, at most one tick's
     /// worth of acceleration.
     fn steer(&mut self, controls: &Controls, dt: f32) {
-        let jogging = controls.jog && controls.walk.y < 0.0;
+        let jogging = controls.run && controls.walk.y < 0.0;
         let speed = if jogging {
             self.jog_speed
         } else {
@@ -311,60 +313,18 @@ impl FirstPerson {
         };
         let local = Vec3::new(controls.walk.x, 0.0, controls.walk.y);
         let world = Quat::from_rotation_y(self.yaw) * local * speed;
-        let target = Vec2::new(world.x, world.z);
-
-        let rate = if !self.grounded {
-            self.air_acceleration
-        } else if target == Vec2::ZERO || target.dot(self.velocity) < 0.0 {
-            self.deceleration
-        } else {
-            self.acceleration
+        let rates = Rates {
+            acceleration: self.acceleration,
+            deceleration: self.deceleration,
+            air: self.air_acceleration,
         };
-        let change = target - self.velocity;
-        let max_change = rate * dt;
-        self.velocity = if change.length() <= max_change {
-            target
-        } else {
-            self.velocity + change.normalize() * max_change
-        };
-    }
-}
-
-/// What the player is asking for this tick, read from the live loop's
-/// `Input` (keys and mouse motion). All zero in batch commands.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct Controls {
-    /// Raw mouse counts, +X right, +Y down.
-    mouse: Vec2,
-    /// Arrow keys: +X turns left, +Y looks up, each −1..1.
-    turn: Vec2,
-    /// WASD in the body's frame: +X right, −Y forward. Unit length or zero.
-    walk: Vec2,
-    jog: bool,
-    jump: bool,
-}
-
-impl Controls {
-    fn read(input: Option<&Input>) -> Self {
-        let Some(input) = input else {
-            return Self::default();
-        };
-        let motion = input.mouse_delta();
-        let mouse = Vec2::new(motion.dx, motion.dy);
-        let axis = |neg: KeyCode, pos: KeyCode| {
-            f32::from(u8::from(input.is_held(pos))) - f32::from(u8::from(input.is_held(neg)))
-        };
-        Self {
-            mouse,
-            turn: Vec2::new(
-                axis(KeyCode::Right, KeyCode::Left),
-                axis(KeyCode::Down, KeyCode::Up),
-            ),
-            walk: Vec2::new(axis(KeyCode::A, KeyCode::D), axis(KeyCode::W, KeyCode::S))
-                .normalize_or_zero(),
-            jog: input.is_held(KeyCode::LeftShift) || input.is_held(KeyCode::RightShift),
-            jump: input.is_held(KeyCode::Space),
-        }
+        self.velocity = steer(
+            self.velocity,
+            Vec2::new(world.x, world.z),
+            self.grounded,
+            rates,
+            dt,
+        );
     }
 }
 
@@ -396,6 +356,12 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
         };
         for (entity, fp) in &mut bodies {
             fp.look(&controls, dt);
+            // Placed just over the ground, it stands from its first tick
+            // (hiker P19).
+            if !fp.grounded && fp.vertical <= 0.0 {
+                fp.grounded = ground_under(args.world, state, *entity)
+                    .map_err(|e| e.named(args.world, *entity))?;
+            }
             fp.steer(&controls, dt);
             // A body moved by an animator's clips (ADR-0088) goes where
             // their ground motion went last tick, not at `velocity`.

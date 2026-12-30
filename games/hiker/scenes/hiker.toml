@@ -59,9 +59,9 @@ casts_shadow = true
 # by the names it gave them, each with the ground motion it carries. With
 # root_motion = "controller" (ADR-0088) the pose stays over the entity and
 # the motion is left for the player's capsule, which is MovedBy this
-# animator, to move by. The Hiker component that drives the character
-# (src/hiker.rs) is on the body, next to the Animator, and picks the
-# idle, the walk and run and their starts and stops by name.
+# animator, to move by. The engine's Locomotion (ADR-0090) is on the
+# body, next to the Animator: the third-person controller picks the idle,
+# the walk and run and their starts and stops from it, by name.
 [prefab.hiker.components.Animator]
 skeleton = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08"
 clip = "idle"
@@ -85,9 +85,19 @@ turn_right_180 = "63de920a6b31539a8d22d9d8a05115180a14b706726db5943ed9353b79831e
 
 [[prefab.hiker.part]]
 name = "body"
-[prefab.hiker.part.components.Hiker]
-walk_speed = 1.40
-run_speed = 3.07
+# Rocketbox's stops begin as their loop: the walk stop's first 0.55 s are
+# the walk's first half-cycle (within 3.5 cm joint for joint), the run
+# stop's first 0.05 s the run's, so a stop begins in step at the loop's
+# time within that, and otherwise waits for the loop to come round. Its
+# starts end on their loop's first frame and its stops on the idle's, so
+# those hand over with a cut (handover_fade 0, the default).
+[prefab.hiker.part.components.Locomotion]
+walk_start = "walk_start"
+walk_stop = "walk_stop"
+run_start = "run_start"
+run_stop = "run_stop"
+walk_stop_in_step = 0.55
+run_stop_in_step = 0.05
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "4ecd75a32cea3897ebcce3d54fad3225fb5f16310e873904b99db582b6f696f3" }
 skin = "0d23a2fe8d1e840624c532a475ed9bcfc2af48f4905fe3f13811692a3cd635a1"
@@ -128,39 +138,47 @@ metallic = 0.0
 alpha_mode = "mask"
 double_sided = true
 
-# The body the player moves: the engine's first-person controller's
-# kinematic capsule (ADR-0046), 1.8 m tall like the hiker (1.81 m). Its yaw
-# and pitch are the camera's orbit (src/orbit.rs) and WASD asks to go
-# relative to them, at the walk and run clips' own speeds (1.40 and 3.07
-# m/s); the clips carry it (MovedBy, ADR-0088), through the character
-# physics, so it still collides and climbs. At the bottom of the trail,
-# the camera looking up it.
+# The body the player moves: the engine's third-person controller's
+# kinematic capsule (ADR-0090), 1.8 m tall like the hiker (1.81 m). WASD
+# asks to go relative to the camera's view, Shift runs; the clips carry it
+# (MovedBy, ADR-0088), through the character physics, so it still
+# collides and climbs, and the speeds are the walk and run clips' own
+# (1.40 and 3.07 m/s), for their playback. It carries the hiker's body
+# part (the head and hair follow it through the Animator), its feet 0.915
+# m below the capsule's centre (half-height, radius and skin), turned to
+# face where it goes at 9 rad/s. At the bottom of the trail, facing up it,
+# 1.5 cm over the ground: it stands from its first tick (hiker P19).
 [[entity]]
 name = "player"
 [entity.components.Transform]
-position = [0.45, 2.0, 185.05]
+position = [0.45, 1.66, 185.05]
 [entity.components.RigidBody]
 body_type = "kinematic_position_based"
 [entity.components.Collider]
 shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
-[entity.components.FirstPerson]
-yaw = 0.1245
-pitch = -0.12
-step_height = 0.25
+[entity.components.ThirdPerson]
 walk_speed = 1.40
-jog_speed = 3.07
+run_speed = 3.07
+step_height = 0.25
+model = "hiker/body"
+model_offset = [0.0, -0.915, 0.0]
+facing = 0.1245
 [entity.components.MovedBy]
 animator = "hiker/body"
 
-# The hiker, placed on the body every tick (src/hiker.rs moves the body
+# The hiker, placed on the body every tick (the controller moves the body
 # part; the head and hair follow it through the Animator). This is where
 # it starts, facing up the trail (yaw -3.017 about +Y: the model faces +Z).
 [[entity]]
 name = "hiker"
 prefab = "hiker"
-components.Transform = { position = [0.45, 1.085, 185.05], rotation = [0.0, -0.99806, 0.0, 0.06221] }
+components.Transform = { position = [0.45, 0.745, 185.05], rotation = [0.0, -0.99806, 0.0, 0.06221] }
 
-# The camera, placed behind the hiker every tick (src/orbit.rs). Far and
+# The camera, placed behind the hiker every tick by the engine's
+# third-person camera (ADR-0090): 3.6 m back along the view and 0.5 m
+# right of a pivot at the shoulders, kept out of the trunks and the
+# ground by a 0.2 m sphere swept from the pivot, pulled in at once and let
+# back out over ~0.3 s; the wheel zooms it between 1.5 and 8 m. Far and
 # exposure are the trail's.
 [[entity]]
 name = "camera"
@@ -171,7 +189,9 @@ target = [0.45, 1.6, 185.05]
 fov_y_degrees = 50.0
 far = 500.0
 exposure = -0.9
-[entity.components.OrbitCamera]
+[entity.components.ThirdPersonCamera]
+yaw = 0.1245
+pitch = -0.12
 distance = 3.6
 pivot = 0.65
 shoulder = 0.5
@@ -218,12 +238,10 @@ prefab = "groundcover"
 components.Transform = {}
 
 [[system]]
-name = "first_person"
+name = "third_person"
 [[system]]
 name = "physics"
 [[system]]
-name = "hiker"
-[[system]]
 name = "animation"
 [[system]]
-name = "orbit_camera"
+name = "third_person_camera"

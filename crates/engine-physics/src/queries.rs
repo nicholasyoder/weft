@@ -6,7 +6,10 @@
 //! mutation path) — a second `impl PhysicsState` block here is ordinary
 //! Rust; only cross-crate `impl`s are restricted by the orphan rule.
 
+use rapier3d::parry::query::ShapeCastOptions;
+use rapier3d::parry::shape::{Ball, Capsule};
 use rapier3d::prelude as rp;
+use serde::{Deserialize, Serialize};
 
 use crate::error::PhysicsError;
 use crate::system::PhysicsState;
@@ -25,7 +28,137 @@ pub struct RaycastHit {
     pub normal: glam::Vec3,
 }
 
+/// A shape swept through the world by [`PhysicsState::cast_shape`]
+/// (ADR-0090): a sphere, or a capsule upright along its rotation's +Y
+/// (`half_height` from its centre to each cap's centre, 0 a sphere), as
+/// `ColliderShape` spells them (`{kind = "sphere", radius}`, `{kind =
+/// "capsule", half_height, radius}`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CastShape {
+    Sphere { radius: f32 },
+    Capsule { half_height: f32, radius: f32 },
+}
+
+impl CastShape {
+    fn check(&self) -> Result<(), String> {
+        let (radius, half_height) = match *self {
+            CastShape::Sphere { radius } => (radius, 0.0),
+            CastShape::Capsule {
+                half_height,
+                radius,
+            } => (radius, half_height),
+        };
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(format!(
+                "a cast shape's radius must be a finite, positive number (got {radius})"
+            ));
+        }
+        if !(half_height.is_finite() && half_height >= 0.0) {
+            return Err(format!(
+                "a cast capsule's half_height must be a finite, non-negative number (got {half_height})"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What a shape cast hit first: the entity, how far the shape travelled
+/// (metres along the unit direction) before touching it, the point where
+/// they touch (on the hit collider) and the hit surface's outward normal
+/// there. A shape that starts inside something hits it at distance 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeHit {
+    pub entity: hecs::Entity,
+    pub distance: f32,
+    pub point: glam::Vec3,
+    pub normal: glam::Vec3,
+}
+
 impl PhysicsState {
+    /// Sweeps `shape`, centred at `origin` and turned by `rotation`, along
+    /// `direction` (normalized here; `distance` on a hit is metres) up to
+    /// `max_distance`, and returns the first collider it touches
+    /// (ADR-0090). Like [`Self::cast_ray`], `exclude` skips one entity's
+    /// body (the caller's own), failing with `PHYSICS_UNKNOWN_BODY` if it
+    /// has none. Unlike it, sensors are never hit: a sweep asks what a
+    /// moving thing would bump into, and a trigger zone isn't that.
+    ///
+    /// Fails with `PHYSICS_INVALID_QUERY` for a radius that isn't
+    /// positive, a negative `half_height`, a non-finite `origin` or
+    /// `rotation`, a zero `rotation` or `direction`, or a `max_distance`
+    /// that's negative or NaN. A shape that starts touching or inside a
+    /// collider hits it at distance 0, with the normal pushing it out.
+    pub fn cast_shape(
+        &self,
+        shape: CastShape,
+        origin: glam::Vec3,
+        rotation: glam::Quat,
+        direction: glam::Vec3,
+        max_distance: f32,
+        exclude: Option<hecs::Entity>,
+    ) -> Result<Option<ShapeHit>, PhysicsError> {
+        let invalid = |reason: String| PhysicsError::InvalidQuery { reason };
+        shape.check().map_err(invalid)?;
+        if !origin.is_finite() {
+            return Err(invalid(format!(
+                "a shape cast's origin must be finite (got {origin})"
+            )));
+        }
+        if !rotation.is_finite() || rotation.length_squared() < 1e-12 {
+            return Err(invalid(format!(
+                "a shape cast's rotation must be finite and non-zero (got {rotation})"
+            )));
+        }
+        let Some(unit) = direction.try_normalize() else {
+            return Err(invalid(format!(
+                "a shape cast's direction must be finite and non-zero (got {direction})"
+            )));
+        };
+        if max_distance.is_nan() || max_distance < 0.0 {
+            return Err(invalid(format!(
+                "a shape cast's max_distance must be non-negative (got {max_distance})"
+            )));
+        }
+        let mut filter = rp::QueryFilter::default().exclude_sensors();
+        if let Some(entity) = exclude {
+            let (handle, _) = self.body(entity)?;
+            filter = filter.exclude_rigid_body(handle);
+        }
+        let pose = rp::Pose::from_parts(origin, rotation.normalize());
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let hit = match shape {
+            CastShape::Sphere { radius } => {
+                self.world
+                    .cast_shape(&pose, unit, &Ball::new(radius), options, filter)
+            }
+            CastShape::Capsule {
+                half_height,
+                radius,
+            } => self.world.cast_shape(
+                &pose,
+                unit,
+                &Capsule::new_y(half_height, radius),
+                options,
+                filter,
+            ),
+        };
+        let Some((collider, hit)) = hit else {
+            return Ok(None);
+        };
+        Ok(Some(ShapeHit {
+            entity: self.entity_by_collider[&collider],
+            distance: hit.time_of_impact,
+            point: hit.witness1,
+            normal: hit.normal1,
+        }))
+    }
+
     /// Every entity whose collider currently overlaps `entity`'s, per
     /// rapier's narrow-phase intersection graph. Rapier itself only tracks
     /// an "intersection pair" (as opposed to an ordinary contact pair) when
@@ -354,5 +487,174 @@ mod tests {
             state.move_character(target, Vec3::X).unwrap_err().code(),
             "PHYSICS_BODY_NOT_KINEMATIC"
         );
+    }
+
+    #[test]
+    fn a_sphere_cast_stops_its_radius_short_and_a_capsule_its_extent() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        let target = spawn_box(&mut sim, Vec3::ZERO);
+        sim.step().unwrap();
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+
+        // A 0.5 m sphere 5 m above the box's top (y = 1), moving down at
+        // any speed: it touches after 3.5 m, at the top's centre.
+        let hit = state
+            .cast_shape(
+                CastShape::Sphere { radius: 0.5 },
+                Vec3::new(0.0, 5.0, 0.0),
+                glam::Quat::IDENTITY,
+                Vec3::new(0.0, -7.0, 0.0),
+                10.0,
+                None,
+            )
+            .unwrap()
+            .expect("the sphere hits the box");
+        assert_eq!(hit.entity, target);
+        assert!((hit.distance - 3.5).abs() < 1e-3, "{}", hit.distance);
+        assert!(hit.point.abs_diff_eq(Vec3::Y, 1e-2), "{}", hit.point);
+        assert!(hit.normal.abs_diff_eq(Vec3::Y, 1e-3), "{}", hit.normal);
+
+        // An upright capsule (0.5 + 0.3 below its centre) from the side:
+        // its round flank reaches the box's face (x = 1) after 5 - 1 - 0.3.
+        let side = state
+            .cast_shape(
+                CastShape::Capsule {
+                    half_height: 0.5,
+                    radius: 0.3,
+                },
+                Vec3::new(5.0, 0.0, 0.0),
+                glam::Quat::IDENTITY,
+                Vec3::NEG_X,
+                10.0,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert!((side.distance - 3.7).abs() < 1e-3, "{}", side.distance);
+        assert!(side.normal.abs_diff_eq(Vec3::X, 1e-3));
+
+        // A ray down the same line passes beside a thin gap the sphere
+        // can't: the cast is wide.
+        assert!(state
+            .cast_ray(Vec3::new(1.2, 5.0, 0.0), Vec3::NEG_Y, 10.0, None)
+            .unwrap()
+            .is_none());
+        assert!(state
+            .cast_shape(
+                CastShape::Sphere { radius: 0.5 },
+                Vec3::new(1.2, 5.0, 0.0),
+                glam::Quat::IDENTITY,
+                Vec3::NEG_Y,
+                10.0,
+                None,
+            )
+            .unwrap()
+            .is_some());
+
+        // Too short, excluded, or aimed away: nothing.
+        let cast = |max: f32, exclude| {
+            state
+                .cast_shape(
+                    CastShape::Sphere { radius: 0.5 },
+                    Vec3::new(0.0, 5.0, 0.0),
+                    glam::Quat::IDENTITY,
+                    Vec3::NEG_Y,
+                    max,
+                    exclude,
+                )
+                .unwrap()
+        };
+        assert!(cast(3.0, None).is_none());
+        assert!(cast(10.0, Some(target)).is_none());
+        // Starting inside: a hit at once.
+        let inside = state
+            .cast_shape(
+                CastShape::Sphere { radius: 0.2 },
+                Vec3::new(0.0, 0.5, 0.0),
+                glam::Quat::IDENTITY,
+                Vec3::Y,
+                10.0,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(inside.distance, 0.0);
+    }
+
+    #[test]
+    fn a_shape_cast_passes_through_sensors_and_refuses_bad_questions() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        let mut sensor = Collider::new(ColliderShape::Sphere { radius: 1.0 });
+        sensor.sensor = true;
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            sensor,
+            Transform::from_position(Vec3::ZERO),
+        ));
+        sim.step().unwrap();
+        let unregistered = sim.world.spawn((Transform::default(),));
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+        let sphere = CastShape::Sphere { radius: 0.2 };
+        let cast = |shape, rotation, direction, max: f32, exclude| {
+            state.cast_shape(shape, Vec3::Y * 5.0, rotation, direction, max, exclude)
+        };
+        let q = glam::Quat::IDENTITY;
+        assert!(cast(sphere, q, Vec3::NEG_Y, 10.0, None).unwrap().is_none());
+        // The ray sees the sensor; the sweep doesn't.
+        assert!(state
+            .cast_ray(Vec3::Y * 5.0, Vec3::NEG_Y, 10.0, None)
+            .unwrap()
+            .is_some());
+        let code = |r: Result<Option<ShapeHit>, PhysicsError>| r.unwrap_err().code();
+        for bad in [
+            cast(CastShape::Sphere { radius: 0.0 }, q, Vec3::Y, 1.0, None),
+            cast(
+                CastShape::Capsule {
+                    half_height: -1.0,
+                    radius: 0.2,
+                },
+                q,
+                Vec3::Y,
+                1.0,
+                None,
+            ),
+            cast(sphere, q, Vec3::ZERO, 1.0, None),
+            cast(sphere, q, Vec3::new(f32::NAN, 0.0, 0.0), 1.0, None),
+            cast(
+                sphere,
+                glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+                Vec3::Y,
+                1.0,
+                None,
+            ),
+            cast(sphere, q, Vec3::Y, -1.0, None),
+            cast(sphere, q, Vec3::Y, f32::NAN, None),
+        ] {
+            assert_eq!(code(bad), "PHYSICS_INVALID_QUERY");
+        }
+        assert_eq!(
+            code(cast(sphere, q, Vec3::Y, 1.0, Some(unregistered))),
+            "PHYSICS_UNKNOWN_BODY"
+        );
+        // Spelled as a scene spells a collider's shape.
+        let capsule: CastShape =
+            serde_json::from_str(r#"{"kind": "capsule", "half_height": 0.5, "radius": 0.3}"#)
+                .unwrap();
+        assert_eq!(
+            capsule,
+            CastShape::Capsule {
+                half_height: 0.5,
+                radius: 0.3
+            }
+        );
+        assert!(serde_json::from_str::<CastShape>(r#"{"kind": "box"}"#).is_err());
     }
 }

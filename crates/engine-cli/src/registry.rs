@@ -7,7 +7,9 @@
 use engine_anim::{animation_step, Animator, JointPalette, MovedBy, PosedBy, RootMotion};
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
-    first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera,
+    first_person_camera_system, first_person_system, third_person_camera_system,
+    third_person_system, FirstPerson, FirstPersonCamera, Locomotion, ThirdPerson,
+    ThirdPersonCamera,
 };
 use engine_core::{Grounded, Scatter, Sway, Terrain, Transform};
 use engine_physics::{physics_step, physics_sync, Collider, RigidBody};
@@ -134,6 +136,17 @@ impl Named for FirstPerson {
 impl Named for FirstPersonCamera {
     const NAME: &'static str = "FirstPersonCamera";
 }
+/// The shared third-person controller, its gait and its camera
+/// (engine-controller, ADR-0090).
+impl Named for ThirdPerson {
+    const NAME: &'static str = "ThirdPerson";
+}
+impl Named for ThirdPersonCamera {
+    const NAME: &'static str = "ThirdPersonCamera";
+}
+impl Named for Locomotion {
+    const NAME: &'static str = "Locomotion";
+}
 /// Heightmap terrain (ADR-0070), drawn by the renderer and, with a
 /// `kind = "terrain"` collider, collided with by physics.
 impl Named for Terrain {
@@ -185,6 +198,13 @@ pub fn components() -> ComponentRegistry {
         load::<FirstPersonCamera>,
         dump::<FirstPersonCamera>,
     );
+    registry.register("ThirdPerson", load::<ThirdPerson>, dump::<ThirdPerson>);
+    registry.register(
+        "ThirdPersonCamera",
+        load::<ThirdPersonCamera>,
+        dump::<ThirdPersonCamera>,
+    );
+    registry.register("Locomotion", load::<Locomotion>, dump::<Locomotion>);
     registry.register("Terrain", load::<Terrain>, dump::<Terrain>);
     registry.register("Grounded", load::<Grounded>, dump::<Grounded>);
     registry.register("Scatter", load::<Scatter>, dump::<Scatter>);
@@ -209,11 +229,17 @@ pub fn components() -> ComponentRegistry {
     registry.require("AudioSpatial", &["Transform"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
-    // Only the first-person controller moves a body by clips so far
-    // (ADR-0088).
-    registry.require("MovedBy", &["FirstPerson"]);
+    // A controller moves a body by clips (ADR-0088, ADR-0090).
+    registry.require("MovedBy", &["FirstPerson|ThirdPerson"]);
     registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
     registry.require("FirstPersonCamera", &["Transform", "Camera"]);
+    registry.require("ThirdPerson", &["Transform", "RigidBody", "Collider"]);
+    registry.require("ThirdPersonCamera", &["Transform", "Camera"]);
+    registry.require("Locomotion", &["Animator"]);
+    // Two controllers on one body would both move it (PHYSICS_POSE_CONFLICT
+    // every tick); two rigs on one camera would both place it.
+    registry.exclude("ThirdPerson", &["FirstPerson"]);
+    registry.exclude("ThirdPersonCamera", &["FirstPersonCamera"]);
     registry.require("Terrain", &["Transform"]);
     registry.require("Grounded", &["Transform"]);
     registry.require("Scatter", &["Transform", "MeshRef"]);
@@ -246,6 +272,8 @@ pub fn components() -> ComponentRegistry {
             "Terrain",
             "FirstPerson",
             "FirstPersonCamera",
+            "ThirdPerson",
+            "ThirdPersonCamera",
         ],
     );
     registry
@@ -261,5 +289,7 @@ pub fn systems() -> SystemRegistry {
     registry.register("particles", particles_step);
     registry.register("first_person", first_person_system);
     registry.register("first_person_camera", first_person_camera_system);
+    registry.register("third_person", third_person_system);
+    registry.register("third_person_camera", third_person_camera_system);
     registry
 }

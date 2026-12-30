@@ -6,8 +6,8 @@
 --
 -- physics-substrate-plan.md Phase 6: proximity is now a real sensor overlap
 -- (see the pickup entity's Collider{sensor = true} in playground.toml)
--- instead of hand-rolled distance-squared math against every PlayerControl
--- entity's Transform — engine.overlapping() reads rapier's own narrow-phase
+-- instead of hand-rolled distance-squared math against every player
+-- (ThirdPerson) entity's Transform — engine.overlapping() reads rapier's own narrow-phase
 -- intersection state.
 --
 -- ADR-0016: also the first real use of engine.play_sound, fired the same
@@ -21,7 +21,7 @@ function on_tick(components, tick, dt, self_id)
         return nil
     end
 
-    local players = engine.query({ "PlayerControl" })
+    local players = engine.query({ "ThirdPerson" })
     local overlapping = engine.overlapping()
     for _, other_id in ipairs(overlapping) do
         for _, player in ipairs(players) do

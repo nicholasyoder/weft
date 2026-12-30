@@ -7,12 +7,12 @@
 //! already uses, extended to also step the scene's `[[system]]` list
 //! (`hud_system` is a plain system, not a script).
 
+use engine_controller::ThirdPerson;
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, Transform};
 use engine_render::Text;
 use engine_scene::ComponentRegistry;
 use engine_script::{DispatchCtx, ScriptError, ScriptHost};
-use sandbox::player_control::PlayerControl;
 
 const SCENE: &str = "scenes/playground.toml";
 
@@ -85,11 +85,11 @@ fn hud_text_reflects_collected_pickups() {
     {
         let player = sim
             .world
-            .query::<&PlayerControl>()
+            .query::<&ThirdPerson>()
             .iter()
             .next()
             .map(|(e, _)| e)
-            .expect("playground.toml should have a PlayerControl entity");
+            .expect("playground.toml should have a ThirdPerson entity");
         let mut transform = sim.world.get::<&mut Transform>(player).unwrap();
         transform.position = glam::Vec3::new(8.0, 0.4, 10.0);
     }

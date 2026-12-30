@@ -20,11 +20,11 @@
 //! pickups + 1 lever); the player starting far from all of them in these
 //! tests keeps the lever a no-op throughout.
 
+use engine_controller::ThirdPerson;
 use engine_core::sim::Sim;
 use engine_core::{Input, KeyCode, Transform};
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::{DispatchCtx, Script, ScriptError, ScriptHost};
-use sandbox::player_control::PlayerControl;
 
 const SCENE: &str = "scenes/playground.toml";
 
@@ -111,11 +111,11 @@ fn standing_on_a_pickup_and_holding_e_collects_exactly_one() {
 
     let player = sim
         .world
-        .query::<&PlayerControl>()
+        .query::<&ThirdPerson>()
         .iter()
         .next()
         .map(|(e, _)| e)
-        .expect("playground.toml should have a PlayerControl entity");
+        .expect("playground.toml should have a ThirdPerson entity");
 
     // Move the player onto pickup_1 (scene position [8.0, 0.4, 10.0])
     // *before* the very first physics tick. `physics_step` only reads an

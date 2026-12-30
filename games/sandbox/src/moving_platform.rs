@@ -2,7 +2,7 @@
 //! (physics-substrate-plan.md Phase 1) with a real moving obstacle: an
 //! entity that oscillates along an axis on a tick-based sine wave. Zero new
 //! engine mechanism — same "external consumer of the registry extension
-//! point" posture as `player_control.rs`.
+//! point" posture as the sandbox's other components.
 
 use std::f32::consts::TAU;
 
@@ -46,7 +46,7 @@ impl engine_cli::registry::Named for MovingPlatform {
 /// Drives every `MovingPlatform`-tagged entity's kinematic body to
 /// `origin + axis * amplitude * sin(tau * elapsed / period)` each tick. Must
 /// be registered *before* "physics" in scene order — same requirement as
-/// `player_control_system`, since `set_kinematic_translation` stages a
+/// the engine's `third_person` system, since `set_kinematic_translation` stages a
 /// target rapier's `physics_step` consumes that same `world.step()`.
 pub fn moving_platform_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let mut targets: Vec<_> = args

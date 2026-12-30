@@ -67,6 +67,12 @@ pub enum PhysicsError {
     /// take: a non-finite position or rotation, or a zero rotation.
     #[error("entity {entity}'s Transform is not a valid pose: {reason}")]
     InvalidPose { entity: String, reason: String },
+    /// A query that can't be asked (ADR-0090): a shape cast with a
+    /// non-positive radius, a negative `half_height`, a zero or non-finite
+    /// direction, origin or rotation, or a negative or NaN distance. It
+    /// names no entity; a caller with one adds it.
+    #[error("invalid physics query: {reason}")]
+    InvalidQuery { reason: String },
     /// A terrain collider (ADR-0070) on a sim with no asset store to read
     /// its heightmap from (no `AssetsDir` resource): a `Sim` built in Rust.
     #[error(
@@ -96,6 +102,7 @@ impl PhysicsError {
             | Self::InvalidPose { entity, .. }
             | Self::NoAssetStore { entity }
             | Self::Asset { entity, .. } => entity,
+            Self::InvalidQuery { .. } => "",
         }
     }
 
@@ -115,6 +122,7 @@ impl PhysicsError {
             | Self::InvalidPose { entity, .. }
             | Self::NoAssetStore { entity }
             | Self::Asset { entity, .. } => *entity = label,
+            Self::InvalidQuery { .. } => {}
         }
         self
     }
@@ -130,6 +138,7 @@ impl PhysicsError {
             Self::UnknownBody { .. } => "PHYSICS_UNKNOWN_BODY",
             Self::InvalidPose { .. } => "PHYSICS_INVALID_POSE",
             Self::NoAssetStore { .. } => "PHYSICS_NO_ASSET_STORE",
+            Self::InvalidQuery { .. } => "PHYSICS_INVALID_QUERY",
             Self::Asset { source, .. } => source.code(),
         }
     }
@@ -137,6 +146,10 @@ impl PhysicsError {
 
 impl From<PhysicsError> for engine_core::scheduler::SystemError {
     fn from(e: PhysicsError) -> Self {
-        Self::new(e.code(), e.to_string()).with_entity(e.entity())
+        let error = Self::new(e.code(), e.to_string());
+        match e.entity() {
+            "" => error,
+            entity => error.with_entity(entity),
+        }
     }
 }

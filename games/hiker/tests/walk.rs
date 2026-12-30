@@ -1,5 +1,7 @@
 //! Walking the hiker headless: no window or GPU. `Input` is injected the
 //! way the live loop would, into the real scene on the trail's hillside.
+//! The character is the engine's third-person controller, gait and camera
+//! (ADR-0090), set up by the scene.
 //!
 //! The ground's collider reads its heightmap from a store (ADR-0070), and
 //! stepping the scene samples the hiker's clips (the engine's "animation"
@@ -15,13 +17,11 @@
 use std::path::{Path, PathBuf};
 
 use engine_anim::{Animator, MovedBy, PosedBy, RootMotion};
-use engine_controller::FirstPerson;
+use engine_controller::{Gait, Locomotion, ThirdPerson, ThirdPersonCamera};
 use engine_core::sim::Sim;
 use engine_core::{AssetsDir, Camera, Input, JointPalette, KeyCode, SceneName, Transform};
 use engine_physics::PhysicsState;
 use glam::{Mat4, Quat, Vec3};
-use hiker::hiker::{Gait, Hiker};
-use hiker::orbit::OrbitCamera;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The walk clip's hash, in the fixture store.
@@ -64,16 +64,13 @@ fn load() -> Sim {
         .0;
     sim.resources.insert(AssetsDir(store().to_path_buf()));
     engine_scene::settle_on_ground(&mut sim, &scene).unwrap_or_else(|e| panic!("{e:?}"));
-    // The body starts 1.5 cm over the tread, so its first tick would be
-    // in the air, at the controller's air acceleration, too slow to start
-    // walking: the idle would be sampled. Start it on the ground.
-    let entity = player(&sim);
-    sim.world.get::<&mut FirstPerson>(entity).unwrap().grounded = true;
+    // The body starts 1.5 cm over the trail, and stands from its first
+    // tick (hiker P19).
     sim
 }
 
 fn player(sim: &Sim) -> hecs::Entity {
-    let mut q = sim.world.query::<&FirstPerson>();
+    let mut q = sim.world.query::<&ThirdPerson>();
     let (entity, _) = q.iter().next().expect("no player");
     entity
 }
@@ -82,8 +79,13 @@ fn body(sim: &Sim) -> Vec3 {
     sim.world.get::<&Transform>(player(sim)).unwrap().position
 }
 
-fn controller(sim: &Sim) -> FirstPerson {
-    *sim.world.get::<&FirstPerson>(player(sim)).unwrap()
+fn controller(sim: &Sim) -> ThirdPerson {
+    (*sim.world.get::<&ThirdPerson>(player(sim)).unwrap()).clone()
+}
+
+fn rig(sim: &Sim) -> ThirdPersonCamera {
+    let mut q = sim.world.query::<&ThirdPersonCamera>();
+    *q.iter().next().expect("no third-person camera").1
 }
 
 /// A part of the hiker, as the world has it.
@@ -117,15 +119,15 @@ fn parts(sim: &Sim) -> Vec<Part> {
     parts
 }
 
-/// The hiker's one `Hiker` and `Animator`, and the entity's name: the
-/// world has exactly one of each.
-fn the_hiker(sim: &Sim) -> (String, Hiker, Animator) {
-    let mut q = sim.world.query::<(&SceneName, &Hiker, &Animator)>();
+/// The hiker's one `Locomotion` and `Animator`, and the entity's name:
+/// the world has exactly one of each.
+fn the_hiker(sim: &Sim) -> (String, Locomotion, Animator) {
+    let mut q = sim.world.query::<(&SceneName, &Locomotion, &Animator)>();
     let found: Vec<_> = q
         .iter()
         .map(|(_, (n, h, a))| (n.0.clone(), h.clone(), a.clone()))
         .collect();
-    assert_eq!(found.len(), 1, "one Hiker and Animator");
+    assert_eq!(found.len(), 1, "one Locomotion and Animator");
     assert_eq!(
         sim.world.query::<&Animator>().iter().count(),
         1,
@@ -152,8 +154,10 @@ fn assert_posed_as_one(parts: &[Part]) {
 }
 
 fn camera(sim: &Sim) -> (Vec3, Vec3) {
-    let mut q = sim.world.query::<(&OrbitCamera, &Transform, &Camera)>();
-    let (_, (_, t, c)) = q.iter().next().expect("no orbit camera");
+    let mut q = sim
+        .world
+        .query::<(&ThirdPersonCamera, &Transform, &Camera)>();
+    let (_, (_, t, c)) = q.iter().next().expect("no third-person camera");
     (t.position, c.target)
 }
 
@@ -171,9 +175,9 @@ fn heading(rotation: Quat) -> Vec3 {
     Vec3::new(f.x, 0.0, f.z).normalize()
 }
 
-/// Horizontal unit vectors along the controller's view and to its right.
-fn view(fp: &FirstPerson) -> (Vec3, Vec3) {
-    let yaw = Quat::from_rotation_y(fp.yaw);
+/// Horizontal unit vectors along the camera's view and to its right.
+fn view(sim: &Sim) -> (Vec3, Vec3) {
+    let yaw = Quat::from_rotation_y(rig(sim).yaw);
     (yaw * Vec3::NEG_Z, yaw * Vec3::X)
 }
 
@@ -189,7 +193,7 @@ fn the_hiker_is_three_parts_on_the_body_facing_up_the_trail() {
     let (name, hiker, a) = the_hiker(&sim);
     assert_eq!(
         name, "hiker/body",
-        "the body carries the Hiker and Animator"
+        "the body part carries the Locomotion and Animator"
     );
     // Asked to walk from standing: the walk's start, its motion left for
     // the body (ADR-0088), which is moved by this animator.
@@ -198,6 +202,10 @@ fn the_hiker_is_three_parts_on_the_body_facing_up_the_trail() {
         (Gait::WalkStart, "walk_start")
     );
     assert!(!a.looping, "a start plays once");
+    // Placed 1.5 cm over the trail, the body stood from its first tick
+    // (hiker P19): the walk asked for at the ground's acceleration.
+    let wish = controller(&sim).wish.length();
+    assert!((wish - 8.0 / 60.0).abs() < 1e-4, "{wish}");
     let moved_by = sim
         .world
         .get::<&MovedBy>(player(&sim))
@@ -213,7 +221,7 @@ fn the_hiker_is_three_parts_on_the_body_facing_up_the_trail() {
         "at {}",
         parts[0].transform.position
     );
-    let (ahead, _) = view(&controller(&sim));
+    let (ahead, _) = view(&sim);
     assert!(heading(parts[0].transform.rotation).dot(ahead) > 0.99);
 }
 
@@ -223,8 +231,7 @@ fn holding_w_starts_then_walks_up_the_trail_carried_by_the_clips() {
     let start = body(&sim);
     hold(&mut sim, &[KeyCode::W]);
     sim.run(120).unwrap();
-    let fp = controller(&sim);
-    let (ahead, _) = view(&fp);
+    let (ahead, _) = view(&sim);
     let moved = body(&sim) - start;
     let along = moved.dot(ahead);
     // The start's 0.61 m in its 0.967 s, then the walk at 1.40 m/s for
@@ -246,7 +253,7 @@ fn holding_w_starts_then_walks_up_the_trail_carried_by_the_clips() {
     // walking step forward.
     let entity = sim
         .world
-        .query::<&Hiker>()
+        .query::<&Locomotion>()
         .iter()
         .next()
         .map(|(e, _)| e)
@@ -303,7 +310,8 @@ fn starts_and_stops_plant_their_feet() {
     let mut sim = load();
     hold(&mut sim, &[KeyCode::W]);
     let mut gaits = vec![];
-    let mut before: Option<[(Vec3, f32); 2]> = None;
+    // The toes the last two ticks, latest first.
+    let mut before: Vec<[(Vec3, f32); 2]> = Vec::new();
     let mut fastest_planted = 0.0f32;
     let mut stop_from = None;
     for tick in 0..400 {
@@ -319,16 +327,20 @@ fn starts_and_stops_plant_their_feet() {
             }
         }
         let now = toes(&sim);
-        if let Some(before) = before {
-            // Down this tick and the one before: planted, not landing.
-            for ((p, h), (q, was)) in now.iter().zip(&before) {
-                if *h < 0.009 && *was < 0.009 {
-                    let speed = (*p - *q).with_y(0.0).length() * 60.0;
+        if let [last, earlier] = before.as_slice() {
+            // Down this tick and the two before: planted, not still
+            // landing (a toe settling through the last centimetre moves
+            // with the clip's own step).
+            for i in 0..2 {
+                let ((p, h), (q, was), (_, first)) = (now[i], last[i], earlier[i]);
+                if h < 0.009 && was < 0.009 && first < 0.009 {
+                    let speed = (p - q).with_y(0.0).length() * 60.0;
                     fastest_planted = fastest_planted.max(speed);
                 }
             }
         }
-        before = Some(now);
+        before.insert(0, now);
+        before.truncate(2);
         // The stop's end is where the idle (not in the fixture) begins.
         if hiker.gait == Gait::WalkStop && a.time >= 2.0 {
             break;
@@ -351,7 +363,7 @@ fn starts_and_stops_plant_their_feet() {
         "the stop covered {stopped} m"
     );
     let motion = {
-        let mut q = sim.world.query::<(&Hiker, &RootMotion)>();
+        let mut q = sim.world.query::<(&Locomotion, &RootMotion)>();
         *q.iter().next().unwrap().1 .1
     };
     assert!(
@@ -363,13 +375,12 @@ fn starts_and_stops_plant_their_feet() {
 #[test]
 fn the_hiker_turns_to_face_the_way_it_goes_and_the_camera_stays() {
     let mut sim = load();
-    let yaw = controller(&sim).yaw;
+    let yaw = rig(&sim).yaw;
     // Forward and right together: half right, relative to the camera.
     hold(&mut sim, &[KeyCode::W, KeyCode::D]);
     sim.run(60).unwrap();
-    let fp = controller(&sim);
-    assert_eq!(fp.yaw, yaw, "WASD doesn't turn the camera");
-    let (ahead, right) = view(&fp);
+    assert_eq!(rig(&sim).yaw, yaw, "WASD doesn't turn the camera");
+    let (ahead, right) = view(&sim);
     let want = (ahead + right).normalize();
     let parts = parts(&sim);
     assert_posed_as_one(&parts);
@@ -385,8 +396,7 @@ fn the_camera_orbits_behind_and_is_kept_out_of_the_ground() {
     let mut sim = load();
     hold(&mut sim, &[KeyCode::W]);
     sim.run(10).unwrap();
-    let fp = controller(&sim);
-    let (ahead, right) = view(&fp);
+    let (ahead, right) = view(&sim);
     let pivot = body(&sim) + Vec3::Y * 0.65;
     let (eye, _) = camera(&sim);
     let back = eye - pivot;
@@ -402,11 +412,19 @@ fn the_camera_orbits_behind_and_is_kept_out_of_the_ground() {
     assert!(back.y > 0.3, "{back}");
 
     // Looking up as far as the orbit goes puts the camera below the
-    // pivot, under the ground at 3.6 m: the ray pulls it in.
+    // pivot, under the ground at 3.6 m: the sphere cast pulls it in, at
+    // once (hiker P11, P18).
     let entity = player(&sim);
-    sim.world.get::<&mut FirstPerson>(entity).unwrap().pitch = 1.4;
+    let camera_entity = {
+        let mut q = sim.world.query::<&ThirdPersonCamera>();
+        q.iter().next().unwrap().0
+    };
+    sim.world
+        .get::<&mut ThirdPersonCamera>(camera_entity)
+        .unwrap()
+        .pitch = 1.4;
     sim.step().unwrap();
-    assert_eq!(controller(&sim).pitch, 0.6, "pitch clamped to the orbit");
+    assert_eq!(rig(&sim).pitch, 0.6, "pitch clamped to the orbit");
     let pivot = body(&sim) + Vec3::Y * 0.65;
     let (eye, _) = camera(&sim);
     let reach = (eye - pivot).length();
@@ -416,22 +434,37 @@ fn the_camera_orbits_behind_and_is_kept_out_of_the_ground() {
         .cast_ray(eye + Vec3::Y * 5.0, Vec3::NEG_Y, 10.0, Some(entity))
         .unwrap()
         .expect("no ground under the camera");
-    assert!(above.distance > 5.0, "the camera is under the ground");
+    assert!(
+        above.distance > 5.2,
+        "the camera's sphere is in the ground: {}",
+        above.distance
+    );
+
+    // Looking level again, it eases back out rather than snapping.
+    sim.world
+        .get::<&mut ThirdPersonCamera>(camera_entity)
+        .unwrap()
+        .pitch = -0.12;
+    sim.step().unwrap();
+    let pivot = body(&sim) + Vec3::Y * 0.65;
+    let first = (camera(&sim).0 - pivot).length();
+    assert!(first < 3.3, "snapped back out: {first}");
+    sim.run(150).unwrap();
+    let pivot = body(&sim) + Vec3::Y * 0.65;
+    let later = (camera(&sim).0 - pivot).length();
+    assert!(later > 3.5, "never let out: {later}");
 }
 
-/// ADR-0089: the tick's scroll zooms the orbit, a notch (one line) away
-/// from the player 15% closer, within the orbit's range; no scroll leaves
-/// the distance where it was.
+/// ADR-0089, ADR-0090: the tick's scroll zooms the orbit, a notch (one
+/// line) away from the player 15% closer, within the orbit's range, and
+/// the camera eases there; no scroll leaves the distance where it was.
 #[test]
 fn the_wheel_zooms_the_camera_within_its_range() {
     // Walking: the fixture store has the walk's clips, not the idle's.
     let mut sim = load();
     hold(&mut sim, &[KeyCode::W]);
     sim.run(5).unwrap();
-    let distance = |sim: &Sim| {
-        let mut q = sim.world.query::<&OrbitCamera>();
-        q.iter().next().expect("no orbit camera").1.distance
-    };
+    let distance = |sim: &Sim| rig(sim).distance;
     let scroll = |sim: &mut Sim, lines: f32| {
         let mut input = Input::default();
         input.set_held(KeyCode::W, true);
@@ -444,6 +477,12 @@ fn the_wheel_zooms_the_camera_within_its_range() {
     scroll(&mut sim, 2.0);
     let near = 3.6 * 0.85 * 0.85;
     assert!((distance(&sim) - near).abs() < 1e-4, "{}", distance(&sim));
+    let zoomed = rig(&sim).zoomed.unwrap();
+    assert!(zoomed > near + 0.3, "eases, not snaps: {zoomed}");
+    for _ in 0..90 {
+        scroll(&mut sim, 0.0);
+    }
+    assert_eq!(rig(&sim).zoomed, Some(distance(&sim)));
     let pivot = body(&sim) + Vec3::Y * 0.65;
     let (eye, _) = camera(&sim);
     assert!(
@@ -452,7 +491,6 @@ fn the_wheel_zooms_the_camera_within_its_range() {
         eye - pivot
     );
 
-    scroll(&mut sim, 0.0);
     assert!((distance(&sim) - near).abs() < 1e-4);
     scroll(&mut sim, -30.0);
     assert_eq!(distance(&sim), 8.0);
@@ -463,8 +501,10 @@ fn the_wheel_zooms_the_camera_within_its_range() {
 #[test]
 fn running_and_letting_go_runs_then_stops_to_the_idle() {
     let mut sim = load();
-    hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift]);
+    // The walk's start first (the run's isn't in the fixture), then Shift.
+    hold(&mut sim, &[KeyCode::W]);
     sim.step().unwrap();
+    hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift]);
     // The run clips aren't in the fixture: past the first tick (the ground
     // built), take the store away and the animation system skips
     // sampling, leaving the clip choice; a start or a stop with no clip

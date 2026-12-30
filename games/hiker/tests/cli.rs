@@ -136,10 +136,11 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     ]);
     assert_eq!(world["tick"], 5);
     let player = &named(&world, "player")["components"];
-    assert!(player.get("FirstPerson").is_some(), "{player}");
+    assert!(player.get("ThirdPerson").is_some(), "{player}");
+    assert_eq!(player["ThirdPerson"]["model"], "hiker/body");
     let body = vec3(&player["Transform"]["position"]);
     let hiker = &named(&world, "hiker/body")["components"];
-    assert_eq!(hiker["Hiker"]["gait"], "idle");
+    assert_eq!(hiker["Locomotion"]["gait"], "idle");
     let animator = &hiker["Animator"];
     assert_eq!(animator["clip"], "idle");
     assert_eq!(animator["sampled"]["clip"], "idle");
@@ -164,7 +165,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
         assert_eq!(c["ScenePrefab"], "hiker");
         assert!(c["MeshRef"]["skin"].is_string(), "{part} isn't skinned");
         if part != "body" {
-            assert!(c.get("Hiker").is_none() && c.get("Animator").is_none());
+            assert!(c.get("Locomotion").is_none() && c.get("Animator").is_none());
             assert_eq!(c["PosedBy"]["animator"], "hiker/body", "{part}");
             assert_eq!(c["Transform"], hiker["Transform"], "{part}");
             assert_eq!(c["JointPalette"], hiker["JointPalette"], "{part}");
@@ -176,7 +177,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
         );
     }
     let camera = &named(&world, "camera")["components"];
-    assert!(camera.get("OrbitCamera").is_some());
+    assert!(camera.get("ThirdPersonCamera").is_some());
     let eye = vec3(&camera["Transform"]["position"]);
     // Behind (the view looks up the trail, toward -Z) and above.
     assert!(

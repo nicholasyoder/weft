@@ -7,4 +7,5 @@ pub mod system;
 pub use character::{CharacterMoveResult, CharacterSettings};
 pub use components::{BodyType, Collider, ColliderShape, RigidBody};
 pub use error::PhysicsError;
+pub use queries::{CastShape, RaycastHit, ShapeHit};
 pub use system::{physics_step, physics_sync, PhysicsState};

@@ -1,5 +1,5 @@
-//! A third game-specific component/system, alongside `player_control` and
-//! `camera_follow` — counts remaining `Pickup`-tagged entities each tick and
+//! A game-specific component/system, alongside `moving_platform` and
+//! `gate` — counts remaining `Pickup`-tagged entities each tick and
 //! writes a "Pickups: N/total" string into the scene's `Text` entity. This
 //! is `games/sandbox`'s concrete proof for Weft's text-rendering/minimal-UI
 //! layer (see ADR-0014): before this, the player had no on-screen feedback
@@ -42,7 +42,7 @@ const TOTAL_PICKUPS: usize = 5;
 /// live loop dispatches scripts once per tick right after the scene's
 /// `[[system]]` list runs, so a one-tick lag here (reading the *previous*
 /// tick's despawns) is unavoidable with a plain system, the same lag
-/// category `camera_follow_system` already accepts reading post-physics
+/// category the camera's placement after "physics" already accepts reading post-physics
 /// transforms one step later than the event that caused them.
 pub fn hud_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let remaining = args.world.query::<&Pickup>().iter().count();
