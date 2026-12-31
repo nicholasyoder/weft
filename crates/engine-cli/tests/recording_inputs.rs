@@ -240,3 +240,54 @@ fn recording_errors_are_structured() {
     assert_eq!(e["context"]["line"], 5, "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The CLI prints snapshots as they're taken, never holding them all; what
+/// it prints is byte for byte the whole answer `weft_replay` gives.
+#[test]
+fn a_replay_prints_as_it_goes_what_the_whole_answer_would() {
+    use engine_cli::ops::{ReplayRequest, Response};
+    let every = std::env::temp_dir().join(format!("weft_every_{}.toml", std::process::id()));
+    std::fs::write(
+        &every,
+        "version = 1\nscenario = \"basic\"\nseed = 1\nticks = 7\ndump_every = 3\n",
+    )
+    .unwrap();
+    for recording in [every.to_str().unwrap(), SCENARIO] {
+        let output = engine(&["replay", recording]);
+        assert!(output.status.success());
+        let whole = engine_cli::Game::engine()
+            .replay_op(ReplayRequest {
+                recording: recording.into(),
+                assets_dir: None,
+            })
+            .unwrap()
+            .into_json();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            serde_json::to_string_pretty(&whole).unwrap() + "\n",
+        );
+    }
+}
+
+/// Snapshots all in one answer can come to gigabytes (the hiker's 10,650
+/// entities every 6 ticks took 23 GB), so that's refused before it starts.
+#[test]
+fn a_replay_too_large_to_answer_at_once_is_refused_before_it_runs() {
+    use engine_cli::ops::ReplayRequest;
+    let path = std::env::temp_dir().join(format!("weft_huge_{}.toml", std::process::id()));
+    std::fs::write(
+        &path,
+        "version = 1\nscenario = \"basic\"\nseed = 1\nticks = 100000000\ndump_every = 1\n",
+    )
+    .unwrap();
+    let e = engine_cli::Game::engine()
+        .replay_op(ReplayRequest {
+            recording: path,
+            assets_dir: None,
+        })
+        .unwrap_err();
+    assert_eq!(e.code, "REPLAY_TOO_LARGE");
+    let context = e.context;
+    assert_eq!(context["snapshots"], 100_000_000u64);
+    assert!(context["entities"].as_u64().unwrap() > 0);
+}

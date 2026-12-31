@@ -19,6 +19,7 @@
 //! building-block one: `run_and_dump` with 0 ticks dumps the loaded world
 //! as it is before the first tick, which `package` and tests rely on.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use engine_core::sim::Sim;
@@ -488,6 +489,10 @@ impl Response for InspectResponse {
     }
 }
 
+/// The most entities, over all its snapshots, a replay answers with in one
+/// piece: each takes up to about 18 KB as JSON values, so under 2 GB.
+pub const MAX_HELD_SNAPSHOT_ENTITIES: u64 = 100_000;
+
 /// What `replay` answers: `{world}`, or `{snapshots}` for a recording with
 /// `dump_every`.
 #[derive(Debug, Clone)]
@@ -859,31 +864,68 @@ impl Game {
         Ok(InspectResponse { world })
     }
 
-    /// `replay` / `weft_replay`.
+    /// `replay` / `weft_replay`. A recording whose snapshots would come to
+    /// more than [`MAX_HELD_SNAPSHOT_ENTITIES`] entities is refused, since
+    /// they're all in the answer: see [`Game::replay_each`].
     pub fn replay_op(&self, request: ReplayRequest) -> Result<ReplayResponse, CliError> {
+        let mut snapshots = Vec::new();
+        let world =
+            self.replay_visiting(request, Some(MAX_HELD_SNAPSHOT_ENTITIES), &mut |snapshot| {
+                snapshots.push(snapshot);
+                ControlFlow::Continue(())
+            })?;
+        Ok(match world {
+            Some(world) => ReplayResponse::World(world),
+            None => ReplayResponse::Snapshots(snapshots),
+        })
+    }
+
+    /// `replay` with each snapshot handed over as it's taken and none kept,
+    /// so a long recording of a large scene needs one snapshot's memory.
+    /// `each` can stop it. The final world comes back instead, and `each`
+    /// is never called, for a recording without `dump_every`.
+    pub fn replay_each(
+        &self,
+        request: ReplayRequest,
+        each: &mut dyn FnMut(Value) -> ControlFlow<()>,
+    ) -> Result<Option<Value>, CliError> {
+        self.replay_visiting(request, None, each)
+    }
+
+    fn replay_visiting(
+        &self,
+        request: ReplayRequest,
+        max_entities: Option<u64>,
+        each: &mut dyn FnMut(Value) -> ControlFlow<()>,
+    ) -> Result<Option<Value>, CliError> {
         let recording = Recording::load(&request.recording)?;
         let ticks = checked_ticks(Some(recording.ticks))?;
         let assets_dir = self.assets_dir_or_default(request.assets_dir);
         let source = recording.source();
         let inputs = recording.track();
-        Ok(match recording.dump_every {
-            Some(every) => ReplayResponse::Snapshots(self.snapshots_with_inputs(
-                source,
-                recording.seed,
-                ticks,
-                inputs,
-                every,
-                &assets_dir,
-            )?),
-            None => ReplayResponse::World(self.run_and_dump_reaching(
-                source,
-                recording.seed,
-                ticks,
-                inputs,
-                &assets_dir,
-                &mut Vec::new(),
-            )?),
-        })
+        let Some(every) = recording.dump_every else {
+            return self
+                .run_and_dump_reaching(
+                    source,
+                    recording.seed,
+                    ticks,
+                    inputs,
+                    &assets_dir,
+                    &mut Vec::new(),
+                )
+                .map(Some);
+        };
+        self.each_snapshot(
+            source,
+            recording.seed,
+            ticks,
+            inputs,
+            every,
+            &assets_dir,
+            max_entities,
+            each,
+        )?;
+        Ok(None)
     }
 
     /// `render` / `weft_render`.
@@ -1069,13 +1111,29 @@ impl Game {
         dump_every: u64,
         assets_dir: &Path,
     ) -> Result<Vec<serde_json::Value>, CliError> {
-        let none = InputTrack::default();
-        self.snapshots_with_inputs(source, seed, ticks, &none, dump_every, assets_dir)
+        let mut snapshots = Vec::new();
+        self.each_snapshot(
+            source,
+            seed,
+            ticks,
+            &InputTrack::default(),
+            dump_every,
+            assets_dir,
+            Some(MAX_HELD_SNAPSHOT_ENTITIES),
+            &mut |snapshot| {
+                snapshots.push(snapshot);
+                ControlFlow::Continue(())
+            },
+        )?;
+        Ok(snapshots)
     }
 
-    /// [`Game::run_and_dump_snapshots`] with each tick's input from
-    /// `inputs`.
-    pub(crate) fn snapshots_with_inputs(
+    /// Runs `source`, handing `each` a snapshot every `dump_every` ticks
+    /// and one at the end, until it says to stop. Refuses, before the first
+    /// tick, a run whose snapshots would come to more than `max_entities`
+    /// (counted from the entities it starts with).
+    #[allow(clippy::too_many_arguments)]
+    fn each_snapshot(
         &self,
         source: impl Into<SimSource>,
         seed: u64,
@@ -1083,7 +1141,9 @@ impl Game {
         inputs: &InputTrack,
         dump_every: u64,
         assets_dir: &Path,
-    ) -> Result<Vec<serde_json::Value>, CliError> {
+        max_entities: Option<u64>,
+        each: &mut dyn FnMut(Value) -> ControlFlow<()>,
+    ) -> Result<(), CliError> {
         if dump_every == 0 {
             return Err(CliError::invalid_dump_every());
         }
@@ -1093,15 +1153,24 @@ impl Game {
             mut host,
             ..
         } = source.into().build_with_scripts(self, seed, assets_dir)?;
+        if let Some(max) = max_entities {
+            let entities = u64::from(sim.world.len());
+            let snapshots = ticks.div_ceil(dump_every);
+            if entities.saturating_mul(snapshots) > max {
+                return Err(CliError::replay_too_large(entities, snapshots, max));
+            }
+        }
         let components = (self.components)();
-        let mut snapshots = Vec::new();
         for t in 1..=ticks {
             step_recorded(&mut sim, &dumpers, host.as_mut(), &components, inputs)?;
             if t % dump_every == 0 || t == ticks {
-                snapshots.push(engine_core::inspect::sim_to_json(&sim, seed, &dumpers));
+                let snapshot = engine_core::inspect::sim_to_json(&sim, seed, &dumpers);
+                if each(snapshot).is_break() {
+                    break;
+                }
             }
         }
-        Ok(snapshots)
+        Ok(())
     }
 
     /// Builds `scene`, runs it for `ticks` ticks, and renders the final

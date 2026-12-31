@@ -114,6 +114,23 @@ impl CliError {
         )
     }
 
+    /// A replay whose snapshots, all in one answer, would take gigabytes.
+    pub fn replay_too_large(entities: u64, snapshots: u64, max: u64) -> Self {
+        Self::new(
+            "REPLAY_TOO_LARGE",
+            format!(
+                "{snapshots} snapshots of {entities} entities are too many to answer with at once \
+                 (at most {max} entities over all of them); raise the recording's dump_every, or \
+                 use the CLI's replay, which prints each as it's taken"
+            ),
+        )
+        .with_context(serde_json::json!({
+            "entities": entities,
+            "snapshots": snapshots,
+            "max": max,
+        }))
+    }
+
     /// A `mix` sample rate outside 8,000–192,000 Hz: 0 would write an
     /// empty WAV, and a huge one an enormous buffer.
     pub fn invalid_sample_rate(sample_rate: u32) -> Self {
