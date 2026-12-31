@@ -105,6 +105,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -302,6 +303,19 @@ def fetch_asset(entry, cache, manifest_dir, blender):
     return make_loop(path, os.path.join(cache, aid, f"{aid}_loop.wav"), entry["loop"])
 
 
+def keep_reference(store, assets_dir):
+    """Copies the blobs of `store`, an entry's `like`, that `assets_dir`
+    lacks. A scene names those. The import stores a skeleton or clip that
+    only drifted as the one there, but not a mesh: another Blender's last
+    bits give a level of detail other triangles (ADR-0097)."""
+    for shard in sorted(os.listdir(store)):
+        for name in sorted(os.listdir(os.path.join(store, shard))):
+            out = os.path.join(assets_dir, shard, name)
+            if not os.path.exists(out):
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                shutil.copyfile(os.path.join(store, shard, name), out)
+
+
 def import_options(entry, manifest_dir):
     """The `engine import` flags an entry asks for."""
     aid = entry["id"]
@@ -351,6 +365,8 @@ def main():
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"error: importing {path}: {r.stderr.strip()}")
+        if "like" in entry:
+            keep_reference(os.path.join(manifest_dir, entry["like"]), args.assets_dir)
         print(json.dumps({"id": entry["id"], "file": os.path.basename(path),
                           "import": json.loads(r.stdout)}))
 

@@ -5,11 +5,12 @@
 //!
 //! Stepping the scene reads the ground's heightmap (ADR-0070) and the
 //! hiker's clips from a store, so each run gets one holding the trail's
-//! committed heightmap and the fixture store: the skeleton and every clip
-//! the scene names, quantized (`tests/fixtures/store`, ADR-0097).
+//! committed heightmap and the fixture store: the skeleton, every clip and
+//! every mesh the scene names, quantized (`tests/fixtures/store`, ADR-0097).
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
@@ -289,21 +290,45 @@ fn the_hillside_is_the_trails() {
     }
 }
 
+/// Every hash in `value`.
+fn hashes(value: &toml::Value, out: &mut BTreeSet<String>) {
+    match value {
+        toml::Value::String(s) if s.len() == 64 => {
+            out.insert(s.clone());
+        }
+        toml::Value::Array(a) => a.iter().for_each(|v| hashes(v, out)),
+        toml::Value::Table(t) => t.values().for_each(|v| hashes(v, out)),
+        _ => {}
+    }
+}
+
 /// The fixture store holds the skeleton and the 21 clips the scene names,
-/// each under its own hash in the quantized form (ADR-0097), and nothing
-/// else, so a re-imported hiker with new hashes fails here first.
+/// each under its own hash in the quantized form (ADR-0097), and every
+/// mesh, level, skin and tangent, which another Blender build may not
+/// make again, and nothing else, so a re-imported hiker with new hashes
+/// fails here first.
 #[test]
-fn the_fixture_store_holds_the_scenes_skeleton_and_clips() {
+fn the_fixture_store_holds_the_scenes_rig_and_meshes() {
     let scene = std::fs::read_to_string(SCENE).unwrap();
     let animator = &scene[scene
         .find("[prefab.hiker.components.Animator]")
         .expect("the hiker's Animator")..];
+    let parsed: toml::Value = toml::from_str(&scene).unwrap();
+    let mut meshes = BTreeSet::new();
+    for part in parsed["prefab"]["hiker"]["part"].as_array().unwrap() {
+        hashes(&part["components"]["MeshRef"], &mut meshes);
+    }
+    assert!(!meshes.is_empty());
     let store = engine_assets::AssetStore::new(FIXTURE);
     let scratch = engine_assets::AssetStore::new(scratch().join("fixture"));
     let (mut skeletons, mut clips) = (0, 0);
     for shard in std::fs::read_dir(FIXTURE).unwrap() {
         for blob in std::fs::read_dir(shard.unwrap().path()).unwrap() {
             let name = blob.unwrap().file_name().into_string().unwrap();
+            if meshes.remove(&name) {
+                assert_eq!(scratch.put(&store.get(&name).unwrap()).unwrap(), name);
+                continue;
+            }
             assert!(
                 animator.contains(&format!("= \"{name}\"")),
                 "{name} isn't the scene's"
@@ -321,6 +346,7 @@ fn the_fixture_store_holds_the_scenes_skeleton_and_clips() {
         }
     }
     assert_eq!((skeletons, clips), (1, 21));
+    assert!(meshes.is_empty(), "not in the fixture store: {meshes:?}");
 }
 
 /// `hiker package` ships NOTES.md as the package's credits (ADR-0044): the

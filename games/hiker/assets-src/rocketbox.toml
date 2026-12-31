@@ -54,10 +54,13 @@ source = "https://github.com/microsoft/Microsoft-Rocketbox/tree/0943055db6ec570b
 author = "Microsoft Corporation"
 base = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/0943055db6ec570bcef9f2c8b41c9e5467c808f9/"
 
-# The skeleton and clips the scene names, 262 KB, committed. Another Blender
-# writes the same rig with other last bits; what is the same within the
-# stored precision keeps its hash (ADR-0097). To change the rig or a clip
-# on purpose, import, then put the new blobs there and in the scene.
+# The skeleton, clips and meshes (with their levels, skins and tangents) the
+# scene names, 0.6 MB, committed. Another Blender writes the same rig with
+# other last bits. A skeleton or clip that is the same within the stored
+# precision keeps its hash (ADR-0097); a level of detail can come out with
+# other triangles, so direct.py also copies these into the assets dir. To
+# change one on purpose, import, then put the new blobs there and in the
+# scene.
 like = "../tests/fixtures/store"
 
 # Coarser levels for each part, on the same skeleton (ADR-0102): from

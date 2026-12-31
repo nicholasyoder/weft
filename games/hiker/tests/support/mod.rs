@@ -1,12 +1,12 @@
 //! The asset store the hiker's tests run on: what its simulation reads, all
-//! of it committed. Meshes, textures and sounds aren't in it.
+//! of it committed. Textures and sounds aren't in it.
 
 use std::path::Path;
 
 use engine_assets::AssetStore;
 
 /// Fills `dir` with the ground's heightmap and layer masks and the
-/// fixture's skeleton and clips.
+/// fixture's skeleton, clips and meshes.
 pub fn fill_store(dir: &Path) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let store = AssetStore::new(dir);

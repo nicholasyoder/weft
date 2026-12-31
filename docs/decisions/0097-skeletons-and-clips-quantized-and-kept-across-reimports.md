@@ -66,6 +66,6 @@ The skeleton differs the same way, and is kept. At a step four times coarser for
 
 ## Revisit when
 
-- A mesh or skin drifts between Blender builds: compare it the same way.
+- A mesh or skin drifts between Blender builds: compare it the same way. (One did, 2026-12-31: with another Blender build the hiker's first generated level of detail, [ADR-0102](0102-skinned-levels-of-detail.md), came out under another hash. One last bit in a position changes which triangles the simplifier keeps, so comparing within a step can't help. Instead the meshes, levels, skins and tangents the scene names are committed beside the clips, 0.28 MB, and `direct.py` copies an entry's `like` store into the assets dir after importing.)
 - A rig is long or large enough to show 0.0009° (a crane, a kilometre-long chain): refine the grids.
 - Clips are most of a package's size: drop keys, or sample compressed clips without decoding them whole.

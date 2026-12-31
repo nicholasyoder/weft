@@ -46,3 +46,17 @@ def test_a_poly_haven_texture_is_compressed_as_what_each_map_holds():
     for bad in ({"compress_textures": "yes"}, {"kind": "hdri"}):
         with pytest.raises(SystemExit, match="rocky_trail: "):
             polyhaven.compress_options({**entry, **bad}, "/cache/x")
+
+
+def test_a_like_stores_blobs_reach_the_assets_dir(tmp_path):
+    # A mesh that drifted in the import is stored as another; the scene
+    # still names the reference's.
+    for shard, name in [("ab", "ab01"), ("cd", "cd02")]:
+        (tmp_path / "like" / shard).mkdir(parents=True)
+        (tmp_path / "like" / shard / name).write_text(name)
+    (tmp_path / "assets" / "ab").mkdir(parents=True)
+    (tmp_path / "assets" / "ab" / "ab03").write_text("the import's own")
+    direct.keep_reference(tmp_path / "like", tmp_path / "assets")
+    assert (tmp_path / "assets/ab/ab01").read_text() == "ab01"
+    assert (tmp_path / "assets/cd/cd02").read_text() == "cd02"
+    assert (tmp_path / "assets/ab/ab03").read_text() == "the import's own"
