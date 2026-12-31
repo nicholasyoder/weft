@@ -23,7 +23,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M2 signed off on 2026-12-31 after the user's play-test of the release build. M0 was signed off on 2026-12-10, M1 on 2026-12-30. M3 is built (phases 105–108, 2026-12-31) and waits for the user's play-test.
+**Now:** M3 signed off on 2026-12-31 after the user's play-test. M0 was signed off on 2026-12-10, M1 on 2026-12-30, M2 on 2026-12-31. M4 is next, its scope still proposed.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -67,7 +67,7 @@ Game-side: in phase 103 the four turn clips were named in the body's `Locomotion
 
 In phase 104 the hiker was imported once more, into the quantized form: 15 new hashes in `scenes/hiker.toml`, everything else unchanged. The skeleton and all 14 clips are 204 KB, committed as `tests/fixtures/store`. The tests now step the shipped scene itself, and rebuilding with another Blender keeps the hashes (`like` in `assets-src/rocketbox.toml`).
 
-### M3 — A hiker, not a mannequin
+### M3 — A hiker, not a mannequin ✅
 
 Behaviour, as engine capabilities: an animation state machine with layers and additive clips (looking around, breathing over any gait), synced walk–run blending and events, footsteps that sound like the trail's ground, attachment to a joint, legs that let go in the air. Settled 2026-12-31: no backpack or pole is made for it (the engine can hold one, P6), and no jump clips are fetched from elsewhere (P20).
 
@@ -77,7 +77,9 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M3 blockers"):
 - [x] State machine, synced blends and clip events (P4, P24) (phase 107, ADR-0100)
 - [x] The ground underfoot, and footsteps (phase 108, ADR-0101)
 
-Game-side: in phase 105 the hiker's skeleton was imported again with its joints' names, one new hash in the scene and the fixture store. The scene has nothing attached; `tests/walk.rs` puts a box on the spine and walks it. In phase 106 the hiker began to breathe (Rocketbox's `m_idle_breathe_01`, a 15th clip) and to look around, both added over whatever gait it's in from the chest up; the legs, the feet and the path are bit for bit what they were. In phase 107 `Locomotion` gave way to a `StateMachine` in the scene: walk and run are one blend by speed, walking off to a side goes by Rocketbox's turns into a walk, and a jump is a state of its own, on the run's flight pose. In phase 108 the hiker was given ears: five steps for each of the trail's four grounds (`assets-src/audio.toml`, three CC0 recordings), heard where each foot lands, and the trail's wind with its `Breeze`. The sounds were chosen and levelled by measurement, not by ear, so they're the first thing to judge in the play-test. Rocks and logs sound of stone (P25).
+Game-side: in phase 105 the hiker's skeleton was imported again with its joints' names, one new hash in the scene and the fixture store. The scene has nothing attached; `tests/walk.rs` puts a box on the spine and walks it. In phase 106 the hiker began to breathe (Rocketbox's `m_idle_breathe_01`, a 15th clip) and to look around, both added over whatever gait it's in from the chest up; the legs, the feet and the path are bit for bit what they were. In phase 107 `Locomotion` gave way to a `StateMachine` in the scene: walk and run are one blend by speed, walking off to a side goes by Rocketbox's turns into a walk, and a jump is a state of its own, on the run's flight pose. In phase 108 the hiker was given ears: five steps for each of the trail's four grounds (`assets-src/audio.toml`, three CC0 recordings), heard where each foot lands, and the trail's wind with its `Breeze`. The sounds were chosen and levelled by measurement, not by ear. Rocks and logs sound of stone (P25).
+
+Signed off on 2026-12-31 after the user's play-test. One observation, left for later: turning while walking (A or D) is abrupt (P27).
 
 ### M4 — Close up and shipped (proposed)
 
@@ -117,3 +119,4 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P24 | M2 | Walking off in another direction from standing (or partway through a turn on the spot) still slides the feet: both are down, so there's no one foot to turn about, and the facing goes round at 9 rad/s under the walk's start. A planted toe reaches ~2 m/s for a few ticks at 90°. Rocketbox has turns that end walking (`m_turn_{left,right}_{60,120,180}_to_walk`), not converted yet. | low | **closed** (phase 107, ADR-0100): the six turns are in, chosen by the angle past 35°; a planted toe slides as the clip's own does, 0.17–0.21 m/s to the right and 0.42 at 45° left |
 | P25 | M3 | A collider has no surface: only terrain says what it's made of, so the hiker's step on a mossy rock, a fallen trunk or a stump is the `default`, stone. | low | engine → a surface on `Collider`, when something needs it ([ADR-0101](../../docs/decisions/0101-the-ground-underfoot-read-on-the-cpu-and-footsteps-by-clip-event.md)) |
 | P26 | M3 | A `replay` with `dump_every` of the hiker's 10,650 entities held every snapshot in memory, ~190 MB each: 120 of them ran the machine out of its 31 GB. | high | **closed** (phase 108): the CLI prints each as it's taken (323 MB for the same run), `weft_replay` refuses one too large (`REPLAY_TOO_LARGE`) |
+| P27 | M3 | Turning while walking is abrupt: press A or D and the hiker faces the new way almost at once, with no turn in the animation. It isn't instant: `ThirdPerson.turn_rate` (`Locomotion` has no such knob) turns the figure at a constant 9 rad/s, so 90° takes 0.17 s, with no easing in or out, and the walk plays on unchanged. | low | left as is (the user's call, 2026-12-31). Game-side: a lower `turn_rate` in the scene, for a wider arc; Rocketbox's turn clips the hiker has all start from standing. Engine, if wanted: an eased or speed-dependent turn rate, a two-axis blend (speed and turn rate), a procedural lean into the turn → gameplay backlog's animation item |

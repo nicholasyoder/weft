@@ -190,3 +190,5 @@ Part of the [build log](README.md).
 - Tests: `engine-physics/tests/ground.rs` (every layer, edges, shared surfaces, moved, turned, stacked and edited terrains, every error), `engine-anim/tests/footsteps.rs` (place, surface, default, no clip twice running, pace, landings, seeds, every error), `engine-cli/tests/one_animator.rs` (through the binary: dump, determinism, the mix at two speeds, scene errors), `games/hiker/tests/gaits.rs` (twelve points of the trail against its masks; a walk, run and jump with each step heard once, that tick, at that toe, of that ground), `engine-cli/tests/recording_inputs.rs` (a replay prints byte for byte the whole answer; one too large is refused before it runs).
 - The 720-tick replay with 120 snapshots: 57 s and 323 MB, its 3.7 GB of output most of the time. A 720-tick run peaks at the same 279 MB as one tick.
 - The sounds were chosen and levelled by measurement; nobody has listened to them yet.
+
+**Hiker M3 signed off** on 2026-12-31 after the user's play-test. Turning while walking is abrupt, and is left for later (*hiker P27*).
