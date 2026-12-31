@@ -78,15 +78,15 @@ pub enum PhysicsError {
     /// names no entity; a caller with one adds it.
     #[error("invalid physics query: {reason}")]
     InvalidQuery { reason: String },
-    /// A terrain collider (ADR-0070) on a sim with no asset store to read
+    /// A terrain collider or `ground_at` (ADR-0070, ADR-0101) on a sim with no asset store to read
     /// its heightmap from (no `AssetsDir` resource): a `Sim` built in Rust.
     #[error(
-        "entity {entity} has a terrain collider, but there's no asset store to read its heightmap from"
+        "entity {entity} has a terrain, but there's no asset store to read its heightmap and masks from"
     )]
     NoAssetStore { entity: String },
-    /// A terrain collider's heightmap couldn't be read: its asset error's
+    /// A terrain's heightmap or mask couldn't be read: its asset error's
     /// own code (`ASSET_NOT_FOUND`, `ASSET_HEIGHTMAP_ERROR`, ...).
-    #[error("entity {entity}'s terrain collider: {source}")]
+    #[error("entity {entity}'s terrain: {source}")]
     Asset {
         entity: String,
         source: engine_assets::AssetError,

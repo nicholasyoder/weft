@@ -186,6 +186,7 @@ pub fn birdsong_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             clip: call.clip.clone(),
             volume: call.volume * quieter,
             position,
+            speed: 1.0,
         });
         song.next_call = Some(args.tick + ticks(args.rng.gen_range(song.min_gap..=song.max_gap)));
     }

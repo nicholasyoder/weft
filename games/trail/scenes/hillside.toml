@@ -27,13 +27,13 @@ height_range = [-5.0, 54.0]
 macro_variation = 0.35
 layers = [
   # forest_leaves_04
-  { texture = "a898e6ef0668a40faaf1bcbc6b024f6ef437ec424a10fa47aa6d35d013c9dade", normal_texture = "6b7c4086fc28b7b1f11f4d04aedcc27772ce3bb894cfc00835b4637092c1bb0c", arm_texture = "e253ba0615d1da2376a18d8edf26dd02a0be92e5729efd3402be02f7f2ae53be", tile = 1.5 },
+  { texture = "a898e6ef0668a40faaf1bcbc6b024f6ef437ec424a10fa47aa6d35d013c9dade", normal_texture = "6b7c4086fc28b7b1f11f4d04aedcc27772ce3bb894cfc00835b4637092c1bb0c", arm_texture = "e253ba0615d1da2376a18d8edf26dd02a0be92e5729efd3402be02f7f2ae53be", tile = 1.5, surface = "leaves" },
   # forrest_ground_03
-  { texture = "69c3ae8a40c70eecbb312c2ca1044b5dea4f48d37f2a6f84ca7ed56b95f04a7b", normal_texture = "2f2a18622ff1fde203ad7b17f12da5e46608b77b27307f6a91cc5a016cc72e41", arm_texture = "7856a569af65d19e2982c1f062277f24e507b7954a74fbeb808fab2907006b53", tile = 2.0, color = [0.72, 0.64, 0.56], mask = "d830975c9928095477b79c1270d59ff05eed0edc924fe5f34833d4889456ce8e", height_blend = 0.3 },
+  { texture = "69c3ae8a40c70eecbb312c2ca1044b5dea4f48d37f2a6f84ca7ed56b95f04a7b", normal_texture = "2f2a18622ff1fde203ad7b17f12da5e46608b77b27307f6a91cc5a016cc72e41", arm_texture = "7856a569af65d19e2982c1f062277f24e507b7954a74fbeb808fab2907006b53", tile = 2.0, color = [0.72, 0.64, 0.56], mask = "d830975c9928095477b79c1270d59ff05eed0edc924fe5f34833d4889456ce8e", height_blend = 0.3, surface = "needles" },
   # rocky_trail
-  { texture = "7f20d83cd4a67f9c38abf72f39f5a3749a962e90bdc156998be027b1227a5bd6", normal_texture = "087b8912c8cf40a528965c4282a5b3e4be011da5790273ffcdb5bd2697bde7dd", arm_texture = "4c1a5a64fad1049a9e9719a9af5f4b9d4eabef5307de81d7828f5170d0c4c172", tile = 2.0, color = [0.85, 0.82, 0.78], mask = "c497ffa68b524c9ea6ab83650fdceafd025ac9fb6097eee88d25c4f3dbc68c5b", height_blend = 0.7 },
+  { texture = "7f20d83cd4a67f9c38abf72f39f5a3749a962e90bdc156998be027b1227a5bd6", normal_texture = "087b8912c8cf40a528965c4282a5b3e4be011da5790273ffcdb5bd2697bde7dd", arm_texture = "4c1a5a64fad1049a9e9719a9af5f4b9d4eabef5307de81d7828f5170d0c4c172", tile = 2.0, color = [0.85, 0.82, 0.78], mask = "c497ffa68b524c9ea6ab83650fdceafd025ac9fb6097eee88d25c4f3dbc68c5b", height_blend = 0.7, surface = "stone" },
   # forest_ground_04
-  { texture = "50a4dda30875020c64385261aa7e00e2155b592302fa6794165f58fae73cbd2c", normal_texture = "9c3a0200e02ce40edffbbf9f5f623ef08ea9b1b7812b556182ec978f88887151", arm_texture = "1dea651a5626530a08544804a616847bfb47b97bb93ecb8c84f13c4f1d498d83", tile = 3.15, mask = "5363447e40f147debd2e6146167bf1aed45ca2569854a78c9cb5bf00500f1769", height_blend = 0.5 },
+  { texture = "50a4dda30875020c64385261aa7e00e2155b592302fa6794165f58fae73cbd2c", normal_texture = "9c3a0200e02ce40edffbbf9f5f623ef08ea9b1b7812b556182ec978f88887151", arm_texture = "1dea651a5626530a08544804a616847bfb47b97bb93ecb8c84f13c4f1d498d83", tile = 3.15, mask = "5363447e40f147debd2e6146167bf1aed45ca2569854a78c9cb5bf00500f1769", height_blend = 0.5, surface = "dirt" },
 ]
 [prefab.terrain.components.RigidBody]
 body_type = "fixed"

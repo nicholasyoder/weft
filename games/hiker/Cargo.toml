@@ -24,6 +24,7 @@ trail = { path = "../trail" }
 engine-core = { path = "../../crates/engine-core" }
 engine-physics = { path = "../../crates/engine-physics" }
 engine-anim = { path = "../../crates/engine-anim" }
+engine-audio = { path = "../../crates/engine-audio" }
 engine-controller = { path = "../../crates/engine-controller" }
 glam.workspace = true
 hecs.workspace = true

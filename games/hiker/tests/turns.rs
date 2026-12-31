@@ -3,6 +3,8 @@
 //! the fixture store's skeleton and clips (ADR-0097). The engine's own
 //! turns, over made-up clips, are `crates/engine-controller/tests/turns.rs`.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use engine_anim::StateMachine;
@@ -15,22 +17,13 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The scene's `FootIk` toes (left, right).
 const TOES: [usize; 2] = [12, 13];
 
-/// A store holding the ground's heightmap and the fixture's clips, made
+/// A store holding what the scene's simulation reads, made
 /// once per test binary.
 fn store() -> &'static Path {
     static STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     STORE.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("hiker-turns-store-{}", std::process::id()));
-        let store = engine_assets::AssetStore::new(&dir);
-        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
-        engine_assets::import_heightmap(&png, &store).unwrap();
-        for shard in std::fs::read_dir(Path::new(ROOT).join("tests/fixtures/store")).unwrap() {
-            for blob in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-                store
-                    .put(&std::fs::read(blob.unwrap().path()).unwrap())
-                    .unwrap();
-            }
-        }
+        support::fill_store(&dir);
         dir
     })
 }

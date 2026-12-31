@@ -32,6 +32,17 @@ Manifest entries:
     peak_db = -3.0                      # normalize the clip's peak to this
     sha256 = "..."                      # required: pins the processed WAV
 
+Several clips of one recording (the steps of a walk) share its download:
+the first entry has the url, and the others name that entry instead, with
+its licence, source, author and title theirs too:
+
+    [[asset]]
+    id = "step_2"
+    from = "step_1"                     # an earlier entry with a url
+    [asset.clip]
+    start = 1.86
+    ...
+
 A model made of several files (a mesh, its textures, clips on its rig)
 is one entry with `[[asset.file]]` tables instead of a `url`, converted
 to one glTF in headless Blender (`blender_convert.py`, ADR-0061):
@@ -224,6 +235,29 @@ def convert_files(entry, cache, manifest_dir, blender):
     return out
 
 
+SHARED = ("url", "sha256", "license", "source", "author", "title")
+
+
+def share_downloads(assets):
+    """Entries with `from` take on the download of the one they name, and
+    where it's cached (`download`)."""
+    by_id = {}
+    for entry in assets:
+        aid = entry.get("id", entry)
+        if "from" in entry:
+            first = by_id.get(entry["from"])
+            if first is None or "url" not in first:
+                sys.exit(f"error: asset {aid}: from = \"{entry['from']}\" names no earlier entry with a url")
+            own = [key for key in SHARED if key in entry]
+            if own:
+                sys.exit(f"error: asset {aid}: {', '.join(own)} come from \"{entry['from']}\"; leave them out")
+            entry = {**entry, **{key: first[key] for key in SHARED if key in first},
+                     "download": first.get("download", first["id"])}
+        if "id" in entry:
+            by_id[entry["id"]] = entry
+        yield entry
+
+
 def fetch_asset(entry, cache, manifest_dir, blender):
     if "file" in entry:
         for key in ("id", "license"):
@@ -234,8 +268,9 @@ def fetch_asset(entry, cache, manifest_dir, blender):
         if key not in entry:
             sys.exit(f"error: asset {entry.get('id', entry)}: missing '{key}'")
     aid = entry["id"]
-    name = aid + os.path.splitext(entry["url"].split("?")[0])[1]
-    path = fetch(entry["url"], os.path.join(cache, aid, name), entry["sha256"])
+    first = entry.get("download", aid)
+    name = first + os.path.splitext(entry["url"].split("?")[0])[1]
+    path = fetch(entry["url"], os.path.join(cache, first, name), entry["sha256"])
     if "loop" in entry and "clip" in entry:
         sys.exit(f"error: asset {aid}: give [asset.loop] or [asset.clip], not both")
     if "clip" in entry:
@@ -264,7 +299,7 @@ def main():
     manifest_dir = os.path.dirname(os.path.abspath(args.manifest))
     cache = os.path.join(manifest_dir, ".cache")
 
-    for entry in manifest.get("asset", []):
+    for entry in share_downloads(manifest.get("asset", [])):
         path = fetch_asset(entry, cache, manifest_dir, args.blender)
         cmd = [args.engine, "import", path, "--assets-dir", args.assets_dir, "--format", "json"]
         if "like" in entry:

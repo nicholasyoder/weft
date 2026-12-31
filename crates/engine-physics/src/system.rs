@@ -623,7 +623,7 @@ fn build_collider(
 /// no valid `Terrain`, its `Transform` is scaled, there's no store, or the
 /// heightmap can't be read (its asset error's own code, so a missing
 /// heightmap is `ASSET_NOT_FOUND` here as in the renderer).
-fn terrain_grid(
+pub(crate) fn terrain_grid(
     world: &hecs::World,
     entity: hecs::Entity,
     transform: &Transform,

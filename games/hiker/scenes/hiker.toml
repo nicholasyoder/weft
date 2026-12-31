@@ -11,12 +11,11 @@
 # generated into it the same way. The sky, sun, haze and wind below are
 # the trail's; keep them in step with games/trail/scenes/trail.toml.
 #
-# System order: "first_person" stages the body's move that "physics"
-# consumes, by the ground the clips covered the tick before (ADR-0088);
-# "hiker" puts the model on the body's new position and picks its clip,
-# which "animation" samples the same tick, leaving its motion for the
-# next, and poses the head and hair with; "orbit_camera" puts the camera
-# behind it.
+# System order: "third_person" stages the body's move that "physics"
+# consumes, by the ground the clips covered the tick before (ADR-0088), and
+# puts the model on it; "animation" picks and samples the clips the same
+# tick and poses the head and hair with them; "third_person_camera" puts
+# the camera behind; then the sounds (see the systems at the end).
 
 prefab_files = ["hillside.toml"]
 
@@ -328,6 +327,53 @@ transitions = [
   { to = "walk_stop", when = ["grounded", "speed > 0.9"], fade = 0.15 },
   { to = "idle", when = ["grounded"], fade = 0.2 },
 ]
+# A step heard for each foot-down event, where that foot is, of the ground
+# it's on: the terrain's layers name their surfaces (hillside.py), and
+# assets-src/audio.toml has the sounds, by the same names. Louder and a
+# little quicker the faster it goes; no two steps running are the same.
+# Rocks, logs and stumps aren't terrain, and sound of stone.
+[prefab.hiker.part.components.Footsteps]
+feet = { foot_down_left = "Bip01 L Toe0", foot_down_right = "Bip01 R Toe0" }
+default = "stone"
+pace = [0.5, 3.0]
+volume = [0.18, 0.5]
+pitch = [0.96, 1.04]
+vary = [0.15, 0.06]
+landing = 1.5
+[prefab.hiker.part.components.Footsteps.surfaces]
+leaves = [
+  "cca805fca8218da44e62f798a2814b5f2810fcb7b4b45b01a741ac7c23bef561",
+  "6bddbe36a64c396de596b514231a82440f1a7708b242bcbdcc2dc83b4e4b3059",
+  "9c13c5f0e13fa85a8e6bf464220c613ff04f4152f279d3cb8d7ff76326d8c4c4",
+  "85e1ece10666da70248ca0cf017f2f1b917243fe762527e42c6781f8303125de",
+  "eb6ee6189ad1974ea812ccf5626a5fdb4c4c19bd206960d4661e83c3fe1cbc55",
+]
+needles = [
+  "932c8f2be1ceb0daddd145cd73b1add3188ece9abe70726f3e19993ac382c7f4",
+  "e1779653f48e234f1b0ab3e18fa6019cac68f029069ad47103bb71be0248f6e4",
+  "b15c57649ba34c80e7bbdbe1eded048ce231e9700dafe2ef443d14eaefd876a2",
+  "bb7842f5b473551beb6f96f3435ad57004ee3435eb97218f83946115c5ef50dd",
+  "4e625cd1912b02543d20b129750c55f412c66adfac5ea0705c571d11dfbcbe15",
+]
+stone = [
+  "6085fbee6bdf02b16073881f7159a824a5ae652b8aeaa183066977c2dd9a49ec",
+  "dcd7d4ea9929bbc2ec5fcc514f29e65e5c1175bfc97a30c775e1b599d6ca6c53",
+  "00bd4ddfa1697a005d9e9e6743beb92971c25a9e53f323a672b4fdb3f2d9d1ce",
+  "c38d7feab16139c995f4723b94396b8baa84bf65188331df4287086002b51abd",
+  "6f22cf3135ebcd62439807d4ecfa312e93ea268bdbeeda9b24f87ab8ba364016",
+]
+dirt = [
+  "c32f697ddd45e16c146b11814a37b9a4a9f9e744f5b3e1abe1e051337c9bf56d",
+  "1a450f8b280e2fe50450fee2068d4a4aff49afaa66a5989d732f3d6ebae2a8a1",
+  "083bd080a6348e2a733312a0d34430c9d789317f5fb394ab086b28b4eab870cd",
+  "565c827b749468639f4b3baca62cd92f5a9d84b945faaeb13cdfb1eed2372ba9",
+  "085311a89a083ac0cd316781ca5a33b012bb48d5dde06f96ae3777115ae7aec3",
+]
+# The camera is 3.6 m back: a step is at full volume to about there.
+[prefab.hiker.part.components.AudioSpatial]
+min_distance = 3.0
+max_distance = 40.0
+
 # Analytical 2-bone foot IK on terrain (hiker P5, ADR-0095): pelvis is
 # Bip01 Pelvis (1), left leg is Thigh/Calf/Foot/Toe0 (3/6/9/12), right
 # leg is 4/7/10/13. The instance below names its physics capsule (`body`).
@@ -479,6 +525,19 @@ name = "groundcover"
 prefab = "groundcover"
 components.Transform = {}
 
+# The trail's wind in the trees (its assets-src/audio.toml), as loud as the
+# wind above blows (the trail's Breeze).
+[[entity]]
+name = "wind"
+[entity.components.AudioSource]
+clip = "dcc7cbabbdd8e5f09193b350d287194cdbd44451b5a00c7e450c69cf96f74f31"
+volume = 0.785
+[entity.components.Breeze]
+still = 0.65
+strong = 1.1
+
+# "footsteps" hears "animation"'s events, and "breeze" sets the wind's volume,
+# for "audio" to play the same tick.
 [[system]]
 name = "third_person"
 [[system]]
@@ -487,3 +546,9 @@ name = "physics"
 name = "animation"
 [[system]]
 name = "third_person_camera"
+[[system]]
+name = "footsteps"
+[[system]]
+name = "breeze"
+[[system]]
+name = "audio"

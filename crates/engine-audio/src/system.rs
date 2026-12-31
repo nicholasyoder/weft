@@ -337,7 +337,7 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                 .map_err(|e| e.with_entity(entity_label(args.world, event.entity)))?;
             let volume = event.volume * settings.sfx * settings.master;
             let voice = backend
-                .play_one_shot(&clip, volume, heard)
+                .play_one_shot(&clip, volume, event.speed, heard)
                 .unwrap_or_else(|why| {
                     drop_sound(&mut state.dropped, &why);
                     None
@@ -510,6 +510,7 @@ mod tests {
                     clip: CLIP.to_string(),
                     volume: 1.0,
                     position: None,
+                    speed: 1.0,
                 });
             audio_step(&mut SystemArgs {
                 world: &mut world,

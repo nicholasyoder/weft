@@ -298,6 +298,7 @@ pub fn birdsong_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             clip: call.clip,
             volume: call.volume * quieter,
             position: Some(position),
+            speed: 1.0,
         });
     }
 

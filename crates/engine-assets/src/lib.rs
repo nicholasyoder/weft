@@ -7,6 +7,7 @@ mod gltf_import;
 pub mod heightmap;
 pub mod impostor;
 mod kept;
+pub mod layer_mask;
 pub mod lod;
 pub mod mesh;
 mod naming;

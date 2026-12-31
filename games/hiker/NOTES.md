@@ -1,6 +1,6 @@
 # Hiker
 
-A hiker at the bottom of a footpath up a wooded hillside, on a bright, partly cloudy day, walked in third person. The hill is the one from the Weft engine's trail: the path climbs about 50 metres over half a kilometre through a fir wood, between ferns, young firs, mossy rocks and fallen trunks. There's nothing to do yet: this is the slice's first build, for walking a character around.
+A hiker at the bottom of a footpath up a wooded hillside, on a bright, partly cloudy day, walked in third person. The hill is the one from the Weft engine's trail: the path climbs about 50 metres over half a kilometre through a fir wood, between ferns, young firs, mossy rocks and fallen trunks. Each step sounds of the ground it lands on, and the wind comes and goes in the trees. There's nothing to do yet but walk.
 
 ## Controls
 
@@ -46,4 +46,11 @@ Every one is CC0 (public domain); no attribution is required, but here's where e
 - [Dead Tree Trunk](https://polyhaven.com/a/dead_tree_trunk) and [Tree Stump 01](https://polyhaven.com/a/tree_stump_01) by Rob Tuytel
 - Ground cover: [Grass Medium 01](https://polyhaven.com/a/grass_medium_01) by Rob Tuytel and Rico Cilliers, [Moss 01](https://polyhaven.com/a/moss_01) by Rob Tuytel, and [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01) by Rico Cilliers
 
-The models and textures are re-encoded into the engine's asset store, and the hill itself is generated: its ground is a heightmap painted with the ground scans above, and its grass and moss patches are composed from the grass and moss pieces. None of that changes their licence.
+### Sounds: [Freesound](https://freesound.org) (CC0)
+
+- Wind: [Forest, close up of trees rustling in the wind](https://freesound.org/people/Anya_Media/sounds/523389/) by Anya_Media
+- Footsteps on leaves and on the path: [Footsteps_Leaves_Stereo.wav](https://freesound.org/people/Nox_Sound/sounds/496420/) by Nox_Sound
+- Footsteps on needles: [Forest_footsteps_6x](https://freesound.org/people/Letterborne/sounds/744710/) by Letterborne
+- Footsteps on stony ground: [Footsteps_Boots_Gritty_Ground_(Gravel).wav](https://freesound.org/people/Nox_Sound/sounds/530589/) by Nox_Sound
+
+The sounds are Freesound's public preview encodings, the wind cut into a seamless loop, the footsteps into single steps, and all of them levelled. The models and textures are re-encoded into the engine's asset store, and the hill itself is generated: its ground is a heightmap painted with the ground scans above, and its grass and moss patches are composed from the grass and moss pieces. None of that changes their licence.

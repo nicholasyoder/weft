@@ -5,6 +5,8 @@ A hiker walked in third person on the trail's wooded hillside, in daylight: a re
 ```
 cargo build --release -p engine-cli --bin engine
 python3 tools/asset-fetch/direct.py games/hiker/assets-src/rocketbox.toml --assets-dir games/hiker/assets --engine target/release/engine   # the hiker; needs Blender 5.3
+python3 tools/asset-fetch/direct.py games/hiker/assets-src/audio.toml --assets-dir games/hiker/assets --engine target/release/engine   # the footsteps; needs ffmpeg and numpy
+python3 tools/asset-fetch/direct.py games/trail/assets-src/audio.toml --assets-dir games/hiker/assets --engine target/release/engine   # the trail's wind
 python3 tools/asset-fetch/polyhaven.py games/trail/assets-src/polyhaven.toml --assets-dir games/hiker/assets --engine target/release/engine   # the trail's wood, into the hiker's store (needs Pillow)
 python3 games/trail/assets-src/hillside.py --assets-dir games/hiker/assets   # the trail's ground and cover, into the hiker's store (needs numpy)
 cargo run --release -p hiker                           # play: mouse or arrows turn the camera, WASD walks, Shift runs, Space jumps, Esc quits
@@ -21,7 +23,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M2 signed off on 2026-12-31 after the user's play-test of the release build. M0 was signed off on 2026-12-10, M1 on 2026-12-30. M3 is under way: its engine work started on 2026-12-31, and its full scope is still to be agreed.
+**Now:** M2 signed off on 2026-12-31 after the user's play-test of the release build. M0 was signed off on 2026-12-10, M1 on 2026-12-30. M3 is built (phases 105–108, 2026-12-31) and waits for the user's play-test.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -73,9 +75,9 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M3 blockers"):
 - [x] Attachment to a joint (P6) (phase 105, ADR-0098)
 - [x] Layers and additive clips (P4) (phase 106, ADR-0099)
 - [x] State machine, synced blends and clip events (P4, P24) (phase 107, ADR-0100)
-- [ ] The ground underfoot, and footsteps (phase 108)
+- [x] The ground underfoot, and footsteps (phase 108, ADR-0101)
 
-Game-side: in phase 105 the hiker's skeleton was imported again with its joints' names, one new hash in the scene and the fixture store. The scene has nothing attached; `tests/walk.rs` puts a box on the spine and walks it. In phase 106 the hiker began to breathe (Rocketbox's `m_idle_breathe_01`, a 15th clip) and to look around, both added over whatever gait it's in from the chest up; the legs, the feet and the path are bit for bit what they were. In phase 107 `Locomotion` gave way to a `StateMachine` in the scene: walk and run are one blend by speed, walking off to a side goes by Rocketbox's turns into a walk, and a jump is a state of its own, on the run's flight pose.
+Game-side: in phase 105 the hiker's skeleton was imported again with its joints' names, one new hash in the scene and the fixture store. The scene has nothing attached; `tests/walk.rs` puts a box on the spine and walks it. In phase 106 the hiker began to breathe (Rocketbox's `m_idle_breathe_01`, a 15th clip) and to look around, both added over whatever gait it's in from the chest up; the legs, the feet and the path are bit for bit what they were. In phase 107 `Locomotion` gave way to a `StateMachine` in the scene: walk and run are one blend by speed, walking off to a side goes by Rocketbox's turns into a walk, and a jump is a state of its own, on the run's flight pose. In phase 108 the hiker was given ears: five steps for each of the trail's four grounds (`assets-src/audio.toml`, three CC0 recordings), heard where each foot lands, and the trail's wind with its `Breeze`. The sounds were chosen and levelled by measurement, not by ear, so they're the first thing to judge in the play-test. Rocks and logs sound of stone (P25).
 
 ### M4 — Close up and shipped (proposed)
 
@@ -113,3 +115,5 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P22 | M1 | A turn can't be judged from the screenshots: the third-person camera is always behind the hiker, so in a render the turn reads as the world turning, and the hiker looks the same from behind in every frame. A render has no viewpoint of its own: seeing the turn from the side needs a scratch copy of the scene with the camera's `ThirdPersonCamera` removed and a fixed camera placed by hand. | med | **closed** (phase 100, [ADR-0093](../../docs/decisions/0093-render-from-another-viewpoint.md)): `render --camera` and `weft_render`'s `camera` accept a named `Camera` entity, `[entity:]px,py,pz@tx,ty,tz[@fov]`, or `{position, target, relative_to?, fov_y_degrees?}` |
 | P23 | M1 | The trail's terrain ends about 10 m either side of its start: turning 90° from the bottom of the path, either way, walks out of the wood to a bare edge with the haze beyond it. The recorded walk turns 45° to stay in the wood. | low | game: the trail's world (the hillside generator) |
 | P24 | M2 | Walking off in another direction from standing (or partway through a turn on the spot) still slides the feet: both are down, so there's no one foot to turn about, and the facing goes round at 9 rad/s under the walk's start. A planted toe reaches ~2 m/s for a few ticks at 90°. Rocketbox has turns that end walking (`m_turn_{left,right}_{60,120,180}_to_walk`), not converted yet. | low | **closed** (phase 107, ADR-0100): the six turns are in, chosen by the angle past 35°; a planted toe slides as the clip's own does, 0.17–0.21 m/s to the right and 0.42 at 45° left |
+| P25 | M3 | A collider has no surface: only terrain says what it's made of, so the hiker's step on a mossy rock, a fallen trunk or a stump is the `default`, stone. | low | engine → a surface on `Collider`, when something needs it ([ADR-0101](../../docs/decisions/0101-the-ground-underfoot-read-on-the-cpu-and-footsteps-by-clip-event.md)) |
+| P26 | M3 | A `replay` with `dump_every` of the hiker's 10,650 entities held every snapshot in memory, ~190 MB each: 120 of them ran the machine out of its 31 GB. | high | **closed** (phase 108): the CLI prints each as it's taken (323 MB for the same run), `weft_replay` refuses one too large (`REPLAY_TOO_LARGE`) |

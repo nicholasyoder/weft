@@ -20,6 +20,9 @@ pub struct SoundEvent {
     /// `AudioSpatial` (or the default one). A one-shot stays where it
     /// started; only the listener moves relative to it.
     pub position: Option<glam::Vec3>,
+    /// How fast it plays: 1 as recorded, 2 twice as fast and an octave up
+    /// (ADR-0101).
+    pub speed: f32,
 }
 
 /// Per-tick queue of `SoundEvent`s, held in a `Sim`'s `Resources` bag.

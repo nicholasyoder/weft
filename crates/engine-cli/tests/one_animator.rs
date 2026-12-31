@@ -576,3 +576,122 @@ fn layers_go_over_the_clip_and_bad_ones_fail_loudly() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Footsteps (ADR-0101) through the binary: heard in the dump and in the
+/// mix, at the speed they play; and what's wrong with them said.
+#[test]
+fn footsteps_are_heard_and_bad_ones_fail_loudly() {
+    let dir = scratch_dir("footsteps");
+    let json = import(&dir, &["--prefab", "rig"]);
+    let fragment = json["fragment"].as_str().unwrap();
+    // 0.2 s of a square wave, 16-bit mono at 44.1 kHz.
+    let samples: Vec<u8> = (0..8820)
+        .flat_map(|i| (if i / 50 % 2 == 0 { 8000i16 } else { -8000 }).to_le_bytes())
+        .collect();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + samples.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(44100u32.to_le_bytes());
+    wav.extend(88200u32.to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend((samples.len() as u32).to_le_bytes());
+    wav.extend(&samples);
+    let step = engine_assets::AssetStore::new(dir.join("assets"))
+        .put(&wav)
+        .unwrap();
+    let scene = |steps: &str| {
+        format!(
+            "{fragment}\n[[entity]]\nname = \"rig\"\nprefab = \"rig\"\n\
+             components.Transform = {{}}\n\
+             components.Animator = {{ events = {{ bend = [{{ name = \"tap\", at = 0.25 }}] }} }}\n\
+             [entity.parts.body.components.AudioSpatial]\n\
+             [entity.parts.body.components.Footsteps]\n{steps}\n\
+             [[entity]]\nname = \"camera\"\ncomponents.Transform = {{ position = [0, 0, 1] }}\n\
+             components.Camera = {{ target = [0, 0, 0] }}\n\
+             [[system]]\nname = \"animation\"\n[[system]]\nname = \"footsteps\"\n\
+             [[system]]\nname = \"audio\"\n"
+        )
+    };
+    let with = |feet: &str, pitch: &str| {
+        format!(
+            "feet = {{ tap = \"{feet}\" }}\nsurfaces = {{ floor = [\"{step}\"] }}\n\
+             default = \"floor\"\npitch = [{pitch}, {pitch}]"
+        )
+    };
+
+    let world = ok_json(inspect(&dir, &scene(&with("forearm", "1.0")), "60"));
+    let last = &named(&world, "rig/body")["Footsteps"]["last"];
+    assert_eq!(last["event"], "tap", "{last}");
+    assert_eq!(last["surface"], "floor");
+    assert_eq!(last["clip"], step.as_str());
+    let common = [
+        "--ticks",
+        "60",
+        "--assets-dir",
+        "assets",
+        "--format",
+        "json",
+    ];
+    let test = ok_json(engine(
+        &dir,
+        &[&["test", "--scene", "scene.toml"], &common[..]].concat(),
+    ));
+    assert_eq!(test["status"], "pass");
+
+    // Heard for 0.2 s as recorded, 0.1 s at twice the speed.
+    for (pitch, want) in [("1.0", 0.2), ("2.0", 0.1)] {
+        std::fs::write(dir.join("scene.toml"), scene(&with("forearm", pitch))).unwrap();
+        ok_json(engine(
+            &dir,
+            &[&["mix", "scene.toml", "--to", "out.wav"], &common[..]].concat(),
+        ));
+        let mixed = std::fs::read(dir.join("out.wav")).unwrap();
+        // Past the header; stereo, 16 bits.
+        let loud = mixed[64..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|f| i16::from_le_bytes([f[0], f[1]]).unsigned_abs() > 50)
+            .count() as f64
+            / 44100.0;
+        assert!((loud - want).abs() < 0.02, "at {pitch}: {loud} s");
+    }
+
+    for (steps, ticks, code, needle) in [
+        (
+            with("forearm", "9.0"),
+            "1",
+            "SCENE_COMPONENT_ERROR",
+            "pitch must be",
+        ),
+        (
+            with("forearm", "1.0") + "\nloud = 1",
+            "1",
+            "SCENE_COMPONENT_ERROR",
+            "loud",
+        ),
+        (
+            with("hand", "1.0"),
+            "60",
+            "ANIMATION_UNKNOWN_JOINT",
+            "(joints: root, forearm)",
+        ),
+    ] {
+        let error = error_of(&inspect(&dir, &scene(&steps), ticks));
+        assert_eq!(error["code"], code, "{error}");
+        assert_eq!(error["context"]["entity"], "rig/body", "{error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(needle),
+            "{error}"
+        );
+    }
+    let bare = format!(
+        "[[entity]]\nname = \"box\"\ncomponents.Transform = {{}}\n\
+         [entity.components.Footsteps]\n{}\n",
+        with("forearm", "1.0")
+    );
+    let error = error_of(&inspect(&dir, &bare, "1"));
+    assert_eq!(error["code"], "SCENE_MISSING_COMPONENT", "{error}");
+    assert_eq!(error["context"]["missing"][0], "Animator", "{error}");
+    std::fs::remove_dir_all(&dir).ok();
+}

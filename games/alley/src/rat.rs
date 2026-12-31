@@ -452,6 +452,7 @@ pub fn rat_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                     clip: clip.clone(),
                     volume: rat.squeak_volume,
                     position: Some(transform.position),
+                    speed: 1.0,
                 });
         }
         transform.rotation = Quat::from_rotation_y(rat.heading.unwrap_or(0.0));

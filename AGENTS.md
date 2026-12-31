@@ -160,7 +160,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 **A bug still answers in the envelope** ([ADR-0072](docs/decisions/0072-backstops-for-panics-gpu-faults-and-runaway-scripts.md)): a panic is `INTERNAL_PANIC` (`context.location`; set `RUST_BACKTRACE=1` for the trace), exit code 1 on the CLI, and an MCP tool call answers with it and the server carries on. `run --watch` reports it and keeps watching.
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter` or `AudioSpatial` without a `Transform`, an `Animator` without a `MeshRef`, a `FootIk` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter` or `AudioSpatial` without a `Transform`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -264,6 +264,29 @@ blend = { parameter = "speed", match_speed = [0.5, 1.25], rate = 4.0, clips = [
 - **Clip events**: `Animator.events = { walk = [{ name = "foot_down_left", at = 0.3 }] }`, `at` a share of the clip (0–1), with or without a machine. The entity then carries `AnimationEvents { fired, recent }`: `fired` is what this tick passed, `[{ name, clip, weight }]`, for a system after `animation` the same tick and a script the next. Each pass fires once; a clip under a quarter of the pose doesn't fire, and the same name from another clip within 0.2 s is one moment, not two.
 - Failures: `SCENE_COMPONENT_ERROR` at load (a `state` or `to` that isn't one, neither or both of `clip` and `blend`, an empty `when`, a malformed condition, a parameter named like the state's own, a blend's clips out of order, a range, an unknown key, `events` of a clip not in the set), `SCRIPT_COMPONENT_ERROR` for a script writing the same, `ANIMATION_INVALID_STATE_MACHINE` for one built in Rust, `ANIMATION_UNKNOWN_CLIP` (a state's clip isn't in the `Animator`'s set), `ANIMATION_UNKNOWN_PARAMETER` (nothing has set what a condition or blend reads; the message lists what's set), `CONTROLLER_TURN_CLIP` (`steer = "clip"` with a clip that doesn't turn, or `root_motion` not `"controller"`), all with `context.entity`; `SCENE_COMPONENT_CONFLICT` with a `Locomotion` or `Scatter`.
 
+### Footsteps, and the ground underfoot
+
+A `Footsteps` beside an `Animator` plays a one-shot for each foot coming down, where it is, of the ground it's on ([ADR-0101](docs/decisions/0101-the-ground-underfoot-read-on-the-cpu-and-footsteps-by-clip-event.md)). The system `footsteps` runs after `animation` and before `audio`:
+
+```toml
+[entity.components.Footsteps]
+feet = { foot_down_left = "Bip01 L Toe0", foot_down_right = "Bip01 R Toe0" }   # clip event -> joint
+surfaces = { leaves = ["<hash>", "<hash>"], stone = ["<hash>"] }               # by the terrain layers' `surface`
+default = "stone"                                # off the terrain (0.3 m or more), or a surface not listed
+pace = [0.5, 3.0]                                # m/s over the ground; [0, 3] by default
+volume = [0.18, 0.5]                             # at the first pace and at the second; 1 by default
+pitch = [0.96, 1.04]                             # playback speed, 0.25-4; 1 by default
+vary = [0.15, 0.06]                              # how far volume and pitch stray, as shares, 0-0.5; 0 by default
+landing = 1.5                                    # a landing's loudness over a step's; 0 (the default) is silent
+[entity.components.AudioSpatial]                 # how far it carries; needs the scene's one Camera
+```
+
+- A surface's clips are picked at random (by the sim's seed), never one twice running. After 0.15 s or more in the air (`FootIk.airborne`), coming down is one sound between the feet, event `"landing"`, and steps within 0.15 s are part of it.
+- `last` in the dump is the last step heard: `{tick, event, surface, clip, position, volume, pitch}`. `speed`, `was`, `airborne` and `landed` are the system's too.
+- It reads the terrain's heightmap and masks and the skeleton from the store in every command; the clips only in `mix` and `play`.
+- In Rust, `engine_physics::ground_at(world, resources, x, z)` is what the ground is at a point, for any system: `Some(Ground { entity, height, normal, weights, layer, surface })` of the highest terrain there, `None` off them all. `weights` is each layer's share, as drawn but for the layers' own relief. It fails as a terrain collider does (`PHYSICS_NO_ASSET_STORE`, `PHYSICS_INVALID_COLLIDER`, `ASSET_NOT_FOUND`). `SoundEvent.speed` is a one-shot's playback speed.
+- Failures: `SCENE_COMPONENT_ERROR` at load (`SCRIPT_COMPONENT_ERROR` from a script; no `feet`, a surface without clips, a `default` that isn't one, a range, an unknown key), `ANIMATION_INVALID_FOOTSTEPS` for one built in Rust, `ANIMATION_UNKNOWN_JOINT` when a step names a joint the skeleton lacks, all with `context.entity`, and `SCENE_MISSING_COMPONENT` without an `Animator` and a `Transform`.
+
 ### Root motion
 
 A clip's ground motion, its first root joint's x, z and turn about +Y since its start, is stored with it at import ([ADR-0088](docs/decisions/0088-root-motion-extracted-at-import-and-carried-by-the-body.md)). An `Animator` uses it with `root_motion`:
@@ -356,6 +379,7 @@ layers = [                                      # bottom first, 1-8
 ]
 ```
 
+- `surface` (optional, on any layer) names what it is underfoot, a name of the scene's own that [`Footsteps`](#footsteps-and-the-ground-underfoot) picks sounds by; an empty one is `SCENE_COMPONENT_ERROR`.
 - The first layer covers everything and has no `mask`; every later one has one, a grayscale image stretched over the whole terrain (0 none, 1 all, row 0 toward −Z), laid over the layers below. `height_blend` (0–1, 0.5 by default) lets the higher surface show first along a mask's edge; a layer's height is its `height_texture`, else its ARM occlusion. `tile` is metres per repeat (2 by default); `color` tints, `roughness` and `normal_scale` multiply. Layer textures are resized to a common size of at most 1,024, masks to at most 4,096. Import masks and textures as ordinary images.
 - `casts_shadow`, `in_light_probes` and `visible` work as on `MeshRef`. A hidden terrain still collides.
 - It's cut into 64 × 64-cell chunks, each with up to five levels chosen by screen-space error and crossfaded like mesh levels; skirts hide the cracks between levels. Every level splits its cells along the collider's diagonal, so the finest is exactly the collider. `render`'s `stats.terrain_chunks` counts the chunks, which also count in `drawables` and each pass's numbers like a mesh entity.
@@ -505,6 +529,7 @@ scene = "../scenes/hiker.toml"     # or scenario = "basic"; exactly one. Against
 seed = 1
 ticks = 360
 dump_every = 60                    # optional: `replay` prints {snapshots} every N ticks (and at the end)
+                                   # (each is a whole world dump: 30 MB for the hiker's 10,650 entities)
 
 [[inputs]]                         # ticks 0-209: W held
 at = 0                             # the first tick, numbered as systems see them (the first stepped is 0)
@@ -526,6 +551,7 @@ scroll = -1.0                      # lines each tick, positive away from the pla
 - Before every tick, every batch command puts that tick's `Input` in `Resources`, replacing the last one, and hands it to scripts, as `play` does: the controllers, `engine.key_held`, `engine.mouse_delta()` and the rest see it. Without a recording the `Input` is empty (nothing held, no motion).
 - `--recording <file>` / `recording` is taken by `run`, `test`, `inspect`, `render` and `mix` (and is `replay`'s argument). It conflicts with `scene` and `scenario` (`INVALID_ARGS` on the CLI, `SIM_SOURCE_CONFLICT` from MCP). A `seed` or `ticks` you give replaces the recording's: `--ticks 90` renders the walk's 90th tick, and a longer run holds nothing past the recording's end. `run`/`render`/`mix` need a scene recording. Their responses, and `test`'s, then carry `recording` (the path as given) and `scene` (resolved against it).
 - The hiker's walk: `cargo run --release -p hiker -- render --recording games/hiker/recordings/walk.toml --ticks 112 --to turn.png`. A game's camera turns at its `mouse_sensitivity` per count (the third-person camera's default is 0.066°, so 1,364 counts make 90°).
+- `replay` on the CLI prints each snapshot as it's taken and holds one at a time, so a run that fails partway has printed those before it. `weft_replay` and `replay_op` answer with all of them at once, and refuse more than 100,000 entities over all snapshots, before the first tick, with `REPLAY_TOO_LARGE` (`context.entities`, `snapshots`, `max`): raise `dump_every`, or use the CLI. In Rust, `Game::replay_each` hands them over one by one.
 - In Rust, `engine_cli::recording::Recording::load(path)` reads one, and `recording.track().input(tick)` is a tick's `Input`. Insert it into `sim.resources` before `sim.step()`.
 - Failures: `RECORDING_READ_ERROR`, `RECORDING_PARSE_ERROR` (bad TOML or JSON, or any field that isn't a recording's; `context.line`), `RECORDING_INVALID_SOURCE` (not exactly one of `scenario`/`scene`, or a scenario given to `run`/`render`/`mix`: `context.scenario`), `RECORDING_INVALID` (`context.field`: a `version` other than 1, `dump_every = 0`, or an input entry lasting 0 ticks, reaching past the last tick, doing nothing or moving by a non-finite amount, `field` like `inputs[2].at` with `entry`), `RECORDING_UNKNOWN_INPUT` (a key or button name that isn't one, exact case: `context.field`, `entry`, `name`, `available`), and `INVALID_TICKS` for 0 ticks.
 

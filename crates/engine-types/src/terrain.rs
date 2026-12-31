@@ -100,6 +100,11 @@ pub struct TerrainLayer {
     /// leaves and leaves settle into the stones' gaps). 0.5 by default.
     #[serde(default = "half")]
     pub height_blend: f32,
+    /// What it is underfoot (`"gravel"`), for `engine_physics::ground_at`
+    /// (ADR-0101): a name of the scene's own, that its `Footsteps` or a
+    /// game's systems know. Layers can share one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 fn white() -> [f32; 3] {
@@ -217,6 +222,12 @@ impl Terrain {
                     "{} {:?} must be finite and non-negative",
                     field("color"),
                     layer.color
+                ));
+            }
+            if layer.surface.as_deref() == Some("") {
+                return Err(format!(
+                    "{} is empty: leave it out instead",
+                    field("surface")
                 ));
             }
             if !(layer.tile.is_finite() && layer.tile > 0.0) {

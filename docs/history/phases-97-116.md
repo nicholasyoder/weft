@@ -175,3 +175,18 @@ Part of the [build log](README.md).
 - Tests: `engine-anim/tests/state_machine.rs` (conditions, one-shots, `after`, `any`, blends covering the ground at nine speeds, entry, overlapping fades, events once a step over 24 sweeps, determinism, every error), `tests/foot_ik.rs` (`airborne_the_legs_fade_to_the_clips_own_and_back`), `engine-cli/tests/root_motion.rs` (through the binary: events in the dump, `steer`, scene, script and controller errors), `games/hiker/tests/gaits.rs` (walk to run and back from four points of the stride; jumps standing, walking, running), `turns.rs` (seven turns into a walk).
 - A planted toe slides at most 0.59 m/s from walk to run and back, the run alone 0.47; walking off 80° to the right 0.17 m/s, where it was ~2 (*hiker P24*). The bounds on the recorded walk, sharp turns and foot IK are unchanged.
 - The phase-106 scene, with its `Locomotion`, dumps the same SHA-256 at ticks 60, 112, 215 and 360 from the build before and this one.
+
+## Phase 108 — The ground underfoot, and footsteps — **done** (2026-12-31)
+
+**Goal**: the last Hiker M3 blocker: the hiker heard as well as seen, each step of the ground it lands on. See [ADR-0101](../decisions/0101-the-ground-underfoot-read-on-the-cpu-and-footsteps-by-clip-event.md).
+
+- **`ground_at`** (`engine-physics` `ground.rs`; `engine-assets` `layer_mask.rs`; `engine-types` `terrain.rs`): height, normal, each layer's share and the `surface` a layer is named by, at any point, for any system. — **done**
+- **`Footsteps`** (`engine-anim` `footsteps.rs`; `engine-cli` `registry.rs`): one one-shot for each foot-down event, at the joint, by surface, louder and quicker with speed, landings too. `ANIMATION_INVALID_FOOTSTEPS`. — **done**
+- **`SoundEvent.speed`** (`engine-types`, `engine-audio`): a one-shot's playback speed, the same in `play` and `mix`. — **done**
+- **The hiker** (`assets-src/audio.toml`, `scenes/hiker.toml`; `tools/asset-fetch/direct.py` `from`): 20 steps from three CC0 recordings, the trail's layers named (`hillside.py`), the trail's wind and `Breeze`. — **done**
+- **`replay` a snapshot at a time** (`engine-cli` `ops.rs`, `commands/replay.rs`; *hiker P26*): checking the steps with a snapshot every 6 ticks filled 31 GB of memory and thrashed for 95 minutes. Nothing leaked: every snapshot was kept, ~190 MB each for 10,650 entities. The CLI now prints each as it's taken, the same bytes; answers in one piece have a limit, `REPLAY_TOO_LARGE`. — **done**
+
+**Definition of done**:
+- Tests: `engine-physics/tests/ground.rs` (every layer, edges, shared surfaces, moved, turned, stacked and edited terrains, every error), `engine-anim/tests/footsteps.rs` (place, surface, default, no clip twice running, pace, landings, seeds, every error), `engine-cli/tests/one_animator.rs` (through the binary: dump, determinism, the mix at two speeds, scene errors), `games/hiker/tests/gaits.rs` (twelve points of the trail against its masks; a walk, run and jump with each step heard once, that tick, at that toe, of that ground), `engine-cli/tests/recording_inputs.rs` (a replay prints byte for byte the whole answer; one too large is refused before it runs).
+- The 720-tick replay with 120 snapshots: 57 s and 323 MB, its 3.7 GB of output most of the time. A 720-tick run peaks at the same 279 MB as one tick.
+- The sounds were chosen and levelled by measurement; nobody has listened to them yet.

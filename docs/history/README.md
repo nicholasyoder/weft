@@ -143,3 +143,4 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 105 — Joint names, and attachment to a joint — done (2026-12-31)](phases-97-116.md#phase-105--joint-names-and-attachment-to-a-joint--done-2026-12-31)
 - [Phase 106 — Animation layers, and additive clips — done (2026-12-31)](phases-97-116.md#phase-106--animation-layers-and-additive-clips--done-2026-12-31)
 - [Phase 107 — A state machine, speed blends and clip events — done (2026-12-31)](phases-97-116.md#phase-107--a-state-machine-speed-blends-and-clip-events--done-2026-12-31)
+- [Phase 108 — The ground underfoot, and footsteps — done (2026-12-31)](phases-97-116.md#phase-108--the-ground-underfoot-and-footsteps--done-2026-12-31)

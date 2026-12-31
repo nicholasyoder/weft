@@ -4,7 +4,7 @@ use kira::backend::cpal::CpalBackend;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::sound::PlaybackState;
 use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, Panning, Tween};
+use kira::{AudioManager, AudioManagerSettings, Decibels, Panning, PlaybackRate, Tween};
 
 use crate::components::AudioHeard;
 use crate::mixdown::Mixdown;
@@ -79,22 +79,26 @@ impl AudioBackend {
     /// already pre-multiplied `AudioSettings.master * .sfx` into it, the
     /// same formula for both backends (see this module's doc comment).
     /// `heard` places it (ADR-0062); only a placed one-shot returns a
-    /// handle, since only it is updated after it starts. An `Err` says why
+    /// handle, since only it is updated after it starts. `speed` is its
+    /// playback rate, 1 as recorded. An `Err` says why
     /// the live device took no sound (`Mixdown` can't refuse one).
     pub(crate) fn play_one_shot(
         &mut self,
         clip: &StaticSoundData,
         volume: f32,
+        speed: f32,
         heard: Option<AudioHeard>,
     ) -> Result<Option<VoiceHandle>, String> {
         match self {
             AudioBackend::Live(live) => {
-                let sound = placed(clip.clone(), volume, heard);
+                let sound = placed(clip.clone(), volume, heard)
+                    .playback_rate(PlaybackRate(f64::from(speed)));
                 let handle = live.sfx_track.play(sound).map_err(|e| e.to_string())?;
                 Ok(heard.map(|_| VoiceHandle::Live(handle)))
             }
             AudioBackend::Mix(mixdown) => {
                 let id = play_in_mixdown(mixdown, clip, volume, false, heard);
+                mixdown.set_speed(id, speed);
                 Ok(heard.map(|_| VoiceHandle::Mix(id)))
             }
             #[cfg(test)]

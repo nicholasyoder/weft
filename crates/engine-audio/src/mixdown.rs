@@ -22,10 +22,12 @@ struct Voice {
     frames: Arc<[Frame]>,
     clip_rate: u32,
     /// Fractional position in *source* (clip-rate) frame units — advanced
-    /// by `clip_rate / sample_rate` per output sample, which is what makes
+    /// by `speed * clip_rate / sample_rate` per output sample, which is what makes
     /// this a linear-interpolation resampler rather than requiring every
     /// clip to already match the mixdown's output rate.
     pos: f64,
+    /// How much faster than recorded it plays.
+    speed: f64,
     /// The volume at the end of the next rendered tick, ramped to from
     /// `volume_from` across its samples (ADR-0080), as the live backend's
     /// tween does.
@@ -97,6 +99,7 @@ impl Mixdown {
             frames,
             clip_rate,
             pos: 0.0,
+            speed: 1.0,
             volume,
             volume_from: volume,
             looping,
@@ -149,6 +152,15 @@ impl Mixdown {
     pub fn set_volume(&mut self, id: u64, volume: f32) {
         if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
             voice.volume = volume;
+        }
+    }
+
+    /// Sets how fast a voice plays, 1 as recorded (ADR-0101): twice as
+    /// fast is an octave up, as kira's playback rate. A no-op for a
+    /// finished voice.
+    pub fn set_speed(&mut self, id: u64, speed: f32) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            voice.speed = f64::from(speed);
         }
     }
 
@@ -206,7 +218,7 @@ impl Mixdown {
                 mixed.left += sample.left * volume;
                 mixed.right += sample.right * volume;
 
-                voice.pos += voice.clip_rate as f64 / self.sample_rate as f64;
+                voice.pos += voice.speed * voice.clip_rate as f64 / self.sample_rate as f64;
                 let len = voice.frames.len() as f64;
                 if len <= 0.0 {
                     return false;
@@ -320,6 +332,20 @@ mod tests {
         for s in mix.samples() {
             assert!((s.left - 0.25).abs() < 1e-6, "{s:?}");
         }
+    }
+
+    #[test]
+    fn speed_plays_a_clip_through_in_less_time() {
+        let mut mix = Mixdown::new(1000);
+        let ramp: Vec<Frame> = (0..8).map(|i| Frame::from_mono(i as f32 / 10.0)).collect();
+        let id = mix.play(ramp.into(), 1000, 1.0, false);
+        mix.set_speed(id, 2.0);
+        mix.render(0.006);
+        let heard: Vec<f32> = mix.samples().iter().map(|s| s.left).collect();
+        for (got, want) in heard.iter().zip([0.0, 0.2, 0.4, 0.6, 0.0, 0.0]) {
+            assert!((got - want).abs() < 1e-6, "{heard:?}");
+        }
+        assert!(!mix.is_playing(id));
     }
 
     #[test]

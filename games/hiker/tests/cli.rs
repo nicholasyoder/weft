@@ -8,6 +8,8 @@
 //! committed heightmap and the fixture store: the skeleton and every clip
 //! the scene names, quantized (`tests/fixtures/store`, ADR-0097).
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
@@ -31,23 +33,12 @@ fn scratch() -> &'static Path {
     })
 }
 
-/// A store holding the ground's heightmap and the fixture's clips.
+/// A store holding what the scene's simulation reads.
 fn store() -> &'static str {
     static STORE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     STORE.get_or_init(|| {
         let dir = scratch().join("store");
-        let store = engine_assets::AssetStore::new(&dir);
-        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
-        engine_assets::import_heightmap(&png, &store).unwrap();
-        for shard in std::fs::read_dir(FIXTURE).unwrap() {
-            let shard = shard.unwrap().path();
-            let to = dir.join(shard.file_name().unwrap());
-            std::fs::create_dir_all(&to).unwrap();
-            for blob in std::fs::read_dir(&shard).unwrap() {
-                let blob = blob.unwrap().path();
-                std::fs::copy(&blob, to.join(blob.file_name().unwrap())).unwrap();
-            }
-        }
+        support::fill_store(&dir);
         dir.to_str().unwrap().to_string()
     })
 }
@@ -364,4 +355,27 @@ fn notes_credit_every_fetched_asset() {
             "NOTES.md doesn't credit Poly Haven's {id}"
         );
     }
+    // The sounds the scene plays: its own steps, and the trail's wind.
+    let scene = std::fs::read_to_string(root.join("scenes/hiker.toml")).unwrap();
+    let mut credited = 0;
+    for manifest in ["assets-src/audio.toml", "../trail/assets-src/audio.toml"] {
+        let manifest: toml::Value =
+            toml::from_str(&std::fs::read_to_string(root.join(manifest)).unwrap()).unwrap();
+        let mut source = "";
+        for asset in manifest["asset"].as_array().unwrap() {
+            // A clip `from` an entry above shares its download and source.
+            if let Some(page) = asset.get("source") {
+                source = page.as_str().unwrap();
+                assert_eq!(asset["license"].as_str(), Some("CC0-1.0"));
+            }
+            let made = asset.get("clip").or(asset.get("loop"));
+            let clip = made.unwrap_or(asset);
+            let hash = clip.get("sha256").and_then(|h| h.as_str()).unwrap();
+            if scene.contains(hash) {
+                assert!(notes.contains(source), "NOTES.md doesn't credit {source}");
+                credited += 1;
+            }
+        }
+    }
+    assert_eq!(credited, 21);
 }

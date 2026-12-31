@@ -884,6 +884,8 @@ fn same_terrain(a: &Terrain, b: &Terrain) -> bool {
                 tile,
                 mask,
                 height_blend,
+                // What it sounds like, not what it looks like.
+                surface: _,
             } = a;
             bits(*color) == bits(b.color)
                 && *texture == b.texture

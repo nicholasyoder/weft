@@ -44,7 +44,11 @@ impl AnimCache {
     /// all" is a valid engine-wide state; "this specific hash doesn't
     /// resolve" is a content bug, reported as a structured `SystemError`
     /// rather than silently ignored or panicking the process.
-    fn skeleton(&mut self, store: &AssetStore, hash: &str) -> Result<Arc<Skeleton>, SystemError> {
+    pub(crate) fn skeleton(
+        &mut self,
+        store: &AssetStore,
+        hash: &str,
+    ) -> Result<Arc<Skeleton>, SystemError> {
         if let Some(skeleton) = self.skeletons.get(hash) {
             return Ok(skeleton.clone());
         }

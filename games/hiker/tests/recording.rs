@@ -10,6 +10,8 @@
 //! the skeleton and every clip the scene names (ADR-0097). The walk is
 //! followed to the end of its stop, where the idle begins.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use engine_anim::{Animator, RootMotion, StateMachine};
@@ -19,7 +21,6 @@ use engine_core::sim::Sim;
 use engine_core::{JointPalette, MouseDelta, SceneName, Transform};
 use glam::{Mat4, Quat, Vec3};
 
-const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const RECORDING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/recordings/walk.toml");
 /// The ticks the mouse turns the camera (100-129) and the hiker comes
 /// round after it.
@@ -27,25 +28,13 @@ const TURNING: std::ops::Range<u64> = 100..170;
 const TURN_TICKS: u64 = 30;
 const SKELETON: &str = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b";
 
-/// A store holding the ground's heightmap and the fixture's clips, made
+/// A store holding what the scene's simulation reads, made
 /// once per test binary.
 fn store() -> &'static Path {
     static STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     STORE.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("hiker-rec-store-{}", std::process::id()));
-        let store = engine_assets::AssetStore::new(&dir);
-        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
-        engine_assets::import_heightmap(&png, &store).unwrap();
-        let fixture = Path::new(ROOT).join("tests/fixtures/store");
-        for shard in std::fs::read_dir(fixture).unwrap() {
-            let shard = shard.unwrap().path();
-            let dest = dir.join(shard.file_name().unwrap());
-            std::fs::create_dir_all(&dest).unwrap();
-            for blob in std::fs::read_dir(&shard).unwrap() {
-                let blob = blob.unwrap().path();
-                std::fs::copy(&blob, dest.join(blob.file_name().unwrap())).unwrap();
-            }
-        }
+        support::fill_store(&dir);
         dir
     })
 }

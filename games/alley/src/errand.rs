@@ -516,6 +516,7 @@ fn play_at(resources: &mut Resources, player: hecs::Entity, clip: &str, volume: 
             clip: clip.to_owned(),
             volume,
             position: Some(at),
+            speed: 1.0,
         });
 }
 

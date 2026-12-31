@@ -469,6 +469,7 @@ impl ScriptHost {
                             clip,
                             volume: volume as f32,
                             position: None,
+                            speed: 1.0,
                         });
                     Ok(())
                 })?;

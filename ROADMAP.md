@@ -59,7 +59,8 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
   - [x] Joint names, and attachment to a joint (*hiker P6*; phase 105). → ADR [0098](docs/decisions/0098-joint-names-and-attachment-to-a-joint.md)
   - [x] Animation layers and additive clips (*hiker P4*; phase 106). → ADR [0099](docs/decisions/0099-animation-layers-and-additive-clips.md)
   - [x] A state machine as data, speed blends, clip events, legs let go in the air (*hiker P4, P24*; phase 107). → ADR [0100](docs/decisions/0100-a-state-machine-as-data-speed-blends-and-clip-events.md)
-  - [ ] What the ground is underfoot, and footsteps that sound like it (phase 108)
+  - [x] What the ground is underfoot, and footsteps that sound like it (phase 108). → ADR [0101](docs/decisions/0101-the-ground-underfoot-read-on-the-cpu-and-footsteps-by-clip-event.md)
+  - [ ] The user's play-test of M3
   - [ ] An animation state machine, with sync groups and events (*hiker P4*).
 
 ### Not blocking a game milestone

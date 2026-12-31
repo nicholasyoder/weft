@@ -10,6 +10,8 @@
 //! store: the skeleton and every clip the scene names
 //! (`tests/fixtures/store`, ADR-0097).
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use engine_anim::{Animator, MovedBy, PosedBy, RootMotion, StateMachine};
@@ -25,31 +27,15 @@ const WALK: &str = "b29097d5ef84472cac27fbaeb6c08152b64856a0f0a0744d3cf15f5a49f2
 /// The skeleton's.
 const SKELETON: &str = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b";
 
-/// A store holding the ground's heightmap and the fixture's clips, made
+/// A store holding what the scene's simulation reads, made
 /// once per test binary.
 fn store() -> &'static Path {
     static STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     STORE.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("hiker-walk-store-{}", std::process::id()));
-        let store = engine_assets::AssetStore::new(&dir);
-        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
-        engine_assets::import_heightmap(&png, &store).unwrap();
-        copy_fixture(&dir);
+        support::fill_store(&dir);
         dir
     })
-}
-
-fn copy_fixture(to: &Path) {
-    let fixture = Path::new(ROOT).join("tests/fixtures/store");
-    for shard in std::fs::read_dir(fixture).unwrap() {
-        let shard = shard.unwrap().path();
-        let dest = to.join(shard.file_name().unwrap());
-        std::fs::create_dir_all(&dest).unwrap();
-        for blob in std::fs::read_dir(&shard).unwrap() {
-            let blob = blob.unwrap().path();
-            std::fs::copy(&blob, dest.join(blob.file_name().unwrap())).unwrap();
-        }
-    }
 }
 
 fn load() -> Sim {

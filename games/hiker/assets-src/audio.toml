@@ -1,0 +1,263 @@
+# The hiker's footsteps (ADR-0101): five steps for each ground the trail's
+# terrain is painted with, cut from three walks recorded by others, all CC0
+# from Freesound (https://freesound.org), each entry's licence checked on
+# its page (2026-12-31). Freesound's original files need a login, so these
+# are its public "HQ preview" encodings (Ogg Vorbis, ~192 kbps), as the
+# trail's sounds are (games/trail/assets-src/audio.toml, whose wind the
+# hiker's scene plays too). Rebuild the store's share of both with (ffmpeg
+# and numpy):
+#
+#   cargo build --release -p engine-cli --bin engine
+#   python3 tools/asset-fetch/direct.py games/hiker/assets-src/audio.toml \
+#       --assets-dir games/hiker/assets --engine target/release/engine
+#   python3 tools/asset-fetch/direct.py games/trail/assets-src/audio.toml \
+#       --assets-dir games/hiker/assets --engine target/release/engine
+#
+# Each starts 20 ms before its attack, so it's heard as the foot lands, and
+# is levelled to the same loudness over its loudest 0.3 s (peaks at most
+# -1 dBFS). How loud they play is the scene's (Footsteps in
+# scenes/hiker.toml). 0.9 MB in the store (48 kHz 16-bit mono PCM).
+
+# Dry leaves: the forest floor (surface = "leaves").
+
+[[asset]]
+id = "step_leaves_1"
+url = "https://cdn.freesound.org/previews/496/496420_9250976-hq.ogg"
+sha256 = "94afa14e876cfe712742c8b4fa007b85eb104df4c1e6fdb696e2ac59e95d8e71"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Nox_Sound/sounds/496420/"
+author = "Nox_Sound"
+title = "Footsteps_Leaves_Stereo.wav"
+[asset.clip]
+start = 1.87
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "cca805fca8218da44e62f798a2814b5f2810fcb7b4b45b01a741ac7c23bef561"
+
+[[asset]]
+id = "step_leaves_2"
+from = "step_leaves_1"
+[asset.clip]
+start = 2.655
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "6bddbe36a64c396de596b514231a82440f1a7708b242bcbdcc2dc83b4e4b3059"
+
+[[asset]]
+id = "step_leaves_3"
+from = "step_leaves_1"
+[asset.clip]
+start = 3.49
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "9c13c5f0e13fa85a8e6bf464220c613ff04f4152f279d3cb8d7ff76326d8c4c4"
+
+[[asset]]
+id = "step_leaves_4"
+from = "step_leaves_1"
+[asset.clip]
+start = 6.285
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "85e1ece10666da70248ca0cf017f2f1b917243fe762527e42c6781f8303125de"
+
+[[asset]]
+id = "step_leaves_5"
+from = "step_leaves_1"
+[asset.clip]
+start = 8.025
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "eb6ee6189ad1974ea812ccf5626a5fdb4c4c19bd206960d4661e83c3fe1cbc55"
+
+# The same recording's last five steps, dull thuds with little leaf in
+# them: the trodden path ("dirt").
+
+[[asset]]
+id = "step_dirt_1"
+from = "step_leaves_1"
+[asset.clip]
+start = 9.015
+length = 0.42
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "c32f697ddd45e16c146b11814a37b9a4a9f9e744f5b3e1abe1e051337c9bf56d"
+
+[[asset]]
+id = "step_dirt_2"
+from = "step_leaves_1"
+[asset.clip]
+start = 10.005
+length = 0.42
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -2.2
+sha256 = "1a450f8b280e2fe50450fee2068d4a4aff49afaa66a5989d732f3d6ebae2a8a1"
+
+[[asset]]
+id = "step_dirt_3"
+from = "step_leaves_1"
+[asset.clip]
+start = 10.94
+length = 0.42
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "083bd080a6348e2a733312a0d34430c9d789317f5fb394ab086b28b4eab870cd"
+
+[[asset]]
+id = "step_dirt_4"
+from = "step_leaves_1"
+[asset.clip]
+start = 11.75
+length = 0.42
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -2.0
+sha256 = "565c827b749468639f4b3baca62cd92f5a9d84b945faaeb13cdfb1eed2372ba9"
+
+[[asset]]
+id = "step_dirt_5"
+from = "step_leaves_1"
+[asset.clip]
+start = 12.495
+length = 0.42
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.8
+sha256 = "085311a89a083ac0cd316781ca5a33b012bb48d5dde06f96ae3777115ae7aec3"
+
+# Soft steps on a forest floor: the litter under the firs ("needles").
+
+[[asset]]
+id = "step_needles_1"
+url = "https://cdn.freesound.org/previews/744/744710_12063185-hq.ogg"
+sha256 = "e7e646640fd43d3a39da4d1c5e2c92e8fb27899fbae9d96e756d2789a2b7b8a2"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Letterborne/sounds/744710/"
+author = "Letterborne"
+title = "Forest_footsteps_6x"
+[asset.clip]
+start = 0.625
+length = 0.53
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -8.3
+sha256 = "932c8f2be1ceb0daddd145cd73b1add3188ece9abe70726f3e19993ac382c7f4"
+
+[[asset]]
+id = "step_needles_2"
+from = "step_needles_1"
+[asset.clip]
+start = 1.23
+length = 0.53
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -2.9
+sha256 = "e1779653f48e234f1b0ab3e18fa6019cac68f029069ad47103bb71be0248f6e4"
+
+[[asset]]
+id = "step_needles_3"
+from = "step_needles_1"
+[asset.clip]
+start = 1.93
+length = 0.53
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "b15c57649ba34c80e7bbdbe1eded048ce231e9700dafe2ef443d14eaefd876a2"
+
+[[asset]]
+id = "step_needles_4"
+from = "step_needles_1"
+[asset.clip]
+start = 2.475
+length = 0.53
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.0
+sha256 = "bb7842f5b473551beb6f96f3435ad57004ee3435eb97218f83946115c5ef50dd"
+
+[[asset]]
+id = "step_needles_5"
+from = "step_needles_1"
+[asset.clip]
+start = 3.09
+length = 0.53
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -1.6
+sha256 = "4e625cd1912b02543d20b129750c55f412c66adfac5ea0705c571d11dfbcbe15"
+
+# Boots on gritty ground: where stone breaks through ("stone").
+
+[[asset]]
+id = "step_stone_1"
+url = "https://cdn.freesound.org/previews/530/530589_9250976-hq.ogg"
+sha256 = "92dcccbdbd15bb2c3548479fe554ebcc69755750f12247d96b54628d9e689c3d"
+license = "CC0-1.0"
+source = "https://freesound.org/people/Nox_Sound/sounds/530589/"
+author = "Nox_Sound"
+title = "Footsteps_Boots_Gritty_Ground_(Gravel).wav"
+[asset.clip]
+start = 2.125
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -4.1
+sha256 = "6085fbee6bdf02b16073881f7159a824a5ae652b8aeaa183066977c2dd9a49ec"
+
+[[asset]]
+id = "step_stone_2"
+from = "step_stone_1"
+[asset.clip]
+start = 3.305
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -3.5
+sha256 = "dcd7d4ea9929bbc2ec5fcc514f29e65e5c1175bfc97a30c775e1b599d6ca6c53"
+
+[[asset]]
+id = "step_stone_3"
+from = "step_stone_1"
+[asset.clip]
+start = 4.225
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -3.9
+sha256 = "00bd4ddfa1697a005d9e9e6743beb92971c25a9e53f323a672b4fdb3f2d9d1ce"
+
+[[asset]]
+id = "step_stone_4"
+from = "step_stone_1"
+[asset.clip]
+start = 6.33
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -2.9
+sha256 = "c38d7feab16139c995f4723b94396b8baa84bf65188331df4287086002b51abd"
+
+[[asset]]
+id = "step_stone_5"
+from = "step_stone_1"
+[asset.clip]
+start = 9.39
+length = 0.5
+fade_in = 0.005
+fade_out = 0.15
+peak_db = -4.4
+sha256 = "6f22cf3135ebcd62439807d4ecfa312e93ea268bdbeeda9b24f87ab8ba364016"

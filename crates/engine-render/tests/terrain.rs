@@ -88,6 +88,7 @@ fn layer(color: [f32; 3], mask: Option<String>) -> TerrainLayer {
         tile: 2.0,
         mask,
         height_blend: 0.0,
+        surface: None,
     }
 }
 

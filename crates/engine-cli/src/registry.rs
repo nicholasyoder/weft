@@ -5,8 +5,8 @@
 //! registrations (see `crate::game` and ADR-0029).
 
 use engine_anim::{
-    animation_step, AnimationEvents, Animator, AttachedTo, FootIk, JointPalette, MovedBy, PosedBy,
-    RootMotion, StateMachine,
+    animation_step, footsteps_step, AnimationEvents, Animator, AttachedTo, FootIk, Footsteps,
+    JointPalette, MovedBy, PosedBy, RootMotion, StateMachine,
 };
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
@@ -130,6 +130,10 @@ impl Named for StateMachine {
 impl Named for AnimationEvents {
     const NAME: &'static str = "AnimationEvents";
 }
+/// A figure's footsteps, by the ground it's on (ADR-0101).
+impl Named for Footsteps {
+    const NAME: &'static str = "Footsteps";
+}
 /// Analytical 2-bone foot IK on terrain (ADR-0095).
 impl Named for FootIk {
     const NAME: &'static str = "FootIk";
@@ -226,6 +230,7 @@ pub fn components() -> ComponentRegistry {
         load::<AnimationEvents>,
         dump::<AnimationEvents>,
     );
+    registry.register("Footsteps", load::<Footsteps>, dump::<Footsteps>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
     registry.register("AudioSpatial", load::<AudioSpatial>, dump::<AudioSpatial>);
@@ -278,6 +283,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("ThirdPersonCamera", &["Transform", "Camera"]);
     registry.require("Locomotion", &["Animator"]);
     registry.require("StateMachine", &["Animator"]);
+    registry.require("Footsteps", &["Animator", "Transform"]);
     // Both would choose the Animator's clip (ADR-0100).
     registry.exclude("StateMachine", &["Locomotion", "Scatter"]);
     // Two controllers on one body would both move it (PHYSICS_POSE_CONFLICT
@@ -358,6 +364,7 @@ pub fn systems() -> SystemRegistry {
     // Bodies registered before any system runs (ADR-0080).
     registry.tick_start("physics", physics_sync);
     registry.register("animation", animation_step);
+    registry.register("footsteps", footsteps_step);
     registry.register("audio", audio_step);
     registry.register("particles", particles_step);
     registry.register("first_person", first_person_system);

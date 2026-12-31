@@ -2,9 +2,11 @@
 //! walk and run in one stride, jumps with the legs let go of the ground,
 //! and each foot heard as it comes down.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
-use engine_anim::{AnimationEvents, Animator, FootIk, StateMachine};
+use engine_anim::{AnimationEvents, Animator, FootIk, Footstep, Footsteps, StateMachine};
 use engine_controller::ThirdPerson;
 use engine_core::sim::Sim;
 use engine_core::{Input, JointPalette, KeyCode, Transform};
@@ -14,22 +16,13 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The scene's `FootIk` toes (left, right).
 const TOES: [usize; 2] = [12, 13];
 
-/// A store holding the ground's heightmap and the fixture's clips, made
+/// A store holding what the scene's simulation reads, made
 /// once per test binary.
 fn store() -> &'static Path {
     static STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     STORE.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("hiker-gaits-store-{}", std::process::id()));
-        let store = engine_assets::AssetStore::new(&dir);
-        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
-        engine_assets::import_heightmap(&png, &store).unwrap();
-        for shard in std::fs::read_dir(Path::new(ROOT).join("tests/fixtures/store")).unwrap() {
-            for blob in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-                store
-                    .put(&std::fs::read(blob.unwrap().path()).unwrap())
-                    .unwrap();
-            }
-        }
+        support::fill_store(&dir);
         dir
     })
 }
@@ -246,4 +239,94 @@ fn a_jump_lets_the_legs_go_and_lands_on_them() {
             });
         }
     });
+}
+
+/// The trail's painted ground on the CPU (ADR-0101), at points read off the
+/// generator's own masks: well inside each layer, with nothing over it.
+#[test]
+fn the_ground_is_what_the_trail_is_painted_with() {
+    let scene = Path::new(ROOT).join("scenes/hiker.toml");
+    let mut sim = hiker::game()
+        .build_sim(engine_cli::SimSource::Scene(scene), 1, store())
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    for (surface, points) in [
+        ("leaves", [(-81.8, -154.8), (-32.2, -134.6), (82.2, -108.4)]),
+        ("needles", [(129.6, 117.2), (-58.9, 49.5), (117.8, -161.2)]),
+        ("dirt", [(9.7, -70.9), (-2.1, -86.9), (-6.4, 152.6)]),
+        ("stone", [(-19.6, -41.0), (-35.8, -12.3), (-72.5, -30.2)]),
+    ] {
+        for (x, z) in points {
+            let ground = engine_physics::ground_at(&sim.world, &mut sim.resources, x, z)
+                .unwrap()
+                .unwrap();
+            assert_eq!(ground.surface.as_deref(), Some(surface), "at {x}, {z}");
+            assert!(ground.weights[ground.layer] > 0.9, "{ground:?}");
+        }
+    }
+}
+
+/// Walked, run and jumped up the trail: every foot that comes down is heard
+/// once, that tick, at that foot, of the ground there; a run louder than a
+/// walk, a landing once, and nothing in the air.
+#[test]
+fn each_step_is_heard_where_it_falls_of_the_ground_it_falls_on() {
+    let scene = Path::new(ROOT).join("scenes/hiker.toml");
+    let mut sim = hiker::game()
+        .build_sim(engine_cli::SimSource::Scene(scene), 1, store())
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut heard: Vec<Footstep> = vec![];
+    let (mut fired, mut played) = (0, 0);
+    for tick in 0..540u64 {
+        let mut input = Input::default();
+        input.set_held(KeyCode::W, tick >= 20);
+        input.set_held(KeyCode::LeftShift, tick >= 200);
+        input.set_held(KeyCode::Space, (420..424).contains(&tick));
+        sim.resources.insert(input);
+        sim.step().unwrap();
+        let clips: usize = sim
+            .world
+            .query::<&engine_audio::SoundsPlayed>()
+            .iter()
+            .filter(|(e, _)| sim.world.get::<&Footsteps>(*e).is_ok())
+            .map(|(_, s)| s.clips.len())
+            .sum();
+        played += clips;
+        let events = the::<AnimationEvents>(&sim).fired;
+        let last = the::<Footsteps>(&sim).last.filter(|l| l.tick == tick);
+        assert_eq!(clips, usize::from(last.is_some()), "at {tick}");
+        let Some(step) = last else {
+            continue;
+        };
+        assert!(!the::<FootIk>(&sim).airborne);
+        let toes = toes(&sim);
+        if step.event == "landing" {
+            let between = (toes[0].0 + toes[1].0) / 2.0;
+            assert!(step.position.distance(between) < 1e-4);
+        } else {
+            fired += events.len();
+            let foot = usize::from(step.event == "foot_down_right");
+            assert_eq!(events[0].name, step.event);
+            assert!(step.position.distance(toes[foot].0) < 1e-4, "{step:?}");
+        }
+        let (x, z) = (step.position.x, step.position.z);
+        let ground = engine_physics::ground_at(&sim.world, &mut sim.resources, x, z)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ground.surface.as_ref(), Some(&step.surface), "{step:?}");
+        heard.push(step);
+    }
+    assert_eq!(played, heard.len());
+    assert_eq!(heard.iter().filter(|s| s.event == "landing").count(), 1);
+    assert_eq!(fired, heard.len() - 1);
+    assert!(heard.len() >= 14, "{heard:?}");
+    let surfaces: std::collections::BTreeSet<&str> =
+        heard.iter().map(|s| s.surface.as_str()).collect();
+    assert!(surfaces.contains("dirt") && surfaces.contains("leaves"));
+    let mean = |from: u64, to: u64| {
+        let steps = heard.iter().filter(|s| (from..to).contains(&s.tick));
+        let volumes: Vec<f32> = steps.map(|s| s.volume).collect();
+        volumes.iter().sum::<f32>() / volumes.len() as f32
+    };
+    let (walk, run) = (mean(100, 200), mean(280, 420));
+    assert!(run > walk * 1.3, "walk {walk}, run {run}");
 }

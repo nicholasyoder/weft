@@ -202,10 +202,10 @@ COVER_SEED = SEED + 1    # its own stream, so the wood above is unchanged
 # boulders; the trail is worn to packed earth and small stones down its
 # middle.
 LAYERS = [
-    ("forest_leaves_04", 1.5, None, 0.5, None),
-    ("forrest_ground_03", 2.0, "needles", 0.3, [0.72, 0.64, 0.56]),
-    ("rocky_trail", 2.0, "rocky", 0.7, [0.85, 0.82, 0.78]),
-    ("forest_ground_04", 3.15, "path", 0.5, None),
+    ("forest_leaves_04", 1.5, None, 0.5, None, "leaves"),
+    ("forrest_ground_03", 2.0, "needles", 0.3, [0.72, 0.64, 0.56], "needles"),
+    ("rocky_trail", 2.0, "rocky", 0.7, [0.85, 0.82, 0.78], "stone"),
+    ("forest_ground_04", 3.15, "path", 0.5, None, "dirt"),
 ]
 # How much the terrain's slow brightness and warmth drift breaks up the
 # layers' tiling (Terrain.macro_variation).
@@ -831,7 +831,7 @@ def main():
         write_png(path, pixels, 8)
         mask_hashes[name] = engine_import(args.engine, args.assets_dir, path)["texture_hash"]
     layers = []
-    for texture_set, tile, mask, height_blend, tint in LAYERS:
+    for texture_set, tile, mask, height_blend, tint, surface in LAYERS:
         folder = os.path.join(CACHE, texture_set, "1k")
         maps = {
             key: engine_import(args.engine, args.assets_dir,
@@ -843,6 +843,7 @@ def main():
             layer.update(color=tint)
         if mask:
             layer.update(mask=mask_hashes[mask], height_blend=height_blend)
+        layer.update(surface=surface)
         layers.append((texture_set, layer))
 
     L = [
