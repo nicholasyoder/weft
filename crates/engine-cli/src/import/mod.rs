@@ -25,6 +25,10 @@ pub struct ImportResult {
     pub font_hash: Option<String>,
     pub skin_hashes: Vec<String>,
     pub skeleton_hash: Option<String>,
+    /// The skeleton's joints' names (ADR-0098), in its order (`null` for
+    /// one the file doesn't name): what `AttachedTo` names a joint by, and
+    /// a joint's index in `FootIk`.
+    pub joints: Vec<Option<String>>,
     pub clip_hash: Option<String>,
     /// Every clip a glTF's animations became, `clip_hash` first
     /// (ADR-0061): `{name, hash, duration, root_motion}`.
@@ -55,6 +59,7 @@ impl ImportResult {
             "font_hash": self.font_hash,
             "skin_hashes": self.skin_hashes,
             "skeleton_hash": self.skeleton_hash,
+            "joints": self.joints,
             "clip_hash": self.clip_hash,
             "clips": self.clips,
             "audio_hash": self.audio_hash,
@@ -416,6 +421,7 @@ pub fn import_asset_with(
                     .filter_map(|p| p.skin_hash.clone())
                     .collect(),
                 skeleton_hash: imported.skeleton_hash.clone(),
+                joints: imported.joints.clone(),
                 clip_hash: imported.clip_hash.clone(),
                 clips: imported
                     .clips

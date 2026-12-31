@@ -228,6 +228,7 @@ mod tests {
     fn moving_root_skeleton_and_clip() -> (Skeleton, AnimationClip) {
         let skeleton = Skeleton {
             joints: vec![Joint {
+                name: None,
                 parent: None,
                 inverse_bind_matrix: identity_mat4(),
                 local_rest_transform: identity_trs(),
@@ -278,6 +279,7 @@ mod tests {
     fn a_joint_with_no_track_falls_back_to_its_rest_pose() {
         let skeleton = Skeleton {
             joints: vec![Joint {
+                name: None,
                 parent: None,
                 inverse_bind_matrix: identity_mat4(),
                 local_rest_transform: engine_assets::skeleton::Trs {
@@ -301,6 +303,7 @@ mod tests {
         let skeleton = Skeleton {
             joints: vec![
                 Joint {
+                    name: None,
                     parent: None,
                     inverse_bind_matrix: identity_mat4(),
                     local_rest_transform: engine_assets::skeleton::Trs {
@@ -309,6 +312,7 @@ mod tests {
                     },
                 },
                 Joint {
+                    name: None,
                     parent: Some(0),
                     inverse_bind_matrix: identity_mat4(),
                     local_rest_transform: engine_assets::skeleton::Trs {

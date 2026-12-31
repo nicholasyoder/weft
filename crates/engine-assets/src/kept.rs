@@ -135,6 +135,7 @@ mod tests {
                 let translation = Vec3::new(0.013 * f.cos(), up, 0.009 * f.sin());
                 world *= Mat4::from_rotation_translation(rotation, translation);
                 Joint {
+                    name: None,
                     parent: (j > 0).then(|| j as u16 - 1),
                     inverse_bind_matrix: world.inverse().to_cols_array_2d(),
                     local_rest_transform: Trs {
@@ -285,6 +286,21 @@ mod tests {
         let mut longer = skeleton.clone();
         longer.joints[9].local_rest_transform.translation[1] += 1e-4;
         assert!(kept.skeleton(&longer).unwrap() != skeleton_bytes);
+        // Names are kept too (ADR-0098): the nameless skeleton of an import
+        // from before them doesn't stand in for the same one named, nor
+        // does another name.
+        let mut named = skeleton.clone();
+        named.joints[9].name = Some("spine".to_string());
+        let named_bytes = kept.skeleton(&named).unwrap();
+        assert!(named_bytes != skeleton_bytes);
+        assert_eq!(
+            skeleton::decode(&named_bytes).unwrap().joints[9].name(),
+            Some("spine")
+        );
+        let (kept_named, _, _) = keep(&named, &clip);
+        assert!(kept_named.skeleton(&named).unwrap() == named_bytes);
+        named.joints[9].name = Some("chest".to_string());
+        assert!(kept_named.skeleton(&named).unwrap() != named_bytes);
         let mut reparented = skeleton.clone();
         reparented.joints[9].parent = Some(2);
         assert!(kept.skeleton(&reparented).unwrap() != skeleton_bytes);

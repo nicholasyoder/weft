@@ -345,3 +345,135 @@ fn bad_animators_and_poses_fail_loudly() {
     assert_eq!(error["context"]["component"], "PosedBy", "{error}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `AttachedTo` (ADR-0098): a rigid mesh on a joint of the character, as a
+/// part of its prefab, which leaves out the animator for the expansion to
+/// name. It's on the forearm as the clip turns it, in the same dump.
+#[test]
+fn a_part_is_held_by_a_joint_by_name() {
+    let dir = scratch_dir("attached");
+    let json = import(&dir, &["--prefab", "rig"]);
+    assert_eq!(json["joints"], serde_json::json!(["root", "forearm"]));
+    let fragment = json["fragment"].as_str().unwrap();
+    let scene = |attached: &str, extra: &str| {
+        format!(
+            "{fragment}\n[[prefab.rig.part]]\nname = \"lamp\"\n\
+             components.MeshRef = {{ mesh = \"cube\" }}\n\
+             components.Material = {{ color = [1, 1, 1] }}\n\
+             components.AttachedTo = {{ {attached} }}\n{extra}\n\
+             [[entity]]\nname = \"rig\"\nprefab = \"rig\"\n\
+             components.Transform = {{ position = [1.0, 0.0, 0.0] }}\n\n\
+             [[system]]\nname = \"animation\"\n"
+        )
+    };
+    let offset = "offset = { position = [0.0, 1.0, 0.0], scale = [0.5, 0.5, 0.5] }";
+    let held = scene(&format!("joint = \"forearm\", {offset}"), "");
+    let world = ok_json(inspect(&dir, &held, "30"));
+    let lamp = named(&world, "rig/lamp");
+    assert_eq!(lamp["AttachedTo"]["animator"], "rig/body");
+    assert!(lamp.get("Animator").is_none() && lamp.get("PosedBy").is_none());
+    // The forearm is at (1, 1, 0), 45 degrees about Z: a metre along its y.
+    let near = |value: &Value, want: [f64; 4]| {
+        let got: Vec<f64> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3),
+            "{got:?}"
+        );
+    };
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let transform = &lamp["Transform"];
+    near(&transform["position"], [1.0 - half, 1.0 + half, 0.0, 0.0]);
+    let eighth = std::f64::consts::FRAC_PI_8;
+    near(
+        &transform["rotation"],
+        [0.0, 0.0, eighth.sin(), eighth.cos()],
+    );
+    near(&transform["scale"], [0.5, 0.5, 0.5, 0.0]);
+    let test = ok_json(engine(
+        &dir,
+        &[
+            "test",
+            "--scene",
+            "scene.toml",
+            "--ticks",
+            "30",
+            "--assets-dir",
+            "assets",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(test["status"], "pass");
+
+    // A joint the skeleton hasn't, and an animator the scene hasn't.
+    let fail = |attached: &str, extra: &str, code: &str, needle: &str| {
+        let error = error_of(&inspect(&dir, &scene(attached, extra), "1"));
+        assert_eq!(error["code"], code, "{error}");
+        assert_eq!(error["context"]["entity"], "rig/lamp", "{error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(needle),
+            "{error}"
+        );
+    };
+    let names = "no joint named 'hand' (joints: root, forearm)";
+    fail("joint = \"hand\"", "", "ANIMATION_UNKNOWN_JOINT", names);
+    let nobody = "joint = \"root\", animator = \"nobody\"";
+    fail(nobody, "", "ANIMATION_UNKNOWN_ANIMATOR", "'nobody'");
+    fail("offset = {}", "", "SCENE_COMPONENT_ERROR", "joint");
+    let body = "components.RigidBody = { body_type = \"fixed\" }\n\
+                components.Collider = { shape = { kind = \"sphere\", radius = 1.0 } }";
+    fail(
+        "joint = \"root\"",
+        body,
+        "SCENE_COMPONENT_CONFLICT",
+        "AttachedTo",
+    );
+
+    // A script moving it to a joint there isn't.
+    std::fs::write(
+        dir.join("drop.lua"),
+        "function on_tick(c) return { AttachedTo = { joint = \"\" } } end\n",
+    )
+    .unwrap();
+    let script = "components.Script = { path = \"drop.lua\", function = \"on_tick\" }";
+    let error = error_of(&inspect(&dir, &scene("joint = \"root\"", script), "2"));
+    assert_eq!(error["code"], "SCRIPT_COMPONENT_ERROR", "{error}");
+
+    // Without a Transform there's nothing to place.
+    let bare = "[[entity]]\nname = \"lamp\"\n\
+                components.AttachedTo = { animator = \"rig/body\", joint = \"root\" }\n";
+    let error = error_of(&inspect(&dir, bare, "1"));
+    assert_eq!(error["code"], "SCENE_MISSING_COMPONENT", "{error}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A skeleton stored without joint names says so (ADR-0098).
+#[test]
+fn a_nameless_skeleton_says_to_import_it_again() {
+    let dir = scratch_dir("nameless");
+    let json = import(&dir, &["--prefab", "rig"]);
+    let store = engine_assets::AssetStore::new(dir.join("assets"));
+    let hash = json["skeleton_hash"].as_str().unwrap();
+    let mut skeleton = engine_assets::skeleton::decode(&store.get(hash).unwrap()).unwrap();
+    skeleton.joints.iter_mut().for_each(|j| j.name = None);
+    let old = store
+        .put(&engine_assets::skeleton::encode(&skeleton).unwrap())
+        .unwrap();
+    let scene = format!(
+        "{}\n[[entity]]\nname = \"rig\"\nprefab = \"rig\"\ncomponents.Transform = {{}}\n\n\
+         [[entity]]\nname = \"lamp\"\ncomponents.Transform = {{}}\n\
+         components.AttachedTo = {{ animator = \"rig/body\", joint = \"forearm\" }}\n\n\
+         [[system]]\nname = \"animation\"\n",
+        json["fragment"].as_str().unwrap().replace(hash, &old)
+    );
+    let error = error_of(&inspect(&dir, &scene, "1"));
+    assert_eq!(error["code"], "ANIMATION_UNKNOWN_JOINT", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("without joint names") && message.contains("import it again"));
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -60,6 +60,7 @@ fn fixture(fade: f32) -> Fixture {
     let store = AssetStore::new(&dir);
     let skeleton = Skeleton {
         joints: vec![Joint {
+            name: None,
             parent: None,
             inverse_bind_matrix: identity(),
             local_rest_transform: Trs {

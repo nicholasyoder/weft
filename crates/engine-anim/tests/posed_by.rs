@@ -21,6 +21,7 @@ fn store(name: &str) -> (PathBuf, String, BTreeMap<String, String>) {
     let store = AssetStore::new(&dir);
     let skeleton = Skeleton {
         joints: vec![Joint {
+            name: None,
             parent: None,
             inverse_bind_matrix: Mat4::IDENTITY.to_cols_array_2d(),
             local_rest_transform: Trs {

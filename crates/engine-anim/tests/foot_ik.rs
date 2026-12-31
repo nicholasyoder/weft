@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use engine_anim::{animation_step, Animator, FootIk, FootIkLeg, JointPalette, PosedBy};
+use engine_anim::{animation_step, Animator, AttachedTo, FootIk, FootIkLeg, JointPalette, PosedBy};
 use engine_assets::animation::AnimationClip;
 use engine_assets::skeleton::{Joint, Skeleton, Trs};
 use engine_assets::AssetStore;
@@ -30,6 +30,7 @@ fn trs(t: [f32; 3]) -> Trs {
 /// mimic mid-stride double support on a slope.
 fn stride_skeleton() -> Skeleton {
     let j = |parent, t| Joint {
+        name: None,
         parent,
         inverse_bind_matrix: Mat4::IDENTITY.to_cols_array_2d(),
         local_rest_transform: trs(t),
@@ -48,6 +49,8 @@ fn stride_skeleton() -> Skeleton {
             j(Some(8), [0.0, -0.10, 0.12]),  // 9: R toe at z=-0.23, y=0.00
         ],
     };
+    s.joints[1].name = Some("pelvis".into());
+    s.joints[4].name = Some("ankle".into());
     // Fill proper inverse bind matrices so skinning matrices reflect world poses.
     let mut world = Vec::with_capacity(s.joints.len());
     for joint in &s.joints {
@@ -187,6 +190,21 @@ fn foot_ik_plants_both_feet_on_28_percent_slope_lowers_pelvis_and_settles_identi
             animator: "hero/body".into(),
         },
     ));
+    // Held by the pelvis, 0.2 m behind it, and by the uphill ankle
+    // (ADR-0098): both are moved by the IK.
+    let hold = |joint: &str, offset| {
+        (
+            Transform::default(),
+            AttachedTo {
+                animator: "hero/body".into(),
+                joint: joint.into(),
+                offset: Transform::from_position(offset),
+            },
+        )
+    };
+    let behind = Vec3::new(0.0, 0.0, -0.2);
+    let pack = sim.world.spawn(hold("pelvis", behind));
+    let bell = sim.world.spawn(hold("ankle", Vec3::ZERO));
 
     // Tick 1: snaps pelvis_offset immediately and plants both feet.
     sim.step().unwrap();
@@ -203,6 +221,16 @@ fn foot_ik_plants_both_feet_on_28_percent_slope_lowers_pelvis_and_settles_identi
         pelvis_drop < -0.08 && pelvis_drop > -0.14,
         "expected pelvis drop ~-0.095 m on 28% slope, got {pelvis_drop}"
     );
+
+    // What it holds is on the pose as the IK left it, the same tick.
+    let at = |e| sim.world.get::<&Transform>(e).unwrap().position;
+    let figure = *sim.world.get::<&Transform>(character).unwrap();
+    let pelvis = joint_world(figure, &palette1, &rest, 1);
+    assert!((pelvis.y - (0.90 + pelvis_drop)).abs() < 1e-5, "{pelvis}");
+    assert!(at(pack).distance(pelvis + behind) < 1e-5, "{}", at(pack));
+    let ankle = joint_world(figure, &palette1, &rest, 4);
+    assert!(at(bell).distance(ankle) < 1e-5, "{} {ankle}", at(bell));
+    assert!((ankle.y - 0.10).abs() > 0.02, "the IK moved it: {ankle}");
 
     let t = *sim.world.get::<&Transform>(character).unwrap();
     for (label, toe_idx) in [("uphill L toe", 5), ("downhill R toe", 9)] {

@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M2 signed off on 2026-12-31 after the user's play-test of the release build. M0 was signed off on 2026-12-10, M1 on 2026-12-30. M3 is next, proposed: its scope is still to be agreed.
+**Now:** M2 signed off on 2026-12-31 after the user's play-test of the release build. M0 was signed off on 2026-12-10, M1 on 2026-12-30. M3 is under way: its engine work started on 2026-12-31, and its full scope is still to be agreed.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -65,11 +65,16 @@ Game-side: in phase 103 the four turn clips were named in the body's `Locomotion
 
 In phase 104 the hiker was imported once more, into the quantized form: 15 new hashes in `scenes/hiker.toml`, everything else unchanged. The skeleton and all 14 clips are 204 KB, committed as `tests/fixtures/store`. The tests now step the shipped scene itself, and rebuilding with another Blender keeps the hashes (`like` in `assets-src/rocketbox.toml`).
 
-### M3 — A hiker, not a mannequin (proposed)
+### M3 — A hiker, not a mannequin
 
 Behaviour: an animation state machine with layers and additive clips (looking around, breathing over any gait), synced walk–run blending and events (footsteps on the trail's ground, as sounds), something attached to a joint (a backpack or a pole), jumping and falling.
 
-Unblocked when (engine, provisional): state machine, layers, additive, sync groups and events (P4); attachment to a joint (P6).
+Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M3 blockers"):
+- [x] Attachment to a joint (P6) (phase 105, ADR-0098)
+- [ ] Layers and additive clips (P4) (phase 106)
+- [ ] State machine, sync groups and events (P4)
+
+Game-side: in phase 105 the hiker's skeleton was imported again with its joints' names, one new hash in the scene and the fixture store. What the hiker carries is still to be chosen, so the scene has nothing attached yet; `tests/walk.rs` puts a box on the spine and walks it.
 
 ### M4 — Close up and shipped (proposed)
 
@@ -88,7 +93,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P3 | M0 | Clips are referenced by hash. The import's fragment lists them by name in a comment, repeated once per part (14 lines × 3); the scene copies them into its own comment and into `Hiker`'s `idle`/`walk`/`run`. A re-export with new hashes means editing them by hand. | med | **closed** (engine [ADR-0087](../../docs/decisions/0087-one-animator-per-skeleton-and-clips-by-name.md); game 2026-12-10): `Animator.clips` holds the import's 14 clips by name, pasted from `engine import --prefab hiker`; `clip` and `Hiker`'s `idle`/`walk`/`run` are names |
 | P4 | M0 | Animation is one clip at a time and a two-way crossfade. No phase matching (walk → run starts the run from frame 0 whatever foot is down), no blend by speed between walk and run, no layers or additive clips, no state machine, no events (end of a clip, a foot down), so a start or stop clip can't hand over when it ends. | high | engine → state machine, layers, sync groups and events (hiker M3); phase-matched switching between loops is done (`Animator.sync`, phase 95), and the hiker hands a start or stop over by its length (`clip_info`); turns on the spot are chosen, chained and handed over the same way (phase 103, ADR-0096) |
 | P5 | M0 | No foot IK. On the trail's ~28% steepest slope, with a stride of ~0.7 m, the uphill foot of a stance sinks ~10 cm into the ground and the downhill one floats ~10 cm; the capsule's round bottom also stands ~1 cm high there. On the gentle start it's barely visible. | high | **closed** (phase 102, [ADR-0095](../../docs/decisions/0095-analytical-2-bone-foot-ik-on-terrain.md)): built-in `FootIk` component on `hiker/body` (`pelvis = 1`, left/right chains, `body = "player"`); on the +27.3% stretch uphill planted toe sink drops from -9.99 cm to -0.01 cm and downhill planted float from +13.53 cm to +2.79 cm |
-| P6 | M0 | Nothing attaches to a joint: no way to put a backpack on the spine, a hat on the head or a pole in the hand and have it follow the pose. | med | engine → attachments (hiker M3) |
+| P6 | M0 | Nothing attaches to a joint: no way to put a backpack on the spine, a hat on the head or a pole in the hand and have it follow the pose. | med | **closed** in the engine (phase 105, [ADR-0098](../../docs/decisions/0098-joint-names-and-attachment-to-a-joint.md)): `AttachedTo { joint = "Bip01 Spine2", offset }` holds a rigid mesh, a light or a sound to a joint by name, after foot IK on the same tick. Game: what to carry (M3) |
 | P7 | M0 | No skinned levels of detail (`--lod` skips skinned parts), and textures go into the store at their source size: seven 2,048² maps, 37.8 MB of PNG in the store and ~150 MB of uncompressed RGBA8 on the GPU with mips, for a 7,836-triangle character usually 5 m away. The meshes themselves are 72 KB. | med | engine → skinned LOD, texture size at import (hiker M4) |
 | P8 | M0 | The hair is alpha-tested cards, and up close the crown shows dark flecks along the cards' edges ([`m0-close`](screenshots/2026-12-09-m0-close.jpg)): no alpha-to-coverage, no hair shading. | med | engine → hair cards (hiker M4) |
 | P9 | M0 | There's no third-person controller or camera in the engine, only first person (ADR-0046). The sandbox has its own third-person code (`games/sandbox/src/camera_follow.rs`, `player_control.rs`), and the hiker now has a third, built around `FirstPerson`. | high | engine → a third-person controller and camera (hiker M1); **closed** 2026-12-30 (phase 97, ADR-0090): `ThirdPerson`, `Locomotion` and `ThirdPersonCamera` in `engine-controller`; the sandbox's and the hiker's copies deleted |

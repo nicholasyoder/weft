@@ -794,6 +794,7 @@ mod tests {
     fn root_at(translation: [f32; 3]) -> Skeleton {
         Skeleton {
             joints: vec![Joint {
+                name: None,
                 parent: None,
                 inverse_bind_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
                 local_rest_transform: Trs {

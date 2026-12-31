@@ -895,6 +895,7 @@ mod tests {
     /// 8: R ankle (-0.10, 0.10, 0), 9: R toe (-0.10, 0.00, +0.14)
     fn biped_skeleton(knee_z_offset: f32) -> Skeleton {
         let j = |parent, t| Joint {
+            name: None,
             parent,
             inverse_bind_matrix: identity_mat(),
             local_rest_transform: trs(t),

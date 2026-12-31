@@ -25,7 +25,7 @@ const RECORDING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/recordings/walk.to
 /// round after it.
 const TURNING: std::ops::Range<u64> = 100..170;
 const TURN_TICKS: u64 = 30;
-const SKELETON: &str = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2";
+const SKELETON: &str = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b";
 
 /// A store holding the ground's heightmap and the fixture's clips, made
 /// once per test binary.

@@ -20,7 +20,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/hiker.toml");
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store");
 const IDLE: &str = "ce0c989b539dca2a7e5c2c5657f8b8a4c8785c659e33687bc6b23c80387914c6";
-const SKELETON: &str = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2";
+const SKELETON: &str = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b";
 
 fn scratch() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

@@ -49,6 +49,11 @@ const ANIMATOR: &str = "Animator";
 /// `Animator`: the entity whose animator poses them.
 const POSED_BY: &str = "PosedBy";
 
+/// Holds an entity to a joint of an animator's skeleton (ADR-0098). In an
+/// animated placement it can leave out `animator`: the expansion names the
+/// entity it gave the placement's `Animator`.
+const ATTACHED_TO: &str = "AttachedTo";
+
 /// The components that belong to a placement rather than to one entity.
 fn placement(component: &str) -> bool {
     component == TRANSFORM
@@ -610,7 +615,8 @@ fn frame_placement(path: &str, frame: usize) -> String {
 /// `Animator` came from one placement (`animated`, per entity), the first
 /// with a skinned `MeshRef` (else the first) keeps it, and every other
 /// skinned one gets a `PosedBy` naming it instead (unless it names one
-/// itself). The rest just lose it.
+/// itself). The rest just lose it. An `AttachedTo` that doesn't name an
+/// animator gets that entity's name too (ADR-0098).
 fn one_animator_per_placement(expanded: &mut [Expanded], animated: &[Option<String>]) {
     let skinned = |e: &Expanded| {
         e.components
@@ -641,6 +647,11 @@ fn one_animator_per_placement(expanded: &mut [Expanded], animated: &[Option<Stri
             let posed = skinned(&expanded[i]);
             let components = &mut expanded[i].components;
             components.remove(ANIMATOR);
+            if let Some(Value::Object(attached)) = components.get_mut(ATTACHED_TO) {
+                attached
+                    .entry("animator")
+                    .or_insert_with(|| leader_name.clone().into());
+            }
             if posed && !components.contains_key(POSED_BY) {
                 components.insert(
                     POSED_BY.to_string(),

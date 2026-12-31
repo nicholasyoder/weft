@@ -1,8 +1,10 @@
+pub mod attachment;
 pub mod components;
 pub mod foot_ik;
 pub mod sampling;
 pub mod system;
 
+pub use attachment::AttachedTo;
 pub use components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 pub use engine_assets::animation::GroundMotion;
 pub use engine_core::JointPalette;

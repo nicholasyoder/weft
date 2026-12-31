@@ -136,3 +136,15 @@ Part of the [build log](README.md).
 - CI now steps the shipped scene itself: `cli.rs` without its copy whose idle was the walk, `walk.rs` running and stopping by the real clips, and `turns.rs`, no longer ignored, by the real turns. The bounds on planted toes, turns and foot IK are unchanged.
 - On a Quadro RTX 5000, the shipped `scenes/hiker.toml`: `turns.rs` and the windowed `play.rs` pass, `render --frames 30` takes 9.7 ms of GPU standing and 15.3 with `--moving`, and the recorded walk seen from the side at tick 112 is a whole figure with its feet on the ground.
 - Gate: full Lavapipe CI gate (`fmt`, `clippy -D warnings`, `nextest`, doc-tests, `pytest tools/asset-gen`) clean.
+
+## Phase 105 — Joint names, and attachment to a joint — **done** (2026-12-31)
+
+**Goal**: the first Hiker M3 blocker (*hiker P6*): something rigid held by a joint of the figure, by name, on the pose as foot IK leaves it. See [ADR-0098](../decisions/0098-joint-names-and-attachment-to-a-joint.md).
+
+- **Joint names** (`engine-assets` `skeleton.rs`, `gltf_import.rs`, `kept.rs`): each joint keeps its glTF node's name, stored as `weftskl2`; a nameless skeleton is still written as `weftskl1`, and every earlier form loads. `--like` compares names, so a nameless reference isn't kept over a named import. `engine import` lists them as `joints`. — **done**
+- **`AttachedTo`** (`engine-anim` `attachment.rs`, `system.rs`; `engine-cli` `registry.rs`; `engine-scene` `prefab.rs`): `animator`, `joint`, `offset`, written after IK on the same tick; a prefab's part leaves out the animator; `ANIMATION_UNKNOWN_JOINT`. — **done**
+- **The hiker's skeleton imported again**: one new hash, 3.3 KB from 2.8; meshes, skins, textures and clips unchanged. Nothing is attached in the shipped scene. — **done**
+
+**Definition of done**:
+- Tests: `engine-assets` (names round trip, none change nothing, truncated blobs, `a_change_is_stored_as_its_own` with names, lookup by name), `engine-anim` (`attachment.rs` units; `tests/foot_ik.rs`: a pack on the pelvis and a bell on an ankle the IK moved, the same tick), `engine-cli/tests/one_animator.rs` (a prefab part on a joint through the binary, determinism, every error, a nameless skeleton), `games/hiker/tests/walk.rs` (`a_box_on_the_spine_stays_on_the_back`: within a millimetre of the joint through a start, walk, turn and stop).
+- Seen on a Quadro RTX 5000: the box on the hiker's back standing from the side and mid-walk from behind.

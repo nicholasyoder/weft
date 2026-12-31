@@ -300,6 +300,9 @@ impl NodeTransform {
 pub struct ImportedAsset {
     pub parts: Vec<ImportedPart>,
     pub skeleton_hash: Option<String>,
+    /// The skeleton's joints' names (ADR-0098), in its order: a joint's
+    /// index is its place here. Empty without a skin.
+    pub joints: Vec<Option<String>>,
     /// The first of `clips`, the one `engine import`'s fragment plays.
     pub clip_hash: Option<String>,
     /// Every glTF animation, one clip each, in the file's order
@@ -375,6 +378,7 @@ pub fn import_gltf_with(
     // How many primitives each part's mesh has, by part, for naming.
     let mut primitive_counts = Vec::new();
     let mut skeleton_hash = None;
+    let mut joints = Vec::new();
     let mut clips = Vec::new();
     // The file's one skin's joint order, built (with its skeleton and
     // clips) at the first node that uses it and shared by every other: a
@@ -413,6 +417,7 @@ pub fn import_gltf_with(
             let ordering = JointOrdering::build(&document, skin);
             let skeleton = ordering.build_skeleton(skin, &buffers, &label)?;
             skeleton_hash = Some(store.put(&kept.skeleton(&skeleton)?)?);
+            joints = skeleton.joints.iter().map(|j| j.name.clone()).collect();
 
             let names = crate::naming::clip_names(&document);
             for (animation, name) in document.animations().zip(names) {
@@ -740,6 +745,7 @@ pub fn import_gltf_with(
     Ok(ImportedAsset {
         parts,
         skeleton_hash,
+        joints,
         clip_hash: clips.first().map(|c| c.hash.clone()),
         clips,
     })
@@ -1184,6 +1190,7 @@ impl JointOrdering {
                 scale = offset.scale(scale);
             }
             joints.push(Joint {
+                name: node.name().filter(|n| !n.is_empty()).map(str::to_string),
                 parent: self.parent_new[new_idx],
                 inverse_bind_matrix: inverse_bind_matrices[orig],
                 local_rest_transform: Trs {

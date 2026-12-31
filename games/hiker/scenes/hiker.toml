@@ -63,7 +63,7 @@ casts_shadow = true
 # body, next to the Animator: the third-person controller picks the idle,
 # the walk and run and their starts and stops from it, by name.
 [prefab.hiker.components.Animator]
-skeleton = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2"
+skeleton = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b"
 clip = "idle"
 root_motion = "controller"
 

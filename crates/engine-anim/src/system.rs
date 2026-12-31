@@ -10,6 +10,7 @@ use engine_core::{AssetsDir, JointPalette, Resources, Transform};
 use engine_physics::PhysicsState;
 use glam::Vec3;
 
+use crate::attachment::{self, AttachedTo};
 use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 use crate::foot_ik::{self, FootIk};
 use crate::sampling;
@@ -178,10 +179,15 @@ pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
 /// with the pose drawn ahead by it (`"controller"`) for a `MovedBy` body's
 /// controller to move by next tick. A clip stored without its ground
 /// motion is then `ANIMATION_NO_ROOT_MOTION`.
+///
+/// Last, once an animator's pose is final (after its [`FootIk`]), every
+/// [`AttachedTo`] entity on one of its joints is placed there (ADR-0098),
+/// so what a figure carries is on it the same tick.
 pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
+    let attached = attachments(args.world)?;
     if let Some(assets_dir) = args.resources.get::<AssetsDir>() {
         let store = AssetStore::new(assets_dir.0.clone());
-        sample_all(args.world, args.resources, &store, args.dt)?;
+        sample_all(args.world, args.resources, &store, args.dt, &attached)?;
     } else {
         // Nothing plays, so nothing moves: no `RootMotion` is left for a
         // body to keep moving by (ADR-0088).
@@ -207,6 +213,7 @@ fn sample_all(
     resources: &mut Resources,
     store: &AssetStore,
     dt: f32,
+    attached: &HashMap<hecs::Entity, Vec<(hecs::Entity, AttachedTo)>>,
 ) -> Result<(), SystemError> {
     let entities: Vec<hecs::Entity> = world
         .query::<&Animator>()
@@ -404,6 +411,30 @@ fn sample_all(
                 ik.pelvis_offset = new_pelvis;
                 set(world, entity, ik);
             }
+        }
+
+        for (held, to) in attached.get(&entity).into_iter().flatten() {
+            let joint = skeleton.joint_named(&to.joint).map_err(|why| {
+                let label = entity_label(world, *held);
+                SystemError::new(
+                    "ANIMATION_UNKNOWN_JOINT",
+                    format!(
+                        "entity {label}'s AttachedTo names joint '{}', but animator '{}''s \
+                         skeleton {why}",
+                        to.joint, to.animator
+                    ),
+                )
+                .with_entity(label)
+            })?;
+            let animator = world.get::<&Transform>(entity).map(|t| *t);
+            let was = world.get::<&Transform>(*held).map(|t| *t);
+            let placed = attachment::place(
+                &animator.unwrap_or_default(),
+                model_matrices[joint],
+                &to.offset,
+                was.unwrap_or_default().rotation,
+            );
+            set(world, *held, placed);
         }
 
         let matrices = sampling::with_inverse_binds(&skeleton, model_matrices);
@@ -609,7 +640,8 @@ fn animators_by_name(world: &hecs::World) -> HashMap<String, Option<hecs::Entity
     by_name
 }
 
-/// The animator `follower`'s `component` (`PosedBy`, `MovedBy`) names, or
+/// The animator `follower`'s `component` (`PosedBy`, `MovedBy`,
+/// `AttachedTo`) names, or
 /// `ANIMATION_UNKNOWN_ANIMATOR` naming the follower.
 fn animator_named(
     world: &hecs::World,
@@ -634,6 +666,27 @@ fn animator_named(
             .with_entity(label))
         }
     }
+}
+
+/// Every [`AttachedTo`] entity (ADR-0098), by the animator it names.
+fn attachments(
+    world: &hecs::World,
+) -> Result<HashMap<hecs::Entity, Vec<(hecs::Entity, AttachedTo)>>, SystemError> {
+    let held: Vec<(hecs::Entity, AttachedTo)> = world
+        .query::<&AttachedTo>()
+        .iter()
+        .map(|(entity, to)| (entity, to.clone()))
+        .collect();
+    let mut by_animator: HashMap<_, Vec<_>> = HashMap::new();
+    if held.is_empty() {
+        return Ok(by_animator);
+    }
+    let by_name = animators_by_name(world);
+    for (entity, to) in held {
+        let animator = animator_named(world, &by_name, &to.animator, entity, "AttachedTo")?;
+        by_animator.entry(animator).or_default().push((entity, to));
+    }
+    Ok(by_animator)
 }
 
 /// Every `PosedBy` entity takes its animator's `Transform` and
@@ -733,6 +786,7 @@ mod tests {
     #[test]
     fn a_skeleton_whose_parent_comes_after_its_child_is_rejected() {
         let joint = |parent| Joint {
+            name: None,
             parent,
             inverse_bind_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
             local_rest_transform: Trs {

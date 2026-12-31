@@ -430,6 +430,13 @@ fn importing_a_skinned_gltf_produces_skin_skeleton_and_clip_data() {
 
     let skeleton = skeleton::decode(&store.get(&skeleton_hash).unwrap()).unwrap();
     assert_eq!(skeleton.joints.len(), 2);
+    // Each joint keeps its node's name (ADR-0098).
+    let names: Vec<_> = skeleton.joints.iter().map(|j| j.name()).collect();
+    assert_eq!(names, [Some("root"), Some("forearm")]);
+    assert_eq!(
+        imported.joints,
+        [Some("root".to_string()), Some("forearm".to_string())]
+    );
     assert_eq!(skeleton.joints[0].parent, None);
     assert_eq!(skeleton.joints[1].parent, Some(0));
     assert_eq!(

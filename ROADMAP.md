@@ -55,7 +55,10 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [x] **Hiker M2 blockers** (signed off 2026-12-31; phases 100–104): a render from another viewpoint, a corner-safe step-up and character settings on the body, foot IK on terrain, turning on the spot by clips and about the planted foot, skeletons and clips quantized with hashes that survive a re-import. → ADR [0093](docs/decisions/0093-render-from-another-viewpoint.md)–[0097](docs/decisions/0097-skeletons-and-clips-quantized-and-kept-across-reimports.md)
 
-Next, if the hiker goes on, **Hiker M3** ([hiker](games/hiker/ROADMAP.md#m3--a-hiker-not-a-mannequin-proposed), proposed): an animation state machine with layers and additive clips, sync groups and events (*hiker P4*), and attachment to a joint (*hiker P6*). Not pulled in yet: its scope is the user's to confirm.
+- [ ] **Hiker M3 blockers** ([hiker](games/hiker/ROADMAP.md#m3--a-hiker-not-a-mannequin); started 2026-12-31, the milestone's full scope still the user's to confirm):
+  - [x] Joint names, and attachment to a joint (*hiker P6*; phase 105). → ADR [0098](docs/decisions/0098-joint-names-and-attachment-to-a-joint.md)
+  - [ ] Animation layers and additive clips (*hiker P4*; phase 106).
+  - [ ] An animation state machine, with sync groups and events (*hiker P4*).
 
 ### Not blocking a game milestone
 
@@ -126,7 +129,7 @@ Next, if the hiker goes on, **Hiker M3** ([hiker](games/hiker/ROADMAP.md#m3--a-h
 
 ## Gameplay & engine backlog
 
-- [ ] Animation state machines; multiple simultaneous clips (layers, additive), sync groups and events, attachment to a joint ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md); *hiker P4* M3, *P6* M3; root motion and phase-matched switching done in phase 95, foot IK on terrain done in phase 102). A crossfade between two clips exists (`Animator.fade`, [ADR-0061](docs/decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md)). An opt-in way to step a scene without its animation assets (`animation` reads clips from the store every tick, so headless commands fail without it; the alley's CI tests carry a fixture store for the rat, *alley P53*).
+- [ ] Animation state machines; multiple simultaneous clips (layers, additive), sync groups and events ([ADR-0015](docs/decisions/0015-animation-data-pipeline.md); *hiker P4*, M3, in Now; root motion and phase-matched switching done in phase 95, foot IK on terrain done in phase 102). A crossfade between two clips exists (`Animator.fade`, [ADR-0061](docs/decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md)). An opt-in way to step a scene without its animation assets (`animation` reads clips from the store every tick, so headless commands fail without it; the alley's CI tests carry a fixture store for the rat, *alley P53*).
 - [ ] Physics: velocity-based kinematic bodies; a named collision-layer registry; mesh/convex-hull and compound colliders, plus a collider rotation offset (*campsite P18, alley P40, P41*: compound colliders are for a moving body of several shapes, convex hulls for rounded props); profile the step with many fixed bodies, which costs ~0.35 µs per static collider a tick (*alley P42, trail P7*); an opt-in collider that scales with `Transform.scale`, so one prefab's collider fits every placement size (*campsite P20, alley P11*); joints/constraints ([ADR-0018](docs/decisions/0018-physics-gameplay-substrate.md)).
 - [ ] Per-tick costs: `physics_step` makes ~5 O(n) passes over every body a tick, sorting three times; animation sampling is O(joints × tracks) per entity, with a linear keyframe scan. [Review](docs/reviews/2026-12-05-engine-review.md#4-performance-on-the-per-frame-and-per-tick-paths) 4.7.
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.

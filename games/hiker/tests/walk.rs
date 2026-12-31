@@ -23,7 +23,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The walk clip's hash, in the fixture store.
 const WALK: &str = "b29097d5ef84472cac27fbaeb6c08152b64856a0f0a0744d3cf15f5a49f2b6ca";
 /// The skeleton's.
-const SKELETON: &str = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2";
+const SKELETON: &str = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b";
 
 /// A store holding the ground's heightmap and the fixture's clips, made
 /// once per test binary.
@@ -53,13 +53,16 @@ fn copy_fixture(to: &Path) {
 }
 
 fn load() -> Sim {
+    load_scene(&Path::new(ROOT).join("scenes/hiker.toml"))
+}
+
+fn load_scene(scene: &Path) -> Sim {
     let (components, systems) = hiker::registry();
-    let scene = Path::new(ROOT).join("scenes/hiker.toml");
-    let mut sim = engine_scene::load(&scene, 1, &components, &systems)
+    let mut sim = engine_scene::load(scene, 1, &components, &systems)
         .unwrap_or_else(|e| panic!("{e:?}"))
         .0;
     sim.resources.insert(AssetsDir(store().to_path_buf()));
-    engine_scene::settle_on_ground(&mut sim, &scene).unwrap_or_else(|e| panic!("{e:?}"));
+    engine_scene::settle_on_ground(&mut sim, scene).unwrap_or_else(|e| panic!("{e:?}"));
     // The body starts 1.5 cm over the trail, and stands from its first
     // tick (hiker P19).
     sim
@@ -707,4 +710,77 @@ fn foot_ik_plants_uphill_and_downhill_feet_on_the_steepest_slope() {
         pelvis_drop < -0.04,
         "expected pelvis to lower on 27% slope, got {pelvis_drop:.4} m"
     );
+}
+
+/// Something rigid on the hiker's back (ADR-0098, hiker P6): a box as a
+/// part of the prefab, held by the joint `Bip01 Spine2`, stays on it
+/// through a start, the walk, a turn and a stop, on the pose of the same
+/// tick, foot IK and all. The shipped scene has none yet, so this is it
+/// with one added.
+#[test]
+fn a_box_on_the_spine_stays_on_the_back() {
+    let scenes = Path::new(ROOT).join("scenes");
+    let hillside = format!("prefab_files = [{:?}]", scenes.join("hillside.toml"));
+    let pack = r#"[[prefab.hiker.part]]
+name = "pack"
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.55, 0.12, 0.05] }
+# Spine2's axes: x up the back, y out of the chest, z to the left.
+[prefab.hiker.part.components.AttachedTo]
+joint = "Bip01 Spine2"
+offset = { position = [0.02, -0.24, 0.0], scale = [0.46, 0.18, 0.3] }
+
+"#;
+    let before = "# The body the player moves";
+    let scene = std::fs::read_to_string(scenes.join("hiker.toml")).unwrap();
+    assert!(scene.contains(before));
+    let scene = scene
+        .replace("prefab_files = [\"hillside.toml\"]", &hillside)
+        .replacen(before, &format!("{pack}{before}"), 1);
+    let path = store().join("pack.toml");
+    std::fs::write(&path, scene).unwrap();
+    let mut sim = load_scene(&path);
+
+    let skeleton = engine_assets::AssetStore::new(store()).get(SKELETON);
+    let skeleton = engine_assets::skeleton::decode(&skeleton.unwrap()).unwrap();
+    let spine = skeleton.joint_named("Bip01 Spine2").unwrap();
+    let bound = Mat4::from_cols_array_2d(&skeleton.joints[spine].inverse_bind_matrix).inverse();
+    let mut tipped = 0.0f32;
+    for tick in 0..260 {
+        match tick {
+            20 => hold(&mut sim, &[KeyCode::W]),
+            110 => hold(&mut sim, &[KeyCode::W, KeyCode::A]),
+            170 => hold(&mut sim, &[]),
+            _ => {}
+        }
+        sim.step().unwrap();
+        let parts = parts(&sim);
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["hiker/body", "hiker/hair", "hiker/head", "hiker/pack"]
+        );
+        let (body, pack) = (&parts[0], &parts[3]);
+        assert!(pack.palette.is_none() && pack.posed_by.is_none());
+        let t = body.transform;
+        let figure = Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.position);
+        let palette = &body.palette.as_ref().unwrap().matrices;
+        let joint = figure * Mat4::from_cols_array_2d(&palette[spine]) * bound;
+        let want = joint.transform_point3(Vec3::new(0.02, -0.24, 0.0));
+        let at = pack.transform.position;
+        assert!(at.distance(want) < 1e-3, "tick {tick}: {at}, not {want}");
+        // Behind the figure and over its hips, whichever way it faces.
+        let from = at - t.position;
+        let back = -from.dot(heading(t.rotation));
+        assert!((0.1..0.45).contains(&back), "tick {tick}: {back} m behind");
+        assert!(
+            (1.0..1.45).contains(&from.y),
+            "tick {tick}: {} m up",
+            from.y
+        );
+        assert!(pack.transform.scale.distance(Vec3::new(0.46, 0.18, 0.3)) < 1e-3);
+        let up = pack.transform.rotation * Vec3::X;
+        tipped = tipped.max(up.angle_between(Vec3::Y).to_degrees());
+    }
+    assert!((1.0..25.0).contains(&tipped), "tipped {tipped} degrees");
 }

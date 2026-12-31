@@ -4,7 +4,9 @@
 //! exactly these; a game's `Game` starts from them and adds its own
 //! registrations (see `crate::game` and ADR-0029).
 
-use engine_anim::{animation_step, Animator, FootIk, JointPalette, MovedBy, PosedBy, RootMotion};
+use engine_anim::{
+    animation_step, Animator, AttachedTo, FootIk, JointPalette, MovedBy, PosedBy, RootMotion,
+};
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
     first_person_camera_system, first_person_system, third_person_camera_system,
@@ -113,6 +115,10 @@ impl Named for RootMotion {
 impl Named for MovedBy {
     const NAME: &'static str = "MovedBy";
 }
+/// An entity held by a joint of an `Animator`'s skeleton (ADR-0098).
+impl Named for AttachedTo {
+    const NAME: &'static str = "AttachedTo";
+}
 /// Analytical 2-bone foot IK on terrain (ADR-0095).
 impl Named for FootIk {
     const NAME: &'static str = "FootIk";
@@ -201,6 +207,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("PosedBy", load::<PosedBy>, dump::<PosedBy>);
     registry.register("RootMotion", load::<RootMotion>, dump::<RootMotion>);
     registry.register("MovedBy", load::<MovedBy>, dump::<MovedBy>);
+    registry.register("AttachedTo", load::<AttachedTo>, dump::<AttachedTo>);
     registry.register("FootIk", load::<FootIk>, dump::<FootIk>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
@@ -245,6 +252,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
+    registry.require("AttachedTo", &["Transform"]);
     // A controller moves a body by clips (ADR-0088, ADR-0090).
     registry.require("MovedBy", &["FirstPerson|ThirdPerson"]);
     registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
@@ -276,6 +284,23 @@ pub fn components() -> ComponentRegistry {
             "CharacterSettings",
         ],
     );
+    // An attached entity is placed on its joint every tick (ADR-0098), after
+    // physics and the sampling it follows: a body, a controller's camera
+    // or a pose of its own would each place it too.
+    registry.exclude(
+        "AttachedTo",
+        &[
+            "Animator",
+            "PosedBy",
+            "RigidBody",
+            "Collider",
+            "CharacterSettings",
+            "FirstPersonCamera",
+            "ThirdPersonCamera",
+            "Terrain",
+            "Grounded",
+        ],
+    );
     // A scatter draws its mesh at every placement (ADR-0078); these would
     // act once, at the entity, which a scene listing placements can't
     // mean. A script, a game's own component and `Grounded` (which
@@ -289,6 +314,7 @@ pub fn components() -> ComponentRegistry {
             "Animator",
             "FootIk",
             "PosedBy",
+            "AttachedTo",
             "Camera",
             "Light",
             "LightProbe",
