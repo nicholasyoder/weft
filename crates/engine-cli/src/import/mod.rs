@@ -40,6 +40,8 @@ pub struct ImportResult {
     /// along x and z.
     pub heightmap_hash: Option<String>,
     pub heightmap_samples: Option<[u32; 2]>,
+    /// The textures `max_texture_size` made smaller (ADR-0103).
+    pub resized_textures: Vec<ResizedTextureSummary>,
     /// One entry per glTF part, in the fragment's order. Empty for every
     /// other kind of file.
     pub parts: Vec<ImportedPartSummary>,
@@ -66,8 +68,28 @@ impl ImportResult {
             "environment_map_hash": self.environment_map_hash,
             "heightmap_hash": self.heightmap_hash,
             "heightmap_samples": self.heightmap_samples,
+            "resized_textures": self.resized_textures,
             "parts": self.parts,
         })
+    }
+}
+
+/// One texture an import made smaller (ADR-0103): its stored hash, and
+/// its width and height before and after.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ResizedTextureSummary {
+    pub hash: String,
+    pub from: [u32; 2],
+    pub to: [u32; 2],
+}
+
+impl From<engine_assets::ResizedTexture> for ResizedTextureSummary {
+    fn from(t: engine_assets::ResizedTexture) -> Self {
+        Self {
+            hash: t.hash,
+            from: t.from,
+            to: t.to,
+        }
     }
 }
 
@@ -177,6 +199,10 @@ pub struct ImpostorSummary {
 pub struct LodLevelSummary {
     pub mesh_hash: String,
     pub tangent_hash: Option<String>,
+    /// A skinned part's level's own joints and weights (ADR-0102); left
+    /// out for any other's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skin_hash: Option<String>,
     pub triangles: usize,
     /// `"prune"` (a subset of its small pieces, each scaled up) or
     /// `"simplify"` (edge collapse).
@@ -214,7 +240,7 @@ pub struct ImportOptions {
     /// node's own space (a kit's module at its own origin), its primitives
     /// as parts named after their materials.
     pub kit: bool,
-    /// Generate levels of detail for every unskinned part (ADR-0068): each
+    /// Generate levels of detail for every part (ADR-0068, ADR-0102): each
     /// part's `MeshRef.lod` in the fragment, and `lod` in its summary.
     pub lod: bool,
     /// Import an image as a terrain's heightmap (ADR-0070) rather than a
@@ -223,11 +249,23 @@ pub struct ImportOptions {
     /// An earlier import's store, whose skeleton and clips are kept where
     /// this import's are the same within a grid step (ADR-0097).
     pub like: Option<PathBuf>,
+    /// The most texels a stored texture may have on its longest side
+    /// (ADR-0103); for a glTF's textures or a loose image.
+    pub max_texture_size: Option<u32>,
 }
 
 impl ImportOptions {
-    fn is_default(&self) -> bool {
-        self.prefab.is_none() && !self.kit && !self.lod && !self.heightmap && self.like.is_none()
+    /// The options given that only a glTF takes.
+    fn gltf_only(&self) -> Vec<&'static str> {
+        [
+            self.prefab.as_ref().map(|_| "prefab"),
+            self.kit.then_some("kit"),
+            self.lod.then_some("lod"),
+            self.like.as_ref().map(|_| "like"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn validate(&self) -> Result<(), CliError> {
@@ -249,6 +287,12 @@ impl ImportOptions {
                 ));
             }
         }
+        if self.max_texture_size == Some(0) {
+            return Err(CliError::invalid_import_options(
+                "'max_texture_size' must be at least 1 texel",
+                serde_json::json!({ "options": ["max_texture_size"], "max_texture_size": 0 }),
+            ));
+        }
         Ok(())
     }
 }
@@ -259,7 +303,8 @@ impl ImportOptions {
 /// scene-text-file fragment for it. The one place import + fragment-
 /// formatting are joined, so both the `engine import` CLI command and
 /// `engine-mcp`'s `import` tool share this path (see ADR-0007). `options`
-/// only apply to a glTF file; given for anything else, they're an
+/// apply to a glTF file (`heightmap` to an image, `max_texture_size` to
+/// either); given for anything else, they're an
 /// `IMPORT_INVALID_OPTIONS` error rather than ignored.
 pub fn import_asset_with(
     input: &Path,
@@ -281,23 +326,16 @@ pub fn import_asset_with(
             extension.as_str(),
             "png" | "tif" | "tiff" | "bmp" | "tga" | "webp" | "gif" | "pgm" | "pnm"
         );
-        let gltf_options: Vec<&str> = [
-            options.prefab.as_ref().map(|_| "prefab"),
-            options.kit.then_some("kit"),
-            options.lod.then_some("lod"),
-            options.like.as_ref().map(|_| "like"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if !image || !gltf_options.is_empty() {
+        let mut others = options.gltf_only();
+        others.extend(options.max_texture_size.map(|_| "max_texture_size"));
+        if !image || !others.is_empty() {
             let mut given = vec!["heightmap"];
-            given.extend(gltf_options);
+            given.extend(others);
             return Err(CliError::invalid_import_options(
                 format!(
                     "'heightmap' reads a grayscale image (a 16-bit PNG, say) as a terrain's heights, alone; '{}' {}",
                     input.display(),
-                    if image { "was given glTF options too" } else { "isn't such an image" }
+                    if image { "was given other options too" } else { "isn't such an image" }
                 ),
                 serde_json::json!({
                     "options": given,
@@ -315,16 +353,13 @@ pub fn import_asset_with(
         });
     }
 
-    if !options.is_default() && !matches!(extension.as_str(), "gltf" | "glb") {
-        let given: Vec<&str> = [
-            options.prefab.as_ref().map(|_| "prefab"),
-            options.kit.then_some("kit"),
-            options.lod.then_some("lod"),
-            options.like.as_ref().map(|_| "like"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+    let gltf = matches!(extension.as_str(), "gltf" | "glb");
+    let image = matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp"
+    );
+    let given = options.gltf_only();
+    if !gltf && !given.is_empty() {
         return Err(CliError::invalid_import_options(
             format!(
                 "'prefab', 'kit', 'lod' and 'like' only apply to a glTF file, not '{}'",
@@ -332,6 +367,19 @@ pub fn import_asset_with(
             ),
             serde_json::json!({
                 "options": given,
+                "path": input.display().to_string(),
+            }),
+        ));
+    }
+
+    if options.max_texture_size.is_some() && !gltf && !image {
+        return Err(CliError::invalid_import_options(
+            format!(
+                "'max_texture_size' only applies to a glTF file's textures or an image, not '{}'",
+                input.display()
+            ),
+            serde_json::json!({
+                "options": ["max_texture_size"],
                 "path": input.display().to_string(),
             }),
         ));
@@ -351,6 +399,7 @@ pub fn import_asset_with(
                     space,
                     lod: options.lod,
                     like: options.like.as_deref(),
+                    max_texture_size: options.max_texture_size,
                 },
             )
             .map_err(|e| CliError::from_asset_error(&e))?;
@@ -386,6 +435,7 @@ pub fn import_asset_with(
                             .map(|l| LodLevelSummary {
                                 mesh_hash: l.mesh_hash.clone(),
                                 tangent_hash: l.tangent_hash.clone(),
+                                skin_hash: l.skin_hash.clone(),
                                 triangles: l.triangles,
                                 method: l.method.as_str(),
                                 error: l.error,
@@ -433,16 +483,24 @@ pub fn import_asset_with(
                         root_motion: c.root_motion.map(|m| ClipRootMotion::of(m, c.duration)),
                     })
                     .collect(),
+                resized_textures: imported
+                    .resized_textures
+                    .iter()
+                    .cloned()
+                    .map(Into::into)
+                    .collect(),
                 parts,
                 ..Default::default()
             })
         }
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" => {
-            let hash = engine_assets::import_texture(input, &store)
-                .map_err(|e| CliError::from_asset_error(&e))?;
+        _ if image => {
+            let (hash, resized) =
+                engine_assets::import_texture_with(input, &store, options.max_texture_size)
+                    .map_err(|e| CliError::from_asset_error(&e))?;
             Ok(ImportResult {
                 fragment: fragment::texture_fragment(&hash),
                 texture_hash: Some(hash),
+                resized_textures: resized.into_iter().map(Into::into).collect(),
                 ..Default::default()
             })
         }

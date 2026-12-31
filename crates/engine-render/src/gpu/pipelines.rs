@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use super::probes::build_capture_pipeline;
-use super::resources::SharedResources;
+use super::resources::{live_skinned, SharedResources};
 use super::timing::Section;
 use super::uniforms::ParticleInstance;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
 use crate::batch::{Classes, DrawKey, FrameDraws};
-use crate::components::{AlphaMode, MeshKind};
+use crate::components::AlphaMode;
 use crate::drawables::{Drawable, DrawableCache, Prepared};
 use crate::mesh::{SkinnedVertex, Vertex};
 use crate::sway::sway_vertex_layout;
@@ -74,7 +74,7 @@ struct MeshPipelineKey {
     /// A double-sided material's (ADR-0049): no culling.
     two_sided: bool,
     /// A level of detail while it crossfades (ADR-0068): a dithered
-    /// fragment entry point. Never skinned.
+    /// fragment entry point.
     faded: bool,
     /// A `Sway`'s mesh while the scene has wind (ADR-0082): built with
     /// the shaders' `WIND` override. Never skinned.
@@ -107,12 +107,9 @@ impl PipelineNeeds {
                 self.meshes.push(key);
             }
         };
+        // Skinned exactly when the draw takes the skinned path.
+        let skinned = live_skinned(drawable);
         if drawable.double_sided {
-            // Skinned exactly when the draw takes the skinned path.
-            let skinned = matches!(
-                (&drawable.mesh, &drawable.skin, &drawable.joint_matrices),
-                (MeshKind::Asset(_), Some(_), Some(_))
-            );
             mesh(MeshPipelineKey {
                 alpha_mode: drawable.alpha_mode,
                 skinned,
@@ -133,11 +130,11 @@ impl PipelineNeeds {
             });
         }
         // The crossfade's dithered pipelines, for every alpha mode and
-        // sidedness a level of detail needs.
+        // sidedness a level of detail needs, skinned ones too (ADR-0102).
         if drawable.lod.is_some() && mesh_drawable {
             mesh(MeshPipelineKey {
                 alpha_mode: drawable.alpha_mode,
-                skinned: false,
+                skinned,
                 two_sided: drawable.double_sided,
                 faded: true,
                 sway,
@@ -184,6 +181,11 @@ impl MeshPipelineKey {
     fn label(self) -> &'static str {
         match self {
             Self { sway: true, .. } => "weft-sway-pipeline",
+            Self {
+                faded: true,
+                skinned: true,
+                ..
+            } => "weft-skinned-faded-pipeline",
             Self { faded: true, .. } => "weft-faded-pipeline",
             Self {
                 two_sided: true, ..
@@ -1394,10 +1396,11 @@ pub(super) fn main_pipeline<'p>(
 /// A drawable's pipeline while its level of detail crossfades (ADR-0068),
 /// which `main_pipelines_for_drawables` built: an impostor's one pipeline
 /// (it crossfades too), terrain's faded one, else the dithered mesh
-/// pipeline for its alpha mode and sidedness.
+/// pipeline for its alpha mode and sidedness, `skinned` or not.
 pub(super) fn faded_pipeline<'p>(
     pipelines: &'p MainPipelines,
     drawable: &Drawable,
+    skinned: bool,
     wind: bool,
 ) -> &'p wgpu::RenderPipeline {
     let sway = drawable.sways(wind);
@@ -1409,7 +1412,7 @@ pub(super) fn faded_pipeline<'p>(
     }
     &pipelines.meshes[&MeshPipelineKey {
         alpha_mode: drawable.alpha_mode,
-        skinned: false,
+        skinned,
         two_sided: drawable.double_sided,
         faded: true,
         sway,

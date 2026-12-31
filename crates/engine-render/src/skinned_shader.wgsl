@@ -206,8 +206,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // transforms by the model matrix's plain linear part, not the
     // inverse-transpose `world_normal` uses.
     out.world_tangent = vec4<f32>((model * skinned_tangent).xyz, in.tangent.w);
-    // A skinned mesh has no levels of detail (ADR-0068).
-    out.fade = 0u;
+    out.fade = instance_fade(in.instance);
     return out;
 }
 

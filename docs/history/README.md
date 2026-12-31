@@ -128,7 +128,7 @@ Backstops for panics, GPU faults and runaway scripts, what byte for byte covers,
 - [Phase 95 — Root motion — done (2026-12-10)](phases-77-96.md#phase-95--root-motion--done-2026-12-10)
 - [Phase 96 — Mouse scroll, and the mouse in Lua — done (2026-12-10)](phases-77-96.md#phase-96--mouse-scroll-and-the-mouse-in-lua--done-2026-12-10)
 
-### [Phases 97–116: Hiker M1 to M3](phases-97-116.md)
+### [Phases 97–116: Hiker M1 to M4](phases-97-116.md)
 
 The engine's third-person controller and camera, and the rest of the hiker's M1 and M2 blockers, then M3's (2026-12-30 on).
 
@@ -144,3 +144,5 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 106 — Animation layers, and additive clips — done (2026-12-31)](phases-97-116.md#phase-106--animation-layers-and-additive-clips--done-2026-12-31)
 - [Phase 107 — A state machine, speed blends and clip events — done (2026-12-31)](phases-97-116.md#phase-107--a-state-machine-speed-blends-and-clip-events--done-2026-12-31)
 - [Phase 108 — The ground underfoot, and footsteps — done (2026-12-31)](phases-97-116.md#phase-108--the-ground-underfoot-and-footsteps--done-2026-12-31)
+- [Phase 109 — Skinned levels of detail — done (2026-12-31)](phases-97-116.md#phase-109--skinned-levels-of-detail--done-2026-12-31)
+- [Phase 110 — A texture size cap at import — done (2026-12-31)](phases-97-116.md#phase-110--a-texture-size-cap-at-import--done-2026-12-31)

@@ -368,9 +368,9 @@ pub struct ImportRequest {
     /// each mesh in its node's own space (a module at its own origin), its
     /// primitives as parts named after their materials. Not with `prefab`.
     pub kit: Option<bool>,
-    /// glTF only: generate levels of detail for every unskinned part
-    /// (ADR-0068), and an impostor for each group of 20,000 triangles or
-    /// more (ADR-0069), written into each part's `MeshRef.lod` and listed
+    /// glTF only: generate levels of detail for every part (ADR-0068,
+    /// ADR-0102), and an impostor for each unskinned group of 20,000
+    /// triangles or more (ADR-0069), written into each part's `MeshRef.lod` and listed
     /// in `parts[].lod`.
     pub lod: Option<bool>,
     /// Import a grayscale image (a 16-bit PNG, say) as a terrain's
@@ -384,6 +384,11 @@ pub struct ImportRequest {
     /// stays the one scenes name though another build of a converter moved
     /// its floats' last bits (ADR-0097).
     pub like: Option<PathBuf>,
+    /// glTF or image only: the most texels a stored texture may have on
+    /// its longest side (ADR-0103). A larger one is averaged down to it,
+    /// keeping its proportions; without this each keeps its own size. A
+    /// loose image is averaged as color.
+    pub max_texture_size: Option<u32>,
 }
 
 /// What `run` answers: `{status: "ok", scene, seed, ticks, world}`, plus
@@ -1024,6 +1029,7 @@ impl Game {
             lod: request.lod.unwrap_or(false),
             heightmap: request.heightmap.unwrap_or(false),
             like: request.like,
+            max_texture_size: request.max_texture_size,
         };
         let result = import_asset_with(&request.input, &assets_dir, &options)?;
         Ok(ImportResponse {

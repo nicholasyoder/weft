@@ -60,6 +60,14 @@ base = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/0943055d
 # on purpose, import, then put the new blobs there and in the scene.
 like = "../tests/fixtures/store"
 
+# Coarser levels for each part, on the same skeleton (ADR-0102): from
+# ~24 m at the hiker's detail of 0.8, and for shadows.
+lod = true
+# The source maps are 2,048 on a side: 157 MB on the GPU for seven, with
+# mips. At 1,024 it's 39 MB, and at the follow camera's distance the same
+# picture (ADR-0103).
+max_texture_size = 1024
+
 [asset.convert]
 input = "Male_Adult_05.fbx"
 hook = "../../../tools/asset-fetch/rigs/rocketbox.py"

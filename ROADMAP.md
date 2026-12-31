@@ -57,6 +57,11 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [x] **Hiker M3 blockers** (signed off 2026-12-31; phases 105–108; engine capabilities only, by the user's choice): joint names and attachment to a joint, animation layers and additive clips, a state machine as data with speed blends and clip events, the ground underfoot read on the CPU and footsteps by it. → ADR [0098](docs/decisions/0098-joint-names-and-attachment-to-a-joint.md)–[0101](docs/decisions/0101-the-ground-underfoot-read-on-the-cpu-and-footsteps-by-clip-event.md)
 
+- [ ] **Hiker M4 blockers**
+  - [x] Skinned levels of detail: `--lod` on skinned parts, a character's parts switching together, drawn and shadowed like any level (*hiker P7*; phase 109). → [ADR-0102](docs/decisions/0102-skinned-levels-of-detail.md)
+  - [x] A texture size cap at import, averaged as the renderer's mips are (*hiker P7*; phase 110). → [ADR-0103](docs/decisions/0103-a-texture-size-cap-at-import.md)
+  - [ ] Hair up close: find what makes the dark bands across the hiker's crown (the cards' lighting and normals are suspected; alpha-to-coverage is in since [ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)), then fix it (*hiker P8*).
+
 ### Not blocking a game milestone
 
 - [x] **Game-registry-aware CLI/MCP** (phase 25). → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md)
@@ -68,7 +73,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.* With it, shadows whose penumbra follows the source's size (PCSS), so a lantern's frame can cast again without throwing hard wedges across the street (*alley P28*; [ADR-0051](docs/decisions/0051-shadows-from-spot-and-point-lights.md)).
 - [ ] Sorted alpha blending (glass, smoke). `"blend"` materials draw as an opaque stand-in, blended over black, today ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
-- [ ] Hair cards: alpha-to-coverage (or a dithered edge) for cutouts up close, and hair shading. The hiker's alpha-tested hair shows dark flecks along its cards' edges at 1.7 m (*hiker P8*, M4).
+- [ ] Hair shading, beyond what the hiker's bands turn out to need (Hiker M4 blockers, above; *hiker P8*). Cutouts already have alpha-to-coverage ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
 - [ ] Screen-space ambient occlusion (SSAO or GTAO), multiplied with material occlusion maps ([ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md)), with GTSO from its bent normals. *campsite P15*; contact darkening for *alley P1*.
 - [ ] Color grading.
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
@@ -110,7 +115,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 - [ ] glTF instancing: a mesh referenced by several nodes. This is a structured error today, even with `--kit`, where it's exactly the case of identical copies stored once ([review](docs/reviews/2026-12-05-engine-review.md#1-the-error-contract-panics-and-silent-no-ops) 1.11).
 - [ ] glTF import coverage: flat normals for a primitive without `NORMAL` (rejected today), a guard against node cycles in a malformed file (unbounded recursion), keyframe times checked at import, and clip/skeleton validation moved from engine-anim into engine-assets so the renderer's skinning shares it. [Review](docs/reviews/2026-12-05-engine-review.md#1-the-error-contract-panics-and-silent-no-ops) 1.11, 1.12.
 - [ ] Parent/child transform hierarchy. Multi-part assets import as flat siblings today, each node's placement baked into its mesh (or, with `--kit`, dropped: a prefab per node, [ADR-0057](docs/decisions/0057-import-names-parts-after-gltf-nodes.md)). No asset needs it yet.
-- [ ] Multi-part skinned characters: more than one skinned mesh per file, kept in animation lockstep. The hiker's three parts import, each with its own `Animator`; one animator per skeleton is in Now (*hiker P2*). Also skinned levels of detail and textures resized at import (the hiker's seven 2,048² maps, 37.8 MB, *hiker P7*, M4).
+- [x] Multi-part skinned characters: one animator per skeleton (*hiker P2*, phase 94), skinned levels of detail and textures resized at import (*hiker P7*, phases 109–110).
 - [ ] Texture/mesh hot-reload under `--watch`. Scenes and Lua already hot-reload.
 - [ ] Import `KHR_lights_punctual` spot and point lights as `Light` entities (a light's node gives its position, and its −Z its direction). Not done with spot lights ([ADR-0050](docs/decisions/0050-spot-lights.md)): no asset in either game has one, the engine's light units aren't physical (*alley P13*), and glTF's range is optional. Until then a file's lights are dropped without a word, which should at least be reported.
 - [ ] CC0 fetch tooling, beyond what the slice needed: search from the CLI, ambientCG, and texture sets assembled into a `Material` fragment. `tools/asset-fetch/polyhaven.py` covers manifest-driven Poly Haven fetch + import, and `tools/asset-fetch/direct.py` URL-pinned files (the slices' CC0 Freesound audio) with an optional seamless-loop cut. → [sources](docs/design/assets.md#sources)

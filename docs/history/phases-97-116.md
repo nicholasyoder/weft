@@ -1,4 +1,4 @@
-# History: phases 97–116 — Hiker M1 and M2
+# History: phases 97–116 — Hiker M1 to M4
 
 Part of the [build log](README.md).
 
@@ -192,3 +192,31 @@ Part of the [build log](README.md).
 - The sounds were chosen and levelled by measurement; nobody has listened to them yet.
 
 **Hiker M3 signed off** on 2026-12-31 after the user's play-test. Turning while walking is abrupt, and is left for later (*hiker P27*).
+
+## Phase 109 — Skinned levels of detail — **done** (2026-12-31)
+
+**Goal**: the first Hiker M4 blocker (*hiker P7*): coarser levels for skinned meshes, on the same skeleton. See [ADR-0102](../decisions/0102-skinned-levels-of-detail.md).
+
+- **Import** (`engine-assets` `lod.rs`, `gltf_import.rs`): `--lod` makes skinned parts' levels, each with its own joints and weights; a character's parts share one sphere and switch sizes, and their shared seams don't move. Simplification weighs which joints a vertex follows. No impostors. — **done**
+- **Renderer** (`engine-render`): `lod` levels take a `skin`; skinned variants of the crossfade pipelines; the levels share the entity's palette. — **done**
+- **The hiker** (`scenes/hiker.toml`, `scenes/group.toml`): two levels a part, and a scene of 96 hikers from 4 to 200 m to see them in. — **done**
+
+**Definition of done**:
+- Tests: `engine-assets/tests/skinned_lod.rs` (joints and weights at every level, the same hashes twice, seams, posed error), `engine-render/tests/skinned_lod.rs` (level by size, posed likeness, crossfade without holes, shadows, probes, both culling paths' counts, errors), `engine-cli/tests/import.rs` (a pasted fragment draws its levels; a level without its skin fails the load), `games/hiker/tests/group.rs`.
+- The previous hiker scene renders the same PNG and dumps the same world, byte for byte, from the build before and this one.
+- RTX 5000: the group 0.73 → 0.60 ms of GPU standing and 1.00 → 0.75 with `--moving`. The hiker's own scene is unchanged (9.3 and 14.6 ms): one figure, 3.6 m away.
+- The influence weight was dropped after measuring only the hiker, where it does nothing, and put back after the test figure, where it halves the coarse level's error in a bend.
+
+## Phase 110 — A texture size cap at import — **done** (2026-12-31)
+
+**Goal**: the rest of *hiker P7*: seven 2,048² maps were 157 MB on the GPU for one character. See [ADR-0103](../decisions/0103-a-texture-size-cap-at-import.md).
+
+- **The cap** (`engine-assets` `texture_filter.rs`, `texture_import.rs`; `engine-cli`, `engine-mcp`): `--max-texture-size` / `max_texture_size`, off by default, averaging as the renderer's mips do with the same code; `resized_textures` in the answer. — **done**
+- **Manifests** (`tools/asset-fetch/direct.py`): `lod` and `max_texture_size` per entry. — **done**
+- **The hiker**: capped at 1,024. 39 MB on the GPU, 9.2 MB in the store. The mesh, skeleton and clips kept their hashes. — **done**
+
+**Definition of done**:
+- Tests: `engine-assets/tests/texture_cap.rs` (sizes, each kind's mean, uneven ratios, JPEG, no-op when it fits, a glTF's slots, a cutout's coverage), `mipmap.rs` (half size is the renderer's mip 1), `engine-cli/tests/import.rs` and `parity.rs`, `engine-mcp/tests/tools.rs`, `tools/asset-gen/test_direct_import_options.py`.
+- From the follow camera at 1920×1080, 537 pixels differ from the 2,048 render, by at most 5 of 255.
+- `nvidia-smi` shows no difference: the allocator reserves large blocks. The figures are from its own report.
+- *hiker P8* corrected: cutouts have had alpha-to-coverage since phase 43, so the hair's dark bands are something else.

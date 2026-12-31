@@ -195,9 +195,10 @@ enum Command {
         /// mesh in its node's own space (at its own origin).
         #[arg(long)]
         kit: bool,
-        /// glTF only: generate levels of detail for every unskinned part
-        /// (ADR-0068), and an impostor for each group of 20,000 triangles
-        /// or more (ADR-0069), written into each part's `MeshRef.lod`.
+        /// glTF only: generate levels of detail for every part (ADR-0068,
+        /// ADR-0102), and an impostor for each unskinned group of 20,000
+        /// triangles or more (ADR-0069), written into each part's
+        /// `MeshRef.lod`.
         #[arg(long)]
         lod: bool,
         /// Import a grayscale image (a 16-bit PNG, say) as a terrain's
@@ -209,6 +210,11 @@ enum Command {
         /// the stored precision, so their hashes don't change (ADR-0097).
         #[arg(long, value_name = "DIR")]
         like: Option<PathBuf>,
+        /// glTF or image only: the most texels a stored texture may have on
+        /// its longest side; a larger one is averaged down (ADR-0103).
+        /// Unset, each keeps its own size.
+        #[arg(long, value_name = "TEXELS")]
+        max_texture_size: Option<u32>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -608,6 +614,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             lod,
             heightmap,
             like,
+            max_texture_size,
             format,
         } => commands::import::run(
             game,
@@ -619,6 +626,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
                 lod: Some(lod),
                 heightmap: Some(heightmap),
                 like,
+                max_texture_size,
             },
             out.as_deref(),
             format,

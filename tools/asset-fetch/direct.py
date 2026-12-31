@@ -68,6 +68,13 @@ asset store holding the skeleton and clips of the import the scenes name
 their last bits; what is the same within the stored precision keeps the
 hash it has there.
 
+A model entry can have `lod = true` (`engine import --lod`: levels of
+detail, ADR-0068 and ADR-0102), and a model or image `max_texture_size`,
+the most texels a texture is stored with on its longest side (ADR-0103):
+
+    lod = true
+    max_texture_size = 1024
+
 The hook's args also get `dir`, the directory the files were fetched to.
 
 A clip is one moment of a longer recording (a rattle out of a minute of
@@ -286,6 +293,25 @@ def fetch_asset(entry, cache, manifest_dir, blender):
     return make_loop(path, os.path.join(cache, aid, f"{aid}_loop.wav"), entry["loop"])
 
 
+def import_options(entry, manifest_dir):
+    """The `engine import` flags an entry asks for."""
+    aid = entry["id"]
+    options = []
+    if "like" in entry:
+        options += ["--like", os.path.normpath(os.path.join(manifest_dir, entry["like"]))]
+    lod = entry.get("lod", False)
+    if not isinstance(lod, bool):
+        sys.exit(f"error: asset {aid}: lod must be true or false, not {lod!r}")
+    if lod:
+        options.append("--lod")
+    size = entry.get("max_texture_size")
+    if size is not None:
+        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            sys.exit(f"error: asset {aid}: max_texture_size must be a whole number of texels, at least 1, not {size!r}")
+        options += ["--max-texture-size", str(size)]
+    return options
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("manifest")
@@ -302,8 +328,7 @@ def main():
     for entry in share_downloads(manifest.get("asset", [])):
         path = fetch_asset(entry, cache, manifest_dir, args.blender)
         cmd = [args.engine, "import", path, "--assets-dir", args.assets_dir, "--format", "json"]
-        if "like" in entry:
-            cmd += ["--like", os.path.normpath(os.path.join(manifest_dir, entry["like"]))]
+        cmd += import_options(entry, manifest_dir)
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"error: importing {path}: {r.stderr.strip()}")

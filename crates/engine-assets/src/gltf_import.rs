@@ -11,7 +11,8 @@ use crate::skeleton::{Joint, Skeleton, Trs};
 use crate::skin::{self, SkinData};
 use crate::store::{self, AssetStore};
 use crate::tangent::{self, TangentData};
-use crate::texture_import::store_texture_bytes;
+use crate::texture_filter::TextureKind;
+use crate::texture_import::{store_texture_bytes, ResizedTexture, TextureCap};
 
 /// One imported mesh+material pair, ready to emit as its own scene-text-
 /// file entity. A glTF file with several mesh nodes and/or several
@@ -98,11 +99,12 @@ pub struct ImportedPart {
     pub triangles: usize,
     /// Its levels of detail (ADR-0068), finest first, when the import
     /// asked for them ([`GltfImportOptions::lod`]) and the mesh is big
-    /// enough to have any. Never for a skinned mesh.
+    /// enough to have any.
     pub lods: Vec<ImportedLod>,
     /// The sphere the renderer measures the part's screen size by, in the
     /// stored mesh's space: its group's (the whole file's, or in a kit its
-    /// node's), so every part of the group switches levels together.
+    /// node's; for a skinned part, every skinned part's, ADR-0102), so
+    /// every part of the group switches levels together.
     /// `Some` exactly when `lods` isn't empty.
     pub lod_sphere: Option<LodSphere>,
     /// The impostor that stands in for the part's whole group below a
@@ -138,6 +140,9 @@ pub struct ImpostorAtlas {
 pub struct ImportedLod {
     pub mesh_hash: String,
     pub tangent_hash: Option<String>,
+    /// The level's own joints and weights (ADR-0102), exactly for a
+    /// skinned part's.
+    pub skin_hash: Option<String>,
     pub triangles: usize,
     pub method: crate::lod::LodMethod,
     /// A simplified level's error in the mesh's units; 0 when pruned.
@@ -153,6 +158,17 @@ pub struct ImportedLod {
 pub struct LodSphere {
     pub center: [f32; 3],
     pub radius: f32,
+}
+
+impl LodSphere {
+    /// The sphere around a box.
+    fn around(b: Bounds) -> Self {
+        let (min, max) = (Vec3::from(b.min), Vec3::from(b.max));
+        Self {
+            center: ((min + max) * 0.5).to_array(),
+            radius: (max - min).length() * 0.5,
+        }
+    }
 }
 
 /// glTF's `alphaMode` (ADR-0048), as `engine import` passes it on to a
@@ -227,12 +243,15 @@ pub enum MeshSpace {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GltfImportOptions<'a> {
     pub space: MeshSpace,
-    /// Generate levels of detail for every unskinned part (ADR-0068).
+    /// Generate levels of detail for every part (ADR-0068, ADR-0102).
     pub lod: bool,
     /// A store of an earlier import's skeleton and clips: each of this
     /// one's within a grid step of one of them everywhere is stored as
     /// that one, hash and all (ADR-0097).
     pub like: Option<&'a Path>,
+    /// Cap every texture's longest side at this many texels (ADR-0103):
+    /// one over it is averaged down, as what its material uses it as.
+    pub max_texture_size: Option<u32>,
 }
 
 /// An axis-aligned box: the min and max corners.
@@ -308,6 +327,8 @@ pub struct ImportedAsset {
     /// Every glTF animation, one clip each, in the file's order
     /// (ADR-0061). Empty without a skin.
     pub clips: Vec<ImportedClip>,
+    /// The textures [`GltfImportOptions::max_texture_size`] made smaller.
+    pub resized_textures: Vec<ResizedTexture>,
 }
 
 /// One glTF animation, imported as one `AnimationClip` (ADR-0061).
@@ -360,7 +381,7 @@ pub fn import_gltf_with(
     let base = path.parent().unwrap_or_else(|| Path::new("./"));
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path).map_err(parse_error)?;
     let buffers = gltf::import_buffers(&document, Some(base), blob).map_err(parse_error)?;
-    let mut images = TextureImages::new(base, &buffers, &label, store);
+    let mut images = TextureImages::new(base, &buffers, &label, store, options.max_texture_size);
 
     if document.skins().count() > 1 {
         return Err(unsupported(
@@ -384,6 +405,10 @@ pub fn import_gltf_with(
     // clips) at the first node that uses it and shared by every other: a
     // character's clothes are skinned nodes on the body's skin (ADR-0087).
     let mut skin_ordering: Option<JointOrdering> = None;
+    // Each joint's place at rest, and the skinned parts waiting for their
+    // levels, which need every one of them (ADR-0102).
+    let mut joint_rests: Vec<[f32; 3]> = Vec::new();
+    let mut skinned: Vec<SkinnedPart> = Vec::new();
 
     for mesh_node in &mesh_nodes {
         let mesh = document
@@ -418,6 +443,7 @@ pub fn import_gltf_with(
             let skeleton = ordering.build_skeleton(skin, &buffers, &label)?;
             skeleton_hash = Some(store.put(&kept.skeleton(&skeleton)?)?);
             joints = skeleton.joints.iter().map(|j| j.name.clone()).collect();
+            joint_rests = skeleton.joints.iter().map(rest_position).collect();
 
             let names = crate::naming::clip_names(&document);
             for (animation, name) in document.animations().zip(names) {
@@ -539,20 +565,28 @@ pub fn import_gltf_with(
             let uv_transform = material_uv_transform(&material, &label)?;
             let double_sided = material.double_sided();
 
+            // A cutout's coverage survives a texture cap (ADR-0103).
+            let cutoff = (alpha_mode == AlphaMode::Mask).then_some(alpha_cutoff);
             let texture_hash = match pbr.base_color_texture() {
-                Some(info) => Some(images.store(info.texture().source())?),
+                Some(info) => {
+                    Some(images.store(info.texture().source(), TextureKind::SrgbColor, cutoff)?)
+                }
                 None => None,
             };
 
             let metallic_factor = pbr.metallic_factor();
             let roughness_factor = pbr.roughness_factor();
             let metallic_roughness_texture_hash = match pbr.metallic_roughness_texture() {
-                Some(info) => Some(images.store(info.texture().source())?),
+                Some(info) => {
+                    Some(images.store(info.texture().source(), TextureKind::Linear, None)?)
+                }
                 None => None,
             };
 
             let normal_texture_hash = match material.normal_texture() {
-                Some(info) => Some(images.store(info.texture().source())?),
+                Some(info) => {
+                    Some(images.store(info.texture().source(), TextureKind::Normal, None)?)
+                }
                 None => None,
             };
             let normal_scale = material
@@ -566,7 +600,9 @@ pub fn import_gltf_with(
             let strength = material.emissive_strength().unwrap_or(1.0);
             let emissive = material.emissive_factor().map(|c| c * strength);
             let emissive_texture_hash = match material.emissive_texture() {
-                Some(info) => Some(images.store(info.texture().source())?),
+                Some(info) => {
+                    Some(images.store(info.texture().source(), TextureKind::SrgbColor, None)?)
+                }
                 None => None,
             };
 
@@ -576,7 +612,7 @@ pub fn import_gltf_with(
             // doesn't reference it as occlusion gets none.
             let (occlusion_texture_hash, occlusion_strength) = match material.occlusion_texture() {
                 Some(info) => (
-                    Some(images.store(info.texture().source())?),
+                    Some(images.store(info.texture().source(), TextureKind::Linear, None)?),
                     info.strength(),
                 ),
                 None => (None, 1.0),
@@ -630,8 +666,8 @@ pub fn import_gltf_with(
                 indices,
             };
             let triangles = mesh_data.indices.len() / 3;
-            // Levels of detail (ADR-0068): never for a skinned mesh, whose
-            // levels would need their own skin data.
+            // Levels of detail (ADR-0068); a skinned part's come after the
+            // loop, once every other one is known (ADR-0102).
             let lods = match options.lod && mesh_node.skin.is_none() {
                 true => store_lods(&mesh_data, tangents.as_deref(), store)?,
                 false => Vec::new(),
@@ -693,7 +729,16 @@ pub fn import_gltf_with(
                         joints: remapped_joints,
                         weights,
                     };
-                    Some(store.put(&skin::encode(&skin_data)?)?)
+                    let hash = store.put(&skin::encode(&skin_data)?)?;
+                    if options.lod {
+                        skinned.push(SkinnedPart {
+                            part: parts.len(),
+                            mesh: mesh_data,
+                            tangents,
+                            skin: skin_data,
+                        });
+                    }
+                    Some(hash)
                 }
                 _ => None,
             };
@@ -738,6 +783,7 @@ pub fn import_gltf_with(
     }
     crate::naming::name_parts(&mut parts, &primitive_counts);
     if options.lod {
+        store_skinned_lods(&mut parts, &skinned, &joint_rests, store)?;
         settle_lods(&mut parts, options.space);
         bake_impostors(&mut parts, options.space, store, &label)?;
     }
@@ -748,6 +794,7 @@ pub fn import_gltf_with(
         joints,
         clip_hash: clips.first().map(|c| c.hash.clone()),
         clips,
+        resized_textures: images.resized,
     })
 }
 
@@ -759,14 +806,86 @@ fn store_lods(
     tangents: Option<&[[f32; 4]]>,
     store: &AssetStore,
 ) -> Result<Vec<ImportedLod>, AssetError> {
-    crate::lod::generate(mesh, tangents)
+    store_levels(crate::lod::generate(mesh, tangents), store)
+}
+
+/// Where a joint is in the bind pose; the origin for a matrix that says
+/// nowhere.
+fn rest_position(joint: &Joint) -> [f32; 3] {
+    let bind = Mat4::from_cols_array_2d(&joint.inverse_bind_matrix).inverse();
+    let rest = bind.w_axis.truncate();
+    match rest.is_finite() {
+        true => rest.to_array(),
+        false => [0.0; 3],
+    }
+}
+
+/// A skinned part of the file, kept until its levels are made.
+struct SkinnedPart {
+    /// Its index in the import's parts.
+    part: usize,
+    mesh: MeshData,
+    tangents: Option<Vec<[f32; 4]>>,
+    skin: SkinData,
+}
+
+/// Every skinned part's levels (ADR-0102), which keep the vertices two
+/// parts share: a body and its head meet at a neck that stays closed.
+fn store_skinned_lods(
+    parts: &mut [ImportedPart],
+    skinned: &[SkinnedPart],
+    joints: &[[f32; 3]],
+    store: &AssetStore,
+) -> Result<(), AssetError> {
+    // Which part has a vertex at each position; `None` once two do.
+    let mut owners: HashMap<[u32; 3], Option<usize>> = HashMap::new();
+    let key = |p: &[f32; 3]| p.map(|c| (c + 0.0).to_bits());
+    for (k, s) in skinned.iter().enumerate() {
+        for p in &s.mesh.positions {
+            owners
+                .entry(key(p))
+                .and_modify(|owner| *owner = owner.filter(|&o| o == k))
+                .or_insert(Some(k));
+        }
+    }
+    for s in skinned {
+        let locked: Vec<bool> = s
+            .mesh
+            .positions
+            .iter()
+            .map(|p| owners[&key(p)].is_none())
+            .collect();
+        let levels = crate::lod::generate_skinned(
+            &s.mesh,
+            s.tangents.as_deref(),
+            crate::lod::Skinning {
+                skin: &s.skin,
+                joints,
+                locked: &locked,
+            },
+        );
+        parts[s.part].lods = store_levels(levels, store)?;
+    }
+    Ok(())
+}
+
+fn store_levels(
+    levels: Vec<crate::lod::LodLevel>,
+    store: &AssetStore,
+) -> Result<Vec<ImportedLod>, AssetError> {
+    levels
         .into_iter()
         .map(|level| {
             let tangent_hash = match level.tangents {
                 Some(tangents) => Some(store.put(&tangent::encode(&TangentData { tangents })?)?),
                 None => None,
             };
+            let skin_hash = match &level.skin {
+                Some(skin) => Some(store.put(&skin::encode(skin)?)?),
+                None => None,
+            };
             Ok(ImportedLod {
+                skin_hash,
                 triangles: level.mesh.indices.len() / 3,
                 mesh_hash: store.put(&mesh::encode(&level.mesh)?)?,
                 tangent_hash,
@@ -794,19 +913,57 @@ fn settle_lods(parts: &mut [ImportedPart], space: MeshSpace) {
             .and_modify(|b| *b = b.union(part.bounds))
             .or_insert(part.bounds);
     }
-    for part in parts.iter_mut().filter(|p| !p.lods.is_empty()) {
-        let b = spheres[&group(part)];
-        let (min, max) = (Vec3::from(b.min), Vec3::from(b.max));
-        let sphere = LodSphere {
-            center: ((min + max) * 0.5).to_array(),
-            radius: (max - min).length() * 0.5,
-        };
+    settle_skinned_lods(parts);
+    for part in parts
+        .iter_mut()
+        .filter(|p| !p.lods.is_empty() && p.skin_hash.is_none())
+    {
+        let sphere = LodSphere::around(spheres[&group(part)]);
         let levels: Vec<(usize, f32)> = part.lods.iter().map(|l| (l.triangles, l.error)).collect();
         let sizes = crate::lod::switch_sizes(part.triangles, &levels, sphere.radius);
         for (lod, below) in part.lods.iter_mut().zip(sizes) {
             lod.below = below;
         }
         part.lod_sphere = Some(sphere);
+    }
+}
+
+/// The same for a file's skinned parts, one character whatever nodes
+/// they're on (ADR-0102): one sphere, around them all in the bind pose,
+/// and one set of switch sizes, so its body, head and hair change level at
+/// the same distance and never mix. Level `k` takes over where every
+/// part's does: at the triangles they have between them, once the largest
+/// error among them is small enough. A part with fewer levels stays at its
+/// last.
+fn settle_skinned_lods(parts: &mut [ImportedPart]) {
+    let skinned = || parts.iter().filter(|p| p.skin_hash.is_some());
+    let Some(bounds) = skinned().map(|p| p.bounds).reduce(Bounds::union) else {
+        return;
+    };
+    let sphere = LodSphere::around(bounds);
+    let count = skinned().map(|p| p.lods.len()).max().unwrap_or(0);
+    let levels: Vec<(usize, f32)> = (0..count)
+        .map(|k| {
+            let triangles = skinned()
+                .map(|p| match p.lods.get(k).or(p.lods.last()) {
+                    Some(level) => level.triangles,
+                    None => p.triangles,
+                })
+                .sum();
+            let error = skinned()
+                .filter_map(|p| p.lods.get(k))
+                .map(|l| l.error)
+                .fold(0.0, f32::max);
+            (triangles, error)
+        })
+        .collect();
+    let triangles = skinned().map(|p| p.triangles).sum();
+    let sizes = crate::lod::switch_sizes(triangles, &levels, sphere.radius);
+    for part in parts.iter_mut().filter(|p| p.skin_hash.is_some()) {
+        for (lod, &below) in part.lods.iter_mut().zip(&sizes) {
+            lod.below = below;
+        }
+        part.lod_sphere = (!part.lods.is_empty()).then_some(sphere);
     }
 }
 
@@ -1346,10 +1503,17 @@ struct TextureImages<'a> {
     buffers: &'a [gltf::buffer::Data],
     label: &'a str,
     store: &'a AssetStore,
+    /// The most texels a side may have (ADR-0103).
+    max_side: Option<u32>,
     /// Hash by image index, so an image several materials share is read
-    /// once.
-    stored: HashMap<usize, String>,
+    /// once; under a cap by its use too, which decides how it's averaged.
+    stored: HashMap<(usize, Option<TextureUse>), String>,
+    /// What the cap made smaller, in the order it was met.
+    resized: Vec<ResizedTexture>,
 }
+
+/// What a texture is averaged down as, and a cutout's cutoff's bits.
+type TextureUse = (TextureKind, Option<u32>);
 
 impl<'a> TextureImages<'a> {
     fn new(
@@ -1357,24 +1521,43 @@ impl<'a> TextureImages<'a> {
         buffers: &'a [gltf::buffer::Data],
         label: &'a str,
         store: &'a AssetStore,
+        max_side: Option<u32>,
     ) -> Self {
         Self {
             base,
             buffers,
             label,
             store,
+            max_side,
             stored: HashMap::new(),
+            resized: Vec::new(),
         }
     }
 
-    fn store(&mut self, image: gltf::Image) -> Result<String, AssetError> {
-        if let Some(hash) = self.stored.get(&image.index()) {
+    fn store(
+        &mut self,
+        image: gltf::Image,
+        kind: TextureKind,
+        cutoff: Option<f32>,
+    ) -> Result<String, AssetError> {
+        let cap = self.max_side.map(|max_side| TextureCap {
+            max_side,
+            kind,
+            cutoff,
+        });
+        let key = (
+            image.index(),
+            cap.map(|c| (c.kind, c.cutoff.map(f32::to_bits))),
+        );
+        if let Some(hash) = self.stored.get(&key) {
             return Ok(hash.clone());
         }
         let bytes = self.encoded(&image)?;
         let label = format!("{} (image {})", self.label, image.index());
-        let hash = store_texture_bytes(&bytes, &label, self.store)?;
-        self.stored.insert(image.index(), hash.clone());
+        let (hash, resized) = store_texture_bytes(&bytes, &label, self.store, cap)?;
+        self.resized
+            .extend(resized.filter(|t| !self.resized.contains(t)));
+        self.stored.insert(key, hash.clone());
         Ok(hash)
     }
 

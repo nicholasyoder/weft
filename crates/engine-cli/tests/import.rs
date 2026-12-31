@@ -395,12 +395,25 @@ fn a_prefab_import_is_one_prefab_with_the_default_imports_meshes() {
 fn import_layout_options_that_cant_apply_are_structured_errors() {
     let dir = scratch_dir();
     let assets_dir = dir.join("assets");
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 9] = [
         &[KIT, "--kit", "--prefab", "x"],
         &[KIT, "--prefab", "two words"],
         &[KIT, "--prefab", ""],
         &["../engine-assets/tests/fixtures/sample.wav", "--kit"],
         &["../engine-assets/tests/fixtures/sample.wav", "--like", "x"],
+        &[KIT, "--max-texture-size", "0"],
+        &[
+            "../engine-assets/tests/fixtures/sample.wav",
+            "--max-texture-size",
+            "64",
+        ],
+        &["no-such-sky.hdr", "--max-texture-size", "64"],
+        &[
+            "../engine-assets/tests/fixtures/heightmap.png",
+            "--heightmap",
+            "--max-texture-size",
+            "64",
+        ],
     ];
     for args in cases {
         let output = Command::cargo_bin("engine")
@@ -424,6 +437,112 @@ fn import_layout_options_that_cant_apply_are_structured_errors() {
     }
     // Nothing was imported by any of them.
     assert!(!assets_dir.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+const FIGURE: &str = "../engine-assets/tests/fixtures/figure.glb";
+
+/// `--max-texture-size` (ADR-0103) caps what's stored, says what it made
+/// smaller, and leaves everything else, and an import without it, alone.
+#[test]
+fn a_texture_cap_changes_only_the_textures_over_it() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let plain = import_json(&[FIGURE], &assets_dir);
+    let capped = import_json(&[FIGURE, "--max-texture-size", "32"], &assets_dir);
+    let roomy = import_json(&[FIGURE, "--max-texture-size", "64"], &assets_dir);
+    assert_eq!(roomy, plain);
+    assert_eq!(plain["resized_textures"], serde_json::json!([]));
+    assert_eq!(capped["mesh_hashes"], plain["mesh_hashes"]);
+    let resized = capped["resized_textures"].as_array().unwrap();
+    assert!(!resized.is_empty());
+    for texture in resized {
+        assert_eq!(texture["from"], serde_json::json!([64, 32]));
+        assert_eq!(texture["to"], serde_json::json!([32, 16]));
+        let hash = texture["hash"].as_str().unwrap();
+        let stored = image::load_from_memory(
+            &std::fs::read(assets_dir.join(&hash[..2]).join(hash)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!((stored.width(), stored.height()), (32, 16));
+        assert!(capped["fragment"].as_str().unwrap().contains(hash));
+    }
+
+    // A loose image too.
+    let image = dir.join("wide.png");
+    image::RgbaImage::from_fn(300, 90, |x, _| image::Rgba([x as u8, 0, 0, 255]))
+        .save(&image)
+        .unwrap();
+    let json = import_json(
+        &[image.to_str().unwrap(), "--max-texture-size", "100"],
+        &assets_dir,
+    );
+    assert_eq!(
+        json["resized_textures"][0]["to"],
+        serde_json::json!([100, 30])
+    );
+    assert_eq!(json["resized_textures"][0]["hash"], json["texture_hash"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A skinned import's levels (ADR-0102) name each level's own joints and
+/// weights, in the answer and in a fragment that loads and draws them; a
+/// level that has a mesh but not those fails the load.
+#[test]
+fn a_skinned_import_with_levels_pastes_and_draws() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let json = import_json(&[FIGURE, "--lod"], &assets_dir);
+    let fragment = json["fragment"].as_str().unwrap();
+    let lod = &json["parts"][0]["lod"];
+    assert!(lod["impostor"].is_null(), "{lod}");
+    let levels = lod["levels"].as_array().unwrap();
+    assert!(!levels.is_empty());
+    for level in levels {
+        let skin = level["skin_hash"].as_str().unwrap();
+        assert!(
+            fragment.contains(&format!("skin = \"{skin}\"")),
+            "{fragment}"
+        );
+    }
+
+    let scene = dir.join("figure.toml");
+    let write = |fragment: &str, distance: f32| {
+        std::fs::write(
+            &scene,
+            format!(
+                "[[entity]]\nname = \"camera\"\n[entity.components.Transform]\nposition = [0.0, 1.0, {distance}]\n\
+                 [entity.components.Camera]\ntarget = [0.0, 1.0, 0.0]\nfar = 1000.0\n\n{fragment}\n\n\
+                 [[system]]\nname = \"animation\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    write(fragment, 3.0);
+    let near = render_stats(&scene, &assets_dir);
+    assert_eq!(near["main"]["levels"][0], 3, "{near}");
+    write(fragment, 400.0);
+    let far = render_stats(&scene, &assets_dir);
+    // The hair is too small to have levels.
+    assert_eq!(far["main"]["levels"][0], 1, "{far}");
+    assert_eq!(far["main"]["levels"][levels.len()], 2, "{far}");
+
+    let skin = levels[0]["skin_hash"].as_str().unwrap();
+    write(
+        &fragment.replacen(&format!(", skin = \"{skin}\""), "", 1),
+        3.0,
+    );
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args(["inspect", "--format", "json", "--scene"])
+        .arg(&scene)
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let error: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(error["error"]["code"], "SCENE_COMPONENT_ERROR", "{error}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

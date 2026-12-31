@@ -1061,12 +1061,12 @@ fn intern(
     // through the dithered pipeline.
     let fade = (d.visible && d.lod.is_some()).then(|| {
         interned.main.id(DrawKey {
-            pipeline: faded_pipeline(main_pipelines, d, wind).clone(),
+            pipeline: faded_pipeline(main_pipelines, d, p.joints.is_some(), wind).clone(),
             vertex: p.vertex.clone(),
             index: p.index.clone(),
             count: p.count,
             textures: Some(p.textures.clone()),
-            joints: None,
+            joints: p.joints.clone(),
             material,
             sway,
         })

@@ -59,7 +59,10 @@ casts_shadow = true
 # root_motion = "controller" (ADR-0088) the pose stays over the entity and
 # the motion is left for the player's capsule, which is MovedBy this
 # animator, to move by. The body's StateMachine (below, ADR-0100) chooses
-# and mixes them.
+# and mixes them. Each part's `lod` is the import's (ADR-0102): the three
+# switch together, at ~24 m and ~116 m at this game's detail, where the
+# camera never is; group.toml is where they show. The textures are capped
+# at 1,024 (ADR-0103).
 [prefab.hiker.components.Animator]
 skeleton = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b"
 clip = "idle"
@@ -386,28 +389,36 @@ legs = [
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "4ecd75a32cea3897ebcce3d54fad3225fb5f16310e873904b99db582b6f696f3" }
 skin = "0d23a2fe8d1e840624c532a475ed9bcfc2af48f4905fe3f13811692a3cd635a1"
+lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [
+  { below = 0.081964, mesh = "212ed049c7acf8df265bfa47a048c11bf3176470c1f1444782742ab1e5b36a99", skin = "68342f7d1f117c1ee893912d3bea5234811fdde4d6256d337203ebbce6337c2c", tangent = "e9f68a4665fb2f73f6ff2abc4045de1e2d0e4b315de624c41f9918eb07675a30" },
+  { below = 0.016899, mesh = "9b92d624b5dea8e434ad556d1ac68557ed1c97dccd92e38ce6746a6c5979e5f6", skin = "35aa2e75467d0c796534522543637fe5db32f0a6ffea119bd0207b858acddfb3", tangent = "42d5865eb374a4b3165037f9e77e3993fdd9f1e23338d0e2dc60c22bb30fc438" },
+] }
 tangent = "141d0389cee70f55b4486ed3283d834ecb221686d92852c768458724b64cccc5"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "c9557020539544ced79e8d7418b8c591fc8aca562953c4455dbbe02fc4cebb14"
+texture = "8c610464e9b70c52ddd6377a3d7b639921966ff85b21edb58c0e2ed38da7bed1"
 roughness = 1.0
 metallic = 0.0
-metallic_roughness_texture = "8738c6e208d897aac59ab9c2b8cc76ea54a0868798fd40c33a9bb85931493c68"
-normal_texture = "cd84f883fcb5fe696321a9f0c30cf26ad31322efbc9ce32921eb992196609273"
+metallic_roughness_texture = "0c794b8e884d53f50cf5cb4291d9aad00c03870b3ef8baf1f658a5e7857baeb3"
+normal_texture = "1e1e0a1e034b10dd4250c6fde0152b57da08b8f88ac043bf9bd57acd33f3c28d"
 
 [[prefab.hiker.part]]
 name = "head"
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "c66720a6b9cb1c24e9fb22472afb8f5761888bfcb99e4e4d16a928ac0735c0de" }
 skin = "5d88d2be1f534e91902b3efd03f2fd097bea245c2e46e486d78e3b8204946fd8"
+lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [
+  { below = 0.081964, mesh = "4de9c85cfaa001bbb01d4c8d13665169abf45a6df3db124c7bba657094031992", skin = "420614f3a48140b07afd256d38a674ff5328ca270600696de3012b78de8cf10c", tangent = "9acff5e05732837d2091d127d1d7b49c01e30b07889470ffe721696c7c3ff8d3" },
+  { below = 0.016899, mesh = "1dda22e3b2ae2d6d75c3fff838af1b932b8364730a0054476322dbe8085e211e", skin = "14e6a7d621e994c30ad0068095f8f1f2aa65aa6bff8e311d0748289b4e176ef5", tangent = "80959a829f2ac4c2fee14a07eb6c80cfbaba6c1fa10e8dcc0f94b96a96aa8cbb" },
+] }
 tangent = "c8df7793b4b659001dd4fc67c9399bc09ab58724b466d7aa0675a0b5c630971f"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "2976957717c57cbcb8817f5dd4273c77855e6846ae3f0cd886dd46fe48d0e164"
+texture = "b970d41dc3fd31a69f73b27e9d8336e437e9e7ee7d9444c420688086b3be6a56"
 roughness = 1.0
 metallic = 0.0
-metallic_roughness_texture = "07b704f3d6e7830c3bcf63b01d9dfb08bf50041fa20b8005f840b7a4601f019c"
-normal_texture = "19cc0eca56c9cd4476df980ec51411ef1fbf14857ac6c5a59d726fd1f5b0c6cd"
+metallic_roughness_texture = "625f3035f6fe5014f8ac148a78e14a6affc39964b0f4e03186bf176d2d321035"
+normal_texture = "73e7afa636790061adbf0ad51c6775987525e9346653ffd8f0c6c4d09fe8ad51"
 
 # Hair cards, alpha-tested (hiker P8).
 [[prefab.hiker.part]]
@@ -415,9 +426,12 @@ name = "hair"
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "b31372c118ad8e120be24f2d4a035ef9a0e94dd0d1321e3c176da2ce2f31d564" }
 skin = "0707d4f7bbcb40d91380892d4c1d18285780c0f981f43bcb66e13d76eeed3d81"
+lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [
+  { below = 0.081964, mesh = "715406eb1cdcc6ccc1454278bcfc3d062d7d72c59f9768139cea127dc2ae848e", skin = "59b03e36ee8eac1596388ce642657199559f64484ae492c68c68dfa0bd9f907f" },
+] }
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "4b5d3420c123c134e0e1beb816105e5231c1e5aba04e7ccdc2341ca3e2b7b14b"
+texture = "e5b8c4bb45ddea202a897e8ecc26e332c5d1cea620ab15c9aef1e35932568f75"
 roughness = 0.65
 metallic = 0.0
 alpha_mode = "mask"

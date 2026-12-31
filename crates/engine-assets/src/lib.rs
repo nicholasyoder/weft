@@ -16,6 +16,7 @@ pub mod skeleton;
 pub mod skin;
 mod store;
 pub mod tangent;
+pub mod texture_filter;
 mod texture_import;
 mod vertex_codec;
 
@@ -31,4 +32,6 @@ pub use gltf_import::{
 pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid};
 pub use kept::KeptPoses;
 pub use store::{is_hash, AssetStore};
-pub use texture_import::{decode_texture, import_texture, TextureFormat};
+pub use texture_import::{
+    decode_texture, import_texture, import_texture_with, ResizedTexture, TextureFormat,
+};

@@ -111,12 +111,14 @@ fn levels(store: &Store) -> MeshLod {
                 below: BELOW[0],
                 mesh: Some(store.half.clone()),
                 tangent: None,
+                skin: None,
                 impostor: None,
             },
             LodLevel {
                 below: BELOW[1],
                 mesh: None,
                 tangent: None,
+                skin: None,
                 impostor: None,
             },
         ],
@@ -435,7 +437,7 @@ fn levels_that_cant_be_drawn_are_errors() {
         }
     }
     render(&mut ctx, &world).unwrap();
-    // A skinned mesh has no levels.
+    // A skinned mesh whose levels have no skin (ADR-0102).
     let mut q = world.query::<&mut MeshRef>();
     for (_, m) in q.iter() {
         if m.lod.is_some() {

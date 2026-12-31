@@ -62,7 +62,7 @@ pub enum RenderError {
     #[error("entity {entity} has an invalid Light: {reason}")]
     InvalidLight { entity: String, reason: String },
     /// A `MeshRef.lod` that can't be drawn (ADR-0068): one a scene file
-    /// would have failed to load, built in Rust, or one on a skinned mesh.
+    /// would have failed to load, built in Rust.
     #[error("entity {entity} has an invalid MeshRef.lod: {reason}")]
     InvalidMeshLod { entity: String, reason: String },
     /// A `Terrain` that can't be drawn (ADR-0070): one a scene file would

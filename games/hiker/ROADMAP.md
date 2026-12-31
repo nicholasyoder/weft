@@ -23,7 +23,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M3 signed off on 2026-12-31 after the user's play-test. M0 was signed off on 2026-12-10, M1 on 2026-12-30, M2 on 2026-12-31. M4 is next, its scope still proposed.
+**Now:** M3 signed off on 2026-12-31 after the user's play-test. M0 was signed off on 2026-12-10, M1 on 2026-12-30, M2 on 2026-12-31. M4 is under way: its first wave, skinned levels of detail and textures sized at import, is done; hair is next.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -81,11 +81,16 @@ Game-side: in phase 105 the hiker's skeleton was imported again with its joints'
 
 Signed off on 2026-12-31 after the user's play-test. One observation, left for later: turning while walking (A or D) is abrupt (P27).
 
-### M4 — Close up and shipped (proposed)
+### M4 — Close up and shipped
 
 Looks and size: the character up close (hair, contact shadows), skinned levels of detail, textures sized at import, and a package someone else can run.
 
-Unblocked when (engine, provisional): skinned LOD and texture downsizing (P7), hair cards (P8).
+Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M4 blockers"):
+- [x] Skinned levels of detail (P7) (phase 109, ADR-0102)
+- [x] A texture size cap at import (P7) (phase 110, ADR-0103)
+- [ ] Hair up close (P8): diagnose the dark bands first, in the cards' lighting and normals
+
+Game-side: in phase 109 the hiker's three parts got two coarser levels each, switching together at ~24 m and ~116 m. The game's camera is never that far, and its frame didn't change; `scenes/group.toml`, 96 hikers from 4 to 200 m, is where they show ([`m4-group`](screenshots/2026-12-31-m4-group.jpg): the scene, then its far rows without and with levels). In phase 110 the hiker's textures were capped at 1,024 (`max_texture_size` in `assets-src/rocketbox.toml`): 39 MB on the GPU instead of 157, 9 MB in the store instead of 38 ([`m4-textures`](screenshots/2026-12-31-m4-textures.jpg): 2,048 above, 1,024 below).
 
 ## Pain-point log
 
@@ -99,8 +104,8 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P4 | M0 | Animation is one clip at a time and a two-way crossfade. No phase matching (walk → run starts the run from frame 0 whatever foot is down), no blend by speed between walk and run, no layers or additive clips, no state machine, no events (end of a clip, a foot down), so a start or stop clip can't hand over when it ends. | high | engine → state machine, layers, sync groups and events (hiker M3); phase-matched switching between loops is done (`Animator.sync`, phase 95), and the hiker hands a start or stop over by its length (`clip_info`); turns on the spot are chosen, chained and handed over the same way (phase 103, ADR-0096); layers and additive clips are done (phase 106, [ADR-0099](../../docs/decisions/0099-animation-layers-and-additive-clips.md)). a state machine, speed blends and events too (phase 107, [ADR-0100](../../docs/decisions/0100-a-state-machine-as-data-speed-blends-and-clip-events.md)): **closed** |
 | P5 | M0 | No foot IK. On the trail's ~28% steepest slope, with a stride of ~0.7 m, the uphill foot of a stance sinks ~10 cm into the ground and the downhill one floats ~10 cm; the capsule's round bottom also stands ~1 cm high there. On the gentle start it's barely visible. | high | **closed** (phase 102, [ADR-0095](../../docs/decisions/0095-analytical-2-bone-foot-ik-on-terrain.md)): built-in `FootIk` component on `hiker/body` (`pelvis = 1`, left/right chains, `body = "player"`); on the +27.3% stretch uphill planted toe sink drops from -9.99 cm to -0.01 cm and downhill planted float from +13.53 cm to +2.79 cm |
 | P6 | M0 | Nothing attaches to a joint: no way to put a backpack on the spine, a hat on the head or a pole in the hand and have it follow the pose. | med | **closed** in the engine (phase 105, [ADR-0098](../../docs/decisions/0098-joint-names-and-attachment-to-a-joint.md)): `AttachedTo { joint = "Bip01 Spine2", offset }` holds a rigid mesh, a light or a sound to a joint by name, after foot IK on the same tick. No prop is made for the hiker (settled 2026-12-31) |
-| P7 | M0 | No skinned levels of detail (`--lod` skips skinned parts), and textures go into the store at their source size: seven 2,048² maps, 37.8 MB of PNG in the store and ~150 MB of uncompressed RGBA8 on the GPU with mips, for a 7,836-triangle character usually 5 m away. The meshes themselves are 72 KB. | med | engine → skinned LOD, texture size at import (hiker M4) |
-| P8 | M0 | The hair is alpha-tested cards, and up close the crown shows dark flecks along the cards' edges ([`m0-close`](screenshots/2026-12-09-m0-close.jpg)): no alpha-to-coverage, no hair shading. | med | engine → hair cards (hiker M4) |
+| P7 | M0 | No skinned levels of detail (`--lod` skips skinned parts), and textures go into the store at their source size: seven 2,048² maps, 37.8 MB of PNG in the store and ~150 MB of uncompressed RGBA8 on the GPU with mips, for a 7,836-triangle character usually 5 m away. The meshes themselves are 72 KB. | med | **closed** (phases 109–110, [ADR-0102](../../docs/decisions/0102-skinned-levels-of-detail.md), [ADR-0103](../../docs/decisions/0103-a-texture-size-cap-at-import.md)): `--lod` makes skinned levels; `max_texture_size = 1024` leaves 39 MB on the GPU and 9.2 MB in the store |
+| P8 | M0 | The hair is alpha-tested cards, and up close the crown shows dark flecks along the cards' edges ([`m0-close`](screenshots/2026-12-09-m0-close.jpg)): no hair shading. *Corrected 2026-12-31*: this row said there was no alpha-to-coverage, but cutouts have had it since [ADR-0048](../../docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md) (the shader's own, by MSAA sample). Up close the marks are dark bands across the crown, the same at 2,048 and 1,024 texels ([`m4-textures`](screenshots/2026-12-31-m4-textures.jpg)), which points to how the cards are lit and their normals, not to their edges. | med | engine → diagnose the bands (card lighting, normals), then fix (hiker M4, wave 2) |
 | P9 | M0 | There's no third-person controller or camera in the engine, only first person (ADR-0046). The sandbox has its own third-person code (`games/sandbox/src/camera_follow.rs`, `player_control.rs`), and the hiker now has a third, built around `FirstPerson`. | high | engine → a third-person controller and camera (hiker M1); **closed** 2026-12-30 (phase 97, ADR-0090): `ThirdPerson`, `Locomotion` and `ThirdPersonCamera` in `engine-controller`; the sandbox's and the hiker's copies deleted |
 | P10 | M0 | `engine test … \| head` (any command whose stdout is closed early) ends in `INTERNAL_PANIC` ("failed printing to stdout: Broken pipe") instead of exiting quietly. | low | **closed** (2026-12-30): CLI stdout writes catch `BrokenPipe` and exit quietly with no stderr |
 | P11 | M0 | The camera can only be kept out of things with one ray (`PhysicsState::cast_ray`; Lua has `engine.raycast`): no shape-cast or sweep in physics or Lua. A thin ray misses a trunk the camera's near plane still clips beside it, and the firs' crowns have no collider at all, so the camera goes into them. | high | engine → shape-casts in physics and Lua (hiker M1); **closed** 2026-12-30 (phase 97, ADR-0090): `PhysicsState::cast_shape` (sphere, capsule) and Lua's `engine.shape_cast`; the camera sweeps a 0.2 m sphere from the pivot. The firs' crowns still have no collider |

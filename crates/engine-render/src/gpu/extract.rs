@@ -536,18 +536,11 @@ fn extract_by_id(
             sway: sway.map(SwayParams::of),
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
-        if let Some(lod) = &m.lod {
-            let invalid = |reason: String| RenderError::InvalidMeshLod {
+        m.validate_lod()
+            .map_err(|reason| RenderError::InvalidMeshLod {
                 entity: format!("{e:?}"),
                 reason,
-            };
-            lod.validate().map_err(invalid)?;
-            if m.skin.is_some() {
-                return Err(invalid(
-                    "a skinned mesh can't have levels of detail".to_string(),
-                ));
-            }
-        }
+            })?;
         let levels = expand_levels(base, m.lod.as_ref());
         let Some(scatter) = scatter else {
             return Ok(levels);

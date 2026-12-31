@@ -17,21 +17,9 @@
 //! opaque features (a wire, a grille's bars) until they fall under the
 //! cutoff and vanish at a distance.
 
-use std::sync::OnceLock;
-
+use engine_assets::texture_filter::{pack_normal, srgb_lut};
+pub(crate) use engine_assets::texture_filter::{preserve_alpha_coverage, TextureKind};
 use image::RgbaImage;
-
-/// How an 8-bit RGBA texture's channels should be averaged. Alpha is
-/// always linear coverage, whatever the kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextureKind {
-    /// RGB is sRGB-encoded color (uploaded as `Rgba8UnormSrgb`).
-    SrgbColor,
-    /// RGB is raw linear data (uploaded as `Rgba8Unorm`).
-    Linear,
-    /// RGB is a tangent-space normal packed as `n * 0.5 + 0.5`.
-    Normal,
-}
 
 /// The full chain length for a `width`×`height` texture, down to 1×1.
 pub(crate) fn mip_level_count(width: u32, height: u32) -> u32 {
@@ -95,16 +83,8 @@ fn average_rgba8(texels: &[[u8; 4]; 4], kind: TextureKind) -> [u8; 4] {
                     *s += f32::from(c) / 255.0 * 2.0 - 1.0;
                 }
             }
-            let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
-            // Opposing normals can cancel out entirely; the flat normal is
-            // the only meaningful answer then.
-            let n = if len > 1e-6 {
-                sum.map(|s| s / len)
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            let pack = |c: f32| ((c * 0.5 + 0.5) * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
-            [pack(n[0]), pack(n[1]), pack(n[2]), alpha]
+            let [x, y, z] = pack_normal(sum);
+            [x, y, z, alpha]
         }
     }
 }
@@ -112,144 +92,6 @@ fn average_rgba8(texels: &[[u8; 4]; 4], kind: TextureKind) -> [u8; 4] {
 fn average_u8(values: [u8; 4]) -> u8 {
     let sum: u32 = values.iter().map(|&v| u32::from(v)).sum();
     ((sum + 2) / 4) as u8
-}
-
-/// sRGB ⇄ linear conversion in 16-bit fixed point, so averaging and
-/// re-encoding is integer-only.
-struct SrgbLut {
-    /// `decode[b]`: byte `b`'s linear value, scaled to `0..=65535`.
-    decode: [u16; 256],
-    /// `thresholds[k]`: the linear value (same scale) at the sRGB-space
-    /// midpoint between bytes `k` and `k + 1`. Encoding is a search over
-    /// these, which is exactly `round(srgb_encode(linear) * 255)`.
-    thresholds: [u16; 255],
-}
-
-impl SrgbLut {
-    fn encode(&self, linear: u16) -> u8 {
-        self.thresholds.partition_point(|&t| t <= linear) as u8
-    }
-}
-
-fn srgb_lut() -> &'static SrgbLut {
-    static LUT: OnceLock<SrgbLut> = OnceLock::new();
-    LUT.get_or_init(|| {
-        // Computed once in f64 and rounded to 16 bits: a last-place libm
-        // difference can't move a value across a rounding boundary in
-        // practice, and the round-trip test below would catch it if it did.
-        let to_linear = |s: f64| {
-            let l = if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            };
-            (l * 65535.0).round() as u16
-        };
-        SrgbLut {
-            decode: std::array::from_fn(|b| to_linear(b as f64 / 255.0)),
-            thresholds: std::array::from_fn(|k| to_linear((k as f64 + 0.5) / 255.0)),
-        }
-    })
-}
-
-/// Rescales each level's alpha (after the first) so that the same share of
-/// its texels passes `cutoff` as in level 0: Castaño's coverage-preserving
-/// mipmaps (*Computing Alpha Mipmaps*, 2010). A level's alpha is scaled by
-/// `k / 256` and clamped, with the integer `k` that brings its coverage
-/// closest to level 0's, found by bisection over a 256-bin histogram, so
-/// the result is integer-only and exact. Colors are untouched. A texel
-/// passes when `alpha / 255 >= cutoff`, the shader's test. Of equally close
-/// scales the one nearest 1 wins, and a level keeps some coverage (and
-/// some holes) whenever level 0 does and any scale allows it, so a thin
-/// feature thickens a little at a distance rather than vanishing. Nothing changes
-/// when every texel passes at any scale (`cutoff` 0) or none does in
-/// level 0.
-pub(crate) fn preserve_alpha_coverage(chain: &mut [RgbaImage], cutoff: f32) {
-    // The smallest byte that passes. A cutoff above 1 can't be met by any
-    // byte, which `extract_scene` rules out anyway.
-    let threshold = (cutoff.clamp(0.0, 1.0) * 255.0).ceil() as u32;
-    let Some((base, levels)) = chain.split_first_mut() else {
-        return;
-    };
-    if threshold == 0 {
-        return;
-    }
-    let base_total = u64::from(base.width()) * u64::from(base.height());
-    let base_covered = base
-        .pixels()
-        .filter(|p| u32::from(p.0[3]) >= threshold)
-        .count() as u64;
-    if base_covered == 0 {
-        return;
-    }
-    let scaled = |a: u32, k: u32| ((a * k + 128) >> 8).min(255);
-    // Up to 255×, enough to lift alpha 1 to 255.
-    const MAX_K: u32 = 255 * 256;
-    for level in levels {
-        let mut histogram = [0u64; 256];
-        for p in level.pixels() {
-            histogram[p.0[3] as usize] += 1;
-        }
-        let total = u64::from(level.width()) * u64::from(level.height());
-        let covered = |k: u32| -> u64 {
-            (0..256u32)
-                .filter(|&a| scaled(a, k) >= threshold)
-                .map(|a| histogram[a as usize])
-                .sum()
-        };
-        // How far `covered(k)` is from level 0's share, cross-multiplied so
-        // it stays an integer.
-        let error = |k: u32| (covered(k) * base_total).abs_diff(base_covered * total);
-        // Coverage only grows with `k`. The best coverage is one of the two
-        // straddling level 0's share; every `k` giving it is equally good,
-        // so take the one nearest 256 (no change), which keeps alpha as
-        // close to the plain average as the cutoff allows.
-        let first_reaching = |target: u64| -> u32 {
-            // The smallest `k` with `covered(k) >= target`, or one past the
-            // largest scale if none reaches it.
-            let (mut lo, mut hi) = (0u32, MAX_K + 1);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                if covered(mid) >= target {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            lo
-        };
-        // `covered(k) >= share` with `share = base_covered * total /
-        // base_total`, rounded up so it stays an integer.
-        let share = (base_covered * total).div_ceil(base_total);
-        let above = first_reaching(share).min(MAX_K);
-        let (below_best, above_best) = (
-            if above > 0 { covered(above - 1) } else { 0 },
-            covered(above),
-        );
-        let mut best = if above > 0 && error(above - 1) < error(above) {
-            below_best
-        } else {
-            above_best
-        };
-        // Closest isn't always best: a thin feature whose texels all share
-        // one alpha can only be all in or all out, and dropping it is what
-        // coverage preservation is for. So a level keeps some coverage,
-        // and some holes, whenever level 0 has them and a partial
-        // coverage is reachable.
-        if best == 0 && above_best < total {
-            best = above_best;
-        } else if best == total && base_covered < base_total && below_best > 0 {
-            best = below_best;
-        }
-        let (from, to) = (first_reaching(best), first_reaching(best + 1) - 1);
-        let k = 256.clamp(from, to);
-        if k == 256 {
-            continue;
-        }
-        for p in level.pixels_mut() {
-            p.0[3] = scaled(u32::from(p.0[3]), k) as u8;
-        }
-    }
 }
 
 /// The complete mip chain for an `RGB9E5` environment map, level 0 first.
@@ -292,6 +134,33 @@ mod tests {
         assert_eq!(mip_level_count(256, 1), 9);
         assert_eq!(mip_level_count(300, 17), 9);
         assert_eq!(mip_level_count(8192, 4096), 14);
+    }
+
+    /// A texture import caps at half its size (ADR-0103) is the mip this
+    /// makes of the whole one.
+    #[test]
+    fn a_texture_capped_at_half_is_the_next_mip() {
+        let mut seed = 7u32;
+        let noise = RgbaImage::from_fn(64, 32, |_, _| {
+            image::Rgba(std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            }))
+        });
+        for kind in [
+            TextureKind::SrgbColor,
+            TextureKind::Linear,
+            TextureKind::Normal,
+        ] {
+            let mut chain = rgba8_chain(&noise, kind);
+            let capped = engine_assets::texture_filter::downsample(&noise, 32, 16, kind);
+            assert!(capped == chain[1], "{kind:?}");
+            // And so is a cutout's, its coverage kept (ADR-0048).
+            let mut pair = [noise.clone(), capped];
+            preserve_alpha_coverage(&mut pair, 0.8);
+            preserve_alpha_coverage(&mut chain, 0.8);
+            assert!(pair[1] == chain[1], "{kind:?} cutout");
+        }
     }
 
     #[test]

@@ -210,6 +210,9 @@ fn component_tables(out: &mut String, c: &str, part: &engine_assets::ImportedPar
                 "  {{ below = {:.6}, mesh = \"{}\"",
                 level.below, level.mesh_hash
             ));
+            if let Some(skin_hash) = &level.skin_hash {
+                out.push_str(&format!(", skin = \"{skin_hash}\""));
+            }
             if let Some(tangent_hash) = &level.tangent_hash {
                 out.push_str(&format!(", tangent = \"{tangent_hash}\""));
             }

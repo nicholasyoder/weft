@@ -17,7 +17,7 @@ pub enum MeshKind {
 /// Unknown keys are rejected (`deny_unknown_fields`, ADR-0051), so a
 /// misspelled `casts_shadow` fails to load instead of being ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "MeshRefFields")]
 pub struct MeshRef {
     pub mesh: MeshKind,
     /// Content hash of an `engine_assets::skin::SkinData` asset (see
@@ -26,7 +26,6 @@ pub struct MeshRef {
     /// buffer. `None` for an ordinary (non-skinned) mesh, the overwhelming
     /// majority of `MeshRef`s, so this is `#[serde(default)]` to keep every
     /// existing scene file's `MeshRef` table unchanged.
-    #[serde(default)]
     pub skin: Option<String>,
     /// Content hash of an `engine_assets::tangent::TangentData` asset (see
     /// Phase 3 / ADR-0019) — present only when a normal map is assigned to
@@ -34,13 +33,11 @@ pub struct MeshRef {
     /// for the overwhelming majority of `MeshRef`s, so `#[serde(default)]`
     /// keeps every existing scene file's `MeshRef` table unchanged (mirrors
     /// `skin`'s own default behavior exactly).
-    #[serde(default)]
     pub tangent: Option<String>,
     /// Whether this mesh casts shadows, from every shadow-casting light
     /// (ADR-0051). `true` by default. A lamp's glass and bulb set it to
     /// `false`, since they surround their own light, which would otherwise
     /// shadow everything it lights.
-    #[serde(default = "default_casts_shadow")]
     pub casts_shadow: bool,
     /// Whether this mesh casts shadows from both sides of its triangles
     /// (ADR-0053), as a double-sided material's does, while it's still
@@ -49,7 +46,6 @@ pub struct MeshRef {
     /// (a facade with no back, a room's inward-facing walls) sets it so a
     /// light behind it, which sees only its back faces, is still blocked.
     /// Only matters while `casts_shadow` is `true`.
-    #[serde(default)]
     pub two_sided_shadow: bool,
     /// Whether light probes (ADR-0054) see this mesh when they capture the
     /// scene. `true` by default. A probe is recaptured whenever anything
@@ -57,7 +53,6 @@ pub struct MeshRef {
     /// door swinging, a creature walking) sets it to `false` to keep the
     /// probes from recapturing every frame; it's still drawn and lit by
     /// them as usual.
-    #[serde(default = "default_in_light_probes")]
     pub in_light_probes: bool,
     /// Whether this mesh is drawn at all (ADR-0060). `true` by default.
     /// `false` hides it from every pass: the camera's view, every shadow
@@ -67,13 +62,87 @@ pub struct MeshRef {
     /// again by writing `true`. Hiding or showing a mesh the probes see
     /// recaptures them, as any change to it does; one they don't see
     /// (`in_light_probes = false`) never does.
-    #[serde(default = "default_visible")]
     pub visible: bool,
     /// Coarser stand-ins for `mesh`, drawn as it gets small on screen
     /// (ADR-0068). `None` by default: the mesh is drawn as it is at any
-    /// distance. `engine import --lod` writes it. Not for a skinned mesh.
-    #[serde(default)]
+    /// distance. `engine import --lod` writes it. A skinned mesh's levels
+    /// each have a `skin` of their own, and no impostor (ADR-0102).
     pub lod: Option<MeshLod>,
+}
+
+/// `MeshRef` as a scene file writes it, before its checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeshRefFields {
+    mesh: MeshKind,
+    #[serde(default)]
+    skin: Option<String>,
+    #[serde(default)]
+    tangent: Option<String>,
+    #[serde(default = "default_casts_shadow")]
+    casts_shadow: bool,
+    #[serde(default)]
+    two_sided_shadow: bool,
+    #[serde(default = "default_in_light_probes")]
+    in_light_probes: bool,
+    #[serde(default = "default_visible")]
+    visible: bool,
+    #[serde(default)]
+    lod: Option<MeshLod>,
+}
+
+impl TryFrom<MeshRefFields> for MeshRef {
+    type Error = String;
+
+    fn try_from(f: MeshRefFields) -> Result<Self, String> {
+        let mesh_ref = MeshRef {
+            mesh: f.mesh,
+            skin: f.skin,
+            tangent: f.tangent,
+            casts_shadow: f.casts_shadow,
+            two_sided_shadow: f.two_sided_shadow,
+            in_light_probes: f.in_light_probes,
+            visible: f.visible,
+            lod: f.lod,
+        };
+        mesh_ref.validate_lod()?;
+        Ok(mesh_ref)
+    }
+}
+
+impl MeshRef {
+    /// Whether its levels of detail can be drawn: what loading a scene
+    /// checks, and the renderer again for a world built in Rust. Besides
+    /// `MeshLod::validate`, a level's vertices have joints and weights of
+    /// their own exactly when the mesh's do (ADR-0102), and an impostor,
+    /// baked in one pose, can't stand in for a skinned mesh.
+    pub fn validate_lod(&self) -> Result<(), String> {
+        let Some(lod) = &self.lod else {
+            return Ok(());
+        };
+        lod.validate()?;
+        for (i, level) in lod.levels.iter().enumerate() {
+            match (&self.skin, &level.skin) {
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "lod.levels[{i}] has a skin, but the mesh isn't skinned"
+                    ));
+                }
+                (Some(_), None) if level.mesh.is_some() => {
+                    return Err(format!(
+                        "lod.levels[{i}] has no skin: a skinned mesh's levels each need their own (engine import --lod writes it)"
+                    ));
+                }
+                _ => {}
+            }
+            if self.skin.is_some() && level.impostor.is_some() {
+                return Err(format!(
+                    "lod.levels[{i}] has an impostor, which can't stand in for a skinned mesh: it's baked in one pose"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Levels of detail for a mesh (ADR-0068): coarser meshes drawn in its
@@ -118,6 +187,11 @@ pub struct LodLevel {
     /// normal map.
     #[serde(default)]
     pub tangent: Option<String>,
+    /// A skinned mesh's level's own joints and weights (`MeshRef.skin`,
+    /// ADR-0102), its vertices being its own. Left out of the world dump
+    /// without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<String>,
     /// An impostor (ADR-0069) drawn instead of a mesh: the object baked
     /// from many directions, on one card facing the camera. Only the last
     /// level can have one.
@@ -229,6 +303,9 @@ impl MeshLod {
             }
             if level.mesh.is_none() && level.tangent.is_some() {
                 return Err(format!("lod.levels[{i}] has a tangent but no mesh"));
+            }
+            if level.mesh.is_none() && level.skin.is_some() {
+                return Err(format!("lod.levels[{i}] has a skin but no mesh"));
             }
             before = level.below;
         }

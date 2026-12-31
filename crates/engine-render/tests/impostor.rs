@@ -117,6 +117,7 @@ fn impostor_lod(store: &Store) -> MeshLod {
             below: BELOW,
             mesh: None,
             tangent: None,
+            skin: None,
             impostor: Some(store.impostor.clone()),
         }],
     }

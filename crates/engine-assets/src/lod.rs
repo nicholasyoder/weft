@@ -18,6 +18,10 @@
 //! them), its vertices compacted to the ones it uses. All of it is a pure
 //! function of the input mesh, so re-importing stores the same hashes.
 //!
+//! A skinned mesh's levels ([`generate_skinned`], ADR-0102) are made the
+//! same ways, and each carries its own joints and weights: a level's every
+//! vertex is one of the mesh's, so it keeps that vertex's influences.
+//!
 //! [`switch_sizes`] says when to draw each level: the screen size (the
 //! fraction of the view's height a sphere's diameter covers) below which
 //! it takes over.
@@ -25,6 +29,7 @@
 use std::collections::HashMap;
 
 use crate::mesh::MeshData;
+use crate::skin::SkinData;
 
 /// At most this many coarser levels.
 pub const MAX_LEVELS: usize = 4;
@@ -60,6 +65,13 @@ const SIMPLIFY_MAX_ERROR: f32 = 0.08;
 /// How much a normal's change weighs against a position's in
 /// simplification, as gltfpack weighs them.
 const NORMAL_WEIGHT: f32 = 0.5;
+
+/// How much moving a skinned vertex's *centre of influence* (its joints'
+/// rest positions, averaged by its weights) weighs against moving the
+/// vertex itself, in a skinned mesh's simplification (ADR-0102): a
+/// collapse between two vertices that follow different joints is flat in
+/// the bind pose and creases once it's posed.
+const INFLUENCE_WEIGHT: f32 = 0.25;
 
 /// The screen height `switch_sizes` budgets triangles and error for, in
 /// pixels. Screen sizes are fractions of the view's height, so a level is
@@ -122,6 +134,10 @@ pub struct LodLevel {
     pub mesh: MeshData,
     /// The level's tangents, when the source mesh's were given.
     pub tangents: Option<Vec<[f32; 4]>>,
+    /// The level's joints and weights, exactly for a skinned mesh's
+    /// ([`generate_skinned`]): one of each per vertex, a vertex's weights
+    /// summing to one.
+    pub skin: Option<SkinData>,
     pub method: LodMethod,
     /// A simplified level's geometric error, in the mesh's own units
     /// (meshoptimizer's, made absolute); 0 for a pruned level, whose
@@ -139,6 +155,38 @@ impl LodLevel {
 /// has them), finest first; empty when the mesh is too small to be worth
 /// any. See the module's docs for the methods.
 pub fn generate(mesh: &MeshData, tangents: Option<&[[f32; 4]]>) -> Vec<LodLevel> {
+    generate_with(mesh, tangents, None)
+}
+
+/// What a skinned mesh's levels are made from besides the mesh (ADR-0102).
+#[derive(Debug, Clone, Copy)]
+pub struct Skinning<'a> {
+    /// The mesh's joints and weights, one of each per vertex.
+    pub skin: &'a SkinData,
+    /// Where each joint rests in the mesh's space, by joint.
+    pub joints: &'a [[f32; 3]],
+    /// The vertices every level keeps where they are, by vertex: those on
+    /// a seam with another part of the character (a neck between a body
+    /// and a head), which would open if each part simplified it its own
+    /// way.
+    pub locked: &'a [bool],
+}
+
+/// [`generate`] for a skinned mesh (ADR-0102): the same methods, each
+/// level with its own [`LodLevel::skin`].
+pub fn generate_skinned(
+    mesh: &MeshData,
+    tangents: Option<&[[f32; 4]]>,
+    skinning: Skinning<'_>,
+) -> Vec<LodLevel> {
+    generate_with(mesh, tangents, Some(skinning))
+}
+
+fn generate_with(
+    mesh: &MeshData,
+    tangents: Option<&[[f32; 4]]>,
+    skinning: Option<Skinning<'_>>,
+) -> Vec<LodLevel> {
     let triangles = mesh.indices.len() / 3;
     if triangles < 2 * MIN_TRIANGLES || mesh.positions.is_empty() {
         return Vec::new();
@@ -159,8 +207,8 @@ pub fn generate(mesh: &MeshData, tangents: Option<&[[f32; 4]]>) -> Vec<LodLevel>
             break;
         }
         let Some(next) = (match aggregate {
-            true => prune(mesh, tangents, &pieces, target),
-            false => simplify(mesh, tangents, target),
+            true => prune(mesh, tangents, skinning, &pieces, target),
+            false => simplify(mesh, tangents, skinning, target),
         }) else {
             break;
         };
@@ -172,6 +220,24 @@ pub fn generate(mesh: &MeshData, tangents: Option<&[[f32; 4]]>) -> Vec<LodLevel>
         levels.push(next);
     }
     levels
+}
+
+/// The joints and weights of a level whose vertices are the mesh's
+/// `sources`, each vertex's weights scaled to sum to one. (A vertex no
+/// joint moves, which no valid file has, follows its first joint.)
+fn level_skin(skin: &SkinData, sources: &[u32]) -> SkinData {
+    let weights = |v: u32| -> [f32; 4] {
+        let w = skin.weights[v as usize];
+        let sum: f32 = w.iter().sum();
+        match sum > 0.0 {
+            true => w.map(|w| w / sum),
+            false => [1.0, 0.0, 0.0, 0.0],
+        }
+    };
+    SkinData {
+        joints: sources.iter().map(|&v| skin.joints[v as usize]).collect(),
+        weights: sources.iter().map(|&v| weights(v)).collect(),
+    }
 }
 
 /// The screen size below which each level takes over, for a mesh of
@@ -275,6 +341,7 @@ fn mix(mut x: u64) -> u64 {
 fn prune(
     mesh: &MeshData,
     tangents: Option<&[[f32; 4]]>,
+    skinning: Option<Skinning<'_>>,
     pieces: &Pieces,
     target: usize,
 ) -> Option<LodLevel> {
@@ -319,6 +386,8 @@ fn prune(
     }
     let mut centres: Vec<Option<glam::DVec3>> = vec![None; pieces.triangles.len()];
     let mut remap: HashMap<u32, u32> = HashMap::new();
+    // The mesh's vertex each of the level's is.
+    let mut sources: Vec<u32> = Vec::new();
     let mut out = MeshData {
         positions: Vec::new(),
         normals: Vec::new(),
@@ -356,6 +425,7 @@ fn prune(
                 out.positions.push(moved.as_vec3().to_array());
                 out.normals.push(mesh.normals[v as usize]);
                 out.uvs.push(mesh.uvs[v as usize]);
+                sources.push(v);
                 if let (Some(out), Some(src)) = (out_tangents.as_mut(), tangents) {
                     out.push(src[v as usize]);
                 }
@@ -367,6 +437,7 @@ fn prune(
     Some(LodLevel {
         mesh: out,
         tangents: out_tangents,
+        skin: skinning.map(|s| level_skin(s.skin, &sources)),
         method: LodMethod::Prune,
         error: 0.0,
     })
@@ -374,21 +445,49 @@ fn prune(
 
 /// The simplified level with about `target` triangles (fewer collapses if
 /// meshoptimizer reaches its error limit first), its vertices compacted.
-fn simplify(mesh: &MeshData, tangents: Option<&[[f32; 4]]>, target: usize) -> Option<LodLevel> {
+/// A skinned mesh's also weighs each vertex's centre of influence
+/// ([`INFLUENCE_WEIGHT`]) and keeps its locked vertices.
+fn simplify(
+    mesh: &MeshData,
+    tangents: Option<&[[f32; 4]]>,
+    skinning: Option<Skinning<'_>>,
+    target: usize,
+) -> Option<LodLevel> {
     let positions = meshopt::typed_to_bytes(&mesh.positions);
     let adapter = meshopt::VertexDataAdapter::new(positions, 12, 0).ok()?;
-    let attributes: Vec<f32> = mesh.normals.iter().flatten().copied().collect();
-    // One per vertex, none locked: meshoptimizer reads the array whenever
-    // it's given, and the wrapper always gives it.
-    let locks = vec![false; mesh.positions.len()];
+    let mut attributes: Vec<f32> = Vec::new();
+    let mut weights = vec![NORMAL_WEIGHT; 3];
+    match skinning {
+        None => attributes.extend(mesh.normals.iter().flatten()),
+        Some(s) => {
+            // In the mesh's extent, as meshoptimizer measures positions.
+            weights.extend([INFLUENCE_WEIGHT; 3]);
+            let extent = meshopt::simplify_scale(&adapter);
+            let to_extent = if extent > 0.0 { 1.0 / extent } else { 0.0 };
+            for (v, normal) in mesh.normals.iter().enumerate() {
+                attributes.extend(normal);
+                attributes.extend((influence_centre(s, v) * to_extent).to_array());
+            }
+        }
+    }
+    // One per vertex: meshoptimizer reads the array whenever it's given,
+    // and the wrapper always gives it.
+    let unlocked;
+    let locks = match skinning {
+        Some(s) => s.locked,
+        None => {
+            unlocked = vec![false; mesh.positions.len()];
+            &unlocked
+        }
+    };
     let mut error = 0.0f32;
     let indices = meshopt::simplify_with_attributes_and_locks(
         &mesh.indices,
         &adapter,
         &attributes,
-        &[NORMAL_WEIGHT; 3],
-        12,
-        &locks,
+        &weights,
+        weights.len() * 4,
+        locks,
         target * 3,
         SIMPLIFY_MAX_ERROR,
         meshopt::SimplifyOptions::None,
@@ -402,6 +501,7 @@ fn simplify(mesh: &MeshData, tangents: Option<&[[f32; 4]]>, target: usize) -> Op
 
     // Compact: the vertices the level uses, in first-use order.
     let mut remap = vec![u32::MAX; mesh.positions.len()];
+    let mut sources: Vec<u32> = Vec::new();
     let mut out = MeshData {
         positions: Vec::new(),
         normals: Vec::new(),
@@ -416,6 +516,7 @@ fn simplify(mesh: &MeshData, tangents: Option<&[[f32; 4]]>, target: usize) -> Op
             out.positions.push(mesh.positions[v as usize]);
             out.normals.push(mesh.normals[v as usize]);
             out.uvs.push(mesh.uvs[v as usize]);
+            sources.push(v);
             if let (Some(out), Some(src)) = (out_tangents.as_mut(), tangents) {
                 out.push(src[v as usize]);
             }
@@ -425,9 +526,25 @@ fn simplify(mesh: &MeshData, tangents: Option<&[[f32; 4]]>, target: usize) -> Op
     Some(LodLevel {
         mesh: out,
         tangents: out_tangents,
+        skin: skinning.map(|s| level_skin(s.skin, &sources)),
         method: LodMethod::Simplify,
         error,
     })
+}
+
+/// The mean of a skinned vertex's joints' rest positions, by its weights.
+fn influence_centre(s: Skinning<'_>, v: usize) -> glam::Vec3 {
+    let (mut sum, mut total) = (glam::Vec3::ZERO, 0.0);
+    for (j, w) in s.skin.joints[v].into_iter().zip(s.skin.weights[v]) {
+        if let Some(p) = s.joints.get(j as usize) {
+            sum += glam::Vec3::from(*p) * w;
+            total += w;
+        }
+    }
+    match total > 0.0 {
+        true => sum / total,
+        false => sum,
+    }
 }
 
 #[cfg(test)]

@@ -410,6 +410,8 @@ pub(crate) fn expand_levels(base: Drawable, lod: Option<&MeshLod>) -> Vec<Drawab
         out.push(Drawable {
             mesh: MeshKind::Asset(mesh.clone()),
             tangent: level.tangent.clone(),
+            // A skinned mesh's level (ADR-0102), posed by the same joints.
+            skin: level.skin.clone(),
             level: (k + 1) as u8,
             lod: Some(band(k + 1)),
             ..base.clone()
@@ -945,11 +947,13 @@ fn same_mesh_ref(a: &MeshRef, b: &MeshRef) -> bool {
                             below,
                             mesh,
                             tangent,
+                            skin,
                             impostor,
                         } = a;
                         below.to_bits() == b.below.to_bits()
                             && *mesh == b.mesh
                             && *tangent == b.tangent
+                            && *skin == b.skin
                             && *impostor == b.impostor
                     })
             }
