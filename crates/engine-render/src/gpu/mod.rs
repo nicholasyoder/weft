@@ -31,6 +31,7 @@ use self::particles_gpu::ParticleResources;
 use self::pipelines::PipelineCache;
 use self::post::PostResources;
 use self::probes::ProbeResources;
+pub(crate) use self::resources::{bc7_format, level_layout, rgba_format};
 use self::resources::{copy_out, AssetCaches, SharedResources};
 use self::shadows::ShadowResources;
 use self::sky::SkyResources;
@@ -288,6 +289,19 @@ impl RenderContext {
     /// depth.
     pub fn set_depth_prepass(&mut self, on: bool) {
         self.depth_prepass = on;
+    }
+
+    /// Uploads BC7-compressed textures as they're stored (ADR-0106), the
+    /// default where the device can, or decoded to RGBA8, as on one that
+    /// can't: the same texels, in four times the memory. Applies to
+    /// textures not yet loaded, so set it before the first frame.
+    pub fn set_texture_compression(&mut self, on: bool) {
+        self.core.queue.set_block_compression(on);
+    }
+
+    /// Whether BC7 textures are uploaded as they're stored.
+    pub fn texture_compression(&self) -> bool {
+        self.core.queue.block_compression()
     }
 
     /// Whether the last frame was culled on the GPU: a frame too large for

@@ -58,6 +58,6 @@ The allocator reserves device memory in large blocks, so `nvidia-smi` shows the 
 
 ## Revisit when
 
-- BC7 lands: the cap may then be too low for the same memory.
-- A loose normal map needs capping: an option to say what the image holds.
+- BC7 lands: the cap may then be too low for the same memory. (It did, [ADR-0106](0106-textures-compressed-to-bc7-at-import.md); the cap was kept.)
+- A loose normal map needs capping: an option to say what the image holds. (`--texture-use`, ADR-0106.)
 - A game shows the hiker closer than 1.5 m (a cutscene, a menu).

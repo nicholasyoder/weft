@@ -12,7 +12,7 @@ use crate::skin::{self, SkinData};
 use crate::store::{self, AssetStore};
 use crate::tangent::{self, TangentData};
 use crate::texture_filter::TextureKind;
-use crate::texture_import::{store_texture_bytes, ResizedTexture, TextureCap};
+use crate::texture_import::{store_texture_bytes, StoredTexture, TextureStoring};
 
 /// One imported mesh+material pair, ready to emit as its own scene-text-
 /// file entity. A glTF file with several mesh nodes and/or several
@@ -256,6 +256,9 @@ pub struct GltfImportOptions<'a> {
     /// Cap every texture's longest side at this many texels (ADR-0103):
     /// one over it is averaged down, as what its material uses it as.
     pub max_texture_size: Option<u32>,
+    /// Store every texture BC7-compressed with its mips (ADR-0106), as
+    /// what its material uses it as. Not an impostor's atlases.
+    pub compress_textures: bool,
 }
 
 /// An axis-aligned box: the min and max corners.
@@ -331,8 +334,9 @@ pub struct ImportedAsset {
     /// Every glTF animation, one clip each, in the file's order
     /// (ADR-0061). Empty without a skin.
     pub clips: Vec<ImportedClip>,
-    /// The textures [`GltfImportOptions::max_texture_size`] made smaller.
-    pub resized_textures: Vec<ResizedTexture>,
+    /// Every texture stored, in the order materials first use them, one
+    /// for each use that stores another blob.
+    pub textures: Vec<StoredTexture>,
 }
 
 /// One glTF animation, imported as one `AnimationClip` (ADR-0061).
@@ -385,7 +389,7 @@ pub fn import_gltf_with(
     let base = path.parent().unwrap_or_else(|| Path::new("./"));
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path).map_err(parse_error)?;
     let buffers = gltf::import_buffers(&document, Some(base), blob).map_err(parse_error)?;
-    let mut images = TextureImages::new(base, &buffers, &label, store, options.max_texture_size);
+    let mut images = TextureImages::new(base, &buffers, &label, store, &options);
 
     if document.skins().count() > 1 {
         return Err(unsupported(
@@ -816,7 +820,7 @@ pub fn import_gltf_with(
         joints,
         clip_hash: clips.first().map(|c| c.hash.clone()),
         clips,
-        resized_textures: images.resized,
+        textures: images.textures,
     })
 }
 
@@ -1527,11 +1531,14 @@ struct TextureImages<'a> {
     store: &'a AssetStore,
     /// The most texels a side may have (ADR-0103).
     max_side: Option<u32>,
+    /// Whether they're stored as BC7 (ADR-0106).
+    compress: bool,
     /// Hash by image index, so an image several materials share is read
-    /// once; under a cap by its use too, which decides how it's averaged.
+    /// once; under a cap or compressed by its use too, which decides how
+    /// it's averaged.
     stored: HashMap<(usize, Option<TextureUse>), String>,
-    /// What the cap made smaller, in the order it was met.
-    resized: Vec<ResizedTexture>,
+    /// What was stored, in the order it was met.
+    textures: Vec<StoredTexture>,
 }
 
 /// What a texture is averaged down as, and a cutout's cutoff's bits.
@@ -1543,16 +1550,17 @@ impl<'a> TextureImages<'a> {
         buffers: &'a [gltf::buffer::Data],
         label: &'a str,
         store: &'a AssetStore,
-        max_side: Option<u32>,
+        options: &GltfImportOptions<'_>,
     ) -> Self {
         Self {
             base,
             buffers,
             label,
             store,
-            max_side,
+            max_side: options.max_texture_size,
+            compress: options.compress_textures,
             stored: HashMap::new(),
-            resized: Vec::new(),
+            textures: Vec::new(),
         }
     }
 
@@ -1562,23 +1570,28 @@ impl<'a> TextureImages<'a> {
         kind: TextureKind,
         cutoff: Option<f32>,
     ) -> Result<String, AssetError> {
-        let cap = self.max_side.map(|max_side| TextureCap {
-            max_side,
+        let storing = TextureStoring {
             kind,
             cutoff,
-        });
+            max_side: self.max_side,
+            compress: self.compress,
+        };
         let key = (
             image.index(),
-            cap.map(|c| (c.kind, c.cutoff.map(f32::to_bits))),
+            storing
+                .depends_on_use()
+                .then(|| (kind, cutoff.map(f32::to_bits))),
         );
         if let Some(hash) = self.stored.get(&key) {
             return Ok(hash.clone());
         }
         let bytes = self.encoded(&image)?;
         let label = format!("{} (image {})", self.label, image.index());
-        let (hash, resized) = store_texture_bytes(&bytes, &label, self.store, cap)?;
-        self.resized
-            .extend(resized.filter(|t| !self.resized.contains(t)));
+        let texture = store_texture_bytes(&bytes, &label, self.store, storing)?;
+        let hash = texture.hash.clone();
+        if !self.textures.contains(&texture) {
+            self.textures.push(texture);
+        }
         self.stored.insert(key, hash.clone());
         Ok(hash)
     }

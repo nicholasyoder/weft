@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use engine_assets::texture_filter::{capped_size, downsample, TextureKind};
 use engine_assets::{
     decode_texture, import_gltf_with, import_texture, import_texture_with, AssetStore,
-    GltfImportOptions, ImportedAsset,
+    GltfImportOptions, ImportedAsset, ResizedTexture, TextureImportOptions,
 };
 use image::{Rgba, RgbaImage};
 
@@ -31,6 +31,19 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).ok();
     }
+}
+
+fn import(
+    path: &Path,
+    store: &AssetStore,
+    max_size: Option<u32>,
+) -> (String, Option<ResizedTexture>) {
+    let options = TextureImportOptions {
+        max_size,
+        ..Default::default()
+    };
+    let texture = import_texture_with(path, store, options).unwrap();
+    (texture.hash, texture.resized)
 }
 
 fn stored(store: &AssetStore, hash: &str) -> RgbaImage {
@@ -114,10 +127,10 @@ fn a_loose_image_is_capped_only_when_its_over() {
     image.save(&png).unwrap();
     let plain = import_texture(&png, &store).unwrap();
     for cap in [None, Some(300), Some(5000)] {
-        let (hash, resized) = import_texture_with(&png, &store, cap).unwrap();
+        let (hash, resized) = import(&png, &store, cap);
         assert_eq!((hash.as_str(), resized), (plain.as_str(), None), "{cap:?}");
     }
-    let (hash, resized) = import_texture_with(&png, &store, Some(200)).unwrap();
+    let (hash, resized) = import(&png, &store, Some(200));
     let resized = resized.unwrap();
     assert_eq!(
         (&resized.hash, resized.from, resized.to),
@@ -125,10 +138,7 @@ fn a_loose_image_is_capped_only_when_its_over() {
     );
     assert_eq!(stored(&store, &hash).dimensions(), (200, 60));
     // The same bytes again.
-    assert_eq!(
-        import_texture_with(&png, &store, Some(200)).unwrap().0,
-        hash
-    );
+    assert_eq!(import(&png, &store, Some(200)).0, hash);
 
     // A JPEG that fits is still its own bytes; one over the cap is a PNG.
     let jpg = dir.0.join("wide.jpg");
@@ -136,9 +146,9 @@ fn a_loose_image_is_capped_only_when_its_over() {
         .to_rgb8()
         .save(&jpg)
         .unwrap();
-    let (fits, _) = import_texture_with(&jpg, &store, Some(300)).unwrap();
+    let (fits, _) = import(&jpg, &store, Some(300));
     assert_eq!(store.get(&fits).unwrap(), std::fs::read(&jpg).unwrap());
-    let (over, resized) = import_texture_with(&jpg, &store, Some(150)).unwrap();
+    let (over, resized) = import(&jpg, &store, Some(150));
     assert!(resized.is_some());
     assert!(store.get(&over).unwrap().starts_with(b"\x89PNG"));
     assert_eq!(stored(&store, &over).dimensions(), (150, 45));
@@ -229,7 +239,7 @@ fn a_gltfs_textures_are_averaged_as_what_their_material_uses_them_as() {
         ]
     };
     let plain = import(None);
-    assert!(plain.resized_textures.is_empty());
+    assert!(plain.textures.iter().all(|t| t.resized.is_none()));
     // At its own size, exactly the import without a cap.
     assert_eq!(hashes(&import(Some(64))), hashes(&plain));
 
@@ -238,8 +248,8 @@ fn a_gltfs_textures_are_averaged_as_what_their_material_uses_them_as() {
     let [color, normal, rough, occlusion] = hashes(&capped);
     // The image two slots share is still one texture.
     assert_eq!(rough, occlusion);
-    assert_eq!(capped.resized_textures.len(), 3);
-    for texture in &capped.resized_textures {
+    assert_eq!(capped.textures.len(), 3);
+    for texture in capped.textures.iter().map(|t| t.resized.as_ref().unwrap()) {
         assert_eq!((texture.from, texture.to), ([64, 32], [32, 16]));
     }
     // The strands average to an alpha under the cutoff, and are kept: as

@@ -395,7 +395,10 @@ fn a_prefab_import_is_one_prefab_with_the_default_imports_meshes() {
 fn import_layout_options_that_cant_apply_are_structured_errors() {
     let dir = scratch_dir();
     let assets_dir = dir.join("assets");
-    let cases: [&[&str]; 9] = [
+    const WAV: &str = "../engine-assets/tests/fixtures/sample.wav";
+    const PNG: &str = "../engine-assets/tests/fixtures/CesiumLogoFlat.png";
+    const HEIGHTS: &str = "../engine-assets/tests/fixtures/heightmap.png";
+    let cases: [&[&str]; 15] = [
         &[KIT, "--kit", "--prefab", "x"],
         &[KIT, "--prefab", "two words"],
         &[KIT, "--prefab", ""],
@@ -408,6 +411,14 @@ fn import_layout_options_that_cant_apply_are_structured_errors() {
             "64",
         ],
         &["no-such-sky.hdr", "--max-texture-size", "64"],
+        &[WAV, "--compress-textures"],
+        &["no-such-sky.hdr", "--compress-textures"],
+        &[HEIGHTS, "--heightmap", "--compress-textures"],
+        // A glTF's materials say what its textures hold.
+        &[KIT, "--compress-textures", "--texture-use", "data"],
+        &[WAV, "--compress-textures", "--texture-use", "data"],
+        // Alone it would change nothing.
+        &[PNG, "--texture-use", "data"],
         &[
             "../engine-assets/tests/fixtures/heightmap.png",
             "--heightmap",
@@ -482,6 +493,95 @@ fn a_texture_cap_changes_only_the_textures_over_it() {
         serde_json::json!([100, 30])
     );
     assert_eq!(json["resized_textures"][0]["hash"], json["texture_hash"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `--compress-textures` (ADR-0106) stores a glTF's textures as BC7, says
+/// so, and changes nothing else; the fragment draws. A loose image is
+/// compressed as what it's said to hold, and drawn as anything else fails.
+#[test]
+fn compressed_textures_are_listed_and_draw() {
+    let dir = scratch_dir();
+    let assets_dir = dir.join("assets");
+    let plain = import_json(&[FIGURE], &assets_dir);
+    assert_eq!(plain["compressed_textures"], serde_json::json!([]));
+    let json = import_json(&[FIGURE, "--compress-textures"], &assets_dir);
+    assert_eq!(
+        import_json(&[FIGURE, "--compress-textures"], &assets_dir),
+        json
+    );
+    assert_eq!(json["mesh_hashes"], plain["mesh_hashes"]);
+    assert_eq!(json["resized_textures"], serde_json::json!([]));
+    let textures = json["compressed_textures"].as_array().unwrap();
+    assert!(!textures.is_empty());
+    let fragment = json["fragment"].as_str().unwrap();
+    for texture in textures {
+        assert!(texture["size"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|side| side == 64 || side == 32));
+        assert_eq!(texture["use"], "color");
+        assert!(fragment.contains(texture["hash"].as_str().unwrap()));
+    }
+
+    let image = dir.join("odd.png");
+    image::RgbaImage::from_fn(70, 30, |x, _| image::Rgba([x as u8, 90, 0, 255]))
+        .save(&image)
+        .unwrap();
+    let data = import_json(
+        &[
+            image.to_str().unwrap(),
+            "--compress-textures",
+            "--texture-use",
+            "data",
+        ],
+        &assets_dir,
+    );
+    let hash = data["texture_hash"].as_str().unwrap();
+    assert_eq!(
+        data["compressed_textures"],
+        serde_json::json!([{ "hash": hash, "size": [68, 28], "use": "data" }])
+    );
+    assert_eq!(
+        data["resized_textures"],
+        serde_json::json!([{ "hash": hash, "from": [70, 30], "to": [68, 28] }])
+    );
+
+    let view =
+        "\n[[entity]]\nname = \"camera\"\ncomponents.Transform = { position = [1.0, 1.5, 3.0] }\n\
+                components.Camera = { target = [0.0, 0.8, 0.0] }\n";
+    let render = |name: &str, scene: String| {
+        let path = dir.join(name);
+        std::fs::write(&path, scene).unwrap();
+        Command::cargo_bin("engine")
+            .unwrap()
+            .args(["render", path.to_str().unwrap(), "--ticks", "1", "--to"])
+            .arg(dir.join("out.png"))
+            .args(["--width", "32", "--height", "32", "--format", "json"])
+            .arg("--assets-dir")
+            .arg(&assets_dir)
+            .assert()
+    };
+    render("figure.toml", format!("{fragment}{view}")).success();
+    let cube = |slot: &str| {
+        format!(
+            "[[entity]]\nname = \"cube\"\ncomponents.Transform = {{}}\ncomponents.MeshRef = {{ mesh = \"cube\" }}\n\
+             components.Material = {{ color = [1.0, 1.0, 1.0], {slot} = \"{hash}\" }}\n{view}"
+        )
+    };
+    render("data.toml", cube("metallic_roughness_texture")).success();
+    let stderr = render("color.toml", cube("texture"))
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "RENDER_TEXTURE_USE_MISMATCH");
+    assert_eq!(
+        error["error"]["context"],
+        serde_json::json!({ "hash": hash, "stored": "data", "used": "color" })
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

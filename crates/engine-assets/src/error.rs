@@ -37,9 +37,9 @@ pub enum AssetError {
         #[source]
         source: image::ImageError,
     },
-    /// A texture blob that is neither a PNG nor a JPEG, the two encodings
-    /// import stores textures in (ADR-0066).
-    #[error("texture '{path}' is neither a PNG nor a JPEG")]
+    /// A texture blob that is none of the encodings import stores textures
+    /// in: PNG, JPEG (ADR-0066) and BC7 (ADR-0106).
+    #[error("texture '{path}' is neither a PNG, a JPEG nor a compressed texture")]
     TextureFormatUnknown { path: String },
     #[error(
         "environment map '{path}' is {width}x{height} — at most {max}x{max} is supported",
@@ -76,6 +76,10 @@ pub enum AssetError {
     AnimationEncodeFailed(String),
     #[error("failed to decode animation data: {0}")]
     AnimationDecodeFailed(String),
+    #[error("failed to encode compressed texture: {0}")]
+    TextureEncodeFailed(String),
+    #[error("failed to decode compressed texture: {0}")]
+    TextureDecodeFailed(String),
 }
 
 impl AssetError {
@@ -98,6 +102,7 @@ impl AssetError {
             Self::SkinEncodeFailed(_) | Self::SkinDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::SkeletonEncodeFailed(_) | Self::SkeletonDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::TangentEncodeFailed(_) | Self::TangentDecodeFailed(_) => "ASSET_ENCODE_ERROR",
+            Self::TextureEncodeFailed(_) | Self::TextureDecodeFailed(_) => "ASSET_ENCODE_ERROR",
             Self::AnimationEncodeFailed(_) | Self::AnimationDecodeFailed(_) => "ASSET_ENCODE_ERROR",
         }
     }

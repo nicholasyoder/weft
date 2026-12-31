@@ -215,6 +215,14 @@ enum Command {
         /// Unset, each keeps its own size.
         #[arg(long, value_name = "TEXELS")]
         max_texture_size: Option<u32>,
+        /// glTF or image only: store textures BC7-compressed with their
+        /// mips, a quarter of the GPU memory (ADR-0106).
+        #[arg(long)]
+        compress_textures: bool,
+        /// Image only, with `--max-texture-size` or `--compress-textures`:
+        /// what it holds. Color when not given.
+        #[arg(long, value_enum, value_name = "USE")]
+        texture_use: Option<crate::import::TextureUse>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -615,6 +623,8 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             heightmap,
             like,
             max_texture_size,
+            compress_textures,
+            texture_use,
             format,
         } => commands::import::run(
             game,
@@ -627,6 +637,8 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
                 heightmap: Some(heightmap),
                 like,
                 max_texture_size,
+                compress_textures: Some(compress_textures),
+                texture_use,
             },
             out.as_deref(),
             format,

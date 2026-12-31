@@ -11,6 +11,7 @@ Manifest entries:
     kind = "model"          # model | texture | hdri
     res = "1k"              # Poly Haven resolution key
     md5 = "..."             # optional: md5 of the main file, to pin a version
+    compress_textures = true # optional: store textures as BC7 (ADR-0106)
 
 - model:   the glTF plus its .bin and textures, imported as one glTF. If
            a translucent or cutout material lost its alpha map on export
@@ -277,7 +278,7 @@ def fetch_asset(entry, cache, manifest_dir, blender):
         return [path]
     if kind == "texture":
         paths = []
-        for key in ("Diffuse", "arm", "nor_gl"):
+        for key in MAP_USES:
             f = files[key][res]["jpg"]
             paths.append(fetch(f["url"], os.path.join(out, f"{aid}_{key}_{res}.jpg"), f["md5"]))
         return paths
@@ -285,6 +286,27 @@ def fetch_asset(entry, cache, manifest_dir, blender):
         f = files["hdri"][res]["hdr"]
         return [fetch(f["url"], os.path.join(out, f"{aid}_{res}.hdr"), entry.get("md5", f["md5"]))]
     sys.exit(f"error: {aid}: unknown kind '{kind}' (model | texture | hdri)")
+
+
+# What each map of a texture asset holds, for `engine import --texture-use`.
+MAP_USES = {"Diffuse": "color", "arm": "data", "nor_gl": "normal"}
+
+
+def compress_options(entry, path):
+    """The `engine import` flags that store the textures of `path`, one of
+    `entry`'s files, compressed (ADR-0106): none unless it asks."""
+    compress = entry.get("compress_textures", False)
+    if not isinstance(compress, bool):
+        sys.exit(f"error: {entry['id']}: compress_textures must be true or false, not {compress!r}")
+    if not compress:
+        return []
+    if entry["kind"] == "hdri":
+        sys.exit(f"error: {entry['id']}: compress_textures doesn't apply to an hdri")
+    if entry["kind"] == "model":
+        return ["--compress-textures"]
+    name = os.path.basename(path)
+    use = next(u for key, u in MAP_USES.items() if name.startswith(f"{entry['id']}_{key}_"))
+    return ["--compress-textures", "--texture-use", use]
 
 
 def fmt(value):
@@ -445,7 +467,7 @@ def main():
         fetched = fetch_asset(entry, cache, manifest_dir, args.blender)
         for path in fetched:
             r = subprocess.run(
-                [args.engine, "import", path, "--assets-dir", args.assets_dir, "--format", "json"],
+                [args.engine, "import", path, *compress_options(entry, path), "--assets-dir", args.assets_dir, "--format", "json"],
                 capture_output=True,
                 text=True,
             )
@@ -458,7 +480,7 @@ def main():
             path = fetched[0]
             lod = ["--lod"] if entry["kit"].get("lod") else []
             r = subprocess.run(
-                [args.engine, "import", path, "--kit", *lod, "--assets-dir", args.assets_dir, "--format", "json"],
+                [args.engine, "import", path, "--kit", *lod, *compress_options(entry, path), "--assets-dir", args.assets_dir, "--format", "json"],
                 capture_output=True,
                 text=True,
             )
@@ -472,7 +494,7 @@ def main():
                 sys.exit(f"error: {entry['id']}: only a model that isn't a kit can be imported as a prefab")
             path = fetched[0]
             r = subprocess.run(
-                [args.engine, "import", path, "--prefab", entry["prefab"]["name"], "--assets-dir", args.assets_dir, "--format", "json"],
+                [args.engine, "import", path, "--prefab", entry["prefab"]["name"], *compress_options(entry, path), "--assets-dir", args.assets_dir, "--format", "json"],
                 capture_output=True,
                 text=True,
             )

@@ -22,6 +22,7 @@ pub use game::Game;
 pub use import::{
     import_asset_with, BoundsSummary, ImportOptions, ImportResult, ImportedClipSummary,
     ImportedPartSummary, ImpostorSummary, LodLevelSummary, LodSummary, NodeTransformSummary,
+    TextureUse,
 };
 pub use ops::{
     run_and_dump, run_and_dump_snapshots, run_and_dump_snapshots_with_assets_dir,

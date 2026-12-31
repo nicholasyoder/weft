@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::diagnostics::{self, CliError};
-use crate::import::{import_asset_with, ImportOptions, ImportResult};
+use crate::import::{import_asset_with, ImportOptions, ImportResult, TextureUse};
 use crate::recording::{InputTrack, Recording};
 use crate::sim::{step_recorded, Built, SimSource};
 use crate::{live, Game, DEFAULT_ASSETS_DIR};
@@ -387,8 +387,17 @@ pub struct ImportRequest {
     /// glTF or image only: the most texels a stored texture may have on
     /// its longest side (ADR-0103). A larger one is averaged down to it,
     /// keeping its proportions; without this each keeps its own size. A
-    /// loose image is averaged as color.
+    /// loose image is averaged as color, or as its `texture_use`.
     pub max_texture_size: Option<u32>,
+    /// glTF or image only: store textures BC7-compressed with their mips
+    /// (ADR-0106), a quarter of the GPU memory. A side that isn't a
+    /// multiple of 4 is averaged down to one; a texture under 4 texels a
+    /// side is stored as without it. Listed in `compressed_textures`.
+    pub compress_textures: Option<bool>,
+    /// Image only, with `max_texture_size` or `compress_textures`: what it
+    /// holds, `"color"` (the default), `"data"` (roughness, occlusion, a
+    /// mask) or `"normal"`. Compressed, it can only be used as that.
+    pub texture_use: Option<TextureUse>,
 }
 
 /// What `run` answers: `{status: "ok", scene, seed, ticks, world}`, plus
@@ -1030,6 +1039,8 @@ impl Game {
             heightmap: request.heightmap.unwrap_or(false),
             like: request.like,
             max_texture_size: request.max_texture_size,
+            compress_textures: request.compress_textures.unwrap_or(false),
+            texture_use: request.texture_use,
         };
         let result = import_asset_with(&request.input, &assets_dir, &options)?;
         Ok(ImportResponse {

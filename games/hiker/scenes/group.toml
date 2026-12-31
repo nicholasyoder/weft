@@ -6,6 +6,8 @@
 #
 #   cargo run --release -p hiker -- render games/hiker/scenes/group.toml \
 #       --assets-dir games/hiker/assets --to group.png --frames 30
+#   cargo run --release -p hiker -- play games/hiker/scenes/group.toml \
+#       --assets-dir games/hiker/assets                     # walk among them
 #
 # The meshes, levels and materials are hiker.toml's, checked against it by
 # tests/group.rs. The world is a sky and a plane: nothing else to measure.
@@ -32,11 +34,25 @@ target = [0.0, 0.9, -12.0]
 fov_y_degrees = 50.0
 far = 500.0
 exposure = -0.9
+[entity.components.FirstPersonCamera]
+
+# The camera's body, so `play` can walk among them: WASD, the mouse, Shift
+# for 12 m/s. The eye is 2.6 m up, over the first rows' heads, looking
+# where the camera above does. The hikers have no bodies; it goes through
+# them.
+[[entity]]
+name = "walker"
+components.Transform = { position = [0.0, 0.915775, 0.0] }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "capsule", half_height = 0.6, radius = 0.3 } }
+components.FirstPerson = { pitch = -0.14073, eye_offset = 1.684225, walk_speed = 3.0, jog_speed = 12.0 }
 
 [[entity]]
 name = "ground"
 components.Transform = { position = [0.0, -0.5, -150.0], scale = [400.0, 1.0, 400.0] }
 components.MeshRef = { mesh = "cube" }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [200.0, 0.5, 200.0] } }
 components.Material = { color = [0.24, 0.2, 0.14], roughness = 1.0, metallic = 0.0 }
 
 # The pose stays over the entity: root_motion = "controller" leaves the
@@ -63,11 +79,11 @@ lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [
 tangent = "141d0389cee70f55b4486ed3283d834ecb221686d92852c768458724b64cccc5"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "8c610464e9b70c52ddd6377a3d7b639921966ff85b21edb58c0e2ed38da7bed1"
+texture = "f2bafac5290d3f95f87e09ad74352f3c6fec1d19c033773bf0d0c44a6dad3d89"
 roughness = 1.0
 metallic = 0.0
-metallic_roughness_texture = "0c794b8e884d53f50cf5cb4291d9aad00c03870b3ef8baf1f658a5e7857baeb3"
-normal_texture = "1e1e0a1e034b10dd4250c6fde0152b57da08b8f88ac043bf9bd57acd33f3c28d"
+metallic_roughness_texture = "04b260e2c199c33b158b96dbeec2326ffb8547abc327158320a64f21965ee8fe"
+normal_texture = "d38fc4e2d6d2b32aa9644c43105dfe06c9b72695c671c53aff6a13f99d5502bc"
 
 [[prefab.hiker.part]]
 name = "head"
@@ -81,11 +97,11 @@ lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [
 tangent = "c8df7793b4b659001dd4fc67c9399bc09ab58724b466d7aa0675a0b5c630971f"
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "b970d41dc3fd31a69f73b27e9d8336e437e9e7ee7d9444c420688086b3be6a56"
+texture = "7571a0025a5c77dd5a79cd63af7c04629ab48dc99ec49173f6905836eddefbbd"
 roughness = 1.0
 metallic = 0.0
-metallic_roughness_texture = "625f3035f6fe5014f8ac148a78e14a6affc39964b0f4e03186bf176d2d321035"
-normal_texture = "73e7afa636790061adbf0ad51c6775987525e9346653ffd8f0c6c4d09fe8ad51"
+metallic_roughness_texture = "d801255aa0e7a6f9ff2dbaf6a6f7bf04320d31d32c8f201827eb59674b8a8173"
+normal_texture = "b52398f360a046d5e0ba5d772b6dc01fd4af23781cf7ba3a6aadae620a0df3b2"
 
 [[prefab.hiker.part]]
 name = "hair"
@@ -97,7 +113,7 @@ lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [
 ] }
 [prefab.hiker.part.components.Material]
 color = [1.0, 1.0, 1.0]
-texture = "e5b8c4bb45ddea202a897e8ecc26e332c5d1cea620ab15c9aef1e35932568f75"
+texture = "626605a2e6f68025c5a2e02f1e24538d6734dc9c05b59f3d22e30f5e6fc41239"
 roughness = 0.92
 metallic = 0.0
 alpha_mode = "mask"
@@ -679,5 +695,11 @@ prefab = "hiker"
 components.Transform = { position = [84.80, 0.0, -200.00], rotation = [0.0, 0.7839, 0.0, 0.6209] }
 components.Animator = { clip = "run", time = 0.547 }
 
+[[system]]
+name = "first_person"
+[[system]]
+name = "physics"
+[[system]]
+name = "first_person_camera"
 [[system]]
 name = "animation"

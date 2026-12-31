@@ -40,8 +40,11 @@ pub struct ImportResult {
     /// along x and z.
     pub heightmap_hash: Option<String>,
     pub heightmap_samples: Option<[u32; 2]>,
-    /// The textures `max_texture_size` made smaller (ADR-0103).
+    /// The textures made smaller, by `max_texture_size` (ADR-0103) or to
+    /// be whole blocks for `compress_textures` (ADR-0106).
     pub resized_textures: Vec<ResizedTextureSummary>,
+    /// The textures `compress_textures` stored as BC7 (ADR-0106).
+    pub compressed_textures: Vec<CompressedTextureSummary>,
     /// One entry per glTF part, in the fragment's order. Empty for every
     /// other kind of file.
     pub parts: Vec<ImportedPartSummary>,
@@ -69,8 +72,59 @@ impl ImportResult {
             "heightmap_hash": self.heightmap_hash,
             "heightmap_samples": self.heightmap_samples,
             "resized_textures": self.resized_textures,
+            "compressed_textures": self.compressed_textures,
             "parts": self.parts,
         })
+    }
+}
+
+/// One texture an import stored BC7-compressed (ADR-0106): its hash, its
+/// width and height, and what it was compressed as.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CompressedTextureSummary {
+    pub hash: String,
+    pub size: [u32; 2],
+    #[serde(rename = "use")]
+    pub used_as: &'static str,
+}
+
+/// What `textures` were made into: the smaller ones, then the compressed.
+fn texture_summaries(
+    textures: &[engine_assets::StoredTexture],
+) -> (Vec<ResizedTextureSummary>, Vec<CompressedTextureSummary>) {
+    let resized = textures.iter().filter_map(|t| t.resized.clone());
+    let compressed = textures.iter().filter_map(|t| {
+        t.compressed.map(|(size, kind)| CompressedTextureSummary {
+            hash: t.hash.clone(),
+            size,
+            used_as: kind.as_str(),
+        })
+    });
+    (resized.map(Into::into).collect(), compressed.collect())
+}
+
+/// What a loose image holds (ADR-0106): how its texels are averaged and,
+/// compressed, which slots it can fill.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TextureUse {
+    /// sRGB color: a base color or an emissive map.
+    Color,
+    /// Linear values: roughness, metalness, occlusion, a mask, a height.
+    Data,
+    /// A tangent-space normal map.
+    Normal,
+}
+
+impl From<TextureUse> for engine_assets::texture_filter::TextureKind {
+    fn from(used_as: TextureUse) -> Self {
+        match used_as {
+            TextureUse::Color => Self::SrgbColor,
+            TextureUse::Data => Self::Linear,
+            TextureUse::Normal => Self::Normal,
+        }
     }
 }
 
@@ -256,6 +310,12 @@ pub struct ImportOptions {
     /// The most texels a stored texture may have on its longest side
     /// (ADR-0103); for a glTF's textures or a loose image.
     pub max_texture_size: Option<u32>,
+    /// Store a glTF's textures or a loose image BC7-compressed, mips and
+    /// all (ADR-0106).
+    pub compress_textures: bool,
+    /// What a loose image holds, for its cap and its compression; color
+    /// when not given. A glTF's materials say it of its own.
+    pub texture_use: Option<TextureUse>,
 }
 
 impl ImportOptions {
@@ -266,6 +326,18 @@ impl ImportOptions {
             self.kit.then_some("kit"),
             self.lod.then_some("lod"),
             self.like.as_ref().map(|_| "like"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The options given that say how a texture is stored.
+    fn of_textures(&self) -> Vec<&'static str> {
+        [
+            self.max_texture_size.map(|_| "max_texture_size"),
+            self.compress_textures.then_some("compress_textures"),
+            self.texture_use.map(|_| "texture_use"),
         ]
         .into_iter()
         .flatten()
@@ -307,8 +379,8 @@ impl ImportOptions {
 /// scene-text-file fragment for it. The one place import + fragment-
 /// formatting are joined, so both the `engine import` CLI command and
 /// `engine-mcp`'s `import` tool share this path (see ADR-0007). `options`
-/// apply to a glTF file (`heightmap` to an image, `max_texture_size` to
-/// either); given for anything else, they're an
+/// apply to a glTF file (`heightmap` and `texture_use` to an image,
+/// `max_texture_size` and `compress_textures` to either); given for anything else, they're an
 /// `IMPORT_INVALID_OPTIONS` error rather than ignored.
 pub fn import_asset_with(
     input: &Path,
@@ -331,7 +403,7 @@ pub fn import_asset_with(
             "png" | "tif" | "tiff" | "bmp" | "tga" | "webp" | "gif" | "pgm" | "pnm"
         );
         let mut others = options.gltf_only();
-        others.extend(options.max_texture_size.map(|_| "max_texture_size"));
+        others.extend(options.of_textures());
         if !image || !others.is_empty() {
             let mut given = vec!["heightmap"];
             given.extend(others);
@@ -376,14 +448,32 @@ pub fn import_asset_with(
         ));
     }
 
-    if options.max_texture_size.is_some() && !gltf && !image {
+    let of_textures = options.of_textures();
+    if !of_textures.is_empty() && !gltf && !image {
         return Err(CliError::invalid_import_options(
             format!(
-                "'max_texture_size' only applies to a glTF file's textures or an image, not '{}'",
+                "'{}' only applies to a glTF file's textures or an image, not '{}'",
+                of_textures.join("' and '"),
                 input.display()
             ),
             serde_json::json!({
-                "options": ["max_texture_size"],
+                "options": of_textures,
+                "path": input.display().to_string(),
+            }),
+        ));
+    }
+    if options.texture_use.is_some() && (gltf || of_textures == ["texture_use"]) {
+        return Err(CliError::invalid_import_options(
+            if gltf {
+                format!(
+                    "'texture_use' only applies to a loose image: the materials of '{}' say what its textures hold",
+                    input.display()
+                )
+            } else {
+                "'texture_use' says how a texture is averaged down and compressed, so it needs 'max_texture_size' or 'compress_textures'".to_string()
+            },
+            serde_json::json!({
+                "options": ["texture_use"],
                 "path": input.display().to_string(),
             }),
         ));
@@ -404,6 +494,7 @@ pub fn import_asset_with(
                     lod: options.lod,
                     like: options.like.as_deref(),
                     max_texture_size: options.max_texture_size,
+                    compress_textures: options.compress_textures,
                 },
             )
             .map_err(|e| CliError::from_asset_error(&e))?;
@@ -465,6 +556,7 @@ pub fn import_asset_with(
                     },
                 })
                 .collect();
+            let (resized_textures, compressed_textures) = texture_summaries(&imported.textures);
             Ok(ImportResult {
                 fragment: fragment::gltf_fragment(&imported, layout),
                 mesh_hashes: imported.parts.iter().map(|p| p.mesh_hash.clone()).collect(),
@@ -488,24 +580,30 @@ pub fn import_asset_with(
                         root_motion: c.root_motion.map(|m| ClipRootMotion::of(m, c.duration)),
                     })
                     .collect(),
-                resized_textures: imported
-                    .resized_textures
-                    .iter()
-                    .cloned()
-                    .map(Into::into)
-                    .collect(),
+                resized_textures,
+                compressed_textures,
                 parts,
                 ..Default::default()
             })
         }
         _ if image => {
-            let (hash, resized) =
-                engine_assets::import_texture_with(input, &store, options.max_texture_size)
-                    .map_err(|e| CliError::from_asset_error(&e))?;
+            let texture = engine_assets::import_texture_with(
+                input,
+                &store,
+                engine_assets::TextureImportOptions {
+                    max_size: options.max_texture_size,
+                    compress: options.compress_textures,
+                    kind: options.texture_use.map(Into::into),
+                },
+            )
+            .map_err(|e| CliError::from_asset_error(&e))?;
+            let (resized_textures, compressed_textures) =
+                texture_summaries(std::slice::from_ref(&texture));
             Ok(ImportResult {
-                fragment: fragment::texture_fragment(&hash),
-                texture_hash: Some(hash),
-                resized_textures: resized.into_iter().map(Into::into).collect(),
+                fragment: fragment::texture_fragment(&texture.hash),
+                texture_hash: Some(texture.hash),
+                resized_textures,
+                compressed_textures,
                 ..Default::default()
             })
         }

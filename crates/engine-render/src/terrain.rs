@@ -16,7 +16,7 @@
 //! (`TerrainGrid`), so level 0 is exactly the surface a `kind = "terrain"`
 //! collider is.
 
-use crate::gpu::GpuQueue;
+use crate::gpu::{bc7_format, level_layout, rgba_format, GpuQueue};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -639,7 +639,6 @@ impl TerrainGpu {
             device,
             queue,
             "weft-terrain-colors",
-            wgpu::TextureFormat::Rgba8UnormSrgb,
             &textures.color,
             mipmap::TextureKind::SrgbColor,
         );
@@ -647,7 +646,6 @@ impl TerrainGpu {
             device,
             queue,
             "weft-terrain-normals",
-            wgpu::TextureFormat::Rgba8Unorm,
             &textures.normal,
             mipmap::TextureKind::Normal,
         );
@@ -655,7 +653,6 @@ impl TerrainGpu {
             device,
             queue,
             "weft-terrain-arm",
-            wgpu::TextureFormat::Rgba8Unorm,
             &textures.arm,
             mipmap::TextureKind::Linear,
         );
@@ -663,7 +660,6 @@ impl TerrainGpu {
             device,
             queue,
             "weft-terrain-masks",
-            wgpu::TextureFormat::Rgba8Unorm,
             &textures.masks,
             mipmap::TextureKind::Linear,
         );
@@ -755,20 +751,87 @@ impl TerrainGpu {
     }
 }
 
-/// A terrain's layer textures, decoded and brought to one size per array:
-/// a slice per layer of base color, normal (with the layer's height in
-/// alpha) and occlusion-roughness-metallic, and a slice per mask.
+/// A terrain's layer textures, brought to one size per array: a slice per
+/// layer of base color, normal (with the layer's height in alpha) and
+/// occlusion-roughness-metallic, and a slice per mask.
 struct LayerTextures {
-    color: Vec<RgbaImage>,
-    normal: Vec<RgbaImage>,
-    arm: Vec<RgbaImage>,
-    masks: Vec<RgbaImage>,
+    color: Slices,
+    normal: Slices,
+    arm: Slices,
+    masks: Slices,
+}
+
+/// An array's slices, all one size: pixels, or, when every one was
+/// imported compressed at that size (ADR-0106), its blocks.
+enum Slices {
+    Rgba(Vec<RgbaImage>),
+    Bc7(Vec<engine_assets::CompressedTexture>),
+}
+
+/// One layer's texture as stored.
+enum LayerTexture {
+    Rgba(RgbaImage),
+    Bc7(engine_assets::CompressedTexture),
+}
+
+impl LayerTexture {
+    fn load(
+        hash: &str,
+        store: &engine_assets::AssetStore,
+        kind: mipmap::TextureKind,
+    ) -> Result<Self, RenderError> {
+        let bytes = store.get(hash)?;
+        match engine_assets::CompressedTexture::from_bytes(&bytes) {
+            Some(texture) => {
+                let texture = texture?;
+                RenderError::check_texture_use(hash, &texture, kind)?;
+                Ok(Self::Bc7(texture))
+            }
+            None => Ok(Self::Rgba(engine_assets::decode_texture(&bytes, hash)?)),
+        }
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba(image) => image.dimensions(),
+            Self::Bc7(texture) => texture.dimensions(),
+        }
+    }
+
+    /// Its pixels at `size`.
+    fn resized(&self, size: (u32, u32)) -> RgbaImage {
+        match self {
+            Self::Rgba(image) => resized(image, size),
+            Self::Bc7(texture) => resized(&texture.decode(), size),
+        }
+    }
+}
+
+/// The slices of one array: each layer's blocks when all have them at
+/// `size`, or its pixels, `missing` for a layer without the texture.
+fn slices(layers: Vec<Option<LayerTexture>>, size: (u32, u32), missing: [u8; 4]) -> Slices {
+    let whole = |t: &Option<LayerTexture>| matches!(t, Some(LayerTexture::Bc7(t)) if t.dimensions() == size);
+    if layers.iter().all(whole) {
+        let blocks = layers.into_iter().filter_map(|t| match t {
+            Some(LayerTexture::Bc7(texture)) => Some(texture),
+            _ => None,
+        });
+        return Slices::Bc7(blocks.collect());
+    }
+    let pixels = layers.iter().map(|t| match t {
+        Some(texture) => texture.resized(size),
+        None => RgbaImage::from_pixel(size.0, size.1, image::Rgba(missing)),
+    });
+    Slices::Rgba(pixels.collect())
 }
 
 /// The size every image of `images` is drawn at: the largest width and
 /// height among them, scaled to fit `max` on its longer side.
-fn common_size<'a>(images: impl Iterator<Item = &'a RgbaImage>, max: u32) -> (u32, u32) {
-    let (w, h) = images.fold((1, 1), |(w, h), i| (w.max(i.width()), h.max(i.height())));
+fn common_size<'a>(images: impl Iterator<Item = &'a LayerTexture>, max: u32) -> (u32, u32) {
+    let (w, h) = images.fold((1, 1), |(w, h), i| {
+        let (width, height) = i.dimensions();
+        (w.max(width), h.max(height))
+    });
     let longest = w.max(h);
     if longest <= max {
         return (w, h);
@@ -788,14 +851,10 @@ fn resized(image: &RgbaImage, (w, h): (u32, u32)) -> RgbaImage {
 
 impl LayerTextures {
     fn load(terrain: &Terrain, store: &engine_assets::AssetStore) -> Result<Self, RenderError> {
-        let decode = |hash: &Option<String>| -> Result<Option<RgbaImage>, RenderError> {
-            match hash {
-                Some(hash) => Ok(Some(engine_assets::decode_texture(
-                    &store.get(hash)?,
-                    hash,
-                )?)),
-                None => Ok(None),
-            }
+        use mipmap::TextureKind::{Linear, Normal, SrgbColor};
+        let load = |hash: &Option<String>, kind| match hash {
+            Some(hash) => LayerTexture::load(hash, store, kind).map(Some),
+            None => Ok(None),
         };
         let mut colors = Vec::new();
         let mut normals = Vec::new();
@@ -803,12 +862,12 @@ impl LayerTextures {
         let mut heights = Vec::new();
         let mut masks = Vec::new();
         for layer in &terrain.layers {
-            colors.push(decode(&layer.texture)?);
-            normals.push(decode(&layer.normal_texture)?);
-            arms.push(decode(&layer.arm_texture)?);
-            heights.push(decode(&layer.height_texture)?);
-            if let Some(mask) = decode(&layer.mask)? {
-                masks.push(mask);
+            colors.push(load(&layer.texture, SrgbColor)?);
+            normals.push(load(&layer.normal_texture, Normal)?);
+            arms.push(load(&layer.arm_texture, Linear)?);
+            heights.push(load(&layer.height_texture, Linear)?);
+            if let Some(mask) = load(&layer.mask, Linear)? {
+                masks.push(Some(mask));
             }
         }
         let size = common_size(
@@ -820,95 +879,109 @@ impl LayerTextures {
                 .flatten(),
             MAX_LAYER_TEXTURE_SIDE,
         );
-        let fill = |c: [u8; 4]| RgbaImage::from_pixel(size.0, size.1, image::Rgba(c));
-        let color = colors
-            .iter()
-            .map(|c| {
-                c.as_ref()
-                    .map_or_else(|| fill([255; 4]), |c| resized(c, size))
-            })
-            .collect();
-        let arm: Vec<RgbaImage> = arms
-            .iter()
-            .map(|a| {
-                // No map: no occlusion, full roughness (the layer's factor
-                // sets it), not metal.
-                a.as_ref()
-                    .map_or_else(|| fill([255, 255, 0, 255]), |a| resized(a, size))
-            })
-            .collect();
+        // The normals carry the layer's height in alpha, which their own
+        // import doesn't know, so they're put together here and never
+        // blocks (ADR-0106).
         let normal = normals
             .iter()
             .zip(&heights)
             .zip(&arms)
-            .zip(&arm)
-            .map(|(((n, h), a), arm)| {
-                let mut out = n
-                    .as_ref()
-                    .map_or_else(|| fill([128, 128, 255, 255]), |n| resized(n, size));
+            .map(|((normal, height), arm)| {
+                let mut out = match normal {
+                    Some(normal) => normal.resized(size),
+                    None => {
+                        RgbaImage::from_pixel(size.0, size.1, image::Rgba([128, 128, 255, 255]))
+                    }
+                };
                 // The layer's height: its height map, else its occlusion
                 // (crevices are low), else flat.
-                let height = match (h, a) {
-                    (Some(h), _) => Some(resized(h, size)),
-                    (None, Some(_)) => Some(arm.clone()),
-                    (None, None) => None,
-                };
+                let height = height.as_ref().or(arm.as_ref()).map(|h| h.resized(size));
                 for (x, y, p) in out.enumerate_pixels_mut() {
                     p.0[3] = height.as_ref().map_or(128, |h| h.get_pixel(x, y).0[0]);
                 }
                 out
             })
             .collect();
-        let mask_size = common_size(masks.iter(), MAX_MASK_SIDE);
+        let mask_size = common_size(masks.iter().flatten(), MAX_MASK_SIDE);
         let masks = match masks.is_empty() {
-            true => vec![RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]))],
-            false => masks.iter().map(|m| resized(m, mask_size)).collect(),
+            true => Slices::Rgba(vec![RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([0, 0, 0, 255]),
+            )]),
+            false => slices(masks, mask_size, [0, 0, 0, 255]),
         };
         Ok(Self {
-            color,
-            normal,
-            arm,
+            color: slices(colors, size, [255; 4]),
+            normal: Slices::Rgba(normal),
+            // No map: no occlusion, full roughness (the layer's factor
+            // sets it), not metal.
+            arm: slices(arms, size, [255, 255, 0, 255]),
             masks,
         })
     }
 }
 
-/// Uploads `slices` (all one size) as a 2D array with full mip chains.
+/// Uploads `slices` as a 2D array with full mip chains: blocks as they're
+/// stored, or every level of them decoded where they can't be, so both
+/// draw the same texels.
 fn upload_array(
     device: &wgpu::Device,
     queue: &GpuQueue,
     label: &str,
-    format: wgpu::TextureFormat,
-    slices: &[RgbaImage],
+    slices: &Slices,
     kind: mipmap::TextureKind,
 ) -> wgpu::TextureView {
-    let (width, height) = slices[0].dimensions();
-    let levels = mipmap::mip_level_count(width, height);
+    let (format, count, (width, height)) = match slices {
+        Slices::Rgba(images) => (rgba_format(kind), images.len(), images[0].dimensions()),
+        Slices::Bc7(textures) => {
+            let format = match queue.block_compression() {
+                true => bc7_format(kind),
+                false => rgba_format(kind),
+            };
+            (format, textures.len(), textures[0].dimensions())
+        }
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: slices.len() as u32,
+            depth_or_array_layers: count as u32,
         },
-        mip_level_count: levels,
+        mip_level_count: mipmap::mip_level_count(width, height),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for (layer, slice) in slices.iter().enumerate() {
-        for (level, image) in mipmap::rgba8_chain(slice, kind).iter().enumerate() {
-            write_level(
-                queue,
-                &texture,
-                level as u32,
-                layer as u32,
-                image.dimensions(),
-                4,
-                image.as_raw(),
-            );
+    match slices {
+        Slices::Rgba(images) => {
+            for (layer, slice) in (0u32..).zip(images) {
+                for (level, image) in (0u32..).zip(&mipmap::rgba8_chain(slice, kind)) {
+                    write_level(
+                        queue,
+                        &texture,
+                        level,
+                        layer,
+                        image.dimensions(),
+                        image.as_raw(),
+                    );
+                }
+            }
+        }
+        Slices::Bc7(textures) => {
+            for (layer, slice) in (0u32..).zip(textures) {
+                for (level, l) in (0u32..).zip(slice.levels()) {
+                    let size = (l.width, l.height);
+                    if format.is_compressed() {
+                        write_level(queue, &texture, level, layer, size, l.blocks);
+                    } else {
+                        write_level(queue, &texture, level, layer, size, l.decode().as_raw());
+                    }
+                }
+            }
         }
     }
     texture.create_view(&wgpu::TextureViewDescriptor {
@@ -923,9 +996,9 @@ fn write_level(
     level: u32,
     layer: u32,
     (w, h): (u32, u32),
-    texel_bytes: u32,
     bytes: &[u8],
 ) {
+    let (layout, size) = level_layout(texture.format(), w, h);
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -938,16 +1011,8 @@ fn write_level(
             aspect: wgpu::TextureAspect::All,
         },
         bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(texel_bytes * w),
-            rows_per_image: Some(h),
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
+        layout,
+        size,
     );
 }
 
@@ -1028,15 +1093,7 @@ fn upload_grid_normals(
             .flat_map(|n| [n.x, n.y, n.z, 0.0])
             .map(|v| half::f16::from_f32(v).to_bits())
             .collect();
-        write_level(
-            queue,
-            &texture,
-            l,
-            0,
-            (w, h),
-            8,
-            bytemuck::cast_slice(&texels),
-        );
+        write_level(queue, &texture, l, 0, (w, h), bytemuck::cast_slice(&texels));
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         level = (0..nh)
             .flat_map(|y| (0..nw).map(move |x| (x, y)))

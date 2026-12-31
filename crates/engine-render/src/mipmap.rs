@@ -1,5 +1,8 @@
 //! CPU mip-chain generation for uploaded textures (see ADR-0026).
 //!
+//! The 8-bit chains are `engine_assets::texture_filter`'s, which an import
+//! compressing a texture makes too (ADR-0106); the environment's is here.
+//!
 //! Every level is a 2×2 box filter of the one above, run on the CPU at
 //! upload time. The arithmetic is integer-only for 8-bit textures and
 //! exact-IEEE (`+`, `*`, `sqrt`) for normals and RGB9E5, so a chain never
@@ -17,82 +20,10 @@
 //! opaque features (a wire, a grille's bars) until they fall under the
 //! cutoff and vanish at a distance.
 
-use engine_assets::texture_filter::{pack_normal, srgb_lut};
-pub(crate) use engine_assets::texture_filter::{preserve_alpha_coverage, TextureKind};
-use image::RgbaImage;
-
-/// The full chain length for a `width`×`height` texture, down to 1×1.
-pub(crate) fn mip_level_count(width: u32, height: u32) -> u32 {
-    32 - width.max(height).max(1).leading_zeros()
-}
-
-/// The size of mip `level` of a `width`×`height` texture (each axis halves,
-/// rounding down, and never drops below 1 — the same rule as wgpu/Vulkan).
-fn level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
-    ((width >> level).max(1), (height >> level).max(1))
-}
-
-/// The four source texel coordinates that box-filter into destination
-/// texel `(x, y)`. On an odd-sized axis the last source row/column is
-/// dropped; on a 1-texel axis both taps are the same texel.
-pub(crate) fn taps(x: u32, y: u32, src_w: u32, src_h: u32) -> [(u32, u32); 4] {
-    let (x0, y0) = ((2 * x).min(src_w - 1), (2 * y).min(src_h - 1));
-    let (x1, y1) = ((2 * x + 1).min(src_w - 1), (2 * y + 1).min(src_h - 1));
-    [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
-}
-
-/// The complete mip chain for `base`, level 0 (a copy of `base`) first.
-pub(crate) fn rgba8_chain(base: &RgbaImage, kind: TextureKind) -> Vec<RgbaImage> {
-    let (width, height) = base.dimensions();
-    let mut chain = vec![base.clone()];
-    for level in 1..mip_level_count(width, height) {
-        let src = chain.last().expect("chain starts non-empty");
-        let (w, h) = level_size(width, height, level);
-        let next = RgbaImage::from_fn(w, h, |x, y| {
-            let texels =
-                taps(x, y, src.width(), src.height()).map(|(sx, sy)| src.get_pixel(sx, sy).0);
-            image::Rgba(average_rgba8(&texels, kind))
-        });
-        chain.push(next);
-    }
-    chain
-}
-
-fn average_rgba8(texels: &[[u8; 4]; 4], kind: TextureKind) -> [u8; 4] {
-    let alpha = average_u8(texels.map(|t| t[3]));
-    match kind {
-        TextureKind::Linear => {
-            let c = |i: usize| average_u8(texels.map(|t| t[i]));
-            [c(0), c(1), c(2), alpha]
-        }
-        TextureKind::SrgbColor => {
-            let lut = srgb_lut();
-            let c = |i: usize| {
-                let sum: u32 = texels
-                    .iter()
-                    .map(|t| u32::from(lut.decode[t[i] as usize]))
-                    .sum();
-                lut.encode(((sum + 2) / 4) as u16)
-            };
-            [c(0), c(1), c(2), alpha]
-        }
-        TextureKind::Normal => {
-            let mut sum = [0.0f32; 3];
-            for t in texels {
-                for (s, &c) in sum.iter_mut().zip(&t[..3]) {
-                    *s += f32::from(c) / 255.0 * 2.0 - 1.0;
-                }
-            }
-            let [x, y, z] = pack_normal(sum);
-            [x, y, z, alpha]
-        }
-    }
-}
-
-fn average_u8(values: [u8; 4]) -> u8 {
-    let sum: u32 = values.iter().map(|&v| u32::from(v)).sum();
-    ((sum + 2) / 4) as u8
-}
+use engine_assets::texture_filter::level_size;
+pub(crate) use engine_assets::texture_filter::{
+    mip_level_count, preserve_alpha_coverage, rgba8_chain, taps, TextureKind,
+};
 
 /// The complete mip chain for an `RGB9E5` environment map, level 0 first.
 /// Texels are decoded exactly to `f32`, averaged, and re-encoded.
@@ -125,6 +56,8 @@ pub(crate) fn rgb9e5_chain(base: &[u32], width: u32, height: u32) -> Vec<Vec<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_assets::texture_filter::srgb_lut;
+    use image::RgbaImage;
 
     #[test]
     fn level_count_reaches_one_by_one() {

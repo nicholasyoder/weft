@@ -845,6 +845,7 @@ dependencies = [
  "gltf",
  "image",
  "meshopt",
+ "rustbcx",
  "serde",
  "serde_json",
  "sha2",
@@ -1805,6 +1806,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
+name = "libdeflate_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dc229f9a94cc288f05ee959f9ef136acc8cc41c3c1e8d6fef6315fa57113343"
+
+[[package]]
 name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1935,6 +1942,12 @@ dependencies = [
  "float-cmp",
  "thiserror 2.0.20",
 ]
+
+[[package]]
+name = "miniz_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bd0d92bf0cb5f7d76c240772edd789e06416e6d38155b6198e70a17b0de22fe"
 
 [[package]]
 name = "miniz_oxide"
@@ -2625,6 +2638,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "openexr_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d956bf934fdde1a12115b3ce52ee20852dac344d9c7ae35d5307ebb0e7152d6"
+dependencies = [
+ "libdeflate_nrp",
+]
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3174,6 +3196,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fae8ee26b0371a29a77d2b2d6b3ae13aa81def6f9bf1b1b92a32d279a5e709b7"
 
 [[package]]
+name = "rustbcx"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c45729b8672006d51da21bdf2f532b1047aee070d61afd383720a107d0b569c"
+dependencies = [
+ "miniz_nrp",
+ "stb_image_nrp",
+ "stb_image_write_nrp",
+ "tinyexr_nrp",
+ "zstd_nrp",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3557,6 +3592,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "stb_image_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fda7917f41aa14f800d2988624a1336901ab2817f333e57ee7478fd5907e5e0"
+
+[[package]]
+name = "stb_image_write_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d73f0433cbb793acb62c581bb689f99685c5c9931886412bf1c520dd924ad54"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3785,6 +3832,17 @@ dependencies = [
  "arrayref",
  "bytemuck",
  "strict-num",
+]
+
+[[package]]
+name = "tinyexr_nrp"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d270f3000c6c2f1c46a7d926ff4bbb065211aebc1e28bb568e7fa32a7d216864"
+dependencies = [
+ "miniz_nrp",
+ "openexr_nrp",
+ "zfp_nrp",
 ]
 
 [[package]]
@@ -4895,6 +4953,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "zfp_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44fe9ddd8f096575d8b3416c03606d1b902549764e7443d36aff5e583aa8b131"
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4933,6 +4997,12 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
+
+[[package]]
+name = "zstd_nrp"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98a504b0c54ad3c14045927af916d185320ddf778e1c1d5f48a10909138b4320"
 
 [[package]]
 name = "zune-core"

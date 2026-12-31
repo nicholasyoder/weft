@@ -1,5 +1,6 @@
 pub mod animation;
 mod audio_import;
+pub mod compressed_texture;
 pub mod environment_map;
 mod error;
 mod font_import;
@@ -22,6 +23,7 @@ mod twins;
 mod vertex_codec;
 
 pub use audio_import::import_audio;
+pub use compressed_texture::CompressedTexture;
 pub use environment_map::import_environment_map;
 pub use error::{AssetError, MissingUvs};
 pub use font_import::import_font;
@@ -34,5 +36,6 @@ pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid}
 pub use kept::KeptPoses;
 pub use store::{is_hash, AssetStore};
 pub use texture_import::{
-    decode_texture, import_texture, import_texture_with, ResizedTexture, TextureFormat,
+    decode_texture, import_texture, import_texture_with, ResizedTexture, StoredTexture,
+    TextureFormat, TextureImportOptions,
 };

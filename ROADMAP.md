@@ -62,7 +62,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
   - [x] A texture size cap at import, averaged as the renderer's mips are (*hiker P7*; phase 110). → [ADR-0103](docs/decisions/0103-a-texture-size-cap-at-import.md)
   - [x] Hair up close: the dark bands were each card's second, wrongly shaded copy, facing inward at the same place; import keeps one of the two (*hiker P8*; phase 111). → [ADR-0104](docs/decisions/0104-one-side-of-a-card-modelled-twice.md)
   - [x] Contact shadows: screen-space ambient occlusion (GTAO) on the environment's light, `[environment.ambient_occlusion]` (phase 112). → [ADR-0105](docs/decisions/0105-screen-space-ambient-occlusion.md)
-  - [ ] Block-compressed textures (BC7) (phase 113), then the package.
+  - [x] Block-compressed textures: `--compress-textures` stores BC7 with its mips, and the renderer uploads the blocks as they are (phase 113). The package is checked. M4 awaits the user's play-test. → [ADR-0106](docs/decisions/0106-textures-compressed-to-bc7-at-import.md)
 
 ### Not blocking a game milestone
 
@@ -100,7 +100,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 - [ ] Occlusion culling.
 - [ ] Camera-relative rendering / origin rebasing. `Transform.position` is `f32`, which jitters at kilometer scale.
 - [ ] `Grounded` beyond terrain: grounding on meshes and colliders by ray-casting, and feet suggested at import ([ADR-0074](docs/decisions/0074-grounded-placements-settled-on-the-terrain-at-load.md)). *trail P8.*
-- [ ] Terrain beyond a few hundred metres: triplanar layers for cliffs, compressed or virtual layer textures (the trail's terrain holds ~105 MB of GPU textures), clipmaps or a quadtree once a world streams ([ADR-0070](docs/decisions/0070-heightmap-terrain-with-blended-ground-layers.md)'s revisit list). *trail P23.*
+- [ ] Terrain beyond a few hundred metres: triplanar layers for cliffs, virtual layer textures (the trail's terrain holds ~105 MB of GPU textures; importing its layers and masks with `compress_textures`, [ADR-0106](docs/decisions/0106-textures-compressed-to-bc7-at-import.md), would leave ~47), clipmaps or a quadtree once a world streams ([ADR-0070](docs/decisions/0070-heightmap-terrain-with-blended-ground-layers.md)'s revisit list). *trail P23.*
 - [ ] Terrain chunk levels built when a view first needs them, and evicted: every chunk's every level is built and kept up front today (~270 MB of buffers at 2,049², gigabytes at 8,193²). [Review](docs/reviews/2026-12-05-engine-review.md#4-performance-on-the-per-frame-and-per-tick-paths) 4.3.
 - [ ] Scatter follow-ups: colliders on placements, and a changed cell patched in place ([ADR-0078](docs/decisions/0078-instanced-scatter-placements-without-entities-culled-by-cell.md)). *trail P9, P19.*
 - [ ] Ground cover's colour past its draw distance: the trail's grass and moss stop drawing at 30–45 m, and the floor beyond reads as bare brown texture where it should read green. The far field needs the cover's colour without its geometry: a coverage map from the scatter's placements tinting the terrain (blended in toward the draw distance), a terrain layer painted where the cover is, or cheap far cards. To decide by trying them on the trail. *trail P29.*
@@ -112,7 +112,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 → [docs/design/assets.md](docs/design/assets.md)
 
 - [ ] A finest level for needle cards and leaves that simplifies each card instead of dropping cards, so a near fir needn't draw its 4M-triangle twig (an import ceiling that pruned to 1M drew the needles twice as long up close and was reverted, [ADR-0092](docs/decisions/0092-a-detail-setting-for-levels-of-detail-and-shadow-layers-kept-by-their-casters.md)). *hiker P16.*
-- [ ] GPU-compressed textures (KTX2 / BC7). Needed once scenes carry many high-resolution texture sets. Not yet: with meshes compressed (ADR-0084), the trail's package is 120 MB of meshes and 82 MB of textures at 1K, kept as JPEG.
+- [x] GPU-compressed textures (BC7), opt-in at import (phase 113). → [ADR-0106](docs/decisions/0106-textures-compressed-to-bc7-at-import.md). Left for when something needs them: BC5 normals, BC6H for HDR, ASTC.
 - [ ] Skin data (joints and weights) stored quantized and compressed like meshes ([ADR-0084](docs/decisions/0084-meshes-stored-quantized-and-compressed.md)). Skeletons and clips are ([ADR-0097](docs/decisions/0097-skeletons-and-clips-quantized-and-kept-across-reimports.md), *hiker P13*).
 - [ ] FBX/OBJ → glTF conversion: `tools/asset-fetch/blender_convert.py` exists and converted the alley's rat from its .blend ([ADR-0061](docs/decisions/0061-an-animated-rat-rig-from-skin-weights-and-clip-crossfades.md)). Left: a real FBX rig and an OBJ through it, and a way to run it outside the Poly Haven fetch's manifest.
 - [ ] glTF instancing: a mesh referenced by several nodes. This is a structured error today, even with `--kit`, where it's exactly the case of identical copies stored once ([review](docs/reviews/2026-12-05-engine-review.md#1-the-error-contract-panics-and-silent-no-ops) 1.11).

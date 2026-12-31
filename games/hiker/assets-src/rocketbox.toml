@@ -67,6 +67,10 @@ lod = true
 # mips. At 1,024 it's 39 MB, and at the follow camera's distance the same
 # picture (ADR-0103).
 max_texture_size = 1024
+# BC7, the blocks a GPU samples as they are: 10 MB instead of 39, a
+# little noise in the normals and nothing to see at the game's distances
+# (ADR-0106).
+compress_textures = true
 
 [asset.convert]
 input = "Male_Adult_05.fbx"

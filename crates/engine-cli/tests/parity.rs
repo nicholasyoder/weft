@@ -26,6 +26,7 @@ const MIX_ASSETS: &str = "tests/fixtures/assets";
 const RECORDING: &str = "tests/fixtures/basic.json";
 const BAD_RECORDING: &str = "tests/fixtures/recording_invalid_source.json";
 const GLTF: &str = "tests/fixtures/gltf/box_textured.gltf";
+const PNG: &str = "../engine-assets/tests/fixtures/CesiumLogoFlat.png";
 const FIGURE: &str = "../engine-assets/tests/fixtures/figure.glb";
 const WALK: &str = "tests/fixtures/recordings/walk.toml";
 const KEYS: &str = "tests/fixtures/recordings/reads_key_held.json";
@@ -202,6 +203,18 @@ fn cases() -> Vec<(&'static str, Value)> {
         (
             "weft_import",
             json!({ "input": FIGURE, "assets_dir": store, "lod": true, "max_texture_size": 32 }),
+        ),
+        (
+            "weft_import",
+            json!({ "input": FIGURE, "assets_dir": store, "compress_textures": true }),
+        ),
+        (
+            "weft_import",
+            json!({ "input": PNG, "assets_dir": store, "compress_textures": true, "texture_use": "normal" }),
+        ),
+        (
+            "weft_import",
+            json!({ "input": PNG, "assets_dir": store, "texture_use": "normal" }),
         ),
     ]
 }

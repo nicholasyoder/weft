@@ -598,6 +598,10 @@ impl CliError {
             } => error.with_context(serde_json::json!({
                 "hash": hash, "width": width, "height": height, "max": max,
             })),
+            engine_render::RenderError::TextureUseMismatch { hash, stored, used } => error
+                .with_context(serde_json::json!({
+                    "hash": hash, "stored": stored, "used": used,
+                })),
             engine_render::RenderError::InvalidLight { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

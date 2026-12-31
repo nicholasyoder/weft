@@ -759,25 +759,91 @@ fn upload_rgba_texture(
     kind: mipmap::TextureKind,
     coverage_cutoff: Option<f32>,
 ) -> wgpu::TextureView {
-    let format = match kind {
-        mipmap::TextureKind::SrgbColor => wgpu::TextureFormat::Rgba8UnormSrgb,
-        mipmap::TextureKind::Linear | mipmap::TextureKind::Normal => {
-            wgpu::TextureFormat::Rgba8Unorm
-        }
-    };
     let mut chain = mipmap::rgba8_chain(rgba, kind);
     if let Some(cutoff) = coverage_cutoff {
         mipmap::preserve_alpha_coverage(&mut chain, cutoff);
     }
+    upload_rgba_chain(device, queue, &chain, kind)
+}
+
+fn upload_rgba_chain(
+    device: &wgpu::Device,
+    queue: &GpuQueue,
+    chain: &[image::RgbaImage],
+    kind: mipmap::TextureKind,
+) -> wgpu::TextureView {
     let levels: Vec<(u32, u32, &[u8])> = chain
         .iter()
         .map(|level| (level.width(), level.height(), level.as_raw().as_slice()))
         .collect();
+    upload_mip_chain(device, queue, "weft-texture", rgba_format(kind), &levels)
+}
+
+/// The uncompressed format `kind` is sampled in.
+pub(crate) fn rgba_format(kind: mipmap::TextureKind) -> wgpu::TextureFormat {
+    match kind {
+        mipmap::TextureKind::SrgbColor => wgpu::TextureFormat::Rgba8UnormSrgb,
+        mipmap::TextureKind::Linear | mipmap::TextureKind::Normal => {
+            wgpu::TextureFormat::Rgba8Unorm
+        }
+    }
+}
+
+/// The BC7 format `kind` is sampled in.
+pub(crate) fn bc7_format(kind: mipmap::TextureKind) -> wgpu::TextureFormat {
+    match kind {
+        mipmap::TextureKind::SrgbColor => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+        mipmap::TextureKind::Linear | mipmap::TextureKind::Normal => {
+            wgpu::TextureFormat::Bc7RgbaUnorm
+        }
+    }
+}
+
+/// Uploads a compressed texture (ADR-0106) with the mips it's stored with:
+/// its blocks as they are, or decoded where they can't be.
+fn upload_compressed_texture(
+    device: &wgpu::Device,
+    queue: &GpuQueue,
+    texture: &engine_assets::CompressedTexture,
+) -> wgpu::TextureView {
+    if !queue.block_compression() {
+        let chain: Vec<_> = texture.levels().map(|level| level.decode()).collect();
+        return upload_rgba_chain(device, queue, &chain, texture.kind());
+    }
+    let levels: Vec<(u32, u32, &[u8])> = texture
+        .levels()
+        .map(|level| (level.width, level.height, level.blocks))
+        .collect();
+    let format = bc7_format(texture.kind());
     upload_mip_chain(device, queue, "weft-texture", format, &levels)
 }
 
+/// How a `width`×`height` level of `format`, tightly packed, is laid out,
+/// and the size it's copied at: whole blocks, for a compressed format.
+pub(crate) fn level_layout(
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (wgpu::TexelCopyBufferLayout, wgpu::Extent3d) {
+    let (w, h) = format.block_dimensions();
+    let block_bytes = format.block_copy_size(None).expect("a color format");
+    let (columns, rows) = (width.div_ceil(w), height.div_ceil(h));
+    (
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(columns * block_bytes),
+            rows_per_image: Some(rows),
+        },
+        wgpu::Extent3d {
+            width: columns * w,
+            height: rows * h,
+            depth_or_array_layers: 1,
+        },
+    )
+}
+
 /// Creates a texture holding every level in `levels` (level 0 first, each
-/// tightly packed at 4 bytes per texel) and returns a view of all of them.
+/// tightly packed, in rows of `format`'s blocks if it has them) and returns a view of all of them.
 fn upload_mip_chain(
     device: &wgpu::Device,
     queue: &GpuQueue,
@@ -801,6 +867,7 @@ fn upload_mip_chain(
         view_formats: &[],
     });
     for (mip_level, &(w, h, bytes)) in levels.iter().enumerate() {
+        let (layout, size) = level_layout(format, w, h);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -809,16 +876,8 @@ fn upload_mip_chain(
                 aspect: wgpu::TextureAspect::All,
             },
             bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * w),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
+            layout,
+            size,
         );
     }
     texture.create_view(&wgpu::TextureViewDescriptor::default())
@@ -1006,6 +1065,14 @@ pub(super) fn load_rgba_view(
     coverage_cutoff: Option<f32>,
 ) -> Result<wgpu::TextureView, RenderError> {
     let bytes = store.get(hash)?;
+    // Compressed, its mips come with it, a cutout's already keeping their
+    // coverage at the cutoff it was imported with (ADR-0106).
+    if let Some(texture) = engine_assets::CompressedTexture::from_bytes(&bytes) {
+        let texture = texture?;
+        RenderError::check_texture_use(hash, &texture, kind)?;
+        RenderError::check_texture_size(device, "texture", hash, texture.dimensions())?;
+        return Ok(upload_compressed_texture(device, queue, &texture));
+    }
     // A PNG or a JPEG, whichever import stored (ADR-0066).
     let rgba = engine_assets::decode_texture(&bytes, hash)?;
     RenderError::check_texture_size(device, "texture", hash, rgba.dimensions())?;

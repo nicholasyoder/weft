@@ -60,6 +60,10 @@ hound = "3"
 lru = "0.18.3"
 meshopt = "0.7"
 zstd = { version = "0.13", default-features = false }
+# BC7 encoding (ADR-0106). Exactly this version: a stored texture's hash is
+# its blocks', so another encoder is another hash. `std` is its threads;
+# its file formats, and every dependency with them, are off.
+rustbcx = { version = "=0.9.0", default-features = false, features = ["std"] }
 
 # Local dev-loop speed: full debug info's cost (link time, target dir size)
 # outweighs its value here — this codebase surfaces failures as structured

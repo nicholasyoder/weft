@@ -139,7 +139,10 @@ impl GraphicsCore {
                 // GPU-driven culling's indirect draws start at an
                 // instance of their own (ADR-0085); without it a frame
                 // culls on the CPU.
-                | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+                | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                // BC7 textures as they're stored (ADR-0106); without it
+                // they're decoded on the CPU and uploaded as RGBA8.
+                | wgpu::Features::TEXTURE_COMPRESSION_BC);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("weft-render-device"),

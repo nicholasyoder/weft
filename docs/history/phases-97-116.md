@@ -247,3 +247,19 @@ Part of the [build log](README.md).
 - Off, the hiker's scene and the 34 engine fixtures that render give the same PNG from the build before and this one.
 - RTX 5000, 1280×720: 9.33 → 10.12 ms standing, 14.55 → 15.37 with `--moving`.
 - Two faults the tests found in the usual recipe: a floor at a grazing angle hid itself, and few slices don't average to an open sky at each pixel.
+
+## Phase 113 — Textures compressed to BC7 — **done** (2026-12-31)
+
+**Goal**: a quarter of the memory for the same texture, opt-in, and the hiker's package checked. See [ADR-0106](../decisions/0106-textures-compressed-to-bc7-at-import.md).
+
+- **Import** (`engine-assets` `compressed_texture.rs`, `texture_filter.rs`; `engine-cli`, `engine-mcp`): `--compress-textures` / `compress_textures`, `--texture-use` / `texture_use` for a loose image, `compressed_textures` in the answer; the mip code moved from the renderer so both use it. — **done**
+- **Renderer** (`engine-render` `gpu/resources.rs`, `gpu/queue.rs`, `terrain.rs`): blocks uploaded as stored, in bands under the upload limit; terrain color, ARM and mask arrays too; decoded where the GPU has no BC7; `RENDER_TEXTURE_USE_MISMATCH`. — **done**
+- **Manifests** (`direct.py`, `polyhaven.py`): `compress_textures`, `texture_use`. — **done**
+- **The hiker**: 39.2 → 9.8 MB on the GPU, 9.2 → 5.6 in the store. `group.toml` can be walked through in `play`. — **done**
+- **The package**: `hiker package` of both scenes, run from another directory, renders the repo's bytes. — **done**
+
+**Definition of done**:
+- Tests: `engine-assets/tests/compressed_textures.rs` (layout, mips, sizes, uses, pinned hashes, corrupt blobs), `engine-render/tests/compressed_textures.rs` (blocks against decoded, uses, terrain), `engine-cli/tests/import.rs` and `parity.rs`, `engine-mcp/tests/tools.rs`, `tools/asset-gen/test_direct_import_options.py`.
+- Without the option: the uncompressed hiker, the 34 engine fixtures that render and 34 imports give the same bytes from the build before and this one.
+- RTX 5000, 1280×720: GPU time unchanged, 10.1 ms standing and 15.4 with `--moving`.
+- Close-ups of the face, hair, vest, back and shoes against uncompressed: no blocks or shifted colors, enlarged four times.

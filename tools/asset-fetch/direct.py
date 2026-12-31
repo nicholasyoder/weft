@@ -75,6 +75,13 @@ the most texels a texture is stored with on its longest side (ADR-0103):
     lod = true
     max_texture_size = 1024
 
+Either can have `compress_textures = true`, which stores textures as BC7
+with their mips (ADR-0106), and an image `texture_use`, what it holds
+("color", the default, "data" or "normal"), for either of the two:
+
+    compress_textures = true
+    texture_use = "normal"
+
 The hook's args also get `dir`, the directory the files were fetched to.
 
 A clip is one moment of a longer recording (a rattle out of a minute of
@@ -106,6 +113,8 @@ import urllib.request
 
 USER_AGENT = "weft-asset-fetch"
 SAMPLE_RATE = 48000
+# What `engine import --texture-use` takes.
+TEXTURE_USES = ("color", "data", "normal")
 
 
 def sha256(path):
@@ -309,6 +318,16 @@ def import_options(entry, manifest_dir):
         if isinstance(size, bool) or not isinstance(size, int) or size < 1:
             sys.exit(f"error: asset {aid}: max_texture_size must be a whole number of texels, at least 1, not {size!r}")
         options += ["--max-texture-size", str(size)]
+    compress = entry.get("compress_textures", False)
+    if not isinstance(compress, bool):
+        sys.exit(f"error: asset {aid}: compress_textures must be true or false, not {compress!r}")
+    if compress:
+        options.append("--compress-textures")
+    use = entry.get("texture_use")
+    if use is not None:
+        if use not in TEXTURE_USES:
+            sys.exit(f"error: asset {aid}: texture_use must be one of {TEXTURE_USES}, not {use!r}")
+        options += ["--texture-use", use]
     return options
 
 

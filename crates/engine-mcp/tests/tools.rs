@@ -219,6 +219,30 @@ async fn every_tool_succeeds_against_a_fixture() {
     assert_eq!(capped["resized_textures"][0]["from"], json!([64, 32]));
     assert_eq!(capped["resized_textures"][0]["to"], json!([16, 8]));
 
+    // Compressed textures (ADR-0106).
+    let compressed = client
+        .call_tool(
+            CallToolRequestParams::new("weft_import").with_arguments(args(json!({
+                "input": "../engine-assets/tests/fixtures/normal_checker.png",
+                "assets_dir": import_assets_dir.to_str().unwrap(),
+                "compress_textures": true,
+                "texture_use": "normal",
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        compressed.is_error,
+        Some(true),
+        "weft_import compressed: {compressed:?}"
+    );
+    let compressed = compressed.structured_content.unwrap();
+    assert_eq!(compressed["compressed_textures"][0]["use"], "normal");
+    assert_eq!(
+        compressed["compressed_textures"][0]["hash"],
+        compressed["texture_hash"]
+    );
+
     // A heightmap (ADR-0070): a terrain's heights, and a terrain to paste.
     let heightmap = client
         .call_tool(

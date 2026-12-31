@@ -23,7 +23,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M3 signed off on 2026-12-31 after the user's play-test. M0 was signed off on 2026-12-10, M1 on 2026-12-30, M2 on 2026-12-31. M4 is under way: its first wave, skinned levels of detail and textures sized at import, is done, and so are the hair and contact shadows; compressed textures and the package are next.
+**Now:** M3 signed off on 2026-12-31 after the user's play-test. M0 was signed off on 2026-12-10, M1 on 2026-12-30, M2 on 2026-12-31. M4 is built and awaits the user's play-test: skinned levels of detail, textures sized and compressed at import, the hair, contact shadows, and the package checked.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -90,9 +90,11 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M4 blockers"):
 - [x] A texture size cap at import (P7) (phase 110, ADR-0103)
 - [x] Hair up close (P8) (phase 111, ADR-0104)
 - [x] Contact shadows (phase 112, ADR-0105)
-- [ ] Block-compressed textures (BC7) (phase 113)
+- [x] Block-compressed textures (BC7) (phase 113, ADR-0106)
 
-Game-side: in phase 109 the hiker's three parts got two coarser levels each, switching together at ~24 m and ~116 m. The game's camera is never that far, and its frame didn't change; `scenes/group.toml`, 96 hikers from 4 to 200 m, is where they show ([`m4-group`](screenshots/2026-12-31-m4-group.jpg): the scene, then its far rows without and with levels). In phase 110 the hiker's textures were capped at 1,024 (`max_texture_size` in `assets-src/rocketbox.toml`): 39 MB on the GPU instead of 157, 9 MB in the store instead of 38 ([`m4-textures`](screenshots/2026-12-31-m4-textures.jpg): 2,048 above, 1,024 below). In phase 111 the hair was imported again without its cards' inner copies, and made as rough as the scalp (0.65 → 0.92, `rocketbox.py`), which took a shiny patch off the back ([`m4-hair`](screenshots/2026-12-31-m4-hair.jpg): before and after). In phase 112 `[environment.ambient_occlusion]` went on at `strength = 2`, `radius = 0.5`: the shoes sit on the ground in sun and shade ([`m4-contact`](screenshots/2026-12-31-m4-contact.jpg): without and with, below with the sun off). It costs 0.8 ms of GPU at 1280×720 on the RTX 5000: 9.3 → 10.1 standing, 14.6 → 15.4 moving.
+Game-side: in phase 109 the hiker's three parts got two coarser levels each, switching together at ~24 m and ~116 m. The game's camera is never that far, and its frame didn't change; `scenes/group.toml`, 96 hikers from 4 to 200 m, is where they show ([`m4-group`](screenshots/2026-12-31-m4-group.jpg): the scene, then its far rows without and with levels). In phase 110 the hiker's textures were capped at 1,024 (`max_texture_size` in `assets-src/rocketbox.toml`): 39 MB on the GPU instead of 157, 9 MB in the store instead of 38 ([`m4-textures`](screenshots/2026-12-31-m4-textures.jpg): 2,048 above, 1,024 below). In phase 111 the hair was imported again without its cards' inner copies, and made as rough as the scalp (0.65 → 0.92, `rocketbox.py`), which took a shiny patch off the back ([`m4-hair`](screenshots/2026-12-31-m4-hair.jpg): before and after). In phase 112 `[environment.ambient_occlusion]` went on at `strength = 2`, `radius = 0.5`: the shoes sit on the ground in sun and shade ([`m4-contact`](screenshots/2026-12-31-m4-contact.jpg): without and with, below with the sun off). It costs 0.8 ms of GPU at 1280×720 on the RTX 5000: 9.3 → 10.1 standing, 14.6 → 15.4 moving. In phase 113 the textures were stored as BC7 (`compress_textures`): 9.8 MB on the GPU, where M3 had 157, and the same frame time ([`m4-bc7`](screenshots/2026-12-31-m4-bc7.jpg): uncompressed above, BC7 below). `group.toml` got a first-person body, so its levels can be walked through in `play`.
+
+The package (`hiker package`, 281 MB with 414 assets) was run from another directory: `inspect` and `render` give the repo's bytes, and `mix` and a windowed `play` run. It was built on Ubuntu 24.04 and needs glibc 2.39 or later and ALSA's library where it runs.
 
 ## Pain-point log
 

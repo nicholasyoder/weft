@@ -1,6 +1,6 @@
-//! How textures are averaged down: the renderer's mip chains (ADR-0026)
-//! and the import's size cap (ADR-0103) share one rule for what a mean
-//! texel is, so a texture capped at half its size is the mip the renderer
+//! How textures are averaged down: the renderer's mip chains (ADR-0026),
+//! the import's size cap (ADR-0103) and the chains it compresses
+//! (ADR-0106) share one rule for what a mean texel is, so a texture capped at half its size is the mip the renderer
 //! would have made of it, byte for byte. Integer-only for color and linear
 //! data and exact IEEE (`+`, `*`, `sqrt`) for normals, so nothing depends
 //! on a platform's libm.
@@ -19,6 +19,17 @@ pub enum TextureKind {
     Linear,
     /// RGB is a tangent-space normal packed as `n * 0.5 + 0.5`.
     Normal,
+}
+
+impl TextureKind {
+    /// What a scene's author calls it: `"color"`, `"data"` or `"normal"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SrgbColor => "color",
+            Self::Linear => "data",
+            Self::Normal => "normal",
+        }
+    }
 }
 
 /// sRGB ⇄ linear conversion in 16-bit fixed point, so averaging and
@@ -131,6 +142,79 @@ pub fn downsample(source: &RgbaImage, width: u32, height: u32, kind: TextureKind
             }
         }
     })
+}
+
+/// The full chain length for a `width`×`height` texture, down to 1×1.
+pub fn mip_level_count(width: u32, height: u32) -> u32 {
+    32 - width.max(height).max(1).leading_zeros()
+}
+
+/// The size of mip `level` of a `width`×`height` texture (each axis halves,
+/// rounding down, and never drops below 1 — the same rule as wgpu/Vulkan).
+pub fn level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
+    ((width >> level).max(1), (height >> level).max(1))
+}
+
+/// The four source texel coordinates that box-filter into destination
+/// texel `(x, y)`. On an odd-sized axis the last source row/column is
+/// dropped; on a 1-texel axis both taps are the same texel.
+pub fn taps(x: u32, y: u32, src_w: u32, src_h: u32) -> [(u32, u32); 4] {
+    let (x0, y0) = ((2 * x).min(src_w - 1), (2 * y).min(src_h - 1));
+    let (x1, y1) = ((2 * x + 1).min(src_w - 1), (2 * y + 1).min(src_h - 1));
+    [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+}
+
+/// The complete mip chain for `base`, level 0 (a copy of `base`) first.
+pub fn rgba8_chain(base: &RgbaImage, kind: TextureKind) -> Vec<RgbaImage> {
+    let (width, height) = base.dimensions();
+    let mut chain = vec![base.clone()];
+    for level in 1..mip_level_count(width, height) {
+        let src = chain.last().expect("chain starts non-empty");
+        let (w, h) = level_size(width, height, level);
+        let next = RgbaImage::from_fn(w, h, |x, y| {
+            let texels =
+                taps(x, y, src.width(), src.height()).map(|(sx, sy)| src.get_pixel(sx, sy).0);
+            image::Rgba(average_rgba8(&texels, kind))
+        });
+        chain.push(next);
+    }
+    chain
+}
+
+fn average_rgba8(texels: &[[u8; 4]; 4], kind: TextureKind) -> [u8; 4] {
+    let alpha = average_u8(texels.map(|t| t[3]));
+    match kind {
+        TextureKind::Linear => {
+            let c = |i: usize| average_u8(texels.map(|t| t[i]));
+            [c(0), c(1), c(2), alpha]
+        }
+        TextureKind::SrgbColor => {
+            let lut = srgb_lut();
+            let c = |i: usize| {
+                let sum: u32 = texels
+                    .iter()
+                    .map(|t| u32::from(lut.decode[t[i] as usize]))
+                    .sum();
+                lut.encode(((sum + 2) / 4) as u16)
+            };
+            [c(0), c(1), c(2), alpha]
+        }
+        TextureKind::Normal => {
+            let mut sum = [0.0f32; 3];
+            for t in texels {
+                for (s, &c) in sum.iter_mut().zip(&t[..3]) {
+                    *s += f32::from(c) / 255.0 * 2.0 - 1.0;
+                }
+            }
+            let [x, y, z] = pack_normal(sum);
+            [x, y, z, alpha]
+        }
+    }
+}
+
+fn average_u8(values: [u8; 4]) -> u8 {
+    let sum: u32 = values.iter().map(|&v| u32::from(v)).sum();
+    ((sum + 2) / 4) as u8
 }
 
 /// For each of `to` texels along an axis, the source texels (of `from`)

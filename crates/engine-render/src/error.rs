@@ -135,6 +135,16 @@ pub enum RenderError {
         height: u32,
         max: u32,
     },
+    /// A compressed texture in a slot it wasn't compressed for (ADR-0106):
+    /// its color space, and how its mips were averaged, are the other's.
+    #[error(
+        "texture '{hash}' was compressed as {stored}, but is used as {used} — import it again with texture_use = \"{used}\""
+    )]
+    TextureUseMismatch {
+        hash: String,
+        stored: &'static str,
+        used: &'static str,
+    },
     #[error(transparent)]
     AssetLoadFailed(#[from] engine_assets::AssetError),
     #[error("failed to parse font: {0}")]
@@ -167,6 +177,22 @@ impl RenderError {
             width,
             height,
             max,
+        })
+    }
+
+    /// `TextureUseMismatch` unless `texture` was compressed as `used`.
+    pub(crate) fn check_texture_use(
+        hash: &str,
+        texture: &engine_assets::CompressedTexture,
+        used: engine_assets::texture_filter::TextureKind,
+    ) -> Result<(), Self> {
+        if texture.kind() == used {
+            return Ok(());
+        }
+        Err(Self::TextureUseMismatch {
+            hash: hash.to_string(),
+            stored: texture.kind().as_str(),
+            used: used.as_str(),
         })
     }
 
@@ -240,6 +266,7 @@ impl RenderError {
             Self::SurfaceAcquireFailed(_) => "RENDER_SURFACE_ACQUIRE_ERROR",
             Self::EncodeFailed { .. } => "RENDER_ENCODE_ERROR",
             Self::AssetLoadFailed(_) | Self::TextureTooLarge { .. } => "RENDER_ASSET_ERROR",
+            Self::TextureUseMismatch { .. } => "RENDER_TEXTURE_USE_MISMATCH",
             Self::FontParseFailed(_) => "RENDER_FONT_PARSE_ERROR",
             Self::SkinVertexCountMismatch { .. } => "RENDER_SKIN_VERTEX_MISMATCH",
             Self::TangentVertexCountMismatch { .. } => "RENDER_TANGENT_VERTEX_MISMATCH",

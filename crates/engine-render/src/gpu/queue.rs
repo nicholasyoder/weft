@@ -15,6 +15,7 @@
 //! than a chunk is split into layers and row bands. Small per-frame writes
 //! never reach a chunk and ride with the frame, as before.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// The bytes staged before they're submitted on their own.
@@ -43,15 +44,36 @@ pub(crate) struct GpuQueue {
     queue: wgpu::Queue,
     device: wgpu::Device,
     pace: Mutex<Pace>,
+    /// Whether BC7 textures are uploaded as they are (ADR-0106).
+    block_compression: AtomicBool,
 }
 
 impl GpuQueue {
     pub(crate) fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let bc = device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         Self {
             queue,
             device,
             pace: Mutex::default(),
+            block_compression: AtomicBool::new(bc),
         }
+    }
+
+    /// Whether BC7 textures are uploaded as they're stored (ADR-0106):
+    /// the device can, and it's on. Decoded to RGBA8 first if not.
+    pub(crate) fn block_compression(&self) -> bool {
+        self.block_compression.load(Ordering::Relaxed)
+    }
+
+    /// Turns that off, or on where the device can.
+    pub(crate) fn set_block_compression(&self, on: bool) {
+        let can = self
+            .device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        self.block_compression.store(on && can, Ordering::Relaxed);
     }
 
     fn lock(&self) -> MutexGuard<'_, Pace> {
@@ -188,8 +210,8 @@ fn buffer_pieces(len: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..len.div_ceil(chunk)).map(move |i| (i * chunk, chunk.min(len - i * chunk)))
 }
 
-/// A piece of a texture write: rows `row..` of layer `layer`, read from
-/// `offset` in the data.
+/// A piece of a texture write: texel rows `row..` of layer `layer`, read
+/// from `offset` in the data.
 #[derive(Debug, PartialEq, Eq)]
 struct Band {
     layer: u32,
@@ -200,8 +222,8 @@ struct Band {
 }
 
 /// A texture write as pieces of at most a chunk each (one row at least),
-/// or whole when it fits or its layout can't be split (block-compressed,
-/// or no `bytes_per_row`).
+/// or whole when it fits or its layout can't be split (no
+/// `bytes_per_row`). A block-compressed texture's rows are of blocks.
 fn texture_bands(
     format: wgpu::TextureFormat,
     layout: wgpu::TexelCopyBufferLayout,
@@ -218,25 +240,27 @@ fn texture_bands(
         let bytes = size.width as u64 * format.block_copy_size(None).unwrap_or(4) as u64;
         return vec![whole(bytes)];
     };
-    let rows_per_image = layout.rows_per_image.unwrap_or(size.height);
+    let block = format.block_dimensions().1;
+    let block_rows = size.height.div_ceil(block);
+    let rows_per_image = layout.rows_per_image.unwrap_or(block_rows);
     let layer_bytes = row_bytes * rows_per_image as u64;
     let total = layer_bytes * size.depth_or_array_layers as u64;
-    if total <= UPLOAD_CHUNK || format.block_dimensions() != (1, 1) {
+    if total <= UPLOAD_CHUNK {
         return vec![whole(total)];
     }
-    let rows_per_band = (UPLOAD_CHUNK / row_bytes).clamp(1, size.height as u64) as u32;
+    let rows_per_band = (UPLOAD_CHUNK / row_bytes).clamp(1, block_rows as u64) as u32;
     let mut bands = Vec::new();
     for layer in 0..size.depth_or_array_layers {
         let mut row = 0;
-        while row < size.height {
-            let rows = rows_per_band.min(size.height - row);
+        while row < block_rows {
+            let rows = rows_per_band.min(block_rows - row);
             bands.push(Band {
                 layer,
-                row,
+                row: row * block,
                 offset: layout.offset + layer as u64 * layer_bytes + row as u64 * row_bytes,
                 size: wgpu::Extent3d {
                     width: size.width,
-                    height: rows,
+                    height: (rows * block).min(size.height - row * block),
                     depth_or_array_layers: 1,
                 },
                 bytes: row_bytes * rows as u64,
@@ -297,6 +321,30 @@ mod tests {
             next_row += band.size.height;
         }
         assert_eq!(next_row, 8192);
+    }
+
+    #[test]
+    fn a_compressed_write_is_split_into_rows_of_blocks() {
+        // An 8192² BC7 level is 64 MB: 4 bands of 512 rows of blocks.
+        let bands = texture_bands(
+            wgpu::TextureFormat::Bc7RgbaUnorm,
+            layout(16 * 2048, 2048),
+            extent(8192, 8192, 1),
+        );
+        assert_eq!(bands.len(), 4);
+        for (i, band) in (0u32..).zip(&bands) {
+            assert_eq!(band.bytes, UPLOAD_CHUNK);
+            assert_eq!(band.row, i * 2048);
+            assert_eq!(band.offset, u64::from(i) * UPLOAD_CHUNK);
+            assert_eq!(band.size, extent(8192, 2048, 1));
+        }
+        // One that fits is written whole, however it's sized.
+        let small = texture_bands(
+            wgpu::TextureFormat::Bc7RgbaUnorm,
+            layout(16 * 256, 256),
+            extent(1024, 1024, 1),
+        );
+        assert_eq!((small.len(), small[0].bytes), (1, 1 << 20));
     }
 
     #[test]
