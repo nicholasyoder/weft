@@ -5,7 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use engine_controller::{Gait, Locomotion, ThirdPerson, ThirdPersonCamera};
+use engine_anim::StateMachine;
+use engine_controller::{ThirdPerson, ThirdPersonCamera};
 use engine_core::sim::Sim;
 use engine_core::{Input, JointPalette, KeyCode, MouseDelta, Transform};
 use glam::{Mat4, Vec3};
@@ -59,7 +60,7 @@ fn degrees(from: f32, to: f32) -> f32 {
 fn toes(sim: &Sim) -> [(Vec3, f32); 2] {
     let mut q = sim
         .world
-        .query::<(&Locomotion, &Transform, &JointPalette)>();
+        .query::<(&StateMachine, &Transform, &JointPalette)>();
     let (_, (_, t, palette)) = q.iter().next().unwrap();
     let store = engine_assets::AssetStore::new(store());
     let skeleton = the::<engine_anim::Animator>(sim).skeleton;
@@ -90,7 +91,7 @@ fn toes(sim: &Sim) -> [(Vec3, f32); 2] {
 }
 
 struct Played {
-    gaits: Vec<(Gait, u64)>,
+    gaits: Vec<(String, u64)>,
     /// How far off the camera it faces at the end, degrees.
     off: f32,
     /// How far round it came, degrees.
@@ -144,8 +145,8 @@ fn play(swing: f32, sweep: u64, ticks: u64, keys: impl Fn(u64) -> Vec<KeyCode>) 
         sim.resources.insert(input);
         let (was, facing) = (place(&sim), the::<ThirdPerson>(&sim).facing);
         sim.step().unwrap();
-        let gait = the::<Locomotion>(&sim).gait;
-        if played.gaits.last().map(|g| g.0) != Some(gait) {
+        let gait = the::<StateMachine>(&sim).state;
+        if played.gaits.last().map(|g| &g.0) != Some(&gait) {
             played.gaits.push((gait, tick));
         }
         let turn = degrees(facing, the::<ThirdPerson>(&sim).facing);
@@ -218,13 +219,13 @@ fn authored(clip: &str) -> (f32, f32) {
 fn rocketboxs_turn_clips_turn_the_hiker_on_the_spot() {
     std::thread::scope(|threads| {
         for (swing, want) in [
-            (90.0, Gait::TurnLeft90),
-            (-90.0, Gait::TurnRight90),
-            (180.0 - 1.0, Gait::TurnLeft180),
-            (-179.0, Gait::TurnRight180),
-            (65.0, Gait::TurnLeft90),
-            (-130.0, Gait::TurnRight90),
-            (140.0, Gait::TurnLeft180),
+            (90.0, "turn_left_90"),
+            (-90.0, "turn_right_90"),
+            (180.0 - 1.0, "turn_left_180"),
+            (-179.0, "turn_right_180"),
+            (65.0, "turn_left_90"),
+            (-130.0, "turn_right_90"),
+            (140.0, "turn_left_180"),
         ] {
             threads.spawn(move || {
                 let p = play(swing, 10, 230, |_| vec![]);
@@ -232,36 +233,77 @@ fn rocketboxs_turn_clips_turn_the_hiker_on_the_spot() {
                     "swing {swing}: {:?} turned {:.2} off {:.3} moved {:.3} m, body {:.2} toe {:.2} planted {:.2} m/s, {:.0} deg/s",
                     p.gaits, p.turned, p.off, p.moved, p.fastest, p.toe, p.planted, p.rate
                 );
-                let gaits: Vec<Gait> = p.gaits.iter().map(|g| g.0).collect();
-                assert_eq!(gaits, [Gait::Idle, want, Gait::Idle], "{swing}");
+                let gaits: Vec<String> = p.gaits.iter().map(|g| g.0.clone()).collect();
+                assert_eq!(gaits, ["idle", want, "idle"], "{swing}");
                 assert!(p.off.abs() < 1.0, "{swing}: {} degrees off", p.off);
                 assert!((p.turned - swing).abs() < 1.0, "{swing}: {}", p.turned);
                 assert!(p.moved < 0.1, "{swing}: moved {} m", p.moved);
                 // Its feet do what the clip's do, blended and scaled: the
                 // left turns' stepping toe skims the ground as authored.
-                let clip = the::<Locomotion>(&build()).clip(want).to_string();
-                let (own, at) = authored(&clip);
-                eprintln!("  {clip} as authored: planted {own:.2} m/s at {at:.2} s");
+                let (own, at) = authored(want);
+                eprintln!("  {want} as authored: planted {own:.2} m/s at {at:.2} s");
                 assert!(p.planted < own + 0.15, "{swing}: {} m/s", p.planted);
             });
         }
         // Under the threshold, it stays as it is; asked to go, at once or
         // mid-turn, the walk takes over and faces its way.
-        use Gait::*;
         for (swing, walk_from, want) in [
-            (50.0, None, vec![Idle]),
-            (90.0, Some(45), vec![Idle, WalkStart, Walk]),
-            (90.0, Some(90), vec![Idle, TurnLeft90, WalkStart, Walk]),
+            (50.0, None, vec!["idle"]),
+            (
+                90.0,
+                Some(45),
+                vec!["idle", "turn_left_120_to_walk", "move"],
+            ),
+            (
+                90.0,
+                Some(90),
+                vec![
+                    "idle",
+                    "turn_left_90",
+                    "idle",
+                    "turn_left_60_to_walk",
+                    "move",
+                ],
+            ),
         ] {
             threads.spawn(move || {
                 let p = play(swing, 10, 230, |t| match walk_from {
                     Some(from) if t >= from => vec![KeyCode::W],
                     _ => vec![],
                 });
-                let gaits: Vec<Gait> = p.gaits.iter().map(|g| g.0).collect();
+                let gaits: Vec<String> = p.gaits.iter().map(|g| g.0.clone()).collect();
                 assert_eq!(gaits, want, "{swing}, walking from {walk_from:?}");
                 let off = if walk_from.is_some() { 0.0 } else { swing };
                 assert!((p.off - off).abs() < 0.5, "{} degrees off", p.off);
+            });
+        }
+        // Asked to go another way from standing, it turns into the walk by
+        // the clip nearest the angle (hiker P24), its feet planted as the
+        // clip has them, and comes out walking that way.
+        for (swing, want) in [
+            (45.0, "turn_left_60_to_walk"),
+            (-45.0, "turn_right_60_to_walk"),
+            (-80.0, "turn_right_60_to_walk"),
+            (110.0, "turn_left_120_to_walk"),
+            (-120.0, "turn_right_120_to_walk"),
+            (175.0, "turn_left_180_to_walk"),
+            (-175.0, "turn_right_180_to_walk"),
+        ] {
+            threads.spawn(move || {
+                let p = play(swing, 5, 230, |t| match t {
+                    36.. => vec![KeyCode::W],
+                    _ => vec![],
+                });
+                let (own, at) = authored(want);
+                eprintln!(
+                    "off at {swing}: {:?} turned {:.2} off {:.3}, body {:.2} toe {:.2} planted {:.2} m/s ({own:.2} at {at:.2} s authored), {:.0} deg/s",
+                    p.gaits, p.turned, p.off, p.fastest, p.toe, p.planted, p.rate
+                );
+                let gaits: Vec<String> = p.gaits.iter().map(|g| g.0.clone()).collect();
+                assert_eq!(gaits, ["idle", want, "move"], "{swing}");
+                assert!(p.off.abs() < 1.0, "{swing}: {} degrees off", p.off);
+                assert!((p.turned - swing).abs() < 1.0, "{swing}: {}", p.turned);
+                assert!(p.planted < own + 0.2, "{swing}: {} m/s", p.planted);
             });
         }
         // Turned right round while walking, the body goes round the foot

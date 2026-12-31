@@ -15,7 +15,7 @@ use crate::layers::LayerPose;
 /// calls this once per animated entity per tick) deterministic for free,
 /// and what makes this function directly unit-testable without a `Sim`.
 pub fn sample(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4> {
-    let model = sample_layered_model(skeleton, (clip, time), None, None, &[]);
+    let model = sample_layered_model(skeleton, &[Part::whole((clip, time))], None, &[]);
     with_inverse_binds(skeleton, model)
 }
 
@@ -30,7 +30,12 @@ pub fn sample_blend(
     to: (&AnimationClip, f32),
     weight: f32,
 ) -> Vec<Mat4> {
-    let model = sample_layered_model(skeleton, to, Some((from, weight)), None, &[]);
+    let model = sample_layered_model(
+        skeleton,
+        &Part::crossfade(to, Some((from, weight))),
+        None,
+        &[],
+    );
     with_inverse_binds(skeleton, model)
 }
 
@@ -50,43 +55,68 @@ pub fn sample_moving(
     from: Option<(ClipAt, f32)>,
     offset: GroundMotion,
 ) -> Vec<Mat4> {
-    let model = sample_layered_model(skeleton, to, from, Some(offset), &[]);
+    let model = sample_layered_model(skeleton, &Part::crossfade(to, from), Some(offset), &[]);
     with_inverse_binds(skeleton, model)
 }
 
-/// Local poses for [`sample_moving`], before its offset.
-fn moving_poses(skeleton: &Skeleton, to: ClipAt, from: Option<(ClipAt, f32)>) -> Vec<Pose> {
-    let b = in_place_poses(skeleton, to.0, to.1);
-    match from {
-        Some(((clip, time), weight)) => blend(&in_place_poses(skeleton, clip, time), &b, weight),
-        None => b,
+/// One state of the pose (ADR-0100): a clip at a time, or two mixed, laid
+/// over the parts before it.
+pub(crate) struct Part<'a> {
+    pub(crate) at: ClipAt<'a>,
+    /// Another, and its share.
+    pub(crate) mixed: Option<(ClipAt<'a>, f32)>,
+    /// How much of the parts before it this one covers; the first covers
+    /// everything.
+    pub(crate) over: f32,
+}
+
+impl<'a> Part<'a> {
+    pub(crate) fn whole(at: ClipAt<'a>) -> Self {
+        Self {
+            at,
+            mixed: None,
+            over: 1.0,
+        }
+    }
+
+    /// `from` giving way to `to`, `weight` of it there.
+    pub(crate) fn crossfade(to: ClipAt<'a>, from: Option<(ClipAt<'a>, f32)>) -> Vec<Self> {
+        let over = from.map_or(1.0, |(_, weight)| weight);
+        let to = Part {
+            over,
+            ..Self::whole(to)
+        };
+        let from = from.map(|(from, _)| Self::whole(from));
+        from.into_iter().chain([to]).collect()
     }
 }
 
-/// The model-space joint transforms of a whole tick (ADR-0099): `to`,
-/// blended from `from`, as authored or, `in_place`, over the entity and
-/// moved by the offset as [`sample_moving`] has it; then each of `layers`
-/// in order. Without layers it's exactly [`sample`], [`sample_blend`] or
-/// [`sample_moving`]'s pose.
+/// The model-space joint transforms of a whole tick (ADR-0099, ADR-0100):
+/// `parts` in order, each laid over the ones before, as authored or,
+/// `in_place`, over the entity and moved by the offset as
+/// [`sample_moving`] has it; then each of `layers` in order.
 pub(crate) fn sample_layered_model(
     skeleton: &Skeleton,
-    to: ClipAt,
-    from: Option<(ClipAt, f32)>,
+    parts: &[Part],
     in_place: Option<GroundMotion>,
     layers: &[LayerPose],
 ) -> Vec<Mat4> {
-    let mut poses = match in_place {
-        Some(_) => moving_poses(skeleton, to, from),
-        None => {
-            let b = local_poses(skeleton, to.0, to.1);
-            match from {
-                Some(((clip, time), weight)) => {
-                    blend(&local_poses(skeleton, clip, time), &b, weight)
-                }
-                None => b,
-            }
-        }
+    let at = |(clip, time): ClipAt| match in_place {
+        Some(_) => in_place_poses(skeleton, clip, time),
+        None => local_poses(skeleton, clip, time),
     };
+    let mut poses: Option<Vec<Pose>> = None;
+    for part in parts {
+        let mut own = at(part.at);
+        if let Some((other, share)) = part.mixed {
+            own = blend(&own, &at(other), share);
+        }
+        poses = Some(match poses {
+            Some(under) => blend(&under, &own, part.over),
+            None => own,
+        });
+    }
+    let mut poses = poses.expect("a pose has a part");
     for layer in layers {
         layer.apply(skeleton, &mut poses);
     }

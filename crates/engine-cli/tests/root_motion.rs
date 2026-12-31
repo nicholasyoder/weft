@@ -588,3 +588,122 @@ fn a_standing_figure_turns_on_the_spot_by_its_clip() {
         assert_eq!(error["context"]["entity"], entity, "{error}");
     }
 }
+
+/// A state machine (ADR-0100) through the `engine` binary: started by its
+/// parameters, a one-shot handing over when it ends, its events in the
+/// dump, a third-person body turned by the clip of a `steer = "clip"` state,
+/// the same twice; and every mistake in the envelope.
+#[test]
+fn a_state_machine_plays_from_a_scene_and_mistakes_fail_loudly() {
+    let dir = scratch_dir("machine");
+    let json = import(&dir);
+    let machine = |body: &str, systems: &str| {
+        let text = scene(
+            &json,
+            "{}",
+            "root_motion = \"transform\"\nevents = { walk = [{ name = \"step\", at = 0.5 }] }",
+            &format!("{body}\n{systems}[[system]]\nname = \"animation\"\n"),
+        );
+        assert!(text.contains("events"), "{text}");
+        text
+    };
+    let good = "[entity.components.StateMachine]\nstate = \"hurry\"\nparameters = { speed = 2.0 }\n\
+                [entity.components.StateMachine.states]\n\
+                hurry = { clip = \"fast\", looping = false, transitions = [{ to = \"walk\", when = [\"ended\"] }] }\n\
+                walk = { blend = { parameter = \"speed\", match_speed = [0.5, 2.0], clips = [{ clip = \"walk\", at = 2.0 }] } }\n";
+    let text = machine(good, "");
+    // 0.5 s of `fast` is 30 ticks; the walk's step comes 0.5 s after.
+    let world = inspect(&dir, &text, 20);
+    assert_eq!(named(&world, "walker")["StateMachine"]["state"], "hurry");
+    let world = inspect(&dir, &text, 60);
+    let walker = named(&world, "walker");
+    let playing = &walker["StateMachine"]["playing"][0];
+    assert_eq!(playing["state"], "walk", "{playing}");
+    assert_eq!(walker["Animator"]["clip"], "walk");
+    let stepped: Vec<Value> = (55..65)
+        .map(|t| named(&inspect(&dir, &text, t), "walker")["AnimationEvents"]["fired"].clone())
+        .filter(|fired| fired.as_array().is_some_and(|f| !f.is_empty()))
+        .collect();
+    let step = json!([{ "name": "step", "clip": "walk", "weight": 1.0 }]);
+    assert_eq!(stepped, [step]);
+    let test = ok_json(run(&dir, "test", &text, 90));
+    assert_eq!(test["status"], "pass", "{test}");
+
+    std::fs::write(
+        dir.join("bad.lua"),
+        "function on_tick() return { StateMachine = { state = \"fly\" } } end",
+    )
+    .unwrap();
+    for (from, to, code, says) in [
+        ("state = \"hurry\"", "state = \"fly\"", "SCENE_COMPONENT_ERROR", "fly"),
+        ("[\"ended\"]", "[\"ended?\"]", "SCENE_COMPONENT_ERROR", "ended?"),
+        ("\"ended\"", "\"tired\"", "ANIMATION_UNKNOWN_PARAMETER", "tired"),
+        ("clip = \"fast\"", "clip = \"slow\"", "ANIMATION_UNKNOWN_CLIP", "slow"),
+        ("events = { walk", "events = { stroll", "SCENE_COMPONENT_ERROR", "stroll"),
+        ("at = 0.5", "at = 1.5", "SCENE_COMPONENT_ERROR", "step"),
+        (
+            "[entity.components.StateMachine]",
+            "[entity.components.Locomotion]\n[entity.components.StateMachine]",
+            "SCENE_COMPONENT_CONFLICT",
+            "StateMachine",
+        ),
+        (
+            "[entity.components.StateMachine]",
+            "[entity.components.Script]\npath = \"bad.lua\"\nfunction = \"on_tick\"\n[entity.components.StateMachine]",
+            "SCRIPT_COMPONENT_ERROR",
+            "fly",
+        ),
+    ] {
+        assert!(text.contains(from), "{from}");
+        let error = error_of(&run(&dir, "inspect", &text.replacen(from, to, 1), 3));
+        assert_eq!(error["code"], code, "{to}: {error}");
+        // A script's says it for each it wrote.
+        let context = match &error["context"]["errors"][0] {
+            Value::Null => &error["context"],
+            script => script,
+        };
+        assert_eq!(context["entity"], "walker", "{to}: {error}");
+        assert!(error["message"].as_str().unwrap().contains(says), "{error}");
+    }
+    // It needs an Animator.
+    let lone = "[[entity]]\nname = \"walker\"\n[entity.components.StateMachine]\nstate = \"a\"\nstates.a.clip = \"x\"\n";
+    let error = error_of(&run(&dir, "inspect", lone, 1));
+    assert_eq!(error["code"], "SCENE_MISSING_COMPONENT", "{error}");
+
+    // A third-person body, 90 degrees off the camera: `turn` says so, and the
+    // state's clip turns it there.
+    let turning = |mode: &str, clip: &str| {
+        machine(
+            &format!(
+                "[entity.components.StateMachine]\nstate = \"stand\"\n\
+                 [entity.components.StateMachine.states]\n\
+                 stand = {{ clip = \"walk\", carry = false, steer = \"hold\", transitions = [{{ to = \"turn\", when = [\"grounded\", \"turn > 1\"], after = 0.1 }}] }}\n\
+                 turn = {{ clip = \"{clip}\", looping = false, steer = \"clip\", transitions = [{{ to = \"stand\", when = [\"ended\"] }}] }}\n\n\
+                 [[entity]]\nname = \"floor\"\ncomponents.Transform = {{}}\n\
+                 components.RigidBody = {{ body_type = \"fixed\" }}\n\
+                 components.Collider = {{ shape = {{ kind = \"half_space\" }} }}\n\n\
+                 [[entity]]\nname = \"player\"\ncomponents.Transform = {{ position = [0.0, 0.92, 0.0] }}\n\
+                 components.RigidBody = {{ body_type = \"kinematic_position_based\" }}\n\
+                 components.Collider = {{ shape = {{ kind = \"capsule\", half_height = 0.6, radius = 0.3 }} }}\n\
+                 components.ThirdPerson = {{ model = \"walker\" }}\n\n\
+                 [[entity]]\nname = \"camera\"\ncomponents.Transform = {{}}\n\
+                 components.Camera = {{ target = [0.0, 0.0, -1.0] }}\n\
+                 components.ThirdPersonCamera = {{ yaw = 1.4 }}\n"
+            ),
+            "[[system]]\nname = \"third_person\"\n[[system]]\nname = \"physics\"\n",
+        )
+        .replace("root_motion = \"transform\"", &format!("root_motion = \"{mode}\""))
+    };
+    let text = turning("controller", "turn");
+    let world = inspect(&dir, &text, 40);
+    assert_eq!(named(&world, "walker")["StateMachine"]["state"], "turn");
+    let world = inspect(&dir, &text, 90);
+    assert_eq!(named(&world, "walker")["StateMachine"]["state"], "stand");
+    let facing = named(&world, "player")["ThirdPerson"]["facing"].as_f64();
+    assert!((facing.unwrap() - 1.4).abs() < 0.01, "{facing:?}");
+    for text in [turning("off", "turn"), turning("controller", "fast")] {
+        let error = error_of(&run(&dir, "inspect", &text, 30));
+        assert_eq!(error["code"], "CONTROLLER_TURN_CLIP", "{error}");
+        assert_eq!(error["context"]["entity"], "walker", "{error}");
+    }
+}

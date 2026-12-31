@@ -12,8 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use engine_anim::{Animator, MovedBy, PosedBy, RootMotion};
-use engine_controller::{Gait, Locomotion, ThirdPerson, ThirdPersonCamera};
+use engine_anim::{Animator, MovedBy, PosedBy, RootMotion, StateMachine};
+use engine_controller::{ThirdPerson, ThirdPersonCamera};
 use engine_core::sim::Sim;
 use engine_core::{AssetsDir, Camera, Input, JointPalette, KeyCode, SceneName, Transform};
 use engine_physics::PhysicsState;
@@ -118,15 +118,15 @@ fn parts(sim: &Sim) -> Vec<Part> {
     parts
 }
 
-/// The hiker's one `Locomotion` and `Animator`, and the entity's name:
+/// The hiker's one `StateMachine` and `Animator`, and the entity's name:
 /// the world has exactly one of each.
-fn the_hiker(sim: &Sim) -> (String, Locomotion, Animator) {
-    let mut q = sim.world.query::<(&SceneName, &Locomotion, &Animator)>();
+fn the_hiker(sim: &Sim) -> (String, StateMachine, Animator) {
+    let mut q = sim.world.query::<(&SceneName, &StateMachine, &Animator)>();
     let found: Vec<_> = q
         .iter()
         .map(|(_, (n, h, a))| (n.0.clone(), h.clone(), a.clone()))
         .collect();
-    assert_eq!(found.len(), 1, "one Locomotion and Animator");
+    assert_eq!(found.len(), 1, "one StateMachine and Animator");
     assert_eq!(
         sim.world.query::<&Animator>().iter().count(),
         1,
@@ -183,8 +183,14 @@ fn view(sim: &Sim) -> (Vec3, Vec3) {
 #[test]
 fn the_hiker_is_three_parts_on_the_body_facing_up_the_trail() {
     let mut sim = load();
-    // One tick: starting to walk.
+    // Two ticks: standing, and starting to walk.
     hold(&mut sim, &[KeyCode::W]);
+    sim.step().unwrap();
+    assert_eq!(the_hiker(&sim).1.state, "idle");
+    // Placed 1.5 cm over the trail, the body stood from its first tick
+    // (hiker P19): the walk asked for at the ground's acceleration.
+    let wish = controller(&sim).wish.length();
+    assert!((wish - 8.0 / 60.0).abs() < 1e-4, "{wish}");
     sim.step().unwrap();
     let parts = parts(&sim);
     let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
@@ -192,19 +198,15 @@ fn the_hiker_is_three_parts_on_the_body_facing_up_the_trail() {
     let (name, hiker, a) = the_hiker(&sim);
     assert_eq!(
         name, "hiker/body",
-        "the body part carries the Locomotion and Animator"
+        "the body part carries the StateMachine and Animator"
     );
     // Asked to walk from standing: the walk's start, its motion left for
     // the body (ADR-0088), which is moved by this animator.
     assert_eq!(
-        (hiker.gait, a.clip.as_str()),
-        (Gait::WalkStart, "walk_start")
+        (hiker.state.as_str(), a.clip.as_str()),
+        ("walk_start", "walk_start")
     );
     assert!(!a.looping, "a start plays once");
-    // Placed 1.5 cm over the trail, the body stood from its first tick
-    // (hiker P19): the walk asked for at the ground's acceleration.
-    let wish = controller(&sim).wish.length();
-    assert!((wish - 8.0 / 60.0).abs() < 1e-4, "{wish}");
     let moved_by = sim
         .world
         .get::<&MovedBy>(player(&sim))
@@ -240,19 +242,20 @@ fn holding_w_starts_then_walks_up_the_trail_carried_by_the_clips() {
     assert!((moved - ahead * along).length() < 0.4, "{moved}");
 
     let (_, hiker, a) = the_hiker(&sim);
-    assert_eq!(hiker.gait, Gait::Walk);
+    assert_eq!(hiker.state, "move");
     assert_eq!(a.clip, "walk");
     assert!(a.looping);
     assert_eq!(a.clip_hash("walk"), Ok(WALK));
-    assert!(
-        (a.speed - 1.0).abs() < 1e-5,
-        "plays the walk at its own pace"
-    );
+    // At its own pace: a cycle of its 1.067 s in 64 ticks.
+    let phase = |sim: &Sim| the_hiker(sim).1.playing[0].phase;
+    let was = phase(&sim);
+    sim.run(64).unwrap();
+    assert!((phase(&sim) - was).abs() < 0.01, "{was}, {}", phase(&sim));
     // What the walk covered last tick, which moves the body this one: a
     // walking step forward.
     let entity = sim
         .world
-        .query::<&Locomotion>()
+        .query::<&StateMachine>()
         .iter()
         .next()
         .map(|(e, _)| e)
@@ -326,9 +329,9 @@ fn starts_and_stops_plant_their_feet() {
         }
         sim.step().unwrap();
         let (_, hiker, a) = the_hiker(&sim);
-        if gaits.last() != Some(&hiker.gait) {
-            gaits.push(hiker.gait);
-            if hiker.gait == Gait::WalkStop {
+        if gaits.last() != Some(&hiker.state) {
+            gaits.push(hiker.state.clone());
+            if hiker.state == "walk_stop" {
                 stop_from = Some(body(&sim));
             }
         }
@@ -348,13 +351,13 @@ fn starts_and_stops_plant_their_feet() {
         before.insert(0, now);
         before.truncate(2);
         // The stop's end is where the idle (not in the fixture) begins.
-        if hiker.gait == Gait::WalkStop && a.time >= 2.0 {
+        if hiker.state == "walk_stop" && a.time >= 2.0 {
             break;
         }
     }
     assert_eq!(
         gaits,
-        [Gait::WalkStart, Gait::Walk, Gait::WalkStop],
+        ["idle", "walk_start", "move", "walk_stop"],
         "start, walk, stop"
     );
     assert!(
@@ -369,7 +372,7 @@ fn starts_and_stops_plant_their_feet() {
         "the stop covered {stopped} m"
     );
     let motion = {
-        let mut q = sim.world.query::<(&Locomotion, &RootMotion)>();
+        let mut q = sim.world.query::<(&StateMachine, &RootMotion)>();
         *q.iter().next().unwrap().1 .1
     };
     assert!(
@@ -382,9 +385,10 @@ fn starts_and_stops_plant_their_feet() {
 fn the_hiker_turns_to_face_the_way_it_goes_and_the_camera_stays() {
     let mut sim = load();
     let yaw = rig(&sim).yaw;
-    // Forward and right together: half right, relative to the camera.
+    // Forward and right together: half right, relative to the camera, by a
+    // 1.3 s turn into the walk.
     hold(&mut sim, &[KeyCode::W, KeyCode::D]);
-    sim.run(60).unwrap();
+    sim.run(90).unwrap();
     assert_eq!(rig(&sim).yaw, yaw, "WASD doesn't turn the camera");
     let (ahead, right) = view(&sim);
     let want = (ahead + right).normalize();
@@ -510,9 +514,8 @@ fn running_and_letting_go_runs_then_stops_to_the_idle() {
     hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift]);
     sim.run(90).unwrap();
     let (_, hiker, a) = the_hiker(&sim);
-    assert_eq!(hiker.gait, Gait::Run);
+    assert_eq!(hiker.state, "move");
     assert_eq!(a.clip, "run");
-    assert!((a.speed - 1.0).abs() < 0.01, "{}", a.speed);
     // The clip carries it at its own 3.07 m/s, a cycle's mean.
     let at = body(&sim);
     sim.run(46).unwrap();
@@ -524,12 +527,12 @@ fn running_and_letting_go_runs_then_stops_to_the_idle() {
     let mut gaits = vec![];
     for _ in 0..180 {
         sim.step().unwrap();
-        let gait = the_hiker(&sim).1.gait;
+        let gait = the_hiker(&sim).1.state;
         if gaits.last() != Some(&gait) {
-            gaits.push(gait);
+            gaits.push(gait.clone());
         }
     }
-    assert_eq!(gaits, [Gait::Run, Gait::RunStop, Gait::Idle]);
+    assert_eq!(gaits, ["run_out", "run_stop", "idle"]);
     assert_eq!(the_hiker(&sim).2.clip, "idle");
     let at = body(&sim);
     sim.run(30).unwrap();
@@ -842,9 +845,9 @@ fn breathing_and_looking_around_leave_the_walk_alone() {
             hold(sim, keys);
             sim.step().unwrap();
         }
-        let gait = the_hiker(&plain).1.gait;
+        let gait = the_hiker(&plain).1.state;
         if gaits.last() != Some(&gait) {
-            gaits.push(gait);
+            gaits.push(gait.clone());
             breathed.push(0.0f32);
         }
         let before = parts(&plain);
@@ -871,9 +874,15 @@ fn breathing_and_looking_around_leave_the_walk_alone() {
         *most = most.max(off(&breathing, chest));
         looked = looked.max(off(&looking, head));
     }
-    use Gait::{Idle, Run, RunStop, Walk, WalkStart};
-    assert_eq!(gaits, [Idle, WalkStart, Walk, Run, RunStop, Idle]);
+    assert_eq!(
+        gaits,
+        ["idle", "walk_start", "move", "run_out", "run_stop", "idle"]
+    );
     for (gait, degrees) in gaits.iter().zip(&breathed) {
+        // Let go just as the run's stop can be joined, that's a moment.
+        if gait == "run_out" {
+            continue;
+        }
         assert!((0.1..3.0).contains(degrees), "{gait:?}: {degrees} degrees");
     }
     assert!((15.0..90.0).contains(&looked), "looked {looked} degrees");

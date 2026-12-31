@@ -831,6 +831,7 @@ dependencies = [
  "hecs",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

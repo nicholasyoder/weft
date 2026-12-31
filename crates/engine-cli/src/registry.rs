@@ -5,7 +5,8 @@
 //! registrations (see `crate::game` and ADR-0029).
 
 use engine_anim::{
-    animation_step, Animator, AttachedTo, FootIk, JointPalette, MovedBy, PosedBy, RootMotion,
+    animation_step, AnimationEvents, Animator, AttachedTo, FootIk, JointPalette, MovedBy, PosedBy,
+    RootMotion, StateMachine,
 };
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
@@ -119,6 +120,16 @@ impl Named for MovedBy {
 impl Named for AttachedTo {
     const NAME: &'static str = "AttachedTo";
 }
+/// The states an `Animator` plays and what moves it between them
+/// (ADR-0100).
+impl Named for StateMachine {
+    const NAME: &'static str = "StateMachine";
+}
+/// The clip events an `Animator` passed this tick (ADR-0100), written by
+/// `animation_step`.
+impl Named for AnimationEvents {
+    const NAME: &'static str = "AnimationEvents";
+}
 /// Analytical 2-bone foot IK on terrain (ADR-0095).
 impl Named for FootIk {
     const NAME: &'static str = "FootIk";
@@ -209,6 +220,12 @@ pub fn components() -> ComponentRegistry {
     registry.register("MovedBy", load::<MovedBy>, dump::<MovedBy>);
     registry.register("AttachedTo", load::<AttachedTo>, dump::<AttachedTo>);
     registry.register("FootIk", load::<FootIk>, dump::<FootIk>);
+    registry.register("StateMachine", load::<StateMachine>, dump::<StateMachine>);
+    registry.register(
+        "AnimationEvents",
+        load::<AnimationEvents>,
+        dump::<AnimationEvents>,
+    );
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
     registry.register("AudioSpatial", load::<AudioSpatial>, dump::<AudioSpatial>);
@@ -260,6 +277,9 @@ pub fn components() -> ComponentRegistry {
     registry.require("ThirdPerson", &["Transform", "RigidBody", "Collider"]);
     registry.require("ThirdPersonCamera", &["Transform", "Camera"]);
     registry.require("Locomotion", &["Animator"]);
+    registry.require("StateMachine", &["Animator"]);
+    // Both would choose the Animator's clip (ADR-0100).
+    registry.exclude("StateMachine", &["Locomotion", "Scatter"]);
     // Two controllers on one body would both move it (PHYSICS_POSE_CONFLICT
     // every tick); two rigs on one camera would both place it.
     registry.exclude("ThirdPerson", &["FirstPerson"]);

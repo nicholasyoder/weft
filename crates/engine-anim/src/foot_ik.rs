@@ -93,10 +93,36 @@ pub struct FootIk {
     /// Exponential smoothing time constant (seconds) for the pelvis vertical
     /// offset (`0.0` snaps every tick).
     pub pelvis_smooth: f32,
+    /// Seconds the legs take to let go of the ground when the figure
+    /// leaves it, and to take it up again on landing (ADR-0100).
+    #[serde(skip_serializing_if = "is_default_air_fade")]
+    pub air_fade: f32,
+    /// Written by the body's controller: the figure is off the ground, and
+    /// its legs are the clips' own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub airborne: bool,
+    /// Written by `animation_step`: how far the legs have let go, 0 (not at
+    /// all) to 1.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub let_go: f32,
+    /// Written by `animation_step`: what the ground was doing to each leg
+    /// as the figure left it, which is what fades: the ground falling away
+    /// under a jump never pulls a leg after it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Option<LegGround>>,
     /// Written by `animation_step`: current smoothed pelvis vertical offset in
     /// model metres (`<= 0.0`), initialized on the first grounded tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pelvis_offset: Option<f32>,
+}
+
+/// What the ground does to a leg: world metres it moves the ankle by, and
+/// the normal it tilts the foot to (up for a foot in mid-swing).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegGround {
+    pub lift: f32,
+    pub normal: Vec3,
 }
 
 impl FootIk {
@@ -113,6 +139,10 @@ impl FootIk {
             probe_radius: default_probe_radius(),
             max_foot_angle: default_max_foot_angle(),
             pelvis_smooth: default_pelvis_smooth(),
+            air_fade: default_air_fade(),
+            airborne: false,
+            let_go: 0.0,
+            left: Vec::new(),
             pelvis_offset: None,
         }
     }
@@ -133,6 +163,7 @@ impl FootIk {
             ("max_lift", self.max_lift),
             ("max_drop", self.max_drop),
             ("pelvis_smooth", self.pelvis_smooth),
+            ("air_fade", self.air_fade),
         ] {
             if !(value.is_finite() && value >= 0.0) {
                 return Err(format!(
@@ -157,6 +188,12 @@ impl FootIk {
             return Err(format!(
                 "FootIk max_foot_angle must be a finite angle in [0, π/2) radians (got {})",
                 self.max_foot_angle
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.let_go) {
+            return Err(format!(
+                "FootIk let_go must be from 0 to 1 (got {})",
+                self.let_go
             ));
         }
         if let Some(offset) = self.pelvis_offset {
@@ -247,6 +284,14 @@ struct FootIkFields {
     max_foot_angle: f32,
     #[serde(default = "default_pelvis_smooth")]
     pelvis_smooth: f32,
+    #[serde(default = "default_air_fade")]
+    air_fade: f32,
+    #[serde(default)]
+    airborne: bool,
+    #[serde(default)]
+    let_go: f32,
+    #[serde(default)]
+    left: Vec<Option<LegGround>>,
     #[serde(default)]
     pelvis_offset: Option<f32>,
 }
@@ -265,6 +310,10 @@ impl TryFrom<FootIkFields> for FootIk {
             probe_radius: f.probe_radius,
             max_foot_angle: f.max_foot_angle,
             pelvis_smooth: f.pelvis_smooth,
+            air_fade: f.air_fade,
+            airborne: f.airborne,
+            let_go: f.let_go,
+            left: f.left,
             pelvis_offset: f.pelvis_offset,
         };
         ik.validate()?;
@@ -289,6 +338,16 @@ fn default_max_foot_angle() -> f32 {
 }
 fn default_pelvis_smooth() -> f32 {
     0.06
+}
+
+fn default_air_fade() -> f32 {
+    0.15
+}
+fn is_default_air_fade(value: &f32) -> bool {
+    *value == default_air_fade()
+}
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 /// Whether `ancestor` is `joint` or an ancestor of `joint` in `skeleton`.
@@ -593,8 +652,6 @@ struct LegProbe {
     leg: FootIkLeg,
     /// Pre-pelvis-shift animated ankle position in world space.
     ankle_world: Vec3,
-    /// Ground height directly under `ankle_world.xz` (world Y) if hit.
-    ground_y: f32,
     /// Hit ground normal in world space.
     ground_normal: Vec3,
     /// Desired vertical ankle shift in world space (clamped).
@@ -603,8 +660,8 @@ struct LegProbe {
     w_plant: f32,
 }
 
-/// Applies [`FootIk`] to `model_matrices` in place and returns the updated
-/// `pelvis_offset` (if changed). Validates `ik` against `skeleton` even when
+/// Applies [`FootIk`] to `model_matrices` in place and updates what it
+/// keeps from tick to tick in `ik`. Validates `ik` against `skeleton` even when
 /// no `PhysicsState` is present so misconfigured rigs fail loudly.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_foot_ik(
@@ -614,9 +671,9 @@ pub(crate) fn apply_foot_ik(
     transform: Transform,
     skeleton: &Skeleton,
     model_matrices: &mut [Mat4],
-    ik: &FootIk,
+    ik: &mut FootIk,
     dt: f32,
-) -> Result<Option<f32>, SystemError> {
+) -> Result<(), SystemError> {
     if let Err(reason) = ik.validate_against_skeleton(skeleton) {
         let label = entity_label(world, entity);
         return Err(SystemError::new(
@@ -626,13 +683,13 @@ pub(crate) fn apply_foot_ik(
         .with_entity(label));
     }
     let Some(physics) = physics else {
-        return Ok(ik.pelvis_offset);
+        return Ok(());
     };
     let exclude = resolve_exclude_body(world, physics, entity, ik.body.as_deref())?;
 
     let scale_y = transform.scale.y.abs();
     if scale_y <= 1e-5 || !transform.position.is_finite() {
-        return Ok(ik.pelvis_offset);
+        return Ok(());
     }
     let m_entity = Mat4::from_scale_rotation_translation(
         transform.scale,
@@ -641,8 +698,22 @@ pub(crate) fn apply_foot_ik(
     );
     let m_inv = m_entity.inverse();
     if !m_inv.is_finite() {
-        return Ok(ik.pelvis_offset);
+        return Ok(());
     }
+
+    // Off the ground, the legs let go of it, and take it up on landing
+    // (ADR-0100).
+    let toward = if ik.airborne { 1.0 } else { 0.0 };
+    let step = if ik.air_fade > 0.0 {
+        dt / ik.air_fade
+    } else {
+        1.0
+    };
+    ik.let_go += (toward - ik.let_go).clamp(-step, step);
+    if !ik.airborne {
+        ik.left.clear();
+    }
+    let hold = 1.0 - ik.let_go * ik.let_go * (3.0 - 2.0 * ik.let_go);
 
     let rest_model = sampling::rest_model_poses(skeleton);
     let origin_y = transform.position.y;
@@ -659,6 +730,9 @@ pub(crate) fn apply_foot_ik(
     for &leg in &ik.legs {
         let p_ankle_model = model_matrices[leg.ankle as usize].w_axis.truncate();
         let p_ankle_world = m_entity.transform_point3(p_ankle_model);
+        if hold == 0.0 {
+            break;
+        }
 
         let probe_at = |x: f32, z: f32| -> Result<Option<(Vec3, Vec3)>, SystemError> {
             let start = Vec3::new(x, origin_y + probe_up_w, z);
@@ -774,11 +848,46 @@ pub(crate) fn apply_foot_ik(
         probes.push(Some(LegProbe {
             leg,
             ankle_world: p_ankle_world,
-            ground_y,
             ground_normal: n,
             delta_y,
             w_plant,
         }));
+    }
+    if ik.airborne && ik.left.is_empty() {
+        ik.left = probes
+            .iter()
+            .map(|p| {
+                p.as_ref().map(|p| LegGround {
+                    lift: p.delta_y,
+                    normal: Vec3::Y.lerp(p.ground_normal, p.w_plant).normalize(),
+                })
+            })
+            .collect();
+    }
+    if ik.airborne && hold > 0.0 {
+        // What the ground was as it was left, from where the legs are now.
+        probes = ik
+            .legs
+            .iter()
+            .zip(&ik.left)
+            .map(|(&leg, left)| {
+                let ankle = model_matrices[leg.ankle as usize].w_axis.truncate();
+                left.map(|left| LegProbe {
+                    leg,
+                    ankle_world: m_entity.transform_point3(ankle),
+                    ground_normal: left.normal,
+                    delta_y: left.lift,
+                    w_plant: 1.0,
+                })
+            })
+            .collect();
+        highest_ground_rel = 0.0;
+    }
+    if hold < 1.0 {
+        for probe in probes.iter_mut().flatten() {
+            probe.delta_y *= hold;
+            probe.w_plant *= hold;
+        }
     }
 
     let airborne_limit = AIRBORNE_GAP.min(ik.max_drop.max(AIRBORNE_GAP)) * scale_y;
@@ -832,8 +941,9 @@ pub(crate) fn apply_foot_ik(
         translate_subtree(skeleton, model_matrices, ik.pelvis, pelvis_delta_model);
     }
 
+    ik.pelvis_offset = Some(pelvis_model);
     if airborne {
-        return Ok(Some(pelvis_model));
+        return Ok(());
     }
 
     // 2. Solve each grounded leg's 2-bone chain and align its ankle.
@@ -853,7 +963,6 @@ pub(crate) fn apply_foot_ik(
         {
             continue;
         }
-        let _ = probe.ground_y;
         let target_ankle_world = probe.ankle_world + Vec3::new(0.0, probe.delta_y, 0.0);
         let target_ankle_model = m_inv.transform_point3(target_ankle_world);
         solve_two_bone_leg(
@@ -866,7 +975,7 @@ pub(crate) fn apply_foot_ik(
         );
     }
 
-    Ok(Some(pelvis_model))
+    Ok(())
 }
 
 #[cfg(test)]

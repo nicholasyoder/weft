@@ -31,7 +31,10 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
-use engine_anim::{clip_info, moved_by, turn_left_in_clip, Animator, RootMotion, RootMotionMode};
+use engine_anim::{
+    clip_info, moved_by, turn_left_in_clip, Animator, FootIk, RootMotion, RootMotionMode,
+    StateMachine, Steer,
+};
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{entity_label, AssetsDir, Camera, Input, SceneName, Transform};
 use engine_physics::{PhysicsError, PhysicsState};
@@ -1054,8 +1057,13 @@ struct Gaited {
     /// How far off it stands from where it's to face, radians: 0 when it
     /// has no turn on the spot to make up for it.
     turn: f32,
-    /// The asked speed, for the loops' playback.
-    speed: f32,
+    /// How far off it is from where it's to face, whatever it's doing.
+    off: f32,
+    /// The asked velocity, steered; its speed is for the loops' playback.
+    wish: Vec2,
+    vertical: f32,
+    grounded: bool,
+    running: bool,
     walk_speed: f32,
     run_speed: f32,
 }
@@ -1068,6 +1076,71 @@ struct OnTheSpot {
     /// The turn playing: which way (1 left, -1 right), and the radians
     /// its clip still has to turn.
     playing: Option<(f32, f32)>,
+}
+
+/// What turns a figure whose behaviour is a [`StateMachine`] (ADR-0100), by
+/// the state it's in.
+enum Steered {
+    Free,
+    Hold,
+    /// By its clip: which way (1 left, -1 right) and the radians it still
+    /// has to turn.
+    Clip(f32, f32),
+}
+
+/// How `tp`'s figure is steered by its state machine: `None` without one.
+fn steered(
+    args: &mut SystemArgs,
+    tp: &ThirdPerson,
+    body: hecs::Entity,
+) -> Result<Option<Steered>, SystemError> {
+    let figure = match &tp.model {
+        None => body,
+        Some(name) => match named(args.world, name) {
+            Ok(figure) => figure,
+            Err(_) => return Ok(None),
+        },
+    };
+    let animator = {
+        let Ok(mut q) = args.world.query_one::<(&StateMachine, &Animator)>(figure) else {
+            return Ok(None);
+        };
+        let Some((machine, animator)) = q.get() else {
+            return Ok(None);
+        };
+        match machine.current().map(|s| s.steer) {
+            None | Some(Steer::Free) => return Ok(Some(Steered::Free)),
+            Some(Steer::Hold) => return Ok(Some(Steered::Hold)),
+            // Not playing yet: it has nothing to turn by.
+            Some(Steer::Clip) if machine.playing.is_empty() => return Ok(Some(Steered::Hold)),
+            Some(Steer::Clip) => animator.clone(),
+        }
+    };
+    let label = entity_label(args.world, figure);
+    let wrong = |why: String| {
+        let message =
+            format!("entity {label}'s StateMachine is in a state with steer = \"clip\", but {why}");
+        SystemError::new("CONTROLLER_TURN_CLIP", message).with_entity(label.clone())
+    };
+    if animator.root_motion != RootMotionMode::Controller {
+        return Err(wrong(
+            "its Animator's root_motion isn't \"controller\": the clip's turn wouldn't turn the body"
+                .to_string(),
+        ));
+    }
+    let info = clip_info(args.resources, &animator, &animator.clip);
+    let Some(motion) = info.ok().flatten().and_then(|i| i.root_motion) else {
+        return Ok(Some(Steered::Hold));
+    };
+    if motion.yaw.abs() < 0.1 {
+        return Err(wrong(format!(
+            "its clip '{}' turns {:.0}°",
+            animator.clip,
+            motion.yaw.to_degrees()
+        )));
+    }
+    let left = turn_left_in_clip(args.resources, &animator)?.unwrap_or(0.0);
+    Ok(Some(Steered::Clip(motion.yaw.signum(), left)))
 }
 
 /// `figure`'s turning on the spot: `None` unless it stands and has turn
@@ -1200,7 +1273,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     };
     let mut spots = Vec::with_capacity(bodies.len());
     for (entity, tp) in &bodies {
-        spots.push(on_the_spot(args, tp, *entity)?);
+        spots.push((on_the_spot(args, tp, *entity)?, steered(args, tp, *entity)?));
     }
 
     let mut placements: Vec<(hecs::Entity, Transform)> = Vec::new();
@@ -1214,7 +1287,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             .named(args.world, first)
             .into());
         };
-        for ((entity, tp), spot) in bodies.iter_mut().zip(&spots) {
+        for ((entity, tp), (spot, steered)) in bodies.iter_mut().zip(&spots) {
             let entity = *entity;
             let label = || entity_label(args.world, entity);
             let figure = match &tp.model {
@@ -1309,6 +1382,13 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 .filter(|_| tp.grounded && (asked == Vec3::ZERO || tp.blocked));
             let off = toward.map_or(0.0, |to| angle_between(tp.facing, to));
             match spot {
+                _ if matches!(steered, Some(Steered::Hold)) => {}
+                _ if matches!(steered, Some(Steered::Clip(..))) => {
+                    if let Some(Steered::Clip(way, left)) = steered {
+                        let scale = turn_scale(*way, off + motion.turn, motion.turn, *left);
+                        tp.facing += (scale - 1.0) * motion.turn;
+                    }
+                }
                 Some(OnTheSpot {
                     playing: Some((way, left)),
                     ..
@@ -1326,10 +1406,8 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             if tp.facing.abs() > PI {
                 tp.facing = angle_between(0.0, tp.facing);
             }
-            let turn = match spot {
-                Some(_) => toward.map_or(0.0, |to| angle_between(tp.facing, to)),
-                None => 0.0,
-            };
+            let off = toward.map_or(0.0, |to| angle_between(tp.facing, to));
+            let turn = if spot.is_some() { off } else { 0.0 };
             let rotation = tp.rotation();
 
             let along = match carried {
@@ -1393,7 +1471,11 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                     figure,
                     want,
                     turn,
-                    speed: tp.wish.length(),
+                    off,
+                    wish: tp.wish,
+                    vertical: tp.vertical,
+                    grounded: tp.grounded,
+                    running: tp.running,
                     walk_speed: tp.walk_speed,
                     run_speed: tp.run_speed,
                 });
@@ -1419,9 +1501,39 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
         }
     }
     for gaited in gaits {
+        inform(args.world, &gaited);
         choose_gait(args, gaited)?;
     }
     Ok(())
+}
+
+/// Tells the figure's [`StateMachine`] and [`FootIk`], if it has them, how
+/// its body goes (ADR-0100).
+fn inform(world: &mut hecs::World, gaited: &Gaited) {
+    let machine = world.get::<&StateMachine>(gaited.figure).ok();
+    if let Some(mut machine) = machine.map(|m| (*m).clone()) {
+        let going = matches!(gaited.want, Want::Walk | Want::Run);
+        machine.set("speed", gaited.wish.length());
+        machine.set("vertical", gaited.vertical);
+        machine.set("turn", gaited.off);
+        machine.set_flag("moving", going);
+        machine.set_flag("running", gaited.running);
+        machine.set_flag("blocked", gaited.want == Want::Blocked);
+        machine.set_flag("grounded", gaited.grounded);
+        machine.velocity = Some(gaited.wish.to_array());
+        if let Ok(mut m) = world.get::<&mut StateMachine>(gaited.figure) {
+            *m = machine;
+        }
+    }
+    let airborne = !gaited.grounded;
+    let differs = world
+        .get::<&FootIk>(gaited.figure)
+        .is_ok_and(|ik| ik.airborne != airborne);
+    if differs {
+        if let Ok(mut ik) = world.get::<&mut FootIk>(gaited.figure) {
+            ik.airborne = airborne;
+        }
+    }
 }
 
 /// Picks the figure's clip from what the player asks for, if it has a
@@ -1496,9 +1608,11 @@ fn choose_gait(args: &mut SystemArgs, gaited: Gaited) -> Result<(), SystemError>
     // The loops at the asked speed over their own, within reason.
     animator.speed = match locomotion.gait {
         Gait::Walk if gaited.walk_speed > 0.0 => {
-            (gaited.speed / gaited.walk_speed).clamp(0.5, 1.25)
+            (gaited.wish.length() / gaited.walk_speed).clamp(0.5, 1.25)
         }
-        Gait::Run if gaited.run_speed > 0.0 => (gaited.speed / gaited.run_speed).clamp(0.7, 1.25),
+        Gait::Run if gaited.run_speed > 0.0 => {
+            (gaited.wish.length() / gaited.run_speed).clamp(0.7, 1.25)
+        }
         _ => 1.0,
     };
     if let Ok(mut a) = args.world.get::<&mut Animator>(entity) {

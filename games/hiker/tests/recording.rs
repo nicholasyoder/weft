@@ -12,9 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-use engine_anim::{Animator, RootMotion};
+use engine_anim::{Animator, RootMotion, StateMachine};
 use engine_cli::recording::Recording;
-use engine_controller::{Gait, Locomotion, ThirdPerson, ThirdPersonCamera};
+use engine_controller::{ThirdPerson, ThirdPersonCamera};
 use engine_core::sim::Sim;
 use engine_core::{JointPalette, MouseDelta, SceneName, Transform};
 use glam::{Mat4, Quat, Vec3};
@@ -143,7 +143,7 @@ fn turn(from: f32, to: f32) -> f32 {
 /// The recorded walk, played to the end of its stop.
 struct Walk {
     sim: Sim,
-    gaits: Vec<Gait>,
+    gaits: Vec<String>,
     /// The fastest a planted toe moved over the ground, m/s, and when:
     /// outside [`TURNING`], and in it.
     straight: (f32, u64),
@@ -184,10 +184,10 @@ fn play(recording: &Recording, sharper: f32, longer: u64) -> Walk {
         sim.resources.insert(input);
         let from = body(&sim);
         sim.step().unwrap();
-        let gait = the::<Locomotion>(&sim).gait;
+        let gait = the::<StateMachine>(&sim).state;
         if gaits.last() != Some(&gait) {
-            gaits.push(gait);
-            if gait == Gait::WalkStop {
+            gaits.push(gait.clone());
+            if gait == "walk_stop" {
                 stop_from = Some(body(&sim));
             }
         }
@@ -217,7 +217,7 @@ fn play(recording: &Recording, sharper: f32, longer: u64) -> Walk {
         before.insert(0, now);
         before.truncate(2);
         // The stop's end is where the idle begins.
-        if gait == Gait::WalkStop && the::<Animator>(&sim).time >= 2.0 {
+        if gait == "walk_stop" && the::<Animator>(&sim).time >= 2.0 {
             break;
         }
     }
@@ -248,7 +248,7 @@ fn the_recorded_walk_starts_turns_and_stops_with_its_feet_planted() {
     let sim = &walk.sim;
     assert_eq!(
         walk.gaits,
-        [Gait::WalkStart, Gait::Walk, Gait::WalkStop],
+        ["idle", "walk_start", "move", "walk_stop"],
         "start, walk (through the turn), stop"
     );
     // Starting, walking straight and stopping, a planted toe moves no

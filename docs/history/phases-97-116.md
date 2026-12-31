@@ -161,3 +161,17 @@ Part of the [build log](README.md).
 - Tests: `engine-anim/tests/layers.rs` (both modes over the figure and below a joint at weights 0, ½ and 1, order, fades, pause, no root motion in any of the three modes, every error), `engine-cli/tests/one_animator.rs` (through the binary, a posed second mesh, determinism, scene and script errors), `games/hiker/tests/walk.rs` (`breathing_and_looking_around_leave_the_walk_alone`: standing, walking, running and stopping, the path and every joint below the chest bit for bit the same with and without). The toe-slide, turn and foot-IK tests pass with the layers in the scene, their bounds as they were.
 - Without layers the recorded walk's dumps at ticks 60, 112, 215 and 360 have the same SHA-256 from phase 105's build and this one's.
 - On a Quadro RTX 5000: seen from the side and back standing, mid-walk and on the steepest stretch, and through a look around; `render --frames 30` takes 9.7 ms of GPU standing and 14.6–15.2 with `--moving` over two runs, phase 105's build 9.3–9.7 and 15.2 beside it; the windowed `play.rs` passes.
+
+## Phase 107 — A state machine, speed blends and clip events — **done** (2026-12-31)
+
+**Goal**: the last of *hiker P4*: what a figure does written as data, its walk and run mixed by speed in one stride, a one-shot's end taking it on, its legs its own in the air, and a tick's notice of each foot coming down. *Hiker P24* with it. See [ADR-0100](../decisions/0100-a-state-machine-as-data-speed-blends-and-clip-events.md).
+
+- **`StateMachine`** (`engine-anim` `state_machine.rs`, `system.rs`): states of a clip or a blend, transitions on conditions, one-shots, overlapping fades, entry in phase or at a time. A figure without one goes through the old path. — **done**
+- **Clip events** (`engine-anim` `events.rs`): `Animator.events` and `AnimationEvents`, once a pass however clips are mixed. — **done**
+- **Airborne legs** (`engine-anim` `foot_ik.rs`; `engine-controller` `third_person.rs`): `FootIk.airborne` and `air_fade`; the controller writes the machine's parameters and follows its `steer`. — **done**
+- **The hiker** (`scenes/hiker.toml`): 20 states instead of `Locomotion`; walk and run blended; six of Rocketbox's turns into a walk (47 KB; every other hash unchanged, the fixture store is 262 KB); a foot-down event for every step of 16 clips; the run's flight as its jump. — **done**
+
+**Definition of done**:
+- Tests: `engine-anim/tests/state_machine.rs` (conditions, one-shots, `after`, `any`, blends covering the ground at nine speeds, entry, overlapping fades, events once a step over 24 sweeps, determinism, every error), `tests/foot_ik.rs` (`airborne_the_legs_fade_to_the_clips_own_and_back`), `engine-cli/tests/root_motion.rs` (through the binary: events in the dump, `steer`, scene, script and controller errors), `games/hiker/tests/gaits.rs` (walk to run and back from four points of the stride; jumps standing, walking, running), `turns.rs` (seven turns into a walk).
+- A planted toe slides at most 0.59 m/s from walk to run and back, the run alone 0.47; walking off 80° to the right 0.17 m/s, where it was ~2 (*hiker P24*). The bounds on the recorded walk, sharp turns and foot IK are unchanged.
+- The phase-106 scene, with its `Locomotion`, dumps the same SHA-256 at ticks 60, 112, 215 and 360 from the build before and this one.

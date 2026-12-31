@@ -59,9 +59,8 @@ casts_shadow = true
 # by the names it gave them, each with the ground motion it carries. With
 # root_motion = "controller" (ADR-0088) the pose stays over the entity and
 # the motion is left for the player's capsule, which is MovedBy this
-# animator, to move by. The engine's Locomotion (ADR-0090) is on the
-# body, next to the Animator: the third-person controller picks the idle,
-# the walk and run and their starts and stops from it, by name.
+# animator, to move by. The body's StateMachine (below, ADR-0100) chooses
+# and mixes them.
 [prefab.hiker.components.Animator]
 skeleton = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b"
 clip = "idle"
@@ -91,29 +90,244 @@ turn_left_90 = "a8eba769182c6828d8f74fbc9439d591c797f39ba7807261e806ce1a6c03ec7c
 turn_right_90 = "f310b05abe89a968a85b1de0c0d5d2d0f5b1effa339e23160b0438f895e7c60e"  # 2.167 s, turns -90°
 turn_left_180 = "6aedfe1cb477faf6844c093b0f4c20fab4f0d0a28df8052c05e25adca8bc9ac5"  # 2.433 s, turns 180°
 turn_right_180 = "27b0ee143c527a0583e626548a94919605c1ea537e02631acf1f07663c7d2ddb"  # 2.367 s, moves 0.07 m, turns -179°
+turn_left_60_to_walk = "9d949c0856041dd9640b2ea8ab11f3156a8c3bc2ca7f286b87b31c1c9ffd955c"  # 1.200 s, moves 0.53 m, turns 60°
+turn_left_120_to_walk = "6561c23b532209bd3040e03ded49712cd730d0cc11c5a3bac7be706c4b1aa759"  # 1.533 s, moves 0.74 m, turns 120°
+turn_left_180_to_walk = "1d324ea70b124cfa682bdd303c9772fbccd50e9ca8c39c1004abd8be004e96a7"  # 1.633 s, moves 1.04 m, turns 178°
+turn_right_60_to_walk = "23f0544545ea6238957afca9bd05018d5f284c5bc72868a34eb3fc349cfad012"  # 1.300 s, moves 0.28 m, turns -60°
+turn_right_120_to_walk = "1b81cc7956c59f54ae29c17fc3c904a3a2b8414ef6dc92e3ef1905fd6faedcc7"  # 0.967 s, moves 0.29 m, turns -120°
+turn_right_180_to_walk = "a7c5884fc150b387c11e59662e482c1c15fb6c138a74aa0e19ec0f0c7a55ea1a"  # 2.067 s, moves 0.35 m, turns -179°
+
+# When each foot comes down (ADR-0100), as a share of the clip: a heel or a
+# toe back within 1.5 cm of where it stands. Heard by Footsteps below.
+[prefab.hiker.components.Animator.events]
+walk = [{ name = "foot_down_left", at = 0.3 }, { name = "foot_down_right", at = 0.805 }]
+run = [{ name = "foot_down_left", at = 0.375 }, { name = "foot_down_right", at = 0.905 }]
+walk_start = [{ name = "foot_down_right", at = 0.675 }]
+walk_stop = [{ name = "foot_down_left", at = 0.16 }, { name = "foot_down_right", at = 0.4 }, { name = "foot_down_left", at = 0.525 }]
+run_start = [{ name = "foot_down_right", at = 0.645 }]
+run_stop = [{ name = "foot_down_left", at = 0.205 }, { name = "foot_down_right", at = 0.335 }, { name = "foot_down_left", at = 0.615 }]
+turn_left_90 = [{ name = "foot_down_left", at = 0.36 }, { name = "foot_down_right", at = 0.555 }]
+turn_right_90 = [{ name = "foot_down_right", at = 0.275 }, { name = "foot_down_left", at = 0.545 }]
+turn_left_180 = [{ name = "foot_down_right", at = 0.475 }, { name = "foot_down_left", at = 0.585 }]
+turn_right_180 = [{ name = "foot_down_left", at = 0.53 }, { name = "foot_down_right", at = 0.8 }]
+turn_left_60_to_walk = [{ name = "foot_down_right", at = 0.715 }]
+turn_left_120_to_walk = [{ name = "foot_down_left", at = 0.335 }, { name = "foot_down_right", at = 0.845 }]
+turn_left_180_to_walk = [{ name = "foot_down_left", at = 0.34 }, { name = "foot_down_right", at = 0.52 }, { name = "foot_down_right", at = 0.865 }]
+turn_right_60_to_walk = [{ name = "foot_down_right", at = 0.555 }]
+turn_right_120_to_walk = [{ name = "foot_down_right", at = 0.685 }]
+turn_right_180_to_walk = [{ name = "foot_down_right", at = 0.245 }, { name = "foot_down_left", at = 0.515 }, { name = "foot_down_right", at = 0.75 }]
 
 [[prefab.hiker.part]]
 name = "body"
-# Rocketbox's stops begin as their loop: the walk stop's first 0.55 s are
-# the walk's first half-cycle (within 3.5 cm joint for joint), the run
-# stop's first 0.05 s the run's, so a stop begins in step at the loop's
-# time within that, and otherwise waits for the loop to come round. Its
-# starts end on their loop's first frame and its stops on the idle's, so
-# those hand over with a cut (handover_fade 0, the default).
-[prefab.hiker.part.components.Locomotion]
-walk_start = "walk_start"
-walk_stop = "walk_stop"
-run_start = "run_start"
-run_stop = "run_stop"
-walk_stop_in_step = 0.55
-run_stop_in_step = 0.05
-# Standing, looking more than 60 degrees (the default threshold) off the
-# way the hiker faces turns them there on the spot, by these clips' own
-# steps (ADR-0096).
-turn_left_90 = "turn_left_90"
-turn_right_90 = "turn_right_90"
-turn_left_180 = "turn_left_180"
-turn_right_180 = "turn_right_180"
+# What the hiker does (ADR-0100): the states its clips are played in, and
+# what takes it from one to the next. The third-person controller says how
+# the body goes: `speed` (what it's asked for, steered, m/s), `moving`,
+# `running`, `blocked`, `grounded`, `vertical` (m/s up) and `turn` (radians
+# from its facing to where it's to go, or standing, to where the camera
+# looks; positive is left).
+#
+# Rocketbox's transitions start and end on the first frame of the loop or
+# the idle they join, so those hand over with a cut when they've `ended`.
+[prefab.hiker.part.components.StateMachine]
+state = "idle"
+# Off the ground, by a jump at once, or off an edge when it's more than a
+# bump.
+any = [
+  { to = "air", when = ["!grounded", "vertical > 0.5"], fade = 0.12 },
+  { to = "air", when = ["!grounded"], after = 0.15, fade = 0.2 },
+]
+# Standing, it keeps its facing. Walking off more than 35 degrees to a side
+# starts by a turn into the walk, and looking more than 60 off for 0.2 s
+# turns it on the spot (ADR-0096).
+[prefab.hiker.part.components.StateMachine.states.idle]
+clip = "idle"
+steer = "hold"
+transitions = [
+  { to = "turn_left_180_to_walk", when = ["moving", "turn > 2.62"], fade = 0.2 },
+  { to = "turn_left_120_to_walk", when = ["moving", "turn > 1.57"], fade = 0.2 },
+  { to = "turn_left_60_to_walk", when = ["moving", "turn > 0.61"], fade = 0.2 },
+  { to = "turn_right_180_to_walk", when = ["moving", "turn < -2.62"], fade = 0.2 },
+  { to = "turn_right_120_to_walk", when = ["moving", "turn < -1.57"], fade = 0.2 },
+  { to = "turn_right_60_to_walk", when = ["moving", "turn < -0.61"], fade = 0.2 },
+  { to = "run_start", when = ["moving", "running"], fade = 0.25 },
+  { to = "walk_start", when = ["moving"], fade = 0.25 },
+  { to = "turn_left_180", when = ["!moving", "turn > 2.36"], after = 0.2, fade = 0.25 },
+  { to = "turn_right_180", when = ["!moving", "turn < -2.36"], after = 0.2, fade = 0.25 },
+  { to = "turn_left_90", when = ["!moving", "turn > 1.05", "turn <= 2.36"], after = 0.2, fade = 0.25 },
+  { to = "turn_right_90", when = ["!moving", "turn < -1.05", "turn >= -2.36"], after = 0.2, fade = 0.25 },
+]
+# The walk and the run in one stride, mixed by speed and played at the pace
+# that covers the ground at it. A stop's first moments are its loop's own (the
+# walk stop's first 0.55 s are the walk's first half-cycle, within 3.5 cm
+# joint for joint), so it's joined at the loop's time while within them, and
+# otherwise waits for the loop to come round.
+[prefab.hiker.part.components.StateMachine.states.move]
+blend = { parameter = "speed", match_speed = [0.5, 1.25], rate = 4.0, clips = [
+  { clip = "walk", at = 1.4 },
+  { clip = "run", at = 3.07 },
+] }
+transitions = [
+  { to = "idle", when = ["blocked"], fade = 0.25 },
+  { to = "run_out", when = ["!moving", "speed > 2.2"], fade = 0.1, enter = "phase" },
+  { to = "walk_stop", when = ["!moving", "time <= 0.55"], fade = 0.1, enter = "time" },
+]
+# Let go at a run: on until the run's stop can be joined.
+[prefab.hiker.part.components.StateMachine.states.run_out]
+clip = "run"
+speed = 0.85
+transitions = [
+  { to = "idle", when = ["blocked"], fade = 0.25 },
+  { to = "move", when = ["moving"], fade = 0.15, enter = "phase" },
+  { to = "run_stop", when = ["time <= 0.05"], fade = 0.1, enter = "time" },
+]
+# From a start that ended walking on into a run, or the other way: in step.
+[prefab.hiker.part.components.StateMachine.states.walk_on]
+clip = "walk"
+transitions = [
+  { to = "idle", when = ["blocked"], fade = 0.25 },
+  { to = "move", when = ["elapsed > 0"], fade = 0.4, enter = "phase" },
+]
+[prefab.hiker.part.components.StateMachine.states.run_on]
+clip = "run"
+transitions = [
+  { to = "idle", when = ["blocked"], fade = 0.25 },
+  { to = "move", when = ["elapsed > 0"], fade = 0.4, enter = "phase" },
+]
+[prefab.hiker.part.components.StateMachine.states.walk_start]
+clip = "walk_start"
+looping = false
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.run_start]
+clip = "run_start"
+looping = false
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "run_on", when = ["ended", "speed < 2.8"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.walk_stop]
+clip = "walk_stop"
+looping = false
+transitions = [
+  { to = "idle", when = ["blocked"], fade = 0.25 },
+  { to = "move", when = ["moving"], fade = 0.25 },
+  { to = "idle", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.run_stop]
+clip = "run_stop"
+looping = false
+transitions = [
+  { to = "idle", when = ["blocked"], fade = 0.25 },
+  { to = "move", when = ["moving"], fade = 0.25 },
+  { to = "idle", when = ["ended"] },
+]
+# On the spot, by the clips' own steps, their turn scaled to end the right way.
+[prefab.hiker.part.components.StateMachine.states.turn_left_90]
+clip = "turn_left_90"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["moving"], fade = 0.25 },
+  { to = "idle", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_left_180]
+clip = "turn_left_180"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["moving"], fade = 0.25 },
+  { to = "idle", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_right_90]
+clip = "turn_right_90"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["moving"], fade = 0.25 },
+  { to = "idle", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_right_180]
+clip = "turn_right_180"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["moving"], fade = 0.25 },
+  { to = "idle", when = ["ended"] },
+]
+# And into a walk (hiker P24).
+[prefab.hiker.part.components.StateMachine.states.turn_left_60_to_walk]
+clip = "turn_left_60_to_walk"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_left_120_to_walk]
+clip = "turn_left_120_to_walk"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_left_180_to_walk]
+clip = "turn_left_180_to_walk"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_right_60_to_walk]
+clip = "turn_right_60_to_walk"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_right_120_to_walk]
+clip = "turn_right_120_to_walk"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+[prefab.hiker.part.components.StateMachine.states.turn_right_180_to_walk]
+clip = "turn_right_180_to_walk"
+looping = false
+steer = "clip"
+transitions = [
+  { to = "idle", when = ["!moving"], fade = 0.25 },
+  { to = "walk_on", when = ["ended", "speed > 1.6"] },
+  { to = "move", when = ["ended"] },
+]
+# In the air (hiker P20): there's no jump clip, so it's the run's flight, slowed,
+# from both feet off the ground to the left about to land; jumping on the
+# spot, mostly the idle, its legs a little drawn up. The body goes on at its
+# own speed (`carry`), and the legs let go of the ground (FootIk).
+[prefab.hiker.part.components.StateMachine.states.air]
+blend = { parameter = "speed", clips = [{ clip = "idle", at = -0.35 }, { clip = "run", at = 1.4 }] }
+start = 0.15
+speed = 0.3
+carry = false
+transitions = [
+  { to = "move", when = ["grounded", "moving"], fade = 0.15, enter = "phase" },
+  { to = "run_stop", when = ["grounded", "speed > 2.2"], fade = 0.15 },
+  { to = "walk_stop", when = ["grounded", "speed > 0.9"], fade = 0.15 },
+  { to = "idle", when = ["grounded"], fade = 0.2 },
+]
 # Analytical 2-bone foot IK on terrain (hiker P5, ADR-0095): pelvis is
 # Bip01 Pelvis (1), left leg is Thigh/Calf/Foot/Toe0 (3/6/9/12), right
 # leg is 4/7/10/13. The instance below names its physics capsule (`body`).

@@ -12,9 +12,10 @@
 //! The game has no code of its own now: the character is the engine's
 //! third-person controller (engine-controller, ADR-0090), a `ThirdPerson`
 //! capsule carried by the hiker's clips (`MovedBy`, ADR-0088) that places
-//! and turns the hiker's model and picks its clip from a `Locomotion`, and
-//! a `ThirdPersonCamera` behind it. The scene sets them up; what they
-//! can't do well is the slice's pain-point log.
+//! and turns the hiker's model, a `StateMachine` in the scene that chooses
+//! and mixes the clips (ADR-0100), and a `ThirdPersonCamera` behind it. The
+//! scene sets them up; what they can't do well is the slice's pain-point
+//! log.
 
 use std::path::Path;
 
@@ -41,7 +42,7 @@ pub fn registry() -> (ComponentRegistry, SystemRegistry) {
 /// and asset store (absolute, so the binary works from any directory), a
 /// 1280×720 default for `render` and `play`, a detail of 0.8 (its 50°
 /// camera would otherwise draw every level 1.24× further out than the
-/// trail's 60° one, ADR-XXXX), an MCP server over stdio as
+/// trail's 60° one, ADR-0092), an MCP server over stdio as
 /// `hiker mcp`, and `NOTES.md` (controls and credits) for `hiker package`.
 pub fn game() -> Game {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

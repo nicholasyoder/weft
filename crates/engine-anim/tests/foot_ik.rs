@@ -315,3 +315,109 @@ fn bad_foot_ik_topology_or_unknown_body_fails_with_structured_error() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Leaving the ground (ADR-0100), the legs let go of it over `air_fade` from
+/// where it had them, whatever the ground does under them then, and take
+/// it up again the same way on landing: the pose has no jump, the legs in
+/// the air are the clip's bit for bit, and landed they're where they were.
+#[test]
+fn airborne_the_legs_fade_to_the_clips_own_and_back() {
+    let skeleton = stride_skeleton();
+    let rest = rest_positions(&skeleton);
+    let (dir, skel_hash, clip_hash) = setup_store("air", &skeleton);
+    let mut sim = Sim::new(0, 1.0 / 60.0);
+    sim.resources.insert(AssetsDir(dir.clone()));
+    sim.scheduler_mut().add_system("physics", physics_step);
+    sim.scheduler_mut().add_system("animation", animation_step);
+    let mut slope = Collider::new(ColliderShape::Box {
+        half_extents: Vec3::new(10.0, 0.5, 10.0),
+    });
+    slope.offset = Vec3::new(0.0, -0.5, 0.0);
+    sim.world.spawn((
+        RigidBody {
+            body_type: BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        slope,
+        Transform {
+            rotation: Quat::from_rotation_x(-0.28_f32.atan()),
+            ..Transform::default()
+        },
+    ));
+    let clips = BTreeMap::from([("idle".to_string(), clip_hash)]);
+    let figure = |ik: Option<FootIk>, sim: &mut Sim, x: f32| {
+        let e = sim.world.spawn((
+            SceneName(format!("figure{x}")),
+            Transform::from_position(Vec3::X * x),
+            Animator::new(skel_hash.clone(), clips.clone(), "idle"),
+        ));
+        if let Some(ik) = ik {
+            sim.world.insert_one(e, ik).unwrap();
+        }
+        e
+    };
+    let hero = figure(Some(FootIk::new(1, two_legs())), &mut sim, 0.0);
+    let plain = figure(None, &mut sim, 0.0);
+    let palette = |sim: &Sim, e| JointPalette::clone(&sim.world.get::<&JointPalette>(e).unwrap());
+    let feet = |sim: &Sim| {
+        let p = palette(sim, hero);
+        let t = *sim.world.get::<&Transform>(hero).unwrap();
+        [4, 8].map(|j| joint_world(t, &p, &rest, j).y)
+    };
+    sim.run(30).unwrap();
+    let (stood, planted) = (palette(&sim, hero), feet(&sim));
+    assert_ne!(stood, palette(&sim, plain), "the slope moves the legs");
+
+    let fly = |sim: &mut Sim, airborne: bool| {
+        sim.world.get::<&mut FootIk>(hero).unwrap().airborne = airborne;
+    };
+    let mut last = planted;
+    let mut step = |sim: &mut Sim, y: f32| {
+        for e in [hero, plain] {
+            sim.world.get::<&mut Transform>(e).unwrap().position.y = y;
+        }
+        sim.step().unwrap();
+        let now = feet(sim);
+        for i in 0..2 {
+            let by = (now[i] - last[i]).abs();
+            // The figure's own 4.7 cm, and the fade's share.
+            assert!(
+                by < 0.047 + 0.025,
+                "foot {i} jumped {by} m at y {y}: {now:?}"
+            );
+        }
+        last = now;
+    };
+    // Up at 2.8 m/s, the way a 0.4 m jump leaves.
+    fly(&mut sim, true);
+    for t in 1..=20 {
+        step(&mut sim, t as f32 * 2.8 / 60.0);
+        if t == 9 {
+            let let_go = sim.world.get::<&FootIk>(hero).unwrap().let_go;
+            assert!((let_go - 1.0).abs() < 1e-4, "let go in 0.15 s: {let_go}");
+        }
+    }
+    for t in 20..=40 {
+        step(&mut sim, t as f32 * 2.8 / 60.0);
+    }
+    assert_eq!(palette(&sim, hero), palette(&sim, plain), "the clip's own");
+    // Down, and the ground's again.
+    for t in (0..40).rev() {
+        step(&mut sim, t as f32 * 2.8 / 60.0);
+    }
+    fly(&mut sim, false);
+    for _ in 0..60 {
+        step(&mut sim, 0.0);
+    }
+    let landed = feet(&sim);
+    for i in 0..2 {
+        assert!(
+            (landed[i] - planted[i]).abs() < 1e-3,
+            "{landed:?} {planted:?}"
+        );
+    }
+    let ik = FootIk::clone(&sim.world.get::<&FootIk>(hero).unwrap());
+    assert_eq!((ik.let_go, ik.left.len()), (0.0, 0));
+    std::fs::remove_dir_all(&dir).ok();
+}

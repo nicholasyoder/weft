@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::events::{self, ClipEvent};
 use crate::layers::AnimationLayer;
 
 /// Drives skeletal playback for a skeleton: which skeleton and which of
@@ -56,6 +57,11 @@ pub struct Animator {
     /// gait, a look around on the upper body. Not dumped when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<AnimationLayer>,
+    /// Named moments of the clips (ADR-0100), by the clip's name: a foot
+    /// coming down. The ones passed each tick are in the entity's
+    /// [`crate::AnimationEvents`], which it only has with some here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, Vec<ClipEvent>>,
     /// Written by `animation_step`, not authored: the clip it sampled last
     /// tick (by name) and how far into it, which is how it tells that
     /// `clip` changed, and where the outgoing clip was.
@@ -87,6 +93,7 @@ impl Animator {
             root_motion: RootMotionMode::Off,
             sync: false,
             layers: Vec::new(),
+            events: BTreeMap::new(),
             sampled: None,
             fading: None,
         }
@@ -268,6 +275,8 @@ struct AnimatorFields {
     #[serde(default)]
     layers: Vec<AnimationLayer>,
     #[serde(default)]
+    events: BTreeMap<String, Vec<ClipEvent>>,
+    #[serde(default)]
     sampled: Option<ClipTime>,
     #[serde(default)]
     fading: Option<Fading>,
@@ -312,6 +321,7 @@ impl TryFrom<AnimatorFields> for Animator {
             root_motion: f.root_motion,
             sync: f.sync,
             layers: f.layers,
+            events: f.events,
             sampled: f.sampled,
             fading: f.fading,
         };
@@ -331,6 +341,12 @@ impl TryFrom<AnimatorFields> for Animator {
                     .clip_hash(name)
                     .map_err(|why| format!("Animator layers[{i}]: the Animator {why}"))?;
             }
+        }
+        events::validate(&animator.events).map_err(|why| format!("Animator {why}"))?;
+        for name in animator.events.keys() {
+            animator
+                .clip_hash(name)
+                .map_err(|why| format!("Animator events: the Animator {why}"))?;
         }
         Ok(animator)
     }

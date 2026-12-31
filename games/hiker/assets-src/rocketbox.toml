@@ -17,8 +17,9 @@
 # rigs/rocketbox.py) keeps it on a `root` joint it adds as the pelvis's
 # parent, keyed with the MotionExtractionHelper's ground track, and prints
 # it; the import stores it as each clip's root motion (ADR-0088). Per clip:
-# its source, seconds, and its ground motion. Loops (idle, idle_look, breathe, walk, run) close; every
-# transition starts and ends on walk's or run's first frame, or idle's:
+# its source, seconds, and its ground motion. Loops (idle, idle_look,
+# breathe, walk, run) close; every transition starts and ends on walk's or
+# run's first frame, or idle's:
 #
 #   idle           m_idle_neutral_01       11.667 s  none
 #   idle_look      m_idle_look_around_01    4.633 s  none
@@ -35,6 +36,16 @@
 #   turn_right_90  m_turn_right_90          2.167 s  -90.0 deg left
 #   turn_left_180  m_turn_left_180          2.433 s  +180.0 deg left
 #   turn_right_180 m_turn_right_180         2.367 s  0.07 m forward, -179.5 deg left
+#
+# and m_<name> for each of the turns into a walk, from the idle's first frame
+# to the walk's:
+#
+#   turn_left_60_to_walk   1.200 s  0.53 m, +60 deg left
+#   turn_left_120_to_walk  1.533 s  0.74 m, +120 deg left
+#   turn_left_180_to_walk  1.633 s  1.04 m, +178 deg left
+#   turn_right_60_to_walk  1.300 s  0.28 m, -60 deg left
+#   turn_right_120_to_walk 0.967 s  0.29 m, -120 deg left
+#   turn_right_180_to_walk 2.067 s  0.35 m, -179 deg left
 
 [[asset]]
 id = "hiker"
@@ -43,7 +54,7 @@ source = "https://github.com/microsoft/Microsoft-Rocketbox/tree/0943055db6ec570b
 author = "Microsoft Corporation"
 base = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/0943055db6ec570bcef9f2c8b41c9e5467c808f9/"
 
-# The skeleton and clips the scene names, 215 KB, committed. Another Blender
+# The skeleton and clips the scene names, 262 KB, committed. Another Blender
 # writes the same rig with other last bits; what is the same within the
 # stored precision keeps its hash (ADR-0097). To change the rig or a clip
 # on purpose, import, then put the new blobs there and in the scene.
@@ -72,6 +83,12 @@ clips = [
   { name = "turn_right_90", file = "clips/m_turn_right_90.max.fbx" },
   { name = "turn_left_180", file = "clips/m_turn_left_180.max.fbx" },
   { name = "turn_right_180", file = "clips/m_turn_right_180.max.fbx" },
+  { name = "turn_left_60_to_walk", file = "clips/m_turn_left_60_to_walk.max.fbx" },
+  { name = "turn_left_120_to_walk", file = "clips/m_turn_left_120_to_walk.max.fbx" },
+  { name = "turn_left_180_to_walk", file = "clips/m_turn_left_180_to_walk.max.fbx" },
+  { name = "turn_right_60_to_walk", file = "clips/m_turn_right_60_to_walk.max.fbx" },
+  { name = "turn_right_120_to_walk", file = "clips/m_turn_right_120_to_walk.max.fbx" },
+  { name = "turn_right_180_to_walk", file = "clips/m_turn_right_180_to_walk.max.fbx" },
 ]
 
 [[asset.file]]
@@ -181,3 +198,33 @@ url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_right_180.max.fbx
 path = "clips/m_turn_right_180.max.fbx"
 sha256 = "adb7a89b30df8d93885f1a4dfad5bc7f76ade9af4264a09c7150717818f4888c"
 
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_left_60_to_walk.max.fbx"
+path = "clips/m_turn_left_60_to_walk.max.fbx"
+sha256 = "4d295ca6ed579e3cef820a2d06d7018f0b0a2e6a830ef436299310fc5113d35c"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_left_120_to_walk.max.fbx"
+path = "clips/m_turn_left_120_to_walk.max.fbx"
+sha256 = "e7e54d690115d0fce7048e75e962c958a26560a8cc492d4c69c64324b2298ea2"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_left_180_to_walk.max.fbx"
+path = "clips/m_turn_left_180_to_walk.max.fbx"
+sha256 = "e837f4ce19131f21129752b3be8d6cca8ab23b5d306550a75189191f89b68e53"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_right_60_to_walk.max.fbx"
+path = "clips/m_turn_right_60_to_walk.max.fbx"
+sha256 = "f5d8aa019550158a00ef319e3fe5b10bbba45aa5835b5feb1966abb2030a3073"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_right_120_to_walk.max.fbx"
+path = "clips/m_turn_right_120_to_walk.max.fbx"
+sha256 = "7add1c03dce7db76dac370a118a6ef2e8d39c8d56493dee0a4461315d2686a05"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_xyz/m_turn_right_180_to_walk.max.fbx"
+path = "clips/m_turn_right_180_to_walk.max.fbx"
+sha256 = "868b1cdeabe4df981a3062ce9fe3e69b59027beac5e66623375ae9933d617660"
