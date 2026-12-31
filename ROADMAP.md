@@ -57,7 +57,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [ ] **Hiker M3 blockers** ([hiker](games/hiker/ROADMAP.md#m3--a-hiker-not-a-mannequin); started 2026-12-31, the milestone's full scope still the user's to confirm):
   - [x] Joint names, and attachment to a joint (*hiker P6*; phase 105). → ADR [0098](docs/decisions/0098-joint-names-and-attachment-to-a-joint.md)
-  - [ ] Animation layers and additive clips (*hiker P4*; phase 106).
+  - [x] Animation layers and additive clips (*hiker P4*; phase 106). → ADR [0099](docs/decisions/0099-animation-layers-and-additive-clips.md)
   - [ ] An animation state machine, with sync groups and events (*hiker P4*).
 
 ### Not blocking a game milestone

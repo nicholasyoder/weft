@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::layers::AnimationLayer;
+
 /// Drives skeletal playback for a skeleton: which skeleton and which of
 /// its named clips to sample, and simple play/loop/speed state.
 /// Scene-authorable — see `crate::system::animation_step`, which advances
@@ -50,6 +52,10 @@ pub struct Animator {
     /// (ADR-0088): a walk's stride carried into the run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync: bool,
+    /// Clips laid over this one, in order (ADR-0099): breathing over any
+    /// gait, a look around on the upper body. Not dumped when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<AnimationLayer>,
     /// Written by `animation_step`, not authored: the clip it sampled last
     /// tick (by name) and how far into it, which is how it tells that
     /// `clip` changed, and where the outgoing clip was.
@@ -80,6 +86,7 @@ impl Animator {
             fade: 0.0,
             root_motion: RootMotionMode::Off,
             sync: false,
+            layers: Vec::new(),
             sampled: None,
             fading: None,
         }
@@ -88,13 +95,21 @@ impl Animator {
     /// The hash of the clip named `name`, or why there's none: the
     /// message lists the names there are.
     pub fn clip_hash(&self, name: &str) -> Result<&str, String> {
-        self.clips.get(name).map(String::as_str).ok_or_else(|| {
-            format!(
-                "has no clip named '{name}' (clips: {})",
-                self.clips.keys().cloned().collect::<Vec<_>>().join(", ")
-            )
-        })
+        clip_hash_in(&self.clips, name)
     }
+}
+
+/// [`Animator::clip_hash`], in its `clips` alone.
+pub(crate) fn clip_hash_in<'a>(
+    clips: &'a BTreeMap<String, String>,
+    name: &str,
+) -> Result<&'a str, String> {
+    clips.get(name).map(String::as_str).ok_or_else(|| {
+        format!(
+            "has no clip named '{name}' (clips: {})",
+            clips.keys().cloned().collect::<Vec<_>>().join(", ")
+        )
+    })
 }
 
 /// A skinned mesh posed by another entity's [`Animator`] (ADR-0087): every
@@ -251,6 +266,8 @@ struct AnimatorFields {
     #[serde(default)]
     sync: bool,
     #[serde(default)]
+    layers: Vec<AnimationLayer>,
+    #[serde(default)]
     sampled: Option<ClipTime>,
     #[serde(default)]
     fading: Option<Fading>,
@@ -294,6 +311,7 @@ impl TryFrom<AnimatorFields> for Animator {
             fade: f.fade,
             root_motion: f.root_motion,
             sync: f.sync,
+            layers: f.layers,
             sampled: f.sampled,
             fading: f.fading,
         };
@@ -306,6 +324,13 @@ impl TryFrom<AnimatorFields> for Animator {
             animator
                 .clip_hash(name)
                 .map_err(|why| format!("Animator {field}: the Animator {why}"))?;
+        }
+        for (i, layer) in animator.layers.iter().enumerate() {
+            for name in layer.clip_names() {
+                animator
+                    .clip_hash(name)
+                    .map_err(|why| format!("Animator layers[{i}]: the Animator {why}"))?;
+            }
         }
         Ok(animator)
     }

@@ -784,3 +784,97 @@ offset = { position = [0.02, -0.24, 0.0], scale = [0.46, 0.18, 0.3] }
     }
     assert!((1.0..25.0).contains(&tipped), "tipped {tipped} degrees");
 }
+
+/// The hiker breathes at every gait and looks around now and then, on
+/// layers over the clips from `Bip01 Spine1` up (ADR-0099, hiker P4):
+/// where it goes, how its feet are planted and everything below the chest
+/// is bit for bit what it is without them.
+#[test]
+fn breathing_and_looking_around_leave_the_walk_alone() {
+    let skeleton = engine_assets::AssetStore::new(store()).get(SKELETON);
+    let skeleton = engine_assets::skeleton::decode(&skeleton.unwrap()).unwrap();
+    let chest = skeleton.joint_named("Bip01 Spine1").unwrap();
+    let head = skeleton.joint_named("Bip01 Head").unwrap();
+    let above: Vec<bool> = (0..skeleton.joints.len())
+        .map(|joint| {
+            let mut up = Some(joint);
+            while let Some(j) = up.filter(|&j| j != chest) {
+                up = skeleton.joints[j].parent.map(usize::from);
+            }
+            up.is_some()
+        })
+        .collect();
+
+    // As shipped, and with its layers changed.
+    let hiker = |change: fn(&mut Animator)| {
+        let sim = load();
+        let mut animators = sim.world.query::<&mut Animator>();
+        change(animators.iter().next().unwrap().1);
+        drop(animators);
+        sim
+    };
+    let mut plain = hiker(|a| a.layers.clear());
+    let mut breathing = hiker(|a| {
+        let clips: Vec<&str> = a.layers.iter().map(|l| l.clip.as_str()).collect();
+        assert_eq!(clips, ["breathe", "idle_look"]);
+        a.layers.truncate(1);
+    });
+    // The look from its start, rather than some seconds in.
+    let mut looking = hiker(|a| a.layers[1].time = 0.0);
+
+    let turned = |sim: &Sim, joint: usize| {
+        let palette = parts(sim)[0].palette.clone().unwrap();
+        Mat4::from_cols_array_2d(&palette.matrices[joint])
+            .to_scale_rotation_translation()
+            .1
+    };
+    let mut gaits = vec![];
+    // The most each gait's chest has breathed, and the head looked.
+    let (mut breathed, mut looked) = (vec![], 0.0f32);
+    for tick in 0..480 {
+        let keys: &[KeyCode] = match tick {
+            0..60 => &[],
+            60..200 => &[KeyCode::W],
+            200..330 => &[KeyCode::W, KeyCode::LeftShift],
+            _ => &[],
+        };
+        for sim in [&mut plain, &mut breathing, &mut looking] {
+            hold(sim, keys);
+            sim.step().unwrap();
+        }
+        let gait = the_hiker(&plain).1.gait;
+        if gaits.last() != Some(&gait) {
+            gaits.push(gait);
+            breathed.push(0.0f32);
+        }
+        let before = parts(&plain);
+        for sim in [&breathing, &looking] {
+            assert_eq!(body(sim), body(&plain), "tick {tick}");
+            let now = parts(sim);
+            assert_posed_as_one(&now);
+            assert_eq!(now[0].transform, before[0].transform, "tick {tick}");
+            let palettes = [&now[0], &before[0]].map(|p| p.palette.as_ref().unwrap());
+            for (joint, above) in above.iter().enumerate() {
+                if !above {
+                    assert_eq!(
+                        palettes[0].matrices[joint], palettes[1].matrices[joint],
+                        "tick {tick}: joint {joint}"
+                    );
+                }
+            }
+        }
+        let off = |sim: &Sim, joint| {
+            let angle = turned(sim, joint).angle_between(turned(&plain, joint));
+            angle.to_degrees()
+        };
+        let most = breathed.last_mut().unwrap();
+        *most = most.max(off(&breathing, chest));
+        looked = looked.max(off(&looking, head));
+    }
+    use Gait::{Idle, Run, RunStop, Walk, WalkStart};
+    assert_eq!(gaits, [Idle, WalkStart, Walk, Run, RunStop, Idle]);
+    for (gait, degrees) in gaits.iter().zip(&breathed) {
+        assert!((0.1..3.0).contains(degrees), "{gait:?}: {degrees} degrees");
+    }
+    assert!((15.0..90.0).contains(&looked), "looked {looked} degrees");
+}

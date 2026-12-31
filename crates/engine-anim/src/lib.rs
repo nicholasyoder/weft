@@ -1,6 +1,7 @@
 pub mod attachment;
 pub mod components;
 pub mod foot_ik;
+pub mod layers;
 pub mod sampling;
 pub mod system;
 
@@ -9,4 +10,5 @@ pub use components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, R
 pub use engine_assets::animation::GroundMotion;
 pub use engine_core::JointPalette;
 pub use foot_ik::{FootIk, FootIkLeg};
+pub use layers::{AnimationLayer, LayerMode};
 pub use system::{animation_step, clip_info, moved_by, turn_left_in_clip, AnimCache, ClipInfo};

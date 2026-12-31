@@ -115,7 +115,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     assert_eq!(animator["clip"], "idle");
     assert_eq!(animator["sampled"]["clip"], "idle");
     assert_eq!(animator["clips"]["idle"], IDLE);
-    assert_eq!(animator["clips"].as_object().unwrap().len(), 14);
+    assert_eq!(animator["clips"].as_object().unwrap().len(), 15);
     // The clips carry the player's capsule (ADR-0088): the animator
     // leaves its motion, which the capsule is moved by.
     assert_eq!(animator["root_motion"], "controller");
@@ -298,7 +298,7 @@ fn the_hillside_is_the_trails() {
     }
 }
 
-/// The fixture store holds the skeleton and the 14 clips the scene names,
+/// The fixture store holds the skeleton and the 15 clips the scene names,
 /// each under its own hash in the quantized form (ADR-0097), and nothing
 /// else, so a re-imported hiker with new hashes fails here first.
 #[test]
@@ -329,7 +329,7 @@ fn the_fixture_store_holds_the_scenes_skeleton_and_clips() {
             assert_eq!(scratch.put(&again.unwrap()).unwrap(), name);
         }
     }
-    assert_eq!((skeletons, clips), (1, 14));
+    assert_eq!((skeletons, clips), (1, 15));
 }
 
 /// `hiker package` ships NOTES.md as the package's credits (ADR-0044): the

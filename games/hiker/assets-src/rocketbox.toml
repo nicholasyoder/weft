@@ -17,11 +17,12 @@
 # rigs/rocketbox.py) keeps it on a `root` joint it adds as the pelvis's
 # parent, keyed with the MotionExtractionHelper's ground track, and prints
 # it; the import stores it as each clip's root motion (ADR-0088). Per clip:
-# its source, seconds, and its ground motion. Loops (idle, idle_look, walk, run) close; every
+# its source, seconds, and its ground motion. Loops (idle, idle_look, breathe, walk, run) close; every
 # transition starts and ends on walk's or run's first frame, or idle's:
 #
 #   idle           m_idle_neutral_01       11.667 s  none
 #   idle_look      m_idle_look_around_01    4.633 s  none
+#   breathe        m_idle_breathe_01        2.733 s  none; laid over every gait (ADR-0099)
 #   walk           m_walk_neutral           1.067 s  1.50 m forward (1.40 m/s)
 #   run            m_run_neutral            0.767 s  2.36 m forward (3.07 m/s)
 #   walk_start     m_walk_start             0.967 s  0.61 m forward
@@ -42,7 +43,7 @@ source = "https://github.com/microsoft/Microsoft-Rocketbox/tree/0943055db6ec570b
 author = "Microsoft Corporation"
 base = "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/0943055db6ec570bcef9f2c8b41c9e5467c808f9/"
 
-# The skeleton and clips the scene names, 204 KB, committed. Another Blender
+# The skeleton and clips the scene names, 215 KB, committed. Another Blender
 # writes the same rig with other last bits; what is the same within the
 # stored precision keeps its hash (ADR-0097). To change the rig or a clip
 # on purpose, import, then put the new blobs there and in the scene.
@@ -58,6 +59,7 @@ name = "hiker"
 clips = [
   { name = "idle", file = "clips/m_idle_neutral_01.max.fbx" },
   { name = "idle_look", file = "clips/m_idle_look_around_01.max.fbx" },
+  { name = "breathe", file = "clips/m_idle_breathe_01.max.fbx" },
   { name = "walk", file = "clips/m_walk_neutral.max.fbx" },
   { name = "run", file = "clips/m_run_neutral.max.fbx" },
   { name = "walk_start", file = "clips/m_walk_start.max.fbx" },
@@ -113,6 +115,11 @@ sha256 = "818cc185af21390575f7fbfdeb3012ba2ce5969fbcb220ea725a2617b339a6e2"
 url = "Assets/Animations/all_animations_max_motextr_static/m_idle_look_around_01.max.fbx"
 path = "clips/m_idle_look_around_01.max.fbx"
 sha256 = "018b19ad26695c5ebbd4131e0506da69dc76f4001a8100a9e38fcdb9a202b7a4"
+
+[[asset.file]]
+url = "Assets/Animations/all_animations_max_motextr_static/m_idle_breathe_01.max.fbx"
+path = "clips/m_idle_breathe_01.max.fbx"
+sha256 = "281735704260d96e882d13e3c77d0ede00ed5d2e40805cd305000b3e5cbb1090"
 
 [[asset.file]]
 url = "Assets/Animations/all_animations_max_motextr_xy/m_walk_neutral.max.fbx"

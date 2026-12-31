@@ -148,3 +148,16 @@ Part of the [build log](README.md).
 **Definition of done**:
 - Tests: `engine-assets` (names round trip, none change nothing, truncated blobs, `a_change_is_stored_as_its_own` with names, lookup by name), `engine-anim` (`attachment.rs` units; `tests/foot_ik.rs`: a pack on the pelvis and a bell on an ankle the IK moved, the same tick), `engine-cli/tests/one_animator.rs` (a prefab part on a joint through the binary, determinism, every error, a nameless skeleton), `games/hiker/tests/walk.rs` (`a_box_on_the_spine_stays_on_the_back`: within a millimetre of the joint through a start, walk, turn and stop).
 - Seen on a Quadro RTX 5000: the box on the hiker's back standing from the side and mid-walk from behind.
+
+## Phase 106 — Animation layers, and additive clips — **done** (2026-12-31)
+
+**Goal**: the second Hiker M3 blocker (*hiker P4*): a clip over another, on part of the figure, so the hiker breathes at every gait and looks around while it walks. See [ADR-0099](../decisions/0099-animation-layers-and-additive-clips.md).
+
+- **`Animator.layers`** (`engine-anim` `layers.rs`, `sampling.rs`, `system.rs`): a list of clips, each `replace` or `additive`, on the figure or one joint's subtree, with its own weight, fade, clock and pause; laid on after the animator's clip and before foot IK. The first root joint, and with it the ground motion, is never a layer's. `ANIMATION_INVALID_LAYER`. — **done**
+- **The hiker** (`assets-src/rocketbox.toml`, `scenes/hiker.toml`): a 15th clip, `breathe` (Rocketbox's `m_idle_breathe_01`, 2.7 s, 11 KB), and `idle_look`, both additive from `Bip01 Spine1` up, the look with 14 s between. Every other hash is unchanged; the fixture store is 215 KB. — **done**
+- **Rocketbox's file names looked through** (*hiker P20, P24*): nothing named as a jump, fall or landing, and turns that end walking, both the other way round from what the plan said. — **done**
+
+**Definition of done**:
+- Tests: `engine-anim/tests/layers.rs` (both modes over the figure and below a joint at weights 0, ½ and 1, order, fades, pause, no root motion in any of the three modes, every error), `engine-cli/tests/one_animator.rs` (through the binary, a posed second mesh, determinism, scene and script errors), `games/hiker/tests/walk.rs` (`breathing_and_looking_around_leave_the_walk_alone`: standing, walking, running and stopping, the path and every joint below the chest bit for bit the same with and without). The toe-slide, turn and foot-IK tests pass with the layers in the scene, their bounds as they were.
+- Without layers the recorded walk's dumps at ticks 60, 112, 215 and 360 have the same SHA-256 from phase 105's build and this one's.
+- On a Quadro RTX 5000: seen from the side and back standing, mid-walk and on the steepest stretch, and through a look around; `render --frames 30` takes 9.7 ms of GPU standing and 14.6–15.2 with `--moving` over two runs, phase 105's build 9.3–9.7 and 15.2 beside it; the windowed `play.rs` passes.

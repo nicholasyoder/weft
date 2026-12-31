@@ -66,10 +66,19 @@ casts_shadow = true
 skeleton = "006cad011751081809e9aaaa9210c018838ae76c9df86592dcc8419f78bb692b"
 clip = "idle"
 root_motion = "controller"
+# Laid over every gait, on the upper body (ADR-0099): both clips start and
+# end in the idle's stance, so what they add starts and ends at nothing.
+# He breathes all the time, and looks around for 4.6 s every 18.6 s,
+# first after 10.6 s.
+layers = [
+  { clip = "breathe", mode = "additive", joint = "Bip01 Spine1" },
+  { clip = "idle_look", mode = "additive", joint = "Bip01 Spine1", pause = 14.0, time = 8.0 },
+]
 
 [prefab.hiker.components.Animator.clips]
 idle = "ce0c989b539dca2a7e5c2c5657f8b8a4c8785c659e33687bc6b23c80387914c6"  # 11.667 s
 idle_look = "81a2a0c0d585db2ff5494b443c7909540e23f1d5b059d129bd69a8cdae537283"  # 4.633 s
+breathe = "038252aa3251b7855471d0840ed29753e0c1d4a1aa222c849b63caa09b2209ff"  # 2.733 s
 walk = "b29097d5ef84472cac27fbaeb6c08152b64856a0f0a0744d3cf15f5a49f2b6ca"  # 1.067 s, moves 1.50 m
 run = "28663e5a9988b2f021928d1330493f3ff3a3e7a1d9de3eecf43dd2f27afa0ceb"  # 0.767 s, moves 2.36 m
 walk_start = "4dabff4623fabe4537790ce5cb3940962478af91079ae0a2c7851e583ced2e72"  # 0.967 s, moves 0.61 m

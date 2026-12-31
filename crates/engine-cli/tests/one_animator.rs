@@ -477,3 +477,102 @@ fn a_nameless_skeleton_says_to_import_it_again() {
     assert!(message.contains("without joint names") && message.contains("import it again"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Layers (ADR-0099) as a scene writes them: on an instance, over its clip,
+/// for every part the animator poses; the same dump every run; and each way
+/// of getting one wrong.
+#[test]
+fn layers_go_over_the_clip_and_bad_ones_fail_loudly() {
+    let dir = scratch_dir("layers");
+    let json = import(&dir, &["--prefab", "rig"]);
+    let fragment = json["fragment"].as_str().unwrap();
+    let scene = |layers: &str, extra: &str| {
+        format!(
+            "{fragment}\n[[entity]]\nname = \"rig\"\nprefab = \"rig\"\n\
+             components.Transform = {{}}\n\
+             components.Animator = {{ layers = [{layers}] }}\n{extra}\n\
+             [[system]]\nname = \"animation\"\n"
+        )
+    };
+    // At 0.5 s "bend" has the forearm at 45 degrees and "wave" at -45.
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for (layer, want) in [
+        ("{ clip = \"wave\", joint = \"forearm\" }", half),
+        ("{ clip = \"wave\", weight = 0.5 }", 0.0),
+        ("{ clip = \"wave\", weight = 0.0 }", -half),
+        ("{ clip = \"wave\", mode = \"additive\" }", 0.0),
+        ("{ clip = \"bend\", mode = \"additive\" }", -1.0),
+    ] {
+        let world = ok_json(inspect(&dir, &scene(layer, ""), "30"));
+        let body = named(&world, "rig/body");
+        let matrix = &body["JointPalette"]["matrices"][1];
+        // The x of the forearm's own y axis: minus the sine of its angle.
+        let x = matrix[1][0].as_f64().unwrap();
+        assert!((x - want).abs() < 1e-3, "{layer}: {x}, not {want}");
+        assert_eq!(
+            named(&world, "rig/jacket")["JointPalette"],
+            body["JointPalette"]
+        );
+        let sampled = &body["Animator"]["layers"][0]["sampled"];
+        assert!((sampled["time"].as_f64().unwrap() - 0.5).abs() < 1e-5);
+    }
+    let test = ok_json(engine(
+        &dir,
+        &[
+            "test",
+            "--scene",
+            "scene.toml",
+            "--ticks",
+            "30",
+            "--assets-dir",
+            "assets",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(test["status"], "pass");
+
+    for (layer, code, needle) in [
+        (
+            "{ clip = \"run\" }",
+            "SCENE_COMPONENT_ERROR",
+            "layers[0]: the Animator has no clip named 'run' (clips: bend, wave)",
+        ),
+        (
+            "{ clip = \"wave\", weight = 1.5 }",
+            "SCENE_COMPONENT_ERROR",
+            "weight must be from 0 to 1",
+        ),
+        (
+            "{ clip = \"wave\", mask = \"forearm\" }",
+            "SCENE_COMPONENT_ERROR",
+            "mask",
+        ),
+        (
+            "{ clip = \"wave\", joint = \"hand\" }",
+            "ANIMATION_UNKNOWN_JOINT",
+            "(joints: root, forearm)",
+        ),
+    ] {
+        let error = error_of(&inspect(&dir, &scene(layer, ""), "1"));
+        assert_eq!(error["code"], code, "{error}");
+        assert_eq!(error["context"]["entity"], "rig/body", "{error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(needle), "{error}");
+    }
+
+    std::fs::write(
+        dir.join("layer.lua"),
+        "function on_tick(c) return { Animator = { layers = { { clip = \"wave\", fade = -1 } } } } end\n",
+    )
+    .unwrap();
+    let script =
+        "[entity.parts.body.components.Script]\npath = \"layer.lua\"\nfunction = \"on_tick\"\n";
+    let error = error_of(&inspect(&dir, &scene("", script), "2"));
+    assert_eq!(error["code"], "SCRIPT_COMPONENT_ERROR", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("fade must be"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

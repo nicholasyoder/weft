@@ -180,6 +180,9 @@ pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
 /// controller to move by next tick. A clip stored without its ground
 /// motion is then `ANIMATION_NO_ROOT_MOTION`.
 ///
+/// An animator's `layers` (ADR-0099) go over its clip before its
+/// [`FootIk`], and add nothing to the ground motion.
+///
 /// Last, once an animator's pose is final (after its [`FootIk`]), every
 /// [`AttachedTo`] entity on one of its joints is placed there (ADR-0098),
 /// so what a figure carries is on it the same tick.
@@ -352,32 +355,38 @@ fn sample_all(
                 (Some(to), _, _) => to,
                 _ => GroundMotion::IDENTITY,
             };
-            let model_matrices = match (mode, blend) {
-                (RootMotionMode::Off, Some((from, from_time, weight))) => {
-                    sampling::sample_blend_model(
-                        &skeleton,
-                        (&from, from_time),
-                        (&clip, animator.time),
-                        weight,
-                    )
-                }
-                (RootMotionMode::Off, None) => {
-                    sampling::sample_model(&skeleton, &clip, animator.time)
-                }
-                (_, blend) => {
-                    // With a controller, the pose is drawn ahead of the
-                    // entity by the motion it'll be moved by next tick.
-                    let offset = if mode == RootMotionMode::Controller {
-                        motion
-                    } else {
-                        GroundMotion::IDENTITY
-                    };
-                    let from = blend
-                        .as_ref()
-                        .map(|(from, time, weight)| ((&**from, *time), *weight));
-                    sampling::sample_moving_model(&skeleton, (&clip, animator.time), from, offset)
-                }
+            // With a controller, the pose is drawn ahead of the entity by
+            // the motion it'll be moved by next tick.
+            let in_place = match mode {
+                RootMotionMode::Off => None,
+                RootMotionMode::Transform => Some(GroundMotion::IDENTITY),
+                RootMotionMode::Controller => Some(motion),
             };
+            // The layers (ADR-0099) are only ever pose: `motion` is the
+            // clips' own.
+            let mut layers = Vec::with_capacity(animator.layers.len());
+            for (i, layer) in animator.layers.iter_mut().enumerate() {
+                let read = |hash: &str| cache.clip(store, hash);
+                let laid = layer
+                    .advance(&animator.clips, &skeleton, animator.playing, dt, read)
+                    .map_err(|e| {
+                        named(SystemError::new(
+                            e.code,
+                            format!("layers[{i}] ('{}'): {}", layer.clip, e.message),
+                        ))
+                    })?;
+                layers.extend(laid);
+            }
+            let from = blend
+                .as_ref()
+                .map(|(from, time, weight)| ((&**from, *time), *weight));
+            let model_matrices = sampling::sample_layered_model(
+                &skeleton,
+                (&clip, animator.time),
+                from,
+                in_place,
+                &layers,
+            );
             (skeleton, model_matrices, motion, mode)
         };
 
@@ -739,7 +748,7 @@ fn set<T: hecs::Component + PartialEq>(world: &mut hecs::World, entity: hecs::En
 
 /// A clip's clock `step` seconds on: wrapped into `[0, duration)` when it
 /// loops, held in `[0, duration]` when it doesn't.
-fn advance(time: f32, step: f32, duration: f32, looping: bool) -> f32 {
+pub(crate) fn advance(time: f32, step: f32, duration: f32, looping: bool) -> f32 {
     let duration = duration.max(f32::EPSILON);
     let time = time + step;
     if looping {

@@ -2,6 +2,8 @@ use engine_assets::animation::{AnimationClip, GroundMotion, JointTrack};
 use engine_assets::skeleton::{Joint, Skeleton};
 use glam::{Mat4, Quat, Vec3};
 
+use crate::layers::LayerPose;
+
 /// Samples `clip` against `skeleton` at `time` (seconds), returning one
 /// skinning matrix per joint, in `skeleton`'s root-first order — each
 /// entry is `joint_world * inverse_bind_matrix`, ready to upload as a GPU
@@ -13,14 +15,8 @@ use glam::{Mat4, Quat, Vec3};
 /// calls this once per animated entity per tick) deterministic for free,
 /// and what makes this function directly unit-testable without a `Sim`.
 pub fn sample(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4> {
-    with_inverse_binds(skeleton, sample_model(skeleton, clip, time))
-}
-
-/// Model-space joint transforms for [`sample`], before multiplying by each
-/// joint's inverse bind matrix (used by `animation_step` so [`crate::FootIk`]
-/// can adjust the posed skeleton before skinning matrices are built).
-pub(crate) fn sample_model(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4> {
-    model_matrices(skeleton, &local_poses(skeleton, clip, time))
+    let model = sample_layered_model(skeleton, (clip, time), None, None, &[]);
+    with_inverse_binds(skeleton, model)
 }
 
 /// Like [`sample`], for a crossfade (ADR-0061): `from` at `from_time`
@@ -34,19 +30,8 @@ pub fn sample_blend(
     to: (&AnimationClip, f32),
     weight: f32,
 ) -> Vec<Mat4> {
-    with_inverse_binds(skeleton, sample_blend_model(skeleton, from, to, weight))
-}
-
-/// Model-space joint transforms for [`sample_blend`].
-pub(crate) fn sample_blend_model(
-    skeleton: &Skeleton,
-    from: (&AnimationClip, f32),
-    to: (&AnimationClip, f32),
-    weight: f32,
-) -> Vec<Mat4> {
-    let a = local_poses(skeleton, from.0, from.1);
-    let b = local_poses(skeleton, to.0, to.1);
-    model_matrices(skeleton, &blend(&a, &b, weight))
+    let model = sample_layered_model(skeleton, to, Some((from, weight)), None, &[]);
+    with_inverse_binds(skeleton, model)
 }
 
 /// A clip at a time, for [`sample_moving`].
@@ -65,33 +50,47 @@ pub fn sample_moving(
     from: Option<(ClipAt, f32)>,
     offset: GroundMotion,
 ) -> Vec<Mat4> {
-    with_inverse_binds(skeleton, sample_moving_model(skeleton, to, from, offset))
+    let model = sample_layered_model(skeleton, to, from, Some(offset), &[]);
+    with_inverse_binds(skeleton, model)
 }
 
-/// Model-space joint transforms for [`sample_moving`].
-pub(crate) fn sample_moving_model(
+/// Local poses for [`sample_moving`], before its offset.
+fn moving_poses(skeleton: &Skeleton, to: ClipAt, from: Option<(ClipAt, f32)>) -> Vec<Pose> {
+    let b = in_place_poses(skeleton, to.0, to.1);
+    match from {
+        Some(((clip, time), weight)) => blend(&in_place_poses(skeleton, clip, time), &b, weight),
+        None => b,
+    }
+}
+
+/// The model-space joint transforms of a whole tick (ADR-0099): `to`,
+/// blended from `from`, as authored or, `in_place`, over the entity and
+/// moved by the offset as [`sample_moving`] has it; then each of `layers`
+/// in order. Without layers it's exactly [`sample`], [`sample_blend`] or
+/// [`sample_moving`]'s pose.
+pub(crate) fn sample_layered_model(
     skeleton: &Skeleton,
     to: ClipAt,
     from: Option<(ClipAt, f32)>,
-    offset: GroundMotion,
+    in_place: Option<GroundMotion>,
+    layers: &[LayerPose],
 ) -> Vec<Mat4> {
-    let b = in_place_poses(skeleton, to.0, to.1);
-    let poses = match from {
-        Some(((clip, time), weight)) => blend(&in_place_poses(skeleton, clip, time), &b, weight),
-        None => b,
+    let mut poses = match in_place {
+        Some(_) => moving_poses(skeleton, to, from),
+        None => {
+            let b = local_poses(skeleton, to.0, to.1);
+            match from {
+                Some(((clip, time), weight)) => {
+                    blend(&local_poses(skeleton, clip, time), &b, weight)
+                }
+                None => b,
+            }
+        }
     };
-    let mut world: Vec<Mat4> = Vec::with_capacity(skeleton.joints.len());
-    let offset = (offset != GroundMotion::IDENTITY).then(|| offset.to_mat4());
-    for (joint, pose) in skeleton.joints.iter().zip(&poses) {
-        let local =
-            Mat4::from_scale_rotation_translation(pose.scale, pose.rotation, pose.translation);
-        world.push(match (joint.parent, offset) {
-            (Some(parent), _) => world[parent as usize] * local,
-            (None, Some(offset)) => offset * local,
-            (None, None) => local,
-        });
+    for layer in layers {
+        layer.apply(skeleton, &mut poses);
     }
-    world
+    model_matrices(skeleton, &poses, in_place.unwrap_or(GroundMotion::IDENTITY))
 }
 
 /// Each joint's rest pose composed root-first into model space.
@@ -105,7 +104,7 @@ pub(crate) fn rest_model_poses(skeleton: &Skeleton) -> Vec<Mat4> {
             scale: Vec3::from(joint.local_rest_transform.scale),
         })
         .collect();
-    model_matrices(skeleton, &poses)
+    model_matrices(skeleton, &poses, GroundMotion::IDENTITY)
 }
 
 /// `clip`'s local poses at `time`, its root-motion joint taken back by the
@@ -124,22 +123,26 @@ fn in_place_poses(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<P
 
 /// Two poses blended joint by joint by `weight` (0 is all `a`).
 fn blend(a: &[Pose], b: &[Pose], weight: f32) -> Vec<Pose> {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| Pose {
-            translation: a.translation.lerp(b.translation, weight),
-            rotation: a.rotation.lerp(b.rotation, weight),
-            scale: a.scale.lerp(b.scale, weight),
-        })
-        .collect()
+    a.iter().zip(b).map(|(a, b)| a.blend(b, weight)).collect()
 }
 
 /// One joint's local transform.
 #[derive(Debug, Clone, Copy)]
-struct Pose {
-    translation: Vec3,
-    rotation: Quat,
-    scale: Vec3,
+pub(crate) struct Pose {
+    pub(crate) translation: Vec3,
+    pub(crate) rotation: Quat,
+    pub(crate) scale: Vec3,
+}
+
+impl Pose {
+    /// `weight` of the way to `to` (0 is all this one).
+    pub(crate) fn blend(&self, to: &Pose, weight: f32) -> Pose {
+        Pose {
+            translation: self.translation.lerp(to.translation, weight),
+            rotation: self.rotation.lerp(to.rotation, weight),
+            scale: self.scale.lerp(to.scale, weight),
+        }
+    }
 }
 
 fn local_poses(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Pose> {
@@ -154,17 +157,19 @@ fn local_poses(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Pose
         .collect()
 }
 
-/// Composes local poses root-first into model-space matrices.
-fn model_matrices(skeleton: &Skeleton, poses: &[Pose]) -> Vec<Mat4> {
+/// Composes local poses root-first into model-space matrices, every root
+/// moved by `offset`.
+fn model_matrices(skeleton: &Skeleton, poses: &[Pose], offset: GroundMotion) -> Vec<Mat4> {
+    let offset = (offset != GroundMotion::IDENTITY).then(|| offset.to_mat4());
     let mut world: Vec<Mat4> = Vec::with_capacity(skeleton.joints.len());
     for (joint, pose) in skeleton.joints.iter().zip(poses) {
         let local =
             Mat4::from_scale_rotation_translation(pose.scale, pose.rotation, pose.translation);
-        let world_matrix = match joint.parent {
-            Some(parent) => world[parent as usize] * local,
-            None => local,
-        };
-        world.push(world_matrix);
+        world.push(match (joint.parent, offset) {
+            (Some(parent), _) => world[parent as usize] * local,
+            (None, Some(offset)) => offset * local,
+            (None, None) => local,
+        });
     }
     world
 }
@@ -180,7 +185,7 @@ pub(crate) fn with_inverse_binds(skeleton: &Skeleton, world: Vec<Mat4>) -> Vec<M
         .collect()
 }
 
-fn local_pose(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Pose {
+pub(crate) fn local_pose(joint: &Joint, track: Option<&JointTrack>, time: f32) -> Pose {
     let rest = &joint.local_rest_transform;
     let translation = track
         .and_then(|t| t.translation.as_ref())
