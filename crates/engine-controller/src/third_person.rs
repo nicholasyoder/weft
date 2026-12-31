@@ -6,7 +6,8 @@
 //!   direction: the body faces where it goes), Space jumps. The body, or
 //!   the `model` it carries, turns toward where it's asked to go at
 //!   `turn_rate`. With a `MovedBy` the body is carried by its animator's
-//!   clips (ADR-0088), whose own turn the facing takes too; without one it
+//!   clips (ADR-0088), whose own turn the facing takes too, and turned
+//!   any further about the foot they stand it on (ADR-0096); without one it
 //!   moves at its steered speed. `velocity` is what got through: walking
 //!   into a trunk, it's zero.
 //! - [`Locomotion`] sits on the entity with the `Animator` that the body
@@ -15,6 +16,8 @@
 //!   and stops. The body's system chooses the clip each tick from what the
 //!   player asks for (standing, walking, running) and whether the way is
 //!   blocked, and hands starts and stops over when they end (`clip_info`).
+//!   Standing and facing away from where the camera looks, it turns on the
+//!   spot by the turn clips it names, if any (ADR-0096).
 //! - [`ThirdPersonCamera`] sits on the `Camera`. Its yaw and pitch turn
 //!   with the mouse and the arrow keys and its distance zooms with the
 //!   wheel (in `third_person`, before the body moves, so the move is
@@ -26,11 +29,11 @@
 //! Like the first-person controller, nothing moves in a batch command
 //! without `Input`.
 
-use std::f32::consts::{FRAC_PI_4, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
-use engine_anim::{clip_info, moved_by, Animator, RootMotion, RootMotionMode};
+use engine_anim::{clip_info, moved_by, turn_left_in_clip, Animator, RootMotion, RootMotionMode};
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{entity_label, Camera, Input, SceneName, Transform};
+use engine_core::{entity_label, AssetsDir, Camera, Input, SceneName, Transform};
 use engine_physics::{PhysicsError, PhysicsState};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -273,10 +276,15 @@ fn facing_of(direction: Vec3) -> f32 {
     (-direction.x).atan2(-direction.z)
 }
 
+/// The turn from `from` to `to`, the short way, within ±π.
+fn angle_between(from: f32, to: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
 /// `from` turned toward `to` by at most `step` radians, the short way,
 /// and kept within ±π.
 fn turn_toward(from: f32, to: f32, step: f32) -> f32 {
-    let delta = (to - from + PI).rem_euclid(TAU) - PI;
+    let delta = angle_between(from, to);
     let turned = from + delta.clamp(-step, step);
     if turned.abs() > PI {
         (turned + PI).rem_euclid(TAU) - PI
@@ -574,15 +582,31 @@ pub enum Gait {
     RunStart,
     Run,
     RunStop,
+    #[serde(rename = "turn_left_90")]
+    TurnLeft90,
+    #[serde(rename = "turn_right_90")]
+    TurnRight90,
+    #[serde(rename = "turn_left_180")]
+    TurnLeft180,
+    #[serde(rename = "turn_right_180")]
+    TurnRight180,
 }
 
 impl Gait {
-    /// Whether its clip plays once (a start or a stop) rather than loops.
+    /// Whether its clip plays once (a start, a stop or a turn) rather
+    /// than loops.
     pub fn once(self) -> bool {
-        matches!(
-            self,
-            Gait::WalkStart | Gait::WalkStop | Gait::RunStart | Gait::RunStop
-        )
+        !matches!(self, Gait::Idle | Gait::Walk | Gait::Run)
+    }
+
+    /// Which way it turns on the spot: 1 left, -1 right, `None` for a
+    /// gait that isn't a turn.
+    pub fn turning(self) -> Option<f32> {
+        match self {
+            Gait::TurnLeft90 | Gait::TurnLeft180 => Some(1.0),
+            Gait::TurnRight90 | Gait::TurnRight180 => Some(-1.0),
+            _ => None,
+        }
     }
 }
 
@@ -594,6 +618,8 @@ pub enum Want {
     Run,
     /// Asked to go, but the way is blocked head-on.
     Blocked,
+    /// Standing, to face another way by this turn gait (ADR-0096).
+    Turn(Gait),
 }
 
 /// A change of clip: to `gait`, starting `time` seconds in, crossfaded
@@ -637,6 +663,26 @@ pub struct Locomotion {
     pub walk_stop_in_step: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_stop_in_step: Option<f32>,
+    /// Played once to turn on the spot (ADR-0096), standing and facing
+    /// more than `turn_threshold` away from where the camera looks (or,
+    /// asked to go but blocked, from there): the 180s from 135°, the 90s
+    /// under it, either filling in for a missing other (a 180 alone from
+    /// 90°). Each clip's root motion must turn the way it's named
+    /// (`CONTROLLER_TURN_CLIP`), and is scaled to end facing there.
+    /// Without any, a standing figure keeps its facing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_left_90: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_right_90: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_left_180: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_right_180: Option<String>,
+    /// Radians off it stands before it turns on the spot (60° by
+    /// default), and the seconds it must have been, so that one sweep of
+    /// the camera is one turn.
+    pub turn_threshold: f32,
+    pub turn_delay: f32,
     /// Seconds a change of clip crossfades over (walk ↔ run in step, into
     /// a start, back to the idle).
     pub fade: f32,
@@ -647,8 +693,11 @@ pub struct Locomotion {
     /// when they end: 0 (the default) cuts, for clips authored to end on
     /// the next one's first frame.
     pub handover_fade: f32,
-    /// Written by the system: the gait it chose last.
+    /// Written by the system: the gait it chose last, and the seconds
+    /// it has faced more than `turn_threshold` off.
     pub gait: Gait,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn_wait: f32,
 }
 
 #[derive(Deserialize)]
@@ -669,6 +718,18 @@ struct LocomotionFields {
     #[serde(default)]
     run_stop: Option<String>,
     #[serde(default)]
+    turn_left_90: Option<String>,
+    #[serde(default)]
+    turn_right_90: Option<String>,
+    #[serde(default)]
+    turn_left_180: Option<String>,
+    #[serde(default)]
+    turn_right_180: Option<String>,
+    #[serde(default = "default_turn_threshold")]
+    turn_threshold: f32,
+    #[serde(default = "default_turn_delay")]
+    turn_delay: f32,
+    #[serde(default)]
     walk_stop_in_step: Option<f32>,
     #[serde(default)]
     run_stop_in_step: Option<f32>,
@@ -680,6 +741,8 @@ struct LocomotionFields {
     handover_fade: f32,
     #[serde(default)]
     gait: Gait,
+    #[serde(default)]
+    turn_wait: f32,
 }
 
 fn default_idle() -> String {
@@ -697,6 +760,15 @@ fn default_fade() -> f32 {
 fn default_step_fade() -> f32 {
     0.1
 }
+fn default_turn_threshold() -> f32 {
+    FRAC_PI_3
+}
+fn default_turn_delay() -> f32 {
+    0.2
+}
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
 
 impl TryFrom<LocomotionFields> for Locomotion {
     type Error = String;
@@ -713,6 +785,8 @@ impl TryFrom<LocomotionFields> for Locomotion {
             ("handover_fade", Some(f.handover_fade)),
             ("walk_stop_in_step", f.walk_stop_in_step),
             ("run_stop_in_step", f.run_stop_in_step),
+            ("turn_delay", Some(f.turn_delay)),
+            ("turn_wait", Some(f.turn_wait)),
         ] {
             if let Some(value) = value {
                 if !(value.is_finite() && value >= 0.0) {
@@ -722,6 +796,12 @@ impl TryFrom<LocomotionFields> for Locomotion {
                 }
             }
         }
+        if !(f.turn_threshold > 0.0 && f.turn_threshold < PI) {
+            return Err(format!(
+                "Locomotion turn_threshold must be radians between 0 and π (got {})",
+                f.turn_threshold
+            ));
+        }
         for (name, clip) in [
             ("idle", Some(&f.idle)),
             ("walk", Some(&f.walk)),
@@ -730,6 +810,10 @@ impl TryFrom<LocomotionFields> for Locomotion {
             ("run_start", f.run_start.as_ref()),
             ("walk_stop", f.walk_stop.as_ref()),
             ("run_stop", f.run_stop.as_ref()),
+            ("turn_left_90", f.turn_left_90.as_ref()),
+            ("turn_right_90", f.turn_right_90.as_ref()),
+            ("turn_left_180", f.turn_left_180.as_ref()),
+            ("turn_right_180", f.turn_right_180.as_ref()),
         ] {
             if clip.is_some_and(String::is_empty) {
                 return Err(format!("Locomotion {name} must name a clip"));
@@ -745,10 +829,17 @@ impl TryFrom<LocomotionFields> for Locomotion {
             run_stop: f.run_stop,
             walk_stop_in_step: f.walk_stop_in_step,
             run_stop_in_step: f.run_stop_in_step,
+            turn_left_90: f.turn_left_90,
+            turn_right_90: f.turn_right_90,
+            turn_left_180: f.turn_left_180,
+            turn_right_180: f.turn_right_180,
+            turn_threshold: f.turn_threshold,
+            turn_delay: f.turn_delay,
             fade: f.fade,
             step_fade: f.step_fade,
             handover_fade: f.handover_fade,
             gait: f.gait,
+            turn_wait: f.turn_wait,
         })
     }
 }
@@ -764,7 +855,44 @@ impl Locomotion {
             Gait::WalkStop => self.walk_stop.as_deref().unwrap_or(&self.idle),
             Gait::RunStart => self.run_start.as_deref().unwrap_or(&self.run),
             Gait::RunStop => self.run_stop.as_deref().unwrap_or(&self.idle),
+            turn => self.turn_clip(turn).unwrap_or(&self.idle),
         }
+    }
+
+    /// The clip a turn gait plays, if it has one.
+    fn turn_clip(&self, turn: Gait) -> Option<&str> {
+        match turn {
+            Gait::TurnLeft90 => self.turn_left_90.as_deref(),
+            Gait::TurnRight90 => self.turn_right_90.as_deref(),
+            Gait::TurnLeft180 => self.turn_left_180.as_deref(),
+            Gait::TurnRight180 => self.turn_right_180.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The turn on the spot that takes it `angle` radians round (positive
+    /// left), or `None` within `turn_threshold` or without a clip for it.
+    pub fn turn_for(&self, angle: f32) -> Option<Gait> {
+        let off = angle.abs();
+        if off <= self.turn_threshold {
+            return None;
+        }
+        let (quarter, half) = if angle > 0.0 {
+            (Gait::TurnLeft90, Gait::TurnLeft180)
+        } else {
+            (Gait::TurnRight90, Gait::TurnRight180)
+        };
+        let has = |turn: Gait| self.turn_clip(turn).is_some();
+        if has(half) && (off >= 0.75 * PI || (!has(quarter) && off >= FRAC_PI_2)) {
+            Some(half)
+        } else {
+            has(quarter).then_some(quarter)
+        }
+    }
+
+    /// Whether it stands: idle, or turning on the spot.
+    fn stands(&self) -> bool {
+        self.gait == Gait::Idle || self.gait.turning().is_some()
     }
 
     /// Every clip it names, for checking against the `Animator`'s set.
@@ -777,6 +905,10 @@ impl Locomotion {
             self.run_start.as_ref(),
             self.walk_stop.as_ref(),
             self.run_stop.as_ref(),
+            self.turn_left_90.as_ref(),
+            self.turn_right_90.as_ref(),
+            self.turn_left_180.as_ref(),
+            self.turn_right_180.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -803,8 +935,26 @@ impl Locomotion {
             // Wait for the loop to come round.
             (Some(_), Some(_)) => None,
         };
-        match (self.gait, want) {
-            (Gait::Idle, Want::Stand | Want::Blocked) => None,
+        // A turn on the spot starts from standing; moving, it's a stand.
+        let want = match want {
+            Want::Turn(turn) if !self.stands() || turn.turning().is_none() => Want::Stand,
+            want => want,
+        };
+        // Standing, walking off goes the same way from the idle and from
+        // a turn, which gives way at once.
+        let standing = if self.stands() { Gait::Idle } else { self.gait };
+        match (standing, want) {
+            // Still off when it ends (or when idle), on into the turn.
+            (Gait::Idle, Want::Turn(turn)) if self.gait == Gait::Idle || ended => {
+                to(turn, 0.0, fade, false)
+            }
+            (Gait::Idle, Want::Stand | Want::Blocked | Want::Turn(_)) => {
+                if self.gait != Gait::Idle && ended {
+                    to(Gait::Idle, 0.0, handover, false)
+                } else {
+                    None
+                }
+            }
             // Blocked head-on, whatever it's doing: the idle, rather
             // than a loop or a stop treading into the wall.
             (_, Want::Blocked) => to(Gait::Idle, 0.0, fade, false),
@@ -901,10 +1051,113 @@ fn named(world: &hecs::World, name: &str) -> Result<hecs::Entity, &'static str> 
 struct Gaited {
     figure: hecs::Entity,
     want: Want,
+    /// How far off it stands from where it's to face, radians: 0 when it
+    /// has no turn on the spot to make up for it.
+    turn: f32,
     /// The asked speed, for the loops' playback.
     speed: f32,
     walk_speed: f32,
     run_speed: f32,
+}
+
+/// What a body's turning on the spot needs to know of its figure
+/// (ADR-0096), read before the body moves.
+struct OnTheSpot {
+    /// Radians off it stands before a turn.
+    threshold: f32,
+    /// The turn playing: which way (1 left, -1 right), and the radians
+    /// its clip still has to turn.
+    playing: Option<(f32, f32)>,
+}
+
+/// `figure`'s turning on the spot: `None` unless it stands and has turn
+/// clips to play from a store. They need its `Animator`'s root motion
+/// left for the controller, which is what turns the facing.
+fn on_the_spot(args: &mut SystemArgs, tp: &ThirdPerson, body: hecs::Entity) -> OnTheSpotResult {
+    let figure = match &tp.model {
+        None => body,
+        // An unknown name is reported when the body's turn comes.
+        Some(name) => match named(args.world, name) {
+            Ok(figure) => figure,
+            Err(_) => return Ok(None),
+        },
+    };
+    let (locomotion, animator) = {
+        let Ok(mut q) = args.world.query_one::<(&Locomotion, &Animator)>(figure) else {
+            return Ok(None);
+        };
+        let Some((l, a)) = q.get() else {
+            return Ok(None);
+        };
+        (l.clone(), a.clone())
+    };
+    if !TURNS.iter().any(|&t| locomotion.turn_clip(t).is_some()) {
+        return Ok(None);
+    }
+    let label = entity_label(args.world, figure);
+    if animator.root_motion != RootMotionMode::Controller {
+        return Err(SystemError::new(
+            "CONTROLLER_TURN_CLIP",
+            format!(
+                "entity {label}'s Locomotion names clips to turn on the spot by, but its \
+                 Animator's root_motion isn't \"controller\": their turn wouldn't turn the body"
+            ),
+        )
+        .with_entity(label));
+    }
+    if !locomotion.stands() || args.resources.get::<AssetsDir>().is_none() {
+        return Ok(None);
+    }
+    let playing = match locomotion.gait.turning() {
+        // A clip switched to but not in the set is choose_gait's to report.
+        Some(way) if animator.clips.contains_key(&animator.clip) => {
+            let left = turn_left_in_clip(args.resources, &animator)
+                .map_err(|e| {
+                    SystemError::new(
+                        e.code,
+                        format!("entity {label}'s Locomotion: {}", e.message),
+                    )
+                    .with_entity(label)
+                })?
+                .unwrap_or(0.0);
+            Some((way, left))
+        }
+        _ => None,
+    };
+    Ok(Some(OnTheSpot {
+        threshold: locomotion.turn_threshold,
+        playing,
+    }))
+}
+
+type OnTheSpotResult = Result<Option<OnTheSpot>, SystemError>;
+
+const TURNS: [Gait; 4] = [
+    Gait::TurnLeft90,
+    Gait::TurnRight90,
+    Gait::TurnLeft180,
+    Gait::TurnRight180,
+];
+
+/// The most a turn clip's own turn is sped up to land where it's to face:
+/// a 90 covers up to 135°, less what its fade in takes. Down, it's to nothing: the camera swung back.
+const MAX_TURN_SCALE: f32 = 2.0;
+
+/// How much of a turn clip's own turn to take this tick, for it to end
+/// `off` radians round: `turn` is its turn this tick and `left` what
+/// comes after. Even over what's left, so nothing pops as the target
+/// moves.
+fn turn_scale(way: f32, off: f32, turn: f32, left: f32) -> f32 {
+    // On round the way it turns, past the half turn.
+    let mut ahead = off * way;
+    if ahead < -FRAC_PI_2 {
+        ahead += TAU;
+    }
+    let clip = (turn + left) * way;
+    if clip < 1e-3 {
+        return 1.0;
+    }
+    (ahead / clip).clamp(0.0, MAX_TURN_SCALE)
 }
 
 /// Look, move, turn and choose the gait. Must run before "physics",
@@ -938,6 +1191,17 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     }
     let view = Quat::from_rotation_y(cameras.first().map_or(0.0, |(_, c)| c.yaw));
     let asked = view * Vec3::new(controls.walk.x, 0.0, controls.walk.y);
+    // Where it's to face: where it's asked to go, or standing, where the
+    // camera looks.
+    let toward = if asked != Vec3::ZERO {
+        Some(facing_of(asked))
+    } else {
+        cameras.first().map(|(_, c)| c.yaw)
+    };
+    let mut spots = Vec::with_capacity(bodies.len());
+    for (entity, tp) in &bodies {
+        spots.push(on_the_spot(args, tp, *entity)?);
+    }
 
     let mut placements: Vec<(hecs::Entity, Transform)> = Vec::new();
     let mut gaits: Vec<Gaited> = Vec::new();
@@ -950,7 +1214,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             .named(args.world, first)
             .into());
         };
-        for (entity, tp) in &mut bodies {
+        for ((entity, tp), spot) in bodies.iter_mut().zip(&spots) {
             let entity = *entity;
             let label = || entity_label(args.world, entity);
             let figure = match &tp.model {
@@ -1021,8 +1285,69 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             }
             tp.jump_held = controls.jump;
             tp.vertical -= tp.gravity * dt;
+
+            // The facing: the clips' own turn the tick before (ADR-0088),
+            // then toward where the player asks to go.
+            let animator = args
+                .world
+                .get::<&Animator>(figure)
+                .ok()
+                .map(|a| (*a).clone());
+            let motion = animator
+                .as_ref()
+                .filter(|a| a.root_motion == RootMotionMode::Controller)
+                .and_then(|_| args.world.get::<&RootMotion>(figure).ok().map(|m| *m))
+                .unwrap_or_default();
+            tp.facing += motion.turn;
+            let offset = tp.rotation() * tp.model_offset;
+            let unsteered = tp.facing;
+            // Standing with clips to turn by (ADR-0096), a turn playing
+            // carries the facing round, scaled to end the right way, and
+            // one it's waiting to start isn't steered instead.
+            let spot = spot
+                .as_ref()
+                .filter(|_| tp.grounded && (asked == Vec3::ZERO || tp.blocked));
+            let off = toward.map_or(0.0, |to| angle_between(tp.facing, to));
+            match spot {
+                Some(OnTheSpot {
+                    playing: Some((way, left)),
+                    ..
+                }) => {
+                    // `off` is with this tick's own turn already taken.
+                    let scale = turn_scale(*way, off + motion.turn, motion.turn, *left);
+                    tp.facing += (scale - 1.0) * motion.turn;
+                }
+                Some(spot) if off.abs() > spot.threshold => {}
+                _ if asked != Vec3::ZERO => {
+                    tp.facing = turn_toward(tp.facing, facing_of(asked), tp.turn_rate * dt);
+                }
+                _ => {}
+            }
+            if tp.facing.abs() > PI {
+                tp.facing = angle_between(0.0, tp.facing);
+            }
+            let turn = match spot {
+                Some(_) => toward.map_or(0.0, |to| angle_between(tp.facing, to)),
+                None => 0.0,
+            };
+            let rotation = tp.rotation();
+
             let along = match carried {
-                Some(motion) => Vec2::new(motion.translation.x, motion.translation.z),
+                // Steered off the clips' own way, a carried body turns on
+                // the foot it stands on, not on its origin (ADR-0096):
+                // the clips put that foot down over the ground.
+                Some(carried) => {
+                    let steered = angle_between(unsteered, tp.facing);
+                    let pivoted = if tp.grounded {
+                        motion.pivoted(steered, offset)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    Vec2::new(
+                        carried.translation.x + pivoted.x,
+                        carried.translation.z + pivoted.z,
+                    )
+                }
                 None => tp.wish * dt,
             };
             let desired = Vec3::new(along.x, tp.vertical * dt, along.y);
@@ -1035,26 +1360,6 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             if tp.vertical > 0.0 && result.translation.y < desired.y - 1e-4 {
                 tp.vertical = 0.0;
             }
-
-            // The clips' own turn the tick before (ADR-0088), then toward
-            // where the player asks to go.
-            let animator = args
-                .world
-                .get::<&Animator>(figure)
-                .ok()
-                .map(|a| (*a).clone());
-            if animator
-                .as_ref()
-                .is_some_and(|a| a.root_motion == RootMotionMode::Controller)
-            {
-                if let Ok(motion) = args.world.get::<&RootMotion>(figure) {
-                    tp.facing += motion.turn;
-                }
-            }
-            if asked != Vec3::ZERO {
-                tp.facing = turn_toward(tp.facing, facing_of(asked), tp.turn_rate * dt);
-            }
-            let rotation = tp.rotation();
             let transform = *args
                 .world
                 .get::<&Transform>(entity)
@@ -1087,6 +1392,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 gaits.push(Gaited {
                     figure,
                     want,
+                    turn,
                     speed: tp.wish.length(),
                     walk_speed: tp.walk_speed,
                     run_speed: tp.run_speed,
@@ -1165,7 +1471,21 @@ fn choose_gait(args: &mut SystemArgs, gaited: Gaited) -> Result<(), SystemError>
     } else {
         false
     };
-    if let Some(switch) = locomotion.next(gaited.want, animator.time, ended) {
+    // Off for long enough, a turn on the spot (ADR-0096).
+    let turn = locomotion.turn_for(gaited.turn);
+    locomotion.turn_wait = if turn.is_some() {
+        (locomotion.turn_wait + args.dt).min(locomotion.turn_delay)
+    } else {
+        0.0
+    };
+    let want = match turn {
+        Some(turn) if locomotion.turn_wait >= locomotion.turn_delay => Want::Turn(turn),
+        _ => gaited.want,
+    };
+    if let Some(switch) = locomotion.next(want, animator.time, ended) {
+        if let Some(way) = switch.gait.turning() {
+            check_turn(args, &animator, locomotion.clip(switch.gait), way, &label)?;
+        }
         animator.clip = locomotion.clip(switch.gait).to_string();
         animator.time = switch.time;
         animator.fade = switch.fade;
@@ -1188,6 +1508,41 @@ fn choose_gait(args: &mut SystemArgs, gaited: Gaited) -> Result<(), SystemError>
     }
     if let Ok(mut l) = args.world.get::<&mut Locomotion>(entity) {
         *l = locomotion;
+    }
+    Ok(())
+}
+
+/// That a clip about to turn `label`'s figure on the spot turns the way
+/// it's named for: one that doesn't would never get there.
+fn check_turn(
+    args: &mut SystemArgs,
+    animator: &Animator,
+    clip: &str,
+    way: f32,
+    label: &str,
+) -> Result<(), SystemError> {
+    let info = clip_info(args.resources, animator, clip).map_err(|e| {
+        SystemError::new(
+            e.code,
+            format!("entity {label}'s Locomotion: {}", e.message),
+        )
+        .with_entity(label.to_string())
+    })?;
+    // One stored without its motion is the animation's to report.
+    let Some(motion) = info.and_then(|i| i.root_motion) else {
+        return Ok(());
+    };
+    if motion.yaw * way < 0.1 {
+        return Err(SystemError::new(
+            "CONTROLLER_TURN_CLIP",
+            format!(
+                "entity {label}'s Locomotion turns {} on the spot by clip '{clip}', whose root \
+                 motion turns {:.0}° (positive is left)",
+                if way > 0.0 { "left" } else { "right" },
+                motion.yaw.to_degrees()
+            ),
+        )
+        .with_entity(label.to_string()));
     }
     Ok(())
 }
@@ -1375,6 +1730,102 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_is_chosen_by_how_far_round_and_which_clips_there_are() {
+        use Gait::*;
+        let all = Locomotion {
+            turn_left_90: Some("l".into()),
+            turn_right_90: Some("r".into()),
+            turn_left_180: Some("ll".into()),
+            turn_right_180: Some("rr".into()),
+            ..serde_json::from_str("{}").unwrap()
+        };
+        let quarters = Locomotion {
+            turn_left_180: None,
+            turn_right_180: None,
+            ..all.clone()
+        };
+        let halves = Locomotion {
+            turn_left_90: None,
+            turn_right_90: None,
+            ..all.clone()
+        };
+        let none: Locomotion = serde_json::from_str("{}").unwrap();
+        for (degrees, of_all, of_quarters, of_halves) in [
+            (59.0, None, None, None),
+            (61.0, Some(TurnLeft90), Some(TurnLeft90), None),
+            (-61.0, Some(TurnRight90), Some(TurnRight90), None),
+            (100.0, Some(TurnLeft90), Some(TurnLeft90), Some(TurnLeft180)),
+            (
+                136.0,
+                Some(TurnLeft180),
+                Some(TurnLeft90),
+                Some(TurnLeft180),
+            ),
+            (
+                -179.0,
+                Some(TurnRight180),
+                Some(TurnRight90),
+                Some(TurnRight180),
+            ),
+        ] {
+            let angle = f32::to_radians(degrees);
+            assert_eq!(all.turn_for(angle), of_all, "{degrees}");
+            assert_eq!(quarters.turn_for(angle), of_quarters, "{degrees}");
+            assert_eq!(halves.turn_for(angle), of_halves, "{degrees}");
+            assert_eq!(none.turn_for(angle), None, "{degrees}");
+        }
+        assert_eq!(all.clip(TurnRight180), "rr");
+        // Its fields and gait survive a round trip as the dump writes them.
+        let turning = Locomotion {
+            gait: TurnLeft90,
+            turn_wait: 0.1,
+            ..all
+        };
+        let json = serde_json::to_value(&turning).unwrap();
+        assert_eq!(json["gait"], "turn_left_90");
+        assert_eq!(serde_json::from_value::<Locomotion>(json).unwrap(), turning);
+    }
+
+    #[test]
+    fn a_turn_gives_way_to_walking_and_only_starts_from_standing() {
+        use Gait::*;
+        let turn = Want::Turn(TurnLeft90);
+        let start = rocketbox(Idle).next(turn, 3.0, false).unwrap();
+        assert_eq!(
+            (start.gait, start.time, start.fade),
+            (TurnLeft90, 0.0, 0.25)
+        );
+        let turning = rocketbox(TurnLeft90);
+        for want in [Want::Stand, Want::Blocked, turn] {
+            assert_eq!(turning.next(want, 1.0, false), None, "{want:?}");
+        }
+        let gait = |want, ended| turning.next(want, 1.0, ended).unwrap().gait;
+        assert_eq!(gait(Want::Stand, true), Idle);
+        assert_eq!(gait(Want::Blocked, true), Idle);
+        assert_eq!(gait(Want::Turn(TurnRight90), true), TurnRight90);
+        assert_eq!(gait(Want::Walk, false), WalkStart);
+        assert_eq!(gait(Want::Run, false), RunStart);
+        // Not standing yet: as if asked to stand.
+        assert_eq!(
+            rocketbox(WalkStop).next(turn, 2.0, true).unwrap().gait,
+            Idle
+        );
+        assert_eq!(rocketbox(WalkStop).next(turn, 1.0, false), None);
+    }
+
+    #[test]
+    fn a_turns_scale_lands_it_and_never_turns_it_back() {
+        let q = FRAC_PI_2;
+        assert_eq!(turn_scale(1.0, q, 0.1, q - 0.1), 1.0);
+        assert!((turn_scale(-1.0, -1.2, -0.1, 0.1 - q) - 1.2 / q).abs() < 1e-6);
+        assert_eq!(turn_scale(1.0, 3.1, 0.1, 0.9), MAX_TURN_SCALE);
+        assert_eq!(turn_scale(1.0, -0.4, 0.1, 1.0), 0.0);
+        // Past the half turn, still on round.
+        assert!((turn_scale(1.0, -PI + 0.1, 0.0, PI) - (PI + 0.1) / PI).abs() < 1e-5);
+        assert_eq!(turn_scale(1.0, 0.3, 0.0, 0.0), 1.0);
+    }
+
+    #[test]
     fn bad_values_fail_to_load_naming_the_field() {
         for (json, field) in [
             (r#"{"turn_rate": 0.0}"#, "turn_rate"),
@@ -1408,6 +1859,10 @@ mod tests {
             r#"{"walk_stop_in_step": -1.0}"#,
             r#"{"walk_start": ""}"#,
             r#"{"turn": "x"}"#,
+            r#"{"turn_left_90": ""}"#,
+            r#"{"turn_threshold": 0.0}"#,
+            r#"{"turn_threshold": 3.2}"#,
+            r#"{"turn_delay": -0.1}"#,
         ] {
             assert!(serde_json::from_str::<Locomotion>(json).is_err(), "{json}");
         }

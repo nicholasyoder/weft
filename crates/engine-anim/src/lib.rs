@@ -7,4 +7,4 @@ pub use components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, R
 pub use engine_assets::animation::GroundMotion;
 pub use engine_core::JointPalette;
 pub use foot_ik::{FootIk, FootIkLeg};
-pub use system::{animation_step, clip_info, moved_by, AnimCache, ClipInfo};
+pub use system::{animation_step, clip_info, moved_by, turn_left_in_clip, AnimCache, ClipInfo};

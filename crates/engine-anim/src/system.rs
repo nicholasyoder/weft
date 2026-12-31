@@ -8,6 +8,7 @@ use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, JointPalette, Resources, Transform};
 use engine_physics::PhysicsState;
+use glam::Vec3;
 
 use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 use crate::foot_ik::{self, FootIk};
@@ -373,9 +374,16 @@ fn sample_all(
             (skeleton, model_matrices, motion, mode)
         };
 
-        apply_root_motion(world, entity, mode, motion);
+        let ik = world.get::<&FootIk>(entity).ok().map(|c| FootIk::clone(&c));
+        // What it stands on (ADR-0096), from the pose as animated: the
+        // IK moves a foot up and down only.
+        let pivot = ik
+            .as_ref()
+            .filter(|_| mode == RootMotionMode::Controller)
+            .and_then(|ik| foot_ik::planted_point(&skeleton, &model_matrices, ik));
+        apply_root_motion(world, entity, mode, motion, pivot);
 
-        if let Some(mut ik) = world.get::<&FootIk>(entity).ok().map(|c| FootIk::clone(&c)) {
+        if let Some(mut ik) = ik {
             let transform = world
                 .get::<&Transform>(entity)
                 .ok()
@@ -411,11 +419,13 @@ fn sample_all(
 /// (ADR-0088): with `transform`, moves it; with `controller`, leaves it in
 /// `RootMotion`, in world terms, for a body's controller; with `off`, takes
 /// away a `RootMotion` left from before, so nothing moves by a stale one.
+/// `pivot` is the planted foot in the drawn pose, in the entity's space.
 fn apply_root_motion(
     world: &mut hecs::World,
     entity: hecs::Entity,
     mode: RootMotionMode,
     motion: GroundMotion,
+    pivot: Option<Vec3>,
 ) {
     if mode == RootMotionMode::Off {
         if world.get::<&RootMotion>(entity).is_ok() {
@@ -429,6 +439,9 @@ fn apply_root_motion(
     let delta = RootMotion {
         translation: transform.rotation * (transform.scale * motion.translation()),
         turn: motion.yaw,
+        pivot: pivot.map(|p| {
+            (transform.rotation * (transform.scale * (p - motion.translation()))).with_y(0.0)
+        }),
     };
     if mode == RootMotionMode::Transform {
         let moved = Transform {
@@ -514,6 +527,26 @@ pub fn clip_info(
         duration: clip.duration,
         root_motion: clip.root_motion.as_ref().map(|m| m.cycle()),
     }))
+}
+
+/// How far the clip `animator` is playing still turns, from its `time` to
+/// its end (radians about up, positive left): what a controller turning
+/// on the spot by it scales to land where it wants to face (ADR-0096).
+/// `None` as [`clip_info`], and for a clip stored without its motion.
+pub fn turn_left_in_clip(
+    resources: &mut engine_core::Resources,
+    animator: &Animator,
+) -> Result<Option<f32>, SystemError> {
+    if clip_info(resources, animator, &animator.clip)?.is_none() {
+        return Ok(None);
+    }
+    let clip = animator
+        .clip_hash(&animator.clip)
+        .ok()
+        .and_then(|hash| resources.get::<AnimCache>()?.clips.get(hash).cloned());
+    Ok(clip
+        .and_then(|c| c.root_motion.clone())
+        .map(|m| m.cycle().yaw - m.sample(animator.time).yaw))
 }
 
 /// The ground motion that moves `body` this tick (ADR-0088): `None` when

@@ -323,6 +323,42 @@ fn plant_weight(foot_lift: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// Lift over its rest height (model metres) at which a toe or a heel
+/// starts to leave the ground, and at which it has left it, for
+/// [`planted_point`]: tighter than the sole's fade, since a foot that's
+/// peeling off or coming down isn't what the body turns on.
+const CONTACT_LOW: f32 = 0.01;
+const CONTACT_HIGH: f32 = 0.04;
+
+/// Where the figure stands in `model_matrices` (model space, before any
+/// IK), for turning it about (ADR-0096): each leg's toe while that's
+/// down, else its heel (the ankle), the legs weighted by how far down
+/// they are, so the point moves smoothly from one foot to the next.
+/// `None` with no foot down.
+pub(crate) fn planted_point(
+    skeleton: &Skeleton,
+    model_matrices: &[Mat4],
+    ik: &FootIk,
+) -> Option<Vec3> {
+    let rest_model = sampling::rest_model_poses(skeleton);
+    let contact = |joint: u16| -> Option<(Vec3, f32)> {
+        let at = model_matrices.get(joint as usize)?.w_axis.truncate();
+        let lift = at.y - rest_model.get(joint as usize)?.w_axis.y;
+        let t = ((lift - CONTACT_LOW) / (CONTACT_HIGH - CONTACT_LOW)).clamp(0.0, 1.0);
+        Some((at, 1.0 - t * t * (3.0 - 2.0 * t)))
+    };
+    let mut sum = Vec3::ZERO;
+    let mut total = 0.0;
+    for leg in &ik.legs {
+        let (toe, down) = leg.toe.and_then(contact).unwrap_or((Vec3::ZERO, 0.0));
+        let (heel, heel_down) = contact(leg.ankle)?;
+        let heel_down = heel_down * (1.0 - down);
+        sum += toe * down + heel * heel_down;
+        total += down + heel_down;
+    }
+    (total > 1e-3).then(|| sum / total)
+}
+
 /// Clamped shortest-arc rotation from `up` to `normal`, up to `max_angle`.
 fn clamped_slope_rotation(up: Vec3, normal: Vec3, max_angle: f32) -> (Quat, f32) {
     let angle = up.angle_between(normal);
@@ -895,6 +931,31 @@ mod tests {
             ankle: 8,
             toe: Some(9),
         }
+    }
+
+    /// The figure stands on the toe that's down, on a heel with its toe
+    /// up, between two feet both down, and on nothing with both up.
+    #[test]
+    fn the_planted_point_is_the_foot_thats_down() {
+        let skeleton = biped_skeleton(0.02);
+        let ik = FootIk::new(1, vec![left_leg(), right_leg()]);
+        let standing = sampling::rest_model_poses(&skeleton);
+        let lifted = |joints: &[usize]| {
+            let mut pose = standing.clone();
+            for &j in joints {
+                pose[j].w_axis.y += 0.1;
+            }
+            planted_point(&skeleton, &pose, &ik)
+        };
+        let near = |p: Option<Vec3>, x: f32, z: f32| {
+            let p = p.unwrap();
+            assert!((p.x - x).abs() < 1e-5 && (p.z - z).abs() < 1e-5, "{p}");
+        };
+        near(lifted(&[]), 0.0, 0.14);
+        near(lifted(&[8, 9]), 0.10, 0.14);
+        near(lifted(&[4, 5]), -0.10, 0.14);
+        near(lifted(&[5, 8, 9]), 0.10, 0.0);
+        assert_eq!(lifted(&[4, 5, 8, 9]), None);
     }
 
     #[test]

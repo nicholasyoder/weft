@@ -6,7 +6,7 @@ A hiker at the bottom of a footpath up a wooded hillside, on a bright, partly cl
 
 | Key | Action |
 |---|---|
-| Mouse, or the arrow keys | Turn the camera round the hiker |
+| Mouse, or the arrow keys | Turn the camera round the hiker, who turns to it standing still |
 | Mouse wheel | Bring the camera closer or take it farther |
 | W A S D | Walk, relative to the camera; the hiker turns to face the way they go |
 | Shift | Run, whichever way |

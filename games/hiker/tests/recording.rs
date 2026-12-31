@@ -17,7 +17,7 @@ use engine_anim::{Animator, RootMotion};
 use engine_cli::recording::Recording;
 use engine_controller::{Gait, Locomotion, ThirdPerson, ThirdPersonCamera};
 use engine_core::sim::Sim;
-use engine_core::{JointPalette, SceneName, Transform};
+use engine_core::{JointPalette, MouseDelta, SceneName, Transform};
 use glam::{Mat4, Quat, Vec3};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -25,6 +25,7 @@ const RECORDING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/recordings/walk.to
 /// The ticks the mouse turns the camera (100-129) and the hiker comes
 /// round after it.
 const TURNING: std::ops::Range<u64> = 100..170;
+const TURN_TICKS: u64 = 30;
 const SKELETON: &str = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08";
 
 /// A store holding the ground's heightmap and the fixture's clips, made
@@ -140,27 +141,49 @@ fn turn(from: f32, to: f32) -> f32 {
     }
 }
 
-/// Start, walk, turn, stop: the gaits in order, the camera turned by the
-/// recording's 675 counts and the hiker turned after it, and how fast a
-/// planted toe slides, walking straight and in the turn.
-#[test]
-fn the_recorded_walk_starts_turns_and_stops_with_its_feet_planted() {
-    let recording = Recording::load(Path::new(RECORDING)).unwrap();
-    let inputs = recording.track();
-    let mut sim = build(&recording);
-    let joints = toe_joints();
-    let camera_yaw = the::<ThirdPersonCamera>(&sim).yaw;
-    let facing = the::<ThirdPerson>(&sim).facing;
+/// The recorded walk, played to the end of its stop.
+struct Walk {
+    sim: Sim,
+    gaits: Vec<Gait>,
+    /// The fastest a planted toe moved over the ground, m/s, and when:
+    /// outside [`TURNING`], and in it.
+    straight: (f32, u64),
+    turning: (f32, u64),
+    /// The model's heading just before the turn.
+    heading_before_turn: f32,
+    /// Where the body was when the stop began.
+    stop_from: Vec3,
+    /// The fastest the body moved over the ground in the turn, m/s.
+    fastest: f32,
+}
 
+/// Plays the recording with its mouse motion scaled by `sharper` (at 2
+/// the 44.6° turn is 89°, over the same half second) and held on for
+/// `longer` ticks. A toe is planted
+/// when it's down this tick and the two before.
+fn play(recording: &Recording, sharper: f32, longer: u64) -> Walk {
+    let inputs = recording.track();
+    let mut sim = build(recording);
+    let joints = toe_joints();
     let mut gaits = vec![];
     let mut before: Vec<Vec<(Vec3, f32)>> = Vec::new();
-    // The fastest a planted toe moved, m/s, and when: turning, and not.
     let (mut straight, mut turning) = ((0.0f32, 0), (0.0f32, 0));
     let mut heading_before_turn = None;
     let mut stop_from = None;
+    let mut fastest = 0.0f32;
     while sim.tick < recording.ticks {
         let tick = sim.tick;
-        sim.resources.insert(inputs.input(tick));
+        let mut input = inputs.input(tick);
+        let mouse = match TURNING.start + TURN_TICKS {
+            end if (end..end + longer).contains(&tick) => inputs.input(end - 1).mouse_delta(),
+            _ => input.mouse_delta(),
+        };
+        input.set_mouse_delta(MouseDelta {
+            dx: mouse.dx * sharper,
+            dy: mouse.dy * sharper,
+        });
+        sim.resources.insert(input);
+        let from = body(&sim);
         sim.step().unwrap();
         let gait = the::<Locomotion>(&sim).gait;
         if gaits.last() != Some(&gait) {
@@ -172,9 +195,11 @@ fn the_recorded_walk_starts_turns_and_stops_with_its_feet_planted() {
         if tick == 99 {
             heading_before_turn = Some(heading(model(&sim).0.rotation));
         }
+        if TURNING.contains(&tick) {
+            fastest = fastest.max((body(&sim) - from).with_y(0.0).length() * 60.0);
+        }
         let now = toes(&sim, &joints);
         if let [last, earlier] = before.as_slice() {
-            // Down this tick and the two before: planted.
             for i in 0..2 {
                 let ((p, h), (q, was), (_, first)) = (now[i], last[i], earlier[i]);
                 if h < 0.009 && was < 0.009 && first < 0.009 {
@@ -197,59 +222,109 @@ fn the_recorded_walk_starts_turns_and_stops_with_its_feet_planted() {
             break;
         }
     }
-    assert_eq!(
+    eprintln!(
+        "x{sharper} +{longer}: straight {straight:?}, turning {turning:?}, fastest {fastest}"
+    );
+    Walk {
+        sim,
         gaits,
+        straight,
+        turning,
+        heading_before_turn: heading_before_turn.unwrap(),
+        stop_from: stop_from.unwrap(),
+        fastest,
+    }
+}
+
+/// Start, walk, turn, stop: the gaits in order, the camera turned by the
+/// recording's 675 counts and the hiker turned after it, and how fast a
+/// planted toe slides, walking straight and in the turn.
+#[test]
+fn the_recorded_walk_starts_turns_and_stops_with_its_feet_planted() {
+    let recording = Recording::load(Path::new(RECORDING)).unwrap();
+    let start = build(&recording);
+    let camera_yaw = the::<ThirdPersonCamera>(&start).yaw;
+    let facing = the::<ThirdPerson>(&start).facing;
+    let walk = play(&recording, 1.0, 0);
+    let sim = &walk.sim;
+    assert_eq!(
+        walk.gaits,
         [Gait::WalkStart, Gait::Walk, Gait::WalkStop],
         "start, walk (through the turn), stop"
     );
     // Starting, walking straight and stopping, a planted toe moves no
     // faster than the clips roll it (0.25 m/s measured).
+    let (straight, tick) = walk.straight;
     assert!(
-        straight.0 < 0.3,
-        "a planted toe slid at {} m/s at tick {}",
-        straight.0,
-        straight.1
+        straight < 0.3,
+        "a planted toe slid at {straight} m/s at tick {tick}"
     );
-    // Turning while walking, the model is spun about its origin at the
-    // body's turn rate with a foot down, which swings that foot round:
-    // 0.41 m/s measured (hiker P21). Pinned so it can only get better.
+    // Nor turning while walking: the body goes round the foot it stands
+    // on (ADR-0096, hiker P21), 0.21 m/s measured. Spun about its own
+    // origin it swung that foot round at 0.41.
+    let (turning, tick) = walk.turning;
     assert!(
-        turning.0 < 0.48,
-        "a planted toe slid at {} m/s at tick {} in the turn",
-        turning.0,
-        turning.1
+        turning < 0.27,
+        "a planted toe slid at {turning} m/s at tick {tick} in the turn"
     );
 
     // The camera turned left by exactly the recording's motion: 30 ticks
     // of -22.5 counts at 0.066° a count.
-    let turned = the::<ThirdPersonCamera>(&sim).yaw - camera_yaw;
+    let turned = the::<ThirdPersonCamera>(sim).yaw - camera_yaw;
     let want = 675.0 * 0.022_f32.to_radians() * 3.0;
     assert!((turned - want).abs() < 1e-4, "camera turned {turned}");
     // And the hiker after it: facing the camera's new way, 45° left of
     // where it walked before the turn.
-    let facing_turn = turn(facing, the::<ThirdPerson>(&sim).facing);
+    let facing_turn = turn(facing, the::<ThirdPerson>(sim).facing);
     assert!(
         (facing_turn - want).abs() < 0.02,
         "body turned {facing_turn}"
     );
-    let walked = turn(
-        heading_before_turn.unwrap(),
-        heading(model(&sim).0.rotation),
-    );
+    let walked = turn(walk.heading_before_turn, heading(model(sim).0.rotation));
     assert!((walked - want).abs() < 0.05, "model turned {walked}");
 
     // The stop carried it on from where it began in step, and it ends at
     // rest.
-    let stopped = (body(&sim) - stop_from.unwrap()).with_y(0.0).length();
+    let stopped = (body(sim) - walk.stop_from).with_y(0.0).length();
     assert!(
         (0.3..1.4).contains(&stopped),
         "the stop covered {stopped} m"
     );
-    let motion = the::<RootMotion>(&sim);
+    let motion = the::<RootMotion>(sim);
     assert!(
         motion.translation.length() < 1e-3,
         "still moving: {motion:?}"
     );
+}
+
+/// Sharper turns, either way: 89° over a second and in half of one, a
+/// planted toe sliding at most 0.29 m/s where spinning about the origin
+/// swung it at 0.41-0.47 and 0.74-0.78. The body is moved round its foot
+/// without a lurch: 1.90 m/s at most, 1.69 before.
+#[test]
+fn a_sharper_turn_still_plants_its_feet() {
+    let recording = Recording::load(Path::new(RECORDING)).unwrap();
+    std::thread::scope(|threads| {
+        for (sharper, longer) in [(1.0, 30), (-1.0, 30), (2.0, 0), (-2.0, 0)] {
+            let recording = &recording;
+            threads.spawn(move || {
+                let walk = play(recording, sharper, longer);
+                let (turning, tick) = walk.turning;
+                assert!(
+                    turning < 0.33,
+                    "x{sharper} +{longer}: a planted toe slid at {turning} m/s at tick {tick}"
+                );
+                assert!(walk.fastest < 2.1, "the body went {} m/s", walk.fastest);
+                let turned = turn(
+                    walk.heading_before_turn,
+                    heading(model(&walk.sim).0.rotation),
+                );
+                let want =
+                    sharper * 675.0 * (30 + longer) as f32 / 30.0 * 0.022_f32.to_radians() * 3.0;
+                assert!((turned - want).abs() < 0.05, "turned {turned}, not {want}");
+            });
+        }
+    });
 }
 
 /// The CLI and MCP take the same recording: `hiker test --recording`

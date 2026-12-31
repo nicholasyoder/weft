@@ -98,6 +98,13 @@ run_start = "run_start"
 run_stop = "run_stop"
 walk_stop_in_step = 0.55
 run_stop_in_step = 0.05
+# Standing, looking more than 60 degrees (the default threshold) off the
+# way the hiker faces turns them there on the spot, by these clips' own
+# steps (ADR-0096).
+turn_left_90 = "turn_left_90"
+turn_right_90 = "turn_right_90"
+turn_left_180 = "turn_left_180"
+turn_right_180 = "turn_right_180"
 # Analytical 2-bone foot IK on terrain (hiker P5, ADR-0095): pelvis is
 # Bip01 Pelvis (1), left leg is Thigh/Calf/Foot/Toe0 (3/6/9/12), right
 # leg is 4/7/10/13. The instance below names its physics capsule (`body`).

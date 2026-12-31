@@ -500,3 +500,91 @@ fn root_motion_mistakes_fail_loudly() {
     assert_eq!(error["code"], "ANIMATION_NO_ROOT_MOTION", "{error}");
     assert_eq!(error["context"]["entity"], "arm");
 }
+
+/// Turning on the spot (ADR-0096) through the `engine` binary: a figure
+/// standing 90 degrees off the camera's yaw is turned there by its clip,
+/// the dump carries the scene's fields, and mistakes fail in the envelope.
+#[test]
+fn a_standing_figure_turns_on_the_spot_by_its_clip() {
+    let dir = scratch_dir("turning");
+    let json = import(&dir);
+    let scene = |mode: &str, locomotion: &str, yaw: f32| {
+        scene(
+            &json,
+            "{}",
+            &format!("root_motion = \"{mode}\""),
+            &format!(
+                "[entity.components.Locomotion]\nidle = \"still\"\nrun = \"fast\"\n{locomotion}\n\n\
+                 [[entity]]\nname = \"floor\"\ncomponents.Transform = {{}}\n\
+                 components.RigidBody = {{ body_type = \"fixed\" }}\n\
+                 components.Collider = {{ shape = {{ kind = \"half_space\" }} }}\n\n\
+                 [[entity]]\nname = \"player\"\ncomponents.Transform = {{ position = [0.0, 0.92, 0.0] }}\n\
+                 components.RigidBody = {{ body_type = \"kinematic_position_based\" }}\n\
+                 components.Collider = {{ shape = {{ kind = \"capsule\", half_height = 0.6, radius = 0.3 }} }}\n\
+                 components.ThirdPerson = {{ model = \"walker\" }}\n\n\
+                 [[entity]]\nname = \"camera\"\ncomponents.Transform = {{}}\n\
+                 components.Camera = {{ target = [0.0, 0.0, -1.0] }}\n\
+                 components.ThirdPersonCamera = {{ yaw = {yaw:?} }}\n\n\
+                 [[system]]\nname = \"third_person\"\n[[system]]\nname = \"physics\"\n\
+                 [[system]]\nname = \"animation\"\n"
+            ),
+        )
+        // The set has no idle: the walk stands in, moving nothing (no
+        // MovedBy).
+        .replace("clip = \"walk\"", "clip = \"still\"\nspeed = 1.0")
+        .replace(
+            "[entity.components.Animator.clips]\n",
+            &format!("[entity.components.Animator.clips]\nstill = {}\n", json["clips"][0]["hash"]),
+        )
+    };
+    let turning = "turn_left_90 = \"turn\"\nturn_threshold = 0.5\nturn_delay = 0.1";
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let text = scene("controller", turning, quarter);
+
+    let mid = inspect(&dir, &text, 30);
+    let locomotion = &named(&mid, "walker")["Locomotion"];
+    assert_eq!(locomotion["gait"], "turn_left_90", "{locomotion}");
+    assert_eq!(locomotion["turn_left_90"], "turn");
+    assert_eq!(locomotion["turn_threshold"], 0.5);
+    assert!(locomotion.get("turn_right_90").is_none(), "{locomotion}");
+    let end = inspect(&dir, &text, 90);
+    assert_eq!(named(&end, "walker")["Locomotion"]["gait"], "idle");
+    let facing = named(&end, "player")["ThirdPerson"]["facing"]
+        .as_f64()
+        .unwrap();
+    assert!((facing - f64::from(quarter)).abs() < 0.01, "{facing}");
+    let test = ok_json(run(&dir, "test", &text, 90));
+    assert_eq!(test["status"], "pass", "{test}");
+
+    for (scene, code, entity) in [
+        (
+            scene("off", turning, quarter),
+            "CONTROLLER_TURN_CLIP",
+            "walker",
+        ),
+        (
+            scene("controller", "turn_right_90 = \"turn\"", -quarter),
+            "CONTROLLER_TURN_CLIP",
+            "walker",
+        ),
+        (
+            scene("controller", "turn_left_90 = \"spin\"", 0.0),
+            "ANIMATION_UNKNOWN_CLIP",
+            "walker",
+        ),
+        (
+            scene("controller", "turn_threshold = 4.0", 0.0),
+            "SCENE_COMPONENT_ERROR",
+            "walker",
+        ),
+        (
+            scene("controller", "turn_left_45 = \"turn\"", 0.0),
+            "SCENE_COMPONENT_ERROR",
+            "walker",
+        ),
+    ] {
+        let error = error_of(&run(&dir, "inspect", &scene, 30));
+        assert_eq!(error["code"], code, "{error}");
+        assert_eq!(error["context"]["entity"], entity, "{error}");
+    }
+}

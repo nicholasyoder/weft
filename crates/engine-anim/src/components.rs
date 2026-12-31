@@ -155,11 +155,37 @@ impl RootMotionMode {
 /// turns +Z toward +X). With `root_motion = "transform"` it's already
 /// applied; with `"controller"` it's for a body's controller to move by
 /// on the next tick (see [`MovedBy`]). Its velocity is `translation / dt`.
+///
+/// `pivot` is what the figure stands on (ADR-0096), with `"controller"`
+/// and a [`crate::FootIk`] naming its feet: where the planted foot is
+/// drawn, over the ground from where `translation` takes the entity's
+/// origin, in world axes (y is 0). A controller turning the figure by
+/// more than `turn` turns it about there, so the foot stays put. Left out
+/// with no foot down, or no `FootIk`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RootMotion {
     pub translation: glam::Vec3,
     pub turn: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<glam::Vec3>,
+}
+
+impl RootMotion {
+    /// How far the entity's origin moves over the ground when the figure
+    /// is turned by `angle` (radians about up) about its [`pivot`]
+    /// (ADR-0096), on top of `translation`; `offset` is that origin from
+    /// the point the caller moves and turns about (a body's centre, its
+    /// model being offset from it). Zero without a pivot.
+    ///
+    /// [`pivot`]: RootMotion::pivot
+    pub fn pivoted(&self, angle: f32, offset: glam::Vec3) -> glam::Vec3 {
+        let Some(pivot) = self.pivot else {
+            return glam::Vec3::ZERO;
+        };
+        let from = (offset + pivot).with_y(0.0);
+        from - glam::Quat::from_rotation_y(angle) * from
+    }
 }
 
 /// A body moved by another entity's clips (ADR-0088): its controller
