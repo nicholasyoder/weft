@@ -5,12 +5,15 @@
 //! shape-casting. Not re-exported through `rapier3d::prelude`, hence its
 //! own `use` below.
 
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
 use rapier3d::control::{
-    CharacterAutostep, CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
+    CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
 };
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude as rp;
+use serde::{Deserialize, Serialize};
 
 use crate::error::PhysicsError;
 use crate::system::PhysicsState;
@@ -23,32 +26,64 @@ pub struct CharacterMoveResult {
     pub grounded: bool,
 }
 
-/// Per-call tuning for `PhysicsState::move_character_with`, in engine
-/// terms (metres, radians) rather than rapier's. `Default` is exactly what
-/// `move_character` uses: rapier's own defaults, with no stepping.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Physics tuning for a kinematic character body (`PhysicsState::move_character`,
+/// ADR-0036, ADR-0094): step height and slope limits, stored as a component on
+/// the body entity alongside `RigidBody` and `Collider`.
+///
+/// Optional on a character body: a body without `CharacterSettings` moves with
+/// `CharacterSettings::default()` (no step-up, 45° slope limits). Any system
+/// or script can edit it live and `physics_sync` / `physics_step` picks up the
+/// new values before the next `move_character` (ADR-0080).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "CharacterSettingsFields")]
 pub struct CharacterSettings {
-    /// The tallest ledge the character steps up onto on its own, in
-    /// metres, measured from the bottom of its shape. `None` (the
-    /// default) never steps: a capsule still rides up over anything low
-    /// enough for its rounded bottom to treat as a climbable slope.
-    /// Rapier's autostep is reliable on a straight ledge, but a capsule
-    /// sliding past a box's vertical corner can be lifted part of a step
-    /// (up to ~11 cm in the campsite, P24), so turn it on with care.
-    pub step_height: Option<f32>,
-    /// The steepest slope the character can walk up, in radians from
-    /// horizontal. Default π/4.
+    /// Tallest ledge, in metres, the character steps up onto on its own,
+    /// measured from the bottom of its shape. `0.0` (the default) disables
+    /// step-up: a capsule still rides up over bumps low enough for its
+    /// rounded bottom to treat as a climbable slope.
+    pub step_height: f32,
+    /// Steepest slope the character can walk up, in radians from horizontal,
+    /// in `[0, π/2)`. Default `π/4` (45°).
     pub max_slope_climb: f32,
     /// Slopes steeper than this slide the character down, in radians from
-    /// horizontal. Default π/4.
+    /// horizontal, in `[0, π/2)`. Default `π/4` (45°).
     pub min_slope_slide: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterSettingsFields {
+    #[serde(default)]
+    step_height: f32,
+    #[serde(default = "default_slope_angle")]
+    max_slope_climb: f32,
+    #[serde(default = "default_slope_angle")]
+    min_slope_slide: f32,
+}
+
+fn default_slope_angle() -> f32 {
+    FRAC_PI_4
+}
+
+impl TryFrom<CharacterSettingsFields> for CharacterSettings {
+    type Error = String;
+
+    fn try_from(f: CharacterSettingsFields) -> Result<Self, String> {
+        let settings = Self {
+            step_height: f.step_height,
+            max_slope_climb: f.max_slope_climb,
+            min_slope_slide: f.min_slope_slide,
+        };
+        settings.validate()?;
+        Ok(settings)
+    }
 }
 
 impl Default for CharacterSettings {
     fn default() -> Self {
         let rapier = KinematicCharacterController::default();
         Self {
-            step_height: None,
+            step_height: 0.0,
             max_slope_climb: rapier.max_slope_climb_angle,
             min_slope_slide: rapier.min_slope_slide_angle,
         }
@@ -56,17 +91,254 @@ impl Default for CharacterSettings {
 }
 
 impl CharacterSettings {
+    /// Checks that `step_height` is finite and non-negative, and both slope
+    /// angles are finite and in `[0, π/2)`.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.step_height.is_finite() && self.step_height >= 0.0) {
+            return Err(format!(
+                "CharacterSettings step_height must be a finite, non-negative number of meters (got {})",
+                self.step_height
+            ));
+        }
+        for (name, value) in [
+            ("max_slope_climb", self.max_slope_climb),
+            ("min_slope_slide", self.min_slope_slide),
+        ] {
+            if !(value.is_finite() && (0.0..FRAC_PI_2).contains(&value)) {
+                return Err(format!(
+                    "CharacterSettings {name} must be a finite angle in [0, pi/2) radians (got {value})"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Builds rapier's controller with `autostep: None`: step-up is handled by
+    /// [`try_step_up`] instead of rapier's `handle_stairs`, which lifts and
+    /// pushes a capsule into a box when sliding past its corner (campsite P24).
     fn controller(&self) -> KinematicCharacterController {
         KinematicCharacterController {
-            autostep: self.step_height.map(|height| CharacterAutostep {
-                max_height: CharacterLength::Absolute(height),
-                ..CharacterAutostep::default()
-            }),
+            autostep: None,
             max_slope_climb_angle: self.max_slope_climb,
             min_slope_slide_angle: self.min_slope_slide,
             ..KinematicCharacterController::default()
         }
     }
+}
+
+/// The skin distance rapier's character controller maintains around `shape`.
+fn controller_skin(controller: &KinematicCharacterController, shape: &dyn rp::Shape) -> f32 {
+    let height = shape
+        .compute_local_aabb()
+        .extents()
+        .dot(controller.up.abs());
+    match controller.offset {
+        CharacterLength::Relative(x) => x * height,
+        CharacterLength::Absolute(x) => x,
+    }
+}
+
+/// Half the shape's horizontal footprint across the plane perpendicular to
+/// `up` (e.g. a capsule's radius): how far ahead a step probe looks to verify
+/// a walkable landing surface when a rounded bottom touches a ledge edge.
+fn shape_horizontal_radius(shape: &dyn rp::Shape, up: glam::Vec3) -> f32 {
+    let extents = shape.compute_local_aabb().extents();
+    let up_extent = extents.dot(up.abs());
+    let horiz = extents - up.abs() * up_extent;
+    0.5 * horiz.x.max(horiz.z).max(horiz.y)
+}
+
+/// Corner-safe step-up pass (campsite P24, ADR-0094).
+///
+/// Runs only when `settings.step_height` is enabled, the character asks for a
+/// horizontal move (not rising in a jump), and `plain` (rapier's controller
+/// with `autostep: None`) was obstructed horizontally. Every motion is a real
+/// swept query (Lift -> Slide -> Settle -> Walkable-landing check), so it
+/// never teleports into geometry and never lifts at tall walls or box corners.
+#[allow(clippy::too_many_arguments)]
+fn try_step_up(
+    dt: f32,
+    controller: &KinematicCharacterController,
+    settings: &CharacterSettings,
+    queries: &rp::QueryPipeline,
+    shape: &dyn rp::Shape,
+    shape_pos: &rp::Pose,
+    desired_translation: glam::Vec3,
+    plain: &EffectiveCharacterMovement,
+) -> Option<EffectiveCharacterMovement> {
+    let max_step = settings.step_height;
+    if max_step <= 0.0 {
+        return None;
+    }
+    let up = controller.up;
+    let desired_vert = desired_translation.dot(up);
+    if desired_vert > 1e-4 {
+        return None;
+    }
+    let desired_horiz = desired_translation - up * desired_vert;
+    let horiz_dist = desired_horiz.length();
+    if horiz_dist <= 1e-4 {
+        return None;
+    }
+    let horiz_dir = desired_horiz / horiz_dist;
+
+    let plain_horiz = plain.translation - up * plain.translation.dot(up);
+    let plain_progress = plain_horiz.dot(horiz_dir);
+    if plain_progress >= horiz_dist - 1e-4 {
+        return None;
+    }
+
+    let skin = controller_skin(controller, shape);
+    // Must be grounded, or within one step height of a support (e.g. midway
+    // through smoothly arcing onto a ledge's front edge).
+    let near_support = plain.grounded
+        || queries
+            .cast_shape(
+                shape_pos,
+                -up,
+                shape,
+                ShapeCastOptions {
+                    target_distance: skin,
+                    stop_at_penetration: false,
+                    max_time_of_impact: max_step + GROUND_PREDICTION,
+                    compute_impact_geometry_on_penetration: true,
+                },
+            )
+            .is_some();
+    if !near_support {
+        return None;
+    }
+
+    // 1. Lift straight up by at most `max_step`.
+    let lift = queries
+        .cast_shape(
+            shape_pos,
+            up,
+            shape,
+            ShapeCastOptions {
+                target_distance: skin,
+                stop_at_penetration: false,
+                max_time_of_impact: max_step,
+                compute_impact_geometry_on_penetration: true,
+            },
+        )
+        .map_or(max_step, |(_, hit)| hit.time_of_impact);
+    if lift <= 1e-4 {
+        return None;
+    }
+    let raised_pos = rp::Pose::from_parts(shape_pos.translation + up * lift, shape_pos.rotation);
+
+    // 2. Slide horizontally from the lifted pose without snapping down or
+    //    climbing extra slopes: any real step (`height <= max_step`) is
+    //    already below the lifted shape, so climbing further here would let a
+    //    rounded capsule bottom mount an obstacle taller than `step_height`.
+    let mut slide_controller = *controller;
+    slide_controller.snap_to_ground = None;
+    slide_controller.max_slope_climb_angle = 0.0;
+    let across =
+        slide_controller.move_shape(dt, queries, shape, &raised_pos, desired_horiz, |_| {});
+    let step_horiz = across.translation - up * across.translation.dot(up);
+    let step_progress = step_horiz.dot(horiz_dir);
+    // Tall walls and tall box corners block identically at `raised_pos`, so
+    // the lifted move makes no more progress than `plain` and stops here.
+    if step_progress <= plain_progress + 1e-4 {
+        return None;
+    }
+
+    // 3. Settle straight down onto the surface beneath the shifted pose.
+    let top_pos = rp::Pose::from_parts(
+        raised_pos.translation + across.translation,
+        shape_pos.rotation,
+    );
+    let drop_budget =
+        lift + across.translation.dot(up).max(0.0) + (-desired_vert).max(0.0) + GROUND_PREDICTION;
+    let (_, land_hit) = queries.cast_shape(
+        &top_pos,
+        -up,
+        shape,
+        ShapeCastOptions {
+            target_distance: skin,
+            stop_at_penetration: false,
+            max_time_of_impact: drop_budget,
+            compute_impact_geometry_on_penetration: true,
+        },
+    )?;
+
+    let total_translation = up * (lift - land_hit.time_of_impact) + across.translation;
+    let net_rise = total_translation.dot(up);
+    let half_up = 0.5 * shape.compute_local_aabb().extents().dot(up.abs());
+    let start_bottom = shape_pos.translation.dot(up) - half_up - skin;
+    let contact_height = land_hit.witness1.dot(up) - start_bottom;
+    // Never step higher than `step_height`, measured both by body rise and by
+    // the actual world contact height on the obstacle (so a rounded capsule
+    // bottom touching the upper corner of a 28.9 cm stone under a 25 cm step
+    // is rejected even when the capsule centre has only risen partway).
+    if net_rise > max_step + 1e-3 || contact_height > max_step + 1e-3 {
+        return None;
+    }
+    let landed_pos = rp::Pose::from_parts(
+        shape_pos.translation + total_translation,
+        shape_pos.rotation,
+    );
+    if queries.intersect_shape(landed_pos, shape).next().is_some() {
+        return None;
+    }
+
+    // 4. Verify the step clears an actual walkable landing within `max_step`.
+    //    When the capsule rises (`net_rise > 1e-3`) or its rounded bottom
+    //    rests on a steep ledge edge (`land_angle > max_slope_climb`), probe
+    //    ahead from `raised_pos` by the shape's horizontal radius so the
+    //    bottom centre reaches past the riser: any obstacle taller than
+    //    `max_step` (even by a centimetre, like campsite's 28.9 cm stone
+    //    under a 25 cm step) blocks this cast, while a real step (`<= max_step`)
+    //    clears it and lands on a walkable surface (`<= max_slope_climb`).
+    let land_angle = land_hit.normal1.angle_between(up);
+    if net_rise > 1e-3 || land_angle > settings.max_slope_climb {
+        let lookahead = shape_horizontal_radius(shape, up) + skin;
+        if queries
+            .cast_shape(
+                &raised_pos,
+                horiz_dir,
+                shape,
+                ShapeCastOptions {
+                    target_distance: skin,
+                    stop_at_penetration: false,
+                    max_time_of_impact: lookahead,
+                    compute_impact_geometry_on_penetration: true,
+                },
+            )
+            .is_some()
+        {
+            return None;
+        }
+        let probe_pos = rp::Pose::from_parts(
+            raised_pos.translation + horiz_dir * lookahead,
+            shape_pos.rotation,
+        );
+        let (_, probe_hit) = queries.cast_shape(
+            &probe_pos,
+            -up,
+            shape,
+            ShapeCastOptions {
+                target_distance: skin,
+                stop_at_penetration: false,
+                max_time_of_impact: lift + GROUND_PREDICTION,
+                compute_impact_geometry_on_penetration: true,
+            },
+        )?;
+        if probe_hit.normal1.angle_between(up) > settings.max_slope_climb {
+            return None;
+        }
+        if lift - probe_hit.time_of_impact > max_step + 1e-3 {
+            return None;
+        }
+    }
+
+    Some(EffectiveCharacterMovement {
+        translation: total_translation,
+        grounded: true,
+        is_sliding_down_slope: false,
+    })
 }
 
 /// How far past rapier's skin a character still counts as resting on the
@@ -154,22 +426,23 @@ fn rests_on_ground(
 }
 
 impl PhysicsState {
-    /// `move_character_with` with `CharacterSettings::default()`.
-    pub fn move_character(
-        &mut self,
-        entity: hecs::Entity,
-        desired_translation: glam::Vec3,
-    ) -> Result<CharacterMoveResult, PhysicsError> {
-        self.move_character_with(entity, desired_translation, &CharacterSettings::default())
+    /// The effective [`CharacterSettings`] synced for `entity`, or
+    /// [`CharacterSettings::default`] if the body carries none (ADR-0094).
+    pub fn character_settings(&self, entity: hecs::Entity) -> CharacterSettings {
+        self.character_settings
+            .get(&entity)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Resolves `entity`'s desired movement against the world using rapier's
-    /// kinematic character controller (wall sliding, step handling, ground
-    /// snapping), tuned by `settings` (step height and slope limits; the
-    /// rest is rapier's default), then drives the entity's body to
-    /// the resulting pose via `set_next_kinematic_translation` — the same
-    /// mechanism `set_kinematic_translation` uses, so `physics_step`'s pose
-    /// write-back needs no changes to pick it up next tick.
+    /// kinematic character controller (wall sliding, slope handling, ground
+    /// snapping) plus the corner-safe step-up pass (ADR-0094), tuned by the
+    /// [`CharacterSettings`] component on `entity` (or
+    /// `CharacterSettings::default()` if absent), then drives the entity's
+    /// body to the resulting pose via `set_next_kinematic_translation` — the
+    /// same mechanism `set_kinematic_translation` uses, so `physics_step`'s
+    /// pose write-back needs no changes to pick it up next tick.
     ///
     /// Fails (ADR-0080) with `PHYSICS_UNKNOWN_BODY` if `entity` has no
     /// registered body, `PHYSICS_BODY_NOT_KINEMATIC` if its body isn't
@@ -197,15 +470,15 @@ impl PhysicsState {
     /// surface; it can leak through by part or all of the move. Spawning
     /// with even a small real gap (letting the character fall and settle on
     /// its own, the normal case for anything under gravity) sidesteps it.
-    pub fn move_character_with(
+    pub fn move_character(
         &mut self,
         entity: hecs::Entity,
         desired_translation: glam::Vec3,
-        settings: &CharacterSettings,
     ) -> Result<CharacterMoveResult, PhysicsError> {
         let (body_handle, collider_handle) = self.kinematic_body(entity)?;
         self.stage(entity, true, false)?;
         let dt = self.world.integration_parameters.dt;
+        let settings = self.character_settings(entity);
 
         let (next_translation, move_result) = {
             let body = &self.world.bodies[body_handle];
@@ -251,14 +524,39 @@ impl PhysicsState {
                     is_sliding_down_slope: false,
                 }
             } else {
-                controller.move_shape(
+                let desired_horiz =
+                    desired_translation - controller.up * desired_translation.dot(controller.up);
+                let mut hit_steep_obstacle = false;
+                let plain = controller.move_shape(
                     dt,
                     &query_pipeline,
                     shape,
                     &shape_pos,
                     desired_translation,
-                    |_| {},
-                )
+                    |collision| {
+                        let normal = collision.hit.normal1;
+                        if normal.angle_between(controller.up) > settings.max_slope_climb
+                            && normal.dot(desired_horiz) < 0.0
+                        {
+                            hit_steep_obstacle = true;
+                        }
+                    },
+                );
+                if hit_steep_obstacle {
+                    try_step_up(
+                        dt,
+                        &controller,
+                        &settings,
+                        &query_pipeline,
+                        shape,
+                        &shape_pos,
+                        desired_translation,
+                        &plain,
+                    )
+                    .unwrap_or(plain)
+                } else {
+                    plain
+                }
             };
 
             (
@@ -279,7 +577,7 @@ impl PhysicsState {
     /// it, the same as `set_next_kinematic_translation` already does for
     /// movement. Writing the body's `Transform.rotation` does the same
     /// (ADR-0059), but not both in one tick: that fails the step with
-    /// `PHYSICS_POSE_CONFLICT`. Fails like `move_character_with` for an
+    /// `PHYSICS_POSE_CONFLICT`. Fails like `move_character` for an
     /// entity without a kinematic body or a second rotation in a tick
     /// (ADR-0080).
     pub fn set_character_rotation(
@@ -455,7 +753,7 @@ mod tests {
     }
 
     /// Walks a settled character toward +X for two seconds at 1.5 m/s
-    /// under `settings` and returns where it ends up.
+    /// under `settings` (attached to the body) and returns where it ends up.
     fn walk_at_ledge(height: f32, settings: CharacterSettings) -> Vec3 {
         let mut sim = Sim::new(0, 1.0 / 60.0);
         sim.scheduler_mut()
@@ -463,25 +761,16 @@ mod tests {
         spawn_floor(&mut sim);
         spawn_ledge(&mut sim, height);
         let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+        sim.world.insert_one(character, settings).unwrap();
         sim.step().unwrap();
         for _ in 0..30 {
-            sim.resources
-                .get_mut::<PhysicsState>()
-                .unwrap()
-                .move_character_with(character, Vec3::new(0.0, -0.05, 0.0), &settings)
-                .unwrap();
+            move_once(&mut sim, character, Vec3::new(0.0, -0.05, 0.0));
             sim.step().unwrap();
         }
         // A grounded character asks for one tick of gravity, g·dt² down,
-        // with its horizontal move. A much larger downward request cancels
-        // the step: rapier takes the step height back out of what's left
-        // to move vertically, so a fast fall lands it back on the floor.
+        // with its horizontal move.
         for _ in 0..120 {
-            sim.resources
-                .get_mut::<PhysicsState>()
-                .unwrap()
-                .move_character_with(character, Vec3::new(0.025, -0.0027, 0.0), &settings)
-                .unwrap();
+            move_once(&mut sim, character, Vec3::new(0.025, -0.0027, 0.0));
             sim.step().unwrap();
         }
         let position = sim.world.get::<&Transform>(character).unwrap().position;
@@ -556,7 +845,7 @@ mod tests {
     #[test]
     fn step_height_steps_onto_low_ledges_only() {
         let stepping = CharacterSettings {
-            step_height: Some(0.25),
+            step_height: 0.25,
             ..CharacterSettings::default()
         };
 
@@ -1120,5 +1409,317 @@ mod tests {
         let below = comes_to_rest_exactly(&mut sim, &mut body);
         assert!(below.x > 4.6 + 0.3, "{below}");
         assert!((below.y - (0.1 + 0.8 + 0.016)).abs() < 1e-3, "{below}");
+    }
+
+    /// Regression test for campsite P24: jogging a capsule (step_height = 0.25)
+    /// past a box's vertical corner (both axis-aligned and rotated, tall and
+    /// just-too-tall like campsite's 28.9 cm stone_2) must neither lift the
+    /// capsule nor push it into the box.
+    #[test]
+    fn stepping_holds_at_box_corners_without_lift_or_penetration() {
+        let settings = CharacterSettings {
+            step_height: 0.25,
+            ..CharacterSettings::default()
+        };
+        // Cases: (name, box half_extents, box pos, box yaw_rad, start_xz, dir_xz)
+        let cases = [
+            // Axis-aligned tall box (1 m tall), capsule grazing its +Z corner.
+            (
+                "axis-aligned tall corner",
+                Vec3::new(0.6, 0.5, 0.6),
+                Vec3::new(0.0, 0.5, 0.0),
+                0.0_f32,
+                glam::Vec2::new(-1.5, 0.82),
+                glam::Vec2::new(1.0, 0.0),
+            ),
+            // Rotated tall boulder (campsite's boulder: 1.15 m tall, turned 60°).
+            (
+                "rotated tall boulder",
+                Vec3::new(0.6, 0.575, 1.15),
+                Vec3::new(0.0, 0.575, 0.0),
+                std::f32::consts::FRAC_PI_3,
+                glam::Vec2::new(-1.5, 2.5),
+                glam::Vec2::new(1.5, -2.5).normalize(),
+            ),
+            // Rotated stone_2 (campsite's 28.9 cm stone, taller than 25 cm step).
+            (
+                "rotated just-too-tall stone (28.9 cm)",
+                Vec3::new(0.3, 0.149, 0.59),
+                Vec3::new(0.0, 0.14, 0.0),
+                std::f32::consts::FRAC_PI_4,
+                glam::Vec2::new(0.0, -2.5),
+                glam::Vec2::new(0.0, 1.0),
+            ),
+            // Rotated stone_2 at full 29.8 cm height.
+            (
+                "rotated just-too-tall stone (29.8 cm)",
+                Vec3::new(0.3, 0.149, 0.59),
+                Vec3::new(0.0, 0.149, 0.0),
+                std::f32::consts::FRAC_PI_4,
+                glam::Vec2::new(0.0, -2.5),
+                glam::Vec2::new(0.0, 1.0),
+            ),
+        ];
+
+        for (label, half, box_pos, yaw, start_xz, dir_xz) in cases {
+            let mut sim = Sim::new(0, 1.0 / 60.0);
+            sim.scheduler_mut()
+                .add_system("physics", crate::system::physics_step);
+            sim.world.spawn((
+                RigidBody {
+                    body_type: BodyType::Fixed,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                Collider::new(ColliderShape::HalfSpace {}),
+                Transform::default(),
+            ));
+            let rot = glam::Quat::from_rotation_y(yaw);
+            sim.world.spawn((
+                RigidBody {
+                    body_type: BodyType::Fixed,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                Collider::new(ColliderShape::Box { half_extents: half }),
+                Transform {
+                    position: box_pos,
+                    rotation: rot,
+                    scale: Vec3::ONE,
+                },
+            ));
+            // Capsule: half_height = 0.6, radius = 0.3 (campsite/hiker player).
+            let character = sim.world.spawn((
+                RigidBody {
+                    body_type: BodyType::KinematicPositionBased,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                Collider::new(ColliderShape::Capsule {
+                    half_height: 0.6,
+                    radius: 0.3,
+                }),
+                settings,
+                Transform::from_position(Vec3::new(start_xz.x, 0.95, start_xz.y)),
+            ));
+            sim.step().unwrap();
+
+            // Settle on the half-space.
+            let mut vertical = 0.0_f32;
+            let dt = 1.0 / 60.0;
+            for _ in 0..30 {
+                vertical -= 9.81 * dt;
+                let res = move_once(&mut sim, character, Vec3::Y * vertical * dt);
+                if res.grounded && vertical < 0.0 {
+                    vertical = 0.0;
+                }
+                sim.step().unwrap();
+            }
+            let standing_y = sim.world.get::<&Transform>(character).unwrap().position.y;
+            let mut max_lift = 0.0_f32;
+            let mut min_clearance = f32::MAX;
+
+            // Jog at 3.5 m/s past/into the box corner for 3 seconds.
+            for _ in 0..180 {
+                vertical -= 9.81 * dt;
+                let desired = Vec3::new(dir_xz.x * 3.5 * dt, vertical * dt, dir_xz.y * 3.5 * dt);
+                let res = move_once(&mut sim, character, desired);
+                if res.grounded && vertical < 0.0 {
+                    vertical = 0.0;
+                }
+                sim.step().unwrap();
+                let p = sim.world.get::<&Transform>(character).unwrap().position;
+                max_lift = max_lift.max(p.y - standing_y);
+                // Distance from capsule axis (in XZ) to the box's XZ footprint.
+                let local = rot.inverse() * (p - box_pos);
+                let dx = (local.x.abs() - half.x).max(0.0);
+                let dz = (local.z.abs() - half.z).max(0.0);
+                let dist = (dx * dx + dz * dz).sqrt();
+                min_clearance = min_clearance.min(dist);
+            }
+            assert!(
+                max_lift < 0.02,
+                "{label}: lifted by {max_lift:.4} m above standing height {standing_y:.4}"
+            );
+            assert!(
+                min_clearance > 0.3 - 0.02,
+                "{label}: penetrated into box (clearance {min_clearance:.4} m < radius 0.3)"
+            );
+        }
+    }
+
+    /// Stairs (three consecutive 20 cm risers, 40 cm treads) and a narrow
+    /// 18 cm root/curb on flat ground are both traversed cleanly with
+    /// `step_height = 0.25`.
+    #[test]
+    fn stairs_and_narrow_roots_are_climbed_cleanly() {
+        // 1. Flight of three 20 cm steps (total +0.60 m).
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        for i in 0..3 {
+            let h = 0.2 * (i + 1) as f32;
+            let front_x = 0.6 + 0.4 * i as f32;
+            let back_x = 6.0;
+            let half_x = (back_x - front_x) / 2.0;
+            let center_x = (front_x + back_x) / 2.0;
+            let mut step = Collider::new(ColliderShape::Box {
+                half_extents: Vec3::new(half_x, h / 2.0, 2.0),
+            });
+            step.offset = Vec3::new(0.0, h / 2.0, 0.0);
+            sim.world.spawn((
+                RigidBody {
+                    body_type: BodyType::Fixed,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                step,
+                Transform::from_position(Vec3::new(center_x, 0.1, 0.0)),
+            ));
+        }
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+        sim.world
+            .insert_one(
+                character,
+                CharacterSettings {
+                    step_height: 0.25,
+                    ..CharacterSettings::default()
+                },
+            )
+            .unwrap();
+        sim.step().unwrap();
+        for _ in 0..30 {
+            move_once(&mut sim, character, Vec3::new(0.0, -0.05, 0.0));
+            sim.step().unwrap();
+        }
+        for _ in 0..180 {
+            move_once(&mut sim, character, Vec3::new(0.025, -0.0027, 0.0));
+            sim.step().unwrap();
+        }
+        let p = sim.world.get::<&Transform>(character).unwrap().position;
+        assert!(
+            p.x > 1.5 && (p.y - 1.516).abs() < 0.05,
+            "expected to climb all three 20 cm steps (top y=0.7 -> center ~1.516), got {p}"
+        );
+
+        // 2. Narrow 18 cm root/curb (15 cm wide) lying across the path.
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        let mut root = Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(0.075, 0.09, 2.0),
+        });
+        root.offset = Vec3::new(0.0, 0.09, 0.0);
+        sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            root,
+            Transform::from_position(Vec3::new(1.0, 0.1, 0.0)),
+        ));
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+        sim.world
+            .insert_one(
+                character,
+                CharacterSettings {
+                    step_height: 0.25,
+                    ..CharacterSettings::default()
+                },
+            )
+            .unwrap();
+        sim.step().unwrap();
+        for _ in 0..30 {
+            move_once(&mut sim, character, Vec3::new(0.0, -0.05, 0.0));
+            sim.step().unwrap();
+        }
+        for _ in 0..120 {
+            move_once(&mut sim, character, Vec3::new(0.025, -0.0027, 0.0));
+            sim.step().unwrap();
+        }
+        let p = sim.world.get::<&Transform>(character).unwrap().position;
+        assert!(
+            p.x > 1.8 && (p.y - 0.916).abs() < 0.05,
+            "expected to step cleanly over the 18 cm root and land back on the floor, got {p}"
+        );
+    }
+
+    #[test]
+    fn character_settings_round_trip_and_validate() {
+        let parsed: CharacterSettings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(parsed, CharacterSettings::default());
+        assert_eq!(parsed.step_height, 0.0);
+
+        let custom: CharacterSettings = serde_json::from_value(serde_json::json!({
+            "step_height": 0.25,
+            "max_slope_climb": 0.9,
+            "min_slope_slide": 0.7
+        }))
+        .unwrap();
+        assert_eq!(custom.step_height, 0.25);
+        assert_eq!(
+            serde_json::from_value::<CharacterSettings>(serde_json::to_value(custom).unwrap())
+                .unwrap(),
+            custom
+        );
+
+        for bad in [
+            serde_json::json!({ "step_height": -0.1 }),
+            serde_json::json!({ "max_slope_climb": -0.1 }),
+            serde_json::json!({ "max_slope_climb": 1.6 }),
+            serde_json::json!({ "min_slope_slide": 2.0 }),
+            serde_json::json!({ "step_height": 0.2, "unknown": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<CharacterSettings>(bad.clone()).is_err(),
+                "expected invalid: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn editing_character_settings_live_takes_effect_next_tick() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        spawn_floor(&mut sim);
+        spawn_ledge(&mut sim, 0.2);
+        let character = spawn_character(&mut sim, Vec3::new(0.0, 1.0, 0.0));
+        sim.step().unwrap();
+        for _ in 0..30 {
+            move_once(&mut sim, character, Vec3::new(0.0, -0.05, 0.0));
+            sim.step().unwrap();
+        }
+        // Without CharacterSettings, blocked at the 20 cm ledge.
+        for _ in 0..60 {
+            move_once(&mut sim, character, Vec3::new(0.025, -0.0027, 0.0));
+            sim.step().unwrap();
+        }
+        let blocked = sim.world.get::<&Transform>(character).unwrap().position;
+        assert!(blocked.x < 0.35, "blocked at {blocked}");
+
+        // Attach CharacterSettings live: physics_step syncs it and next walk climbs.
+        sim.world
+            .insert_one(
+                character,
+                CharacterSettings {
+                    step_height: 0.25,
+                    ..CharacterSettings::default()
+                },
+            )
+            .unwrap();
+        sim.step().unwrap();
+        for _ in 0..120 {
+            move_once(&mut sim, character, Vec3::new(0.025, -0.0027, 0.0));
+            sim.step().unwrap();
+        }
+        let climbed = sim.world.get::<&Transform>(character).unwrap().position;
+        assert!(
+            climbed.x > 1.5 && (climbed.y - 1.1).abs() < 0.05,
+            "expected live CharacterSettings to climb ledge, got {climbed}"
+        );
     }
 }

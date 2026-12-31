@@ -28,13 +28,11 @@
 //!   air is a nudge, not a turn.
 //! - **Gravity, 9.81 m/s²** and a **0.4 m jump** (a modest standing jump;
 //!   2.8 m/s take-off, ~0.57 s in the air).
-//! - **No step-up** (`step_height = 0`): the capsule's round bottom rides
-//!   over bumps under ~9 cm, and anything taller (the campsite's stones at
-//!   29 and 38 cm, a kerb) is jumped onto. Rapier's autostep works on a
-//!   straight ledge, but sliding past a box's corner it lifts the capsule
-//!   up to 11 cm, so it stays off until that's fixed (campsite P24). Set
-//!   `step_height` (0.25 m, a tall stair riser, is the natural value) to
-//!   turn it on.
+//! - **Step-up and slopes** live on the body's `CharacterSettings` component
+//!   (ADR-0094), defaulting to `step_height = 0` (off: the capsule's round
+//!   bottom rides over bumps under ~9 cm, and anything taller is jumped).
+//!   Add `CharacterSettings { step_height: 0.25, .. }` to climb stairs,
+//!   roots, and low ledges without corner pop-up.
 //! - **Mouse, 0.00115 rad per count**: the Source engine's default
 //!   (0.022° × sensitivity 3): a full turn is ~17 cm of mouse travel at
 //!   800 DPI, ~9 cm at 1600. Arrow keys turn at 100°/s.
@@ -53,15 +51,16 @@
 
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{Camera, Input, Transform};
-use engine_physics::{CharacterSettings, PhysicsError, PhysicsState};
+use engine_physics::{PhysicsError, PhysicsState};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{ground_under, steer, Controls, Rates};
 
-/// Every value must be finite; speeds, accelerations, `jump_height`,
-/// `gravity` and `step_height` must also be non-negative. A scene file
-/// that breaks that fails to load (`SCENE_COMPONENT_ERROR`).
+/// Every value must be finite; speeds, accelerations, `jump_height` and
+/// `gravity` must also be non-negative. A scene file that breaks that fails
+/// to load (`SCENE_COMPONENT_ERROR`). Step-up height and slope limits live on
+/// the body's `CharacterSettings` component (ADR-0094).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "FirstPersonFields")]
 pub struct FirstPerson {
@@ -87,9 +86,6 @@ pub struct FirstPerson {
     pub jump_height: f32,
     /// m/s².
     pub gravity: f32,
-    /// Tallest ledge, in metres, the body steps onto without a jump. 0
-    /// (the default) turns stepping off; see the module docs (campsite P24).
-    pub step_height: f32,
     /// Eye height above the body's origin (the capsule's centre).
     pub eye_offset: f32,
     /// Current horizontal velocity in world X/Z, m/s.
@@ -130,8 +126,6 @@ struct FirstPersonFields {
     jump_height: f32,
     #[serde(default = "default_gravity")]
     gravity: f32,
-    #[serde(default = "default_step_height")]
-    step_height: f32,
     #[serde(default = "default_eye_offset")]
     eye_offset: f32,
     #[serde(default)]
@@ -160,7 +154,6 @@ impl TryFrom<FirstPersonFields> for FirstPerson {
             air_acceleration: f.air_acceleration,
             jump_height: f.jump_height,
             gravity: f.gravity,
-            step_height: f.step_height,
             eye_offset: f.eye_offset,
             velocity: f.velocity,
             vertical: f.vertical,
@@ -199,9 +192,6 @@ fn default_jump_height() -> f32 {
 fn default_gravity() -> f32 {
     9.81
 }
-fn default_step_height() -> f32 {
-    0.0
-}
 fn default_eye_offset() -> f32 {
     0.75
 }
@@ -223,7 +213,6 @@ impl Default for FirstPerson {
             air_acceleration: default_air_acceleration(),
             jump_height: default_jump_height(),
             gravity: default_gravity(),
-            step_height: default_step_height(),
             eye_offset: default_eye_offset(),
             velocity: Vec2::ZERO,
             vertical: 0.0,
@@ -235,9 +224,9 @@ impl Default for FirstPerson {
 
 impl FirstPerson {
     /// Checks what movement would turn into NaN or a runaway: every value
-    /// finite, and speeds, accelerations, `jump_height`, `gravity` and
-    /// `step_height` non-negative (a negative `gravity * jump_height` is
-    /// the square root of a negative). The error names the field.
+    /// finite, and speeds, accelerations, `jump_height` and `gravity`
+    /// non-negative (a negative `gravity * jump_height` is the square root of
+    /// a negative). The error names the field.
     pub fn validate(&self) -> Result<(), String> {
         let non_negative = [
             ("walk_speed", self.walk_speed),
@@ -247,7 +236,6 @@ impl FirstPerson {
             ("air_acceleration", self.air_acceleration),
             ("jump_height", self.jump_height),
             ("gravity", self.gravity),
-            ("step_height", self.step_height),
         ];
         for (name, value) in non_negative {
             if !(value.is_finite() && value >= 0.0) {
@@ -286,13 +274,6 @@ impl FirstPerson {
         (2.0 * self.gravity * self.jump_height).sqrt()
     }
 
-    fn character_settings(&self) -> CharacterSettings {
-        CharacterSettings {
-            step_height: (self.step_height > 0.0).then_some(self.step_height),
-            ..CharacterSettings::default()
-        }
-    }
-
     /// Turns by this tick's mouse motion and arrow keys.
     fn look(&mut self, controls: &Controls, dt: f32) {
         self.yaw +=
@@ -329,7 +310,7 @@ impl FirstPerson {
 }
 
 /// Look + move. Must run before "physics", which consumes the kinematic
-/// targets `move_character_with` stages.
+/// targets `move_character` stages.
 pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let dt = args.dt;
     let controls = Controls::read(args.resources.get::<Input>());
@@ -380,7 +361,7 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             };
             let desired = Vec3::new(along.x, fp.vertical * dt, along.y);
             let result = state
-                .move_character_with(*entity, desired, &fp.character_settings())
+                .move_character(*entity, desired)
                 .map_err(|e| e.named(args.world, *entity))?;
             fp.grounded = result.grounded;
             if fp.grounded && fp.vertical < 0.0 {

@@ -156,10 +156,11 @@ position = [0.45, 1.66, 185.05]
 body_type = "kinematic_position_based"
 [entity.components.Collider]
 shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.CharacterSettings]
+step_height = 0.25
 [entity.components.ThirdPerson]
 walk_speed = 1.40
 run_speed = 3.07
-step_height = 0.25
 model = "hiker/body"
 model_offset = [0.0, -0.915, 0.0]
 facing = 0.1245

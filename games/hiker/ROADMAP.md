@@ -57,7 +57,7 @@ The whole trail walked and run in third person: feet on the ground on a 28% slop
 Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M2 blockers"):
 - [ ] Foot IK on terrain (P5)
 - [ ] Turn-in-place from the turn clips, and turns while walking that plant the foot (P1, P4, P21)
-- [ ] A step-up that holds at box corners, and character settings on the body (campsite P24, ADR-0036)
+- [x] A step-up that holds at box corners, and character settings on the body (campsite P24, ADR-0036) (phase 101, ADR-0094)
 - [x] A render from another viewpoint, to judge turns and feet from the side (P22) (phase 100, ADR-0093)
 
 ### M3 — A hiker, not a mannequin (proposed)

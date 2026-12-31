@@ -5,6 +5,7 @@ use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::Transform;
 use rapier3d::prelude as rp;
 
+use crate::character::CharacterSettings;
 use crate::components::{BodyType, Collider, ColliderShape, RigidBody};
 use crate::error::PhysicsError;
 
@@ -41,6 +42,9 @@ pub struct PhysicsState {
     /// the same part (ADR-0080). Only looked up, so its iteration order
     /// never matters.
     pub(crate) staged: HashMap<hecs::Entity, Staged>,
+    /// Synced per-body [`CharacterSettings`] (ADR-0094), read by
+    /// `move_character` and updated on every `physics_sync` / `physics_step`.
+    pub(crate) character_settings: HashMap<hecs::Entity, CharacterSettings>,
 }
 
 /// Which parts of a kinematic body's next pose were set this tick.
@@ -322,6 +326,54 @@ impl PhysicsState {
             }
         }
 
+        // Validate every `CharacterSettings` before mutating anything (ADR-0080, ADR-0094).
+        let mut characters: Vec<(hecs::Entity, CharacterSettings)> = world
+            .query::<&CharacterSettings>()
+            .iter()
+            .map(|(entity, settings)| (entity, *settings))
+            .collect();
+        characters.sort_by_key(|(e, _)| e.to_bits());
+        for &(entity, settings) in &characters {
+            let has_rb = world.satisfies::<&RigidBody>(entity).unwrap_or(false);
+            let has_col = world.satisfies::<&Collider>(entity).unwrap_or(false);
+            let has_tr = world.satisfies::<&Transform>(entity).unwrap_or(false);
+            if !(has_rb && has_col && has_tr) {
+                let missing: Vec<String> = [
+                    ("RigidBody", has_rb),
+                    ("Collider", has_col),
+                    ("Transform", has_tr),
+                ]
+                .into_iter()
+                .filter(|(_, has)| !has)
+                .map(|(name, _)| name.to_string())
+                .collect();
+                return Err(PhysicsError::IncompleteBody {
+                    entity: entity_label(world, entity),
+                    has: "CharacterSettings".to_string(),
+                    missing,
+                });
+            }
+            let rb = *world.get::<&RigidBody>(entity).expect("checked complete");
+            if rb.body_type != BodyType::KinematicPositionBased {
+                return Err(PhysicsError::BodyNotKinematic {
+                    entity: entity_label(world, entity),
+                    body_type: match rb.body_type {
+                        BodyType::Dynamic => "dynamic",
+                        BodyType::Fixed => "fixed",
+                        BodyType::KinematicPositionBased => unreachable!(),
+                    }
+                    .to_string(),
+                    action: "it has CharacterSettings".to_string(),
+                });
+            }
+            if let Err(reason) = settings.validate() {
+                return Err(PhysicsError::InvalidCharacter {
+                    entity: entity_label(world, entity),
+                    reason,
+                });
+            }
+        }
+
         for (entity, now) in changed {
             self.rebuild(entity, now, terrains.get(&entity));
         }
@@ -345,6 +397,10 @@ impl PhysicsState {
             self.entity_by_collider.insert(collider_handle, entity);
             self.built.insert(entity, now);
             self.unstepped.insert(entity);
+        }
+        self.character_settings.clear();
+        for (entity, settings) in characters {
+            self.character_settings.insert(entity, settings);
         }
         Ok(())
     }
@@ -628,6 +684,7 @@ fn evict_despawned(state: &mut PhysicsState, world: &hecs::World) {
         state.built.remove(&entity);
         state.unstepped.remove(&entity);
         state.staged.remove(&entity);
+        state.character_settings.remove(&entity);
     }
 }
 

@@ -387,33 +387,48 @@ fn no_prop_can_be_walked_through_or_stepped_onto() {
                 d(a).total_cmp(&d(b))
             })
             .unwrap();
-        for keys in [&[KeyCode::W][..], &[KeyCode::W, KeyCode::LeftShift]] {
-            let mut sim = standing_at(from, target);
-            hold(&mut sim, keys);
-            let mut closest = f32::MAX;
-            for _ in 0..180 {
-                sim.step().unwrap();
-                let p = body(&sim).position;
-                for other in &footprints {
-                    let d = other.distance(p);
-                    assert!(
-                        d > RADIUS - 0.03,
-                        "walking from {from} at {target} ({keys:?}): the capsule at {p} is {d} m from a prop at {}",
-                        other.center
-                    );
+        for step_height in [0.0_f32, 0.25] {
+            for keys in [&[KeyCode::W][..], &[KeyCode::W, KeyCode::LeftShift]] {
+                let mut sim = standing_at(from, target);
+                if step_height > 0.0 {
+                    let player = sim.world.query::<&FirstPerson>().iter().next().unwrap().0;
+                    sim.world
+                        .insert_one(
+                            player,
+                            engine_physics::CharacterSettings {
+                                step_height,
+                                ..engine_physics::CharacterSettings::default()
+                            },
+                        )
+                        .unwrap();
+                    sim.step().unwrap();
                 }
-                // Sliding round a box's corner can lift the capsule by a
-                // centimetre or two; standing on the lowest prop is 29.
+                hold(&mut sim, keys);
+                let mut closest = f32::MAX;
+                for _ in 0..180 {
+                    sim.step().unwrap();
+                    let p = body(&sim).position;
+                    for other in &footprints {
+                        let d = other.distance(p);
+                        assert!(
+                            d > RADIUS - 0.03,
+                            "walking from {from} at {target} (step_height={step_height}, {keys:?}): the capsule at {p} is {d} m from a prop at {}",
+                            other.center
+                        );
+                    }
+                    // Sliding round a box's corner must never lift the capsule
+                    // (campsite P24, ADR-0094); the lowest prop is 28.9 cm.
+                    assert!(
+                        (p.y - STANDING).abs() < 0.03,
+                        "walking from {from} at {target} (step_height={step_height}, {keys:?}): climbed to {p}"
+                    );
+                    closest = closest.min(prop.distance(p));
+                }
                 assert!(
-                    (p.y - STANDING).abs() < 0.03,
-                    "walking from {from} at {target} ({keys:?}): climbed to {p}"
+                    closest < RADIUS + 0.05,
+                    "walking from {from} at {target} (step_height={step_height}, {keys:?}): never reached it, closest {closest} m"
                 );
-                closest = closest.min(prop.distance(p));
             }
-            assert!(
-                closest < RADIUS + 0.05,
-                "walking from {from} at {target} ({keys:?}): never reached it, closest {closest} m"
-            );
         }
     }
 }

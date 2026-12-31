@@ -12,7 +12,7 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{Grounded, Scatter, Sway, Terrain, Transform};
-use engine_physics::{physics_step, physics_sync, Collider, RigidBody};
+use engine_physics::{physics_step, physics_sync, CharacterSettings, Collider, RigidBody};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
 };
@@ -83,6 +83,10 @@ impl Named for RigidBody {
 }
 impl Named for Collider {
     const NAME: &'static str = "Collider";
+}
+/// Physics tuning for a kinematic character body (ADR-0036, ADR-0094).
+impl Named for CharacterSettings {
+    const NAME: &'static str = "CharacterSettings";
 }
 /// `JointPalette` is computed by `animation_step` every tick, never
 /// hand-authored — but it's registered with a real loader (not a rejecting
@@ -183,6 +187,11 @@ pub fn components() -> ComponentRegistry {
     registry.register("Script", load::<Script>, dump::<Script>);
     registry.register("RigidBody", load::<RigidBody>, dump::<RigidBody>);
     registry.register("Collider", load::<Collider>, dump::<Collider>);
+    registry.register(
+        "CharacterSettings",
+        load::<CharacterSettings>,
+        dump::<CharacterSettings>,
+    );
     registry.register("Animator", load::<Animator>, dump::<Animator>);
     registry.register("JointPalette", load::<JointPalette>, dump::<JointPalette>);
     registry.register("PosedBy", load::<PosedBy>, dump::<PosedBy>);
@@ -221,6 +230,7 @@ pub fn components() -> ComponentRegistry {
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
+    registry.require("CharacterSettings", &["Transform", "RigidBody", "Collider"]);
     registry.require("MeshRef", &["Transform", "Material"]);
     registry.require("Camera", &["Transform"]);
     registry.require("Light", &["Transform"]);
@@ -250,7 +260,10 @@ pub fn components() -> ComponentRegistry {
     // A posed mesh takes its animator's pose and placement every tick
     // (ADR-0087): it has no clock of its own, and a body would fight the
     // placement it's given.
-    registry.exclude("PosedBy", &["Animator", "RigidBody", "Collider"]);
+    registry.exclude(
+        "PosedBy",
+        &["Animator", "RigidBody", "Collider", "CharacterSettings"],
+    );
     // A scatter draws its mesh at every placement (ADR-0078); these would
     // act once, at the entity, which a scene listing placements can't
     // mean. A script, a game's own component and `Grounded` (which
@@ -260,6 +273,7 @@ pub fn components() -> ComponentRegistry {
         &[
             "RigidBody",
             "Collider",
+            "CharacterSettings",
             "Animator",
             "PosedBy",
             "Camera",

@@ -91,10 +91,11 @@ position = [0.45, 2.0, 185.05]
 body_type = "kinematic_position_based"
 [entity.components.Collider]
 shape = { kind = "capsule", half_height = 0.6, radius = 0.3 }
+[entity.components.CharacterSettings]
+step_height = 0.25
 [entity.components.FirstPerson]
 yaw = 0.1245
 pitch = 0.0
-step_height = 0.25
 
 # Far reaches past the hill's far corner from anywhere on it; the sun's
 # shadows reach 100 m (the default). Exposure: the sunlit floor a quarter

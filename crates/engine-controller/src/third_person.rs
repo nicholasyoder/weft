@@ -31,7 +31,7 @@ use std::f32::consts::{FRAC_PI_4, PI, TAU};
 use engine_anim::{clip_info, moved_by, Animator, RootMotion, RootMotionMode};
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{entity_label, Camera, Input, SceneName, Transform};
-use engine_physics::{CharacterSettings, PhysicsError, PhysicsState};
+use engine_physics::{PhysicsError, PhysicsState};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +51,9 @@ pub enum ModelForward {
 
 /// The third-person body, on a kinematic capsule (`RigidBody`,
 /// `Collider` and `Transform`). Every value must be finite; speeds,
-/// accelerations, `jump_height`, `gravity` and `step_height` must be
-/// non-negative and `turn_rate` positive (`SCENE_COMPONENT_ERROR`).
+/// accelerations, `jump_height` and `gravity` must be non-negative and
+/// `turn_rate` positive (`SCENE_COMPONENT_ERROR`). Step-up height and slope
+/// limits live on the body's `CharacterSettings` component (ADR-0094).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ThirdPersonFields")]
 pub struct ThirdPerson {
@@ -70,9 +71,6 @@ pub struct ThirdPerson {
     pub air_acceleration: f32,
     pub jump_height: f32,
     pub gravity: f32,
-    /// Tallest ledge, metres, stepped onto without a jump; 0 is off
-    /// (campsite P24, as `FirstPerson`).
-    pub step_height: f32,
     /// Radians a second the facing turns toward where it's asked to go.
     pub turn_rate: f32,
     /// The entity, by its scene name, placed on the body and turned to
@@ -120,8 +118,6 @@ struct ThirdPersonFields {
     jump_height: f32,
     #[serde(default = "default_gravity")]
     gravity: f32,
-    #[serde(default)]
-    step_height: f32,
     #[serde(default = "default_body_turn_rate")]
     turn_rate: f32,
     #[serde(default)]
@@ -185,7 +181,6 @@ impl TryFrom<ThirdPersonFields> for ThirdPerson {
             air_acceleration: f.air_acceleration,
             jump_height: f.jump_height,
             gravity: f.gravity,
-            step_height: f.step_height,
             turn_rate: f.turn_rate,
             model: f.model,
             model_offset: f.model_offset,
@@ -211,9 +206,9 @@ impl Default for ThirdPerson {
 }
 
 impl ThirdPerson {
-    /// Every value finite, the speeds, accelerations, `jump_height`,
-    /// `gravity` and `step_height` non-negative, `turn_rate` positive and
-    /// `model` not empty. The error names the field.
+    /// Every value finite, the speeds, accelerations, `jump_height` and
+    /// `gravity` non-negative, `turn_rate` positive and `model` not empty.
+    /// The error names the field.
     pub fn validate(&self) -> Result<(), String> {
         for (name, value) in [
             ("walk_speed", self.walk_speed),
@@ -223,7 +218,6 @@ impl ThirdPerson {
             ("air_acceleration", self.air_acceleration),
             ("jump_height", self.jump_height),
             ("gravity", self.gravity),
-            ("step_height", self.step_height),
         ] {
             if !(value.is_finite() && value >= 0.0) {
                 return Err(format!(
@@ -258,13 +252,6 @@ impl ThirdPerson {
             return Err("ThirdPerson model must name an entity (or be left out)".to_string());
         }
         Ok(())
-    }
-
-    fn character_settings(&self) -> CharacterSettings {
-        CharacterSettings {
-            step_height: (self.step_height > 0.0).then_some(self.step_height),
-            ..CharacterSettings::default()
-        }
     }
 
     fn jump_speed(&self) -> f32 {
@@ -1018,7 +1005,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 rates,
                 dt,
             );
-            let lift = tp.step_height.max(PROBE_LIFT);
+            let lift = state.character_settings(entity).step_height.max(PROBE_LIFT);
             tp.blocked = asked != Vec3::ZERO
                 && tp.grounded
                 && way_blocked(args.world, state, entity, asked, lift)
@@ -1039,9 +1026,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 None => tp.wish * dt,
             };
             let desired = Vec3::new(along.x, tp.vertical * dt, along.y);
-            let result = state
-                .move_character_with(entity, desired, &tp.character_settings())
-                .map_err(physics)?;
+            let result = state.move_character(entity, desired).map_err(physics)?;
             tp.velocity = Vec2::new(result.translation.x, result.translation.z) / dt;
             tp.grounded = result.grounded;
             if tp.grounded && tp.vertical < 0.0 {
