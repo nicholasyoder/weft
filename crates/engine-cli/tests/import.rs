@@ -395,11 +395,12 @@ fn a_prefab_import_is_one_prefab_with_the_default_imports_meshes() {
 fn import_layout_options_that_cant_apply_are_structured_errors() {
     let dir = scratch_dir();
     let assets_dir = dir.join("assets");
-    let cases: [&[&str]; 4] = [
+    let cases: [&[&str]; 5] = [
         &[KIT, "--kit", "--prefab", "x"],
         &[KIT, "--prefab", "two words"],
         &[KIT, "--prefab", ""],
         &["../engine-assets/tests/fixtures/sample.wav", "--kit"],
+        &["../engine-assets/tests/fixtures/sample.wav", "--like", "x"],
     ];
     for args in cases {
         let output = Command::cargo_bin("engine")
@@ -423,6 +424,66 @@ fn import_layout_options_that_cant_apply_are_structured_errors() {
     }
     // Nothing was imported by any of them.
     assert!(!assets_dir.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `--like` (ADR-0097) keeps an earlier import's skeleton and clips where
+/// this one's are the same but for their floats' last bits, and stores
+/// what was changed. A store that isn't there fails.
+#[test]
+fn like_keeps_the_hashes_of_a_rig_whose_last_bits_moved() {
+    let dir = scratch_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures = std::path::Path::new("../engine-assets/tests/fixtures");
+    let skinned = fixtures.join("skinned.gltf");
+    let first = import_json(&[skinned.to_str().unwrap()], &dir.join("first"));
+
+    // The same file with the second key's turn, 45° about Z halved, moved:
+    // `by` is added to each component's bits.
+    let gltf = std::fs::read_to_string(&skinned).unwrap();
+    let bytes = std::fs::read(fixtures.join("skinned.bin")).unwrap();
+    let half = std::f32::consts::FRAC_1_SQRT_2.to_le_bytes();
+    let variant = |name: &str, by: i32| {
+        let mut moved = 0;
+        let mut out = bytes.clone();
+        for at in (0..bytes.len() - 3).step_by(4) {
+            if bytes[at..at + 4] == half {
+                let v = u32::from_le_bytes(half).wrapping_add_signed(by);
+                out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                moved += 1;
+            }
+        }
+        assert!(moved > 0, "no such value in the buffer");
+        let to = dir.join(name);
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("skinned.bin"), out).unwrap();
+        std::fs::write(to.join("skinned.gltf"), &gltf).unwrap();
+        to.join("skinned.gltf").to_str().unwrap().to_string()
+    };
+    let like = dir.join("first");
+    let like = like.to_str().unwrap();
+    let store = dir.join("second");
+    for by in [-2, -1, 1, 2] {
+        let again = import_json(&[&variant("nudged", by), "--like", like], &store);
+        assert_eq!(again["skeleton_hash"], first["skeleton_hash"]);
+        assert_eq!(again["clips"], first["clips"], "{by}");
+        let hash = again["clip_hash"].as_str().unwrap();
+        assert!(store.join(&hash[..2]).join(hash).is_file(), "not stored");
+    }
+    let edited = import_json(&[&variant("edited", 20_000), "--like", like], &store);
+    assert_eq!(edited["skeleton_hash"], first["skeleton_hash"]);
+    assert_ne!(edited["clip_hash"], first["clip_hash"]);
+
+    let output = Command::cargo_bin("engine")
+        .unwrap()
+        .args(["import", skinned.to_str().unwrap(), "--format", "json"])
+        .args(["--assets-dir", store.to_str().unwrap()])
+        .args(["--like", dir.join("nowhere").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "ASSET_IO_ERROR", "{error}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

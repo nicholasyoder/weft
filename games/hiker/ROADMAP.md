@@ -21,7 +21,7 @@ The same loop as the other slices' ([`games/README.md`](../README.md), [ADR-0027
 
 ## Milestones
 
-**Now:** M1 signed off on 2026-12-30 after the user's play-test of the release build: "looks good". M0 was signed off on 2026-12-10. Next is M2, blocked on the engine items listed under it (`/ROADMAP.md`, "Hiker M2 blockers").
+**Now:** M2 signed off on 2026-12-31 after the user's play-test of the release build. M0 was signed off on 2026-12-10, M1 on 2026-12-30. M3 is next, proposed: its scope is still to be agreed.
 
 ### M0 — Assets proven, scaffold ✅
 
@@ -50,7 +50,7 @@ Game-side: ✅ the controller and camera moved onto the engine's; the start, sto
 
 In phase 98 the walk became a committed recording, `recordings/walk.toml` (ADR-0091): W held from standing for 3.5 s, the camera turned 45° left by the mouse over ticks 100–129, then let go. `tests/recording.rs` plays it headless with the fixture store: start, walk (through the turn) and stop in that order, the camera turned by exactly the recording's 675 counts and the hiker after it, and a planted toe sliding at most 0.25 m/s walking straight (the clips' own toe roll) and 0.41 m/s in the turn (P21); `hiker test --recording` runs it twice to tick 300 and matches the Rust run. Screenshots from it, `hiker render --recording recordings/walk.toml --ticks N` (1280×720, release): [`m1-walk`](screenshots/2026-12-30-m1-walk.jpg) (tick 90, walking up the path, the stride and the shadow on the gravel), [`m1-turn`](screenshots/2026-12-30-m1-turn.jpg) (tick 112, partway through the turn, the path swinging off to the right), [`m1-stop`](screenshots/2026-12-30-m1-stop.jpg) (tick 330, standing among the ferns after the stop, the path to the right). They replace M0's trick of starting the body at walking speed. From behind, a turn reads only as the world turning (P22).
 
-### M2 — On the slope
+### M2 — On the slope ✅
 
 The whole trail walked and run in third person: feet on the ground on a 28% slope, steps and roots climbed, turns on the spot played as turns.
 
@@ -59,8 +59,11 @@ Unblocked when (engine, in `/ROADMAP.md` Now order, under "Hiker M2 blockers"):
 - [x] Turn-in-place from the turn clips, and turns while walking that plant the foot (P1, P4, P21) (phase 103, ADR-0096)
 - [x] A step-up that holds at box corners, and character settings on the body (campsite P24, ADR-0036) (phase 101, ADR-0094)
 - [x] A render from another viewpoint, to judge turns and feet from the side (P22) (phase 100, ADR-0093)
+- [x] Skeleton and clips quantized, with hashes that survive a rebuild (P13, pulled forward from M4) (phase 104, ADR-0097)
 
-Game-side: in phase 103 the four turn clips were named in the body's `Locomotion`, so standing and looking more than 60° off turns the hiker on the spot by Rocketbox's own steps. The clips are too big for the fixture store (P13): `tests/turns.rs` checks them where the assets are built (`--ignored`), and the engine's tests use made-up ones. In the recorded walk a planted toe slides at most 0.21 m/s in the turn, as walking straight.
+Game-side: in phase 103 the four turn clips were named in the body's `Locomotion`, so standing and looking more than 60° off turns the hiker on the spot by Rocketbox's own steps. `tests/turns.rs` checks them in the real scene. In the recorded walk a planted toe slides at most 0.21 m/s in the turn, as walking straight.
+
+In phase 104 the hiker was imported once more, into the quantized form: 15 new hashes in `scenes/hiker.toml`, everything else unchanged. The skeleton and all 14 clips are 204 KB, committed as `tests/fixtures/store`. The tests now step the shipped scene itself, and rebuilding with another Blender keeps the hashes (`like` in `assets-src/rocketbox.toml`).
 
 ### M3 — A hiker, not a mannequin (proposed)
 
@@ -70,9 +73,9 @@ Unblocked when (engine, provisional): state machine, layers, additive, sync grou
 
 ### M4 — Close up and shipped (proposed)
 
-Looks and size: the character up close (hair, contact shadows), skinned levels of detail, compressed clips and textures sized at import, and a package someone else can run.
+Looks and size: the character up close (hair, contact shadows), skinned levels of detail, textures sized at import, and a package someone else can run.
 
-Unblocked when (engine, provisional): skinned LOD and texture downsizing (P7), hair cards (P8), clip compression (P13).
+Unblocked when (engine, provisional): skinned LOD and texture downsizing (P7), hair cards (P8).
 
 ## Pain-point log
 
@@ -92,7 +95,7 @@ Severity: **high** blocks a milestone or badly hurts the look; **med** is real f
 | P10 | M0 | `engine test … \| head` (any command whose stdout is closed early) ends in `INTERNAL_PANIC` ("failed printing to stdout: Broken pipe") instead of exiting quietly. | low | **closed** (2026-12-30): CLI stdout writes catch `BrokenPipe` and exit quietly with no stderr |
 | P11 | M0 | The camera can only be kept out of things with one ray (`PhysicsState::cast_ray`; Lua has `engine.raycast`): no shape-cast or sweep in physics or Lua. A thin ray misses a trunk the camera's near plane still clips beside it, and the firs' crowns have no collider at all, so the camera goes into them. | high | engine → shape-casts in physics and Lua (hiker M1); **closed** 2026-12-30 (phase 97, ADR-0090): `PhysicsState::cast_shape` (sphere, capsule) and Lua's `engine.shape_cast`; the camera sweeps a 0.2 m sphere from the pivot. The firs' crowns still have no collider |
 | P12 | M0 | No mouse scroll, so the camera's distance can't be zoomed; no gamepad; Lua can't read `MouseDelta`, so a camera can't be scripted. | med | engine → mouse scroll (hiker M1); **closed** 2026-12-10 (phase 96, ADR-0089): scroll in lines, Lua reads the mouse's motion and scroll, the wheel zooms the orbit (1.5–8 m); gamepad stays in the backlog |
-| P13 | M0 | Clips are stored as every key of every joint: 128 KB a second, 4.37 MB for the 14 clips' 34 s; the 11.7 s idle alone is 1.46 MB, too big for the tests' fixture store. Stepping a scene samples its clips, so the CLI tests run a copy of the scene whose idle is the walk, and the walk tests hold W from the first tick (the alley's P53, again). | med | engine → clip compression (hiker M4); stepping without animation assets is already in the backlog (alley P53) |
+| P13 | M0 | Clips are stored as every key of every joint: 128 KB a second, 4.37 MB for the 14 clips' 34 s; the 11.7 s idle alone is 1.46 MB, too big for the tests' fixture store. Stepping a scene samples its clips, so the CLI tests run a copy of the scene whose idle is the walk, and the walk tests hold W from the first tick (the alley's P53, again). | med | **closed** (phase 104, [ADR-0097](../../docs/decisions/0097-skeletons-and-clips-quantized-and-kept-across-reimports.md)): quantized and compressed, 201 KB for the 14 clips (22× smaller), the idle 45 KB, joints within 0.05 mm; the fixture store holds them all and the tests step the real scene. A rebuild with Blender 5.3.1 had also moved every clip's hash by its floats' last bits: `engine import --like` keeps them |
 | P14 | M0 | `FirstPerson` as a third-person body: Shift runs only while W is held (Shift with A, S or D walks), since it jogs only moving forward; its pitch limit is ±1.5, clamped to the orbit's range by the camera system after the fact; its `velocity` is the push, not what got through, so walking into a trunk plays the walk on the spot. | med | engine → with the third-person controller (P9); **closed** 2026-12-30 (phase 97, ADR-0090): Shift runs whichever way; pitch is the camera's own range; `velocity` is what got through, and blocked head-on the gait goes to the idle |
 | P15 | M0 | A headless command has no input: a recording with `inputs` is `RECORDING_INVALID` (not replayed yet), so a walking frame can't be rendered or a walk run through `test`/MCP. The `m0-walk` screenshot started the body at walking speed with acceleration and braking set to 0. Judging foot-slide and turns (M1) needs it. | high | engine → input in recordings (hiker M1); **closed** 2026-12-30 (phase 98, ADR-0091): a recording's spans of held keys, mouse motion and scroll drive every batch command and MCP tool; `recordings/walk.toml` is tested (`tests/recording.rs`) and rendered (the `m1-*` screenshots) |
 | P16 | M0 | The third-person view costs about twice the trail's first-person one at the same spot. In a window, standing at the start: 30 fps against the trail's 60, GPU 27.5 ms (shadows 9.4, main 17.8) against 14.4 (5.3, 9.0). Offscreen standing (`render --frames 30`) 17.3 against 12.3 ms, nearly all the main pass's meshes (14.1 against 9.4). Hiding the hiker, or turning off its shadow, changes nothing: it's the view, ~0.35 m higher and 3.6 m back, seeing more of the wood and its ground cover. | high | ✅ engine (phase 99, ADR-0092): two shadow bugs redrew every sun cascade each tick (an animated non-caster dirtied layers; the receiver test was per plane), fixed: window 27.5 → 24.1 ms GPU. The rest is the 50° view choosing finer fir levels (ADR-0068 as designed); a detail setting was added and the hiker ships at 0.8 (offscreen standing 17.3 → 11.9 ms, under the trail's 12.3). An import triangle ceiling was tried and reverted (needles twice as long up close); a finest level simplifying each needle card is the better fix. |

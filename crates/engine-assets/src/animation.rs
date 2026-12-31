@@ -2,7 +2,12 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AssetError;
+use crate::pose_codec::{
+    length_exp, read_exp, read_rows, same_rotation, snap, within_a_step, write_rows, ROTATION_EXP,
+    YAW_EXP,
+};
 use crate::skeleton::Skeleton;
+use crate::vertex_codec::{seal, unseal, Reader, Writer};
 
 /// A sparse keyframe track: `times[i]` (seconds, strictly increasing) maps
 /// to `values[i]`. Sampling holds the boundary value outside `[times[0],
@@ -290,10 +295,14 @@ impl RootMotion {
     }
 }
 
-/// The first bytes of a clip stored with its root motion (ADR-0088). A
-/// clip stored before it is a `bincode` `{duration, tracks}`, whose first
-/// four bytes are its duration: these, as an `f32`, are 7.3·10^31 seconds.
-const MAGIC: &[u8; 8] = b"weftclp2";
+/// The first bytes of a clip stored quantized (ADR-0097).
+const MAGIC: &[u8; 8] = b"weftclp3";
+
+/// The first bytes of a clip stored as plain `bincode` with its root
+/// motion (ADR-0088). A clip stored before that is a `bincode` `{duration,
+/// tracks}`, whose first four bytes are its duration: these, as an `f32`,
+/// are 7.3·10^31 seconds.
+const PLAIN_MAGIC: &[u8; 8] = b"weftclp2";
 
 /// The clip as it was stored before root motion (ADR-0061).
 #[derive(Deserialize)]
@@ -302,18 +311,169 @@ struct LegacyClip {
     tracks: Vec<JointTrack>,
 }
 
-pub fn encode(data: &AnimationClip) -> Result<Vec<u8>, AssetError> {
-    let mut out = MAGIC.to_vec();
-    bincode::serialize_into(&mut out, data)
-        .map_err(|e| AssetError::AnimationEncodeFailed(e.to_string()))?;
-    Ok(out)
+/// The grids a clip's values are kept on. A track's lengths are on their
+/// own largest one's, but no more than `LENGTH_FLOOR` finer than the
+/// clip's: a bone's offset doesn't get coarser with how far the clip
+/// walks, and one that is nothing but noise isn't kept as if it weren't.
+struct Grids {
+    length: i16,
+    scale: i16,
 }
 
-/// Decodes a stored clip: the form `encode` writes, or one stored before
-/// root motion, which loads as it was with `root_motion: None`.
+/// How many powers of two a track's lengths may be finer than the clip's.
+const LENGTH_FLOOR: i16 = 2;
+
+impl Grids {
+    fn of(clip: &AnimationClip) -> Self {
+        let motion = clip.root_motion.iter().flat_map(|m| &m.keys.values);
+        let tracks = &clip.tracks;
+        Self {
+            length: length_exp(
+                tracks
+                    .iter()
+                    .filter_map(|t| t.translation.as_ref())
+                    .flat_map(|k| k.values.iter().flatten().copied())
+                    .chain(motion.flat_map(|v| [v[0], v[1]])),
+            ),
+            scale: length_exp(
+                tracks
+                    .iter()
+                    .filter_map(|t| t.scale.as_ref())
+                    .flat_map(|k| k.values.iter().flatten().copied()),
+            ),
+        }
+    }
+
+    fn translation(&self, keys: &Keyframes<[f32; 3]>) -> [i16; 3] {
+        let own = length_exp(keys.values.iter().flatten().copied());
+        [own.max(self.length - LENGTH_FLOOR); 3]
+    }
+
+    fn motion(&self, keys: &Keyframes<[f32; 3]>) -> [i16; 3] {
+        let own = length_exp(keys.values.iter().flat_map(|v| [v[0], v[1]]));
+        let length = own.max(self.length - LENGTH_FLOOR);
+        [length, length, YAW_EXP]
+    }
+}
+
+/// The distinct lists of key times in a clip: its tracks are nearly all
+/// keyed at the same ones.
+#[derive(Default)]
+struct Timelines(Vec<Vec<f32>>);
+
+impl Timelines {
+    fn index(&mut self, times: &[f32]) -> u32 {
+        let same = |t: &Vec<f32>| {
+            t.len() == times.len() && t.iter().zip(times).all(|(a, b)| a.to_bits() == b.to_bits())
+        };
+        let found = self.0.iter().position(same);
+        found.unwrap_or_else(|| {
+            self.0.push(times.to_vec());
+            self.0.len() - 1
+        }) as u32
+    }
+}
+
+fn write_keys<const N: usize>(
+    w: &mut Writer,
+    timelines: &mut Timelines,
+    keys: &Keyframes<[f32; N]>,
+    exps: [i16; N],
+) -> Result<(), String> {
+    if keys.times.is_empty() || keys.times.len() != keys.values.len() {
+        return Err(format!(
+            "a track has {} times and {} values",
+            keys.times.len(),
+            keys.values.len()
+        ));
+    }
+    // A track that rounds to one value throughout holds it from one key.
+    let snapped = |v: &[f32; N]| -> Result<Vec<i64>, String> {
+        v.iter().zip(exps).map(|(c, e)| snap(*c, e)).collect()
+    };
+    let first = snapped(&keys.values[0])?;
+    let mut still = true;
+    for v in &keys.values {
+        still &= snapped(v)? == first;
+    }
+    let n = if still { 1 } else { keys.times.len() };
+    w.u32(timelines.index(&keys.times[..n]));
+    write_rows(w, &keys.values[..n], exps)
+}
+
+fn read_keys<const N: usize>(
+    r: &mut Reader,
+    timelines: &[Vec<f32>],
+    exps: [i16; N],
+) -> Result<Keyframes<[f32; N]>, String> {
+    let index = r.u32()? as usize;
+    let times = timelines
+        .get(index)
+        .ok_or_else(|| format!("there is no timeline {index}"))?;
+    let values = read_rows(r, times.len(), exps)?;
+    Ok(Keyframes {
+        times: times.clone(),
+        values,
+    })
+}
+
+/// A clip's stored bytes: quantized and compressed (ADR-0097).
+pub fn encode(data: &AnimationClip) -> Result<Vec<u8>, AssetError> {
+    write(data).map_err(AssetError::AnimationEncodeFailed)
+}
+
+fn write(data: &AnimationClip) -> Result<Vec<u8>, String> {
+    let grids = Grids::of(data);
+    let mut timelines = Timelines::default();
+    let mut body = Writer::default();
+    body.u8(u8::from(data.root_motion.is_some()));
+    if let Some(motion) = &data.root_motion {
+        body.u32(u32::from(motion.joint));
+        let exps = grids.motion(&motion.keys);
+        body.i16(exps[0]);
+        write_keys(&mut body, &mut timelines, &motion.keys, exps)?;
+    }
+    body.u32(data.tracks.len() as u32);
+    for track in &data.tracks {
+        body.u32(u32::from(track.joint));
+        body.u8(u8::from(track.translation.is_some())
+            | u8::from(track.rotation.is_some()) << 1
+            | u8::from(track.scale.is_some()) << 2);
+        if let Some(keys) = &track.translation {
+            let exps = grids.translation(keys);
+            body.i16(exps[0]);
+            write_keys(&mut body, &mut timelines, keys, exps)?;
+        }
+        if let Some(keys) = &track.rotation {
+            write_keys(&mut body, &mut timelines, keys, [ROTATION_EXP; 4])?;
+        }
+        if let Some(keys) = &track.scale {
+            write_keys(&mut body, &mut timelines, keys, [grids.scale; 3])?;
+        }
+    }
+    let mut w = Writer::default();
+    w.f32(data.duration);
+    w.i16(grids.scale);
+    w.u32(timelines.0.len() as u32);
+    for times in &timelines.0 {
+        w.u32(times.len() as u32);
+        times.iter().for_each(|t| w.f32(*t));
+    }
+    w.0.extend_from_slice(&body.0);
+    seal(MAGIC, &w.0)
+}
+
+/// Decodes a stored clip: the form `encode` writes, or an earlier one,
+/// which loads as it was, one from before root motion with `root_motion:
+/// None`.
 pub fn decode(bytes: &[u8]) -> Result<AnimationClip, AssetError> {
+    if let Some(payload) = unseal(MAGIC, bytes) {
+        return payload
+            .and_then(|p| read(&p))
+            .map_err(AssetError::AnimationDecodeFailed);
+    }
     let fail = |e: bincode::Error| AssetError::AnimationDecodeFailed(e.to_string());
-    match bytes.strip_prefix(MAGIC) {
+    match bytes.strip_prefix(PLAIN_MAGIC) {
         Some(payload) => bincode::deserialize(payload).map_err(fail),
         None => {
             let legacy: LegacyClip = bincode::deserialize(bytes).map_err(fail)?;
@@ -324,6 +484,125 @@ pub fn decode(bytes: &[u8]) -> Result<AnimationClip, AssetError> {
             })
         }
     }
+}
+
+fn read(payload: &[u8]) -> Result<AnimationClip, String> {
+    let mut r = Reader::new(payload);
+    let duration = r.f32()?;
+    let scale_exp = read_exp(&mut r)?;
+    let joint = |r: &mut Reader| {
+        let j = r.u32()?;
+        u16::try_from(j).map_err(|_| format!("joint {j} is out of range"))
+    };
+    // Counts are checked against the bytes left before allocating.
+    let count = r.u32()? as usize;
+    r.expect(count.saturating_mul(4))?;
+    let mut timelines = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = r.u32()? as usize;
+        r.expect(n.saturating_mul(4))?;
+        if n == 0 {
+            return Err("a timeline has no keys".to_string());
+        }
+        timelines.push((0..n).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?);
+    }
+    let root_motion = match r.u8()? {
+        0 => None,
+        _ => {
+            let joint = joint(&mut r)?;
+            let length = read_exp(&mut r)?;
+            let keys = read_keys(&mut r, &timelines, [length, length, YAW_EXP])?;
+            Some(RootMotion { joint, keys })
+        }
+    };
+    let count = r.u32()? as usize;
+    r.expect(count.saturating_mul(5))?;
+    let mut tracks = Vec::with_capacity(count);
+    for _ in 0..count {
+        let joint = joint(&mut r)?;
+        let channels = r.u8()?;
+        let translation = (channels & 1 != 0)
+            .then(|| {
+                let length = read_exp(&mut r)?;
+                read_keys(&mut r, &timelines, [length; 3])
+            })
+            .transpose()?;
+        let rotation = (channels & 2 != 0)
+            .then(|| read_keys(&mut r, &timelines, [ROTATION_EXP; 4]))
+            .transpose()?;
+        let scale = (channels & 4 != 0)
+            .then(|| read_keys(&mut r, &timelines, [scale_exp; 3]))
+            .transpose()?;
+        tracks.push(JointTrack {
+            joint,
+            translation,
+            rotation,
+            scale,
+        });
+    }
+    r.finish()?;
+    Ok(AnimationClip {
+        duration,
+        tracks,
+        root_motion,
+    })
+}
+
+/// How far apart, in seconds, two times can be and be the same key.
+const SAME_TIME: f32 = 1e-5;
+
+/// Whether `new`, as read from its source file, is `kept`, as decoded from
+/// the store, give or take a grid step at every key (ADR-0097): the clip's
+/// step for every length, since a small bone's offset drifts with the pose
+/// it was worked out from, not with its own size.
+pub(crate) fn matches(new: &AnimationClip, kept: &AnimationClip) -> bool {
+    let grids = Grids::of(kept);
+    let same_time = |a: f32, b: f32| (a - b).abs() <= SAME_TIME;
+    // `kept`'s still tracks are one key long.
+    fn keys<const N: usize>(
+        new: Option<&Keyframes<[f32; N]>>,
+        kept: Option<&Keyframes<[f32; N]>>,
+        same: impl Fn([f32; N], [f32; N]) -> bool,
+    ) -> bool {
+        let (new, kept) = match (new, kept) {
+            (None, None) => return true,
+            (Some(n), Some(k)) => (n, k),
+            _ => return false,
+        };
+        let still = kept.times.len() == 1;
+        (still || new.times.len() == kept.times.len())
+            && new
+                .times
+                .iter()
+                .zip(&kept.times)
+                .all(|(a, b)| (a - b).abs() <= SAME_TIME)
+            && new
+                .values
+                .iter()
+                .enumerate()
+                .all(|(i, v)| same(*v, kept.values[if still { 0 } else { i }]))
+    }
+    let length = |n: [f32; 3], k: [f32; 3]| within_a_step(&n, &k, grids.length);
+    let scale = |n: [f32; 3], k: [f32; 3]| within_a_step(&n, &k, grids.scale);
+    let (nm, km) = (new.root_motion.as_ref(), kept.root_motion.as_ref());
+    same_time(new.duration, kept.duration)
+        && nm.map(|m| m.joint) == km.map(|m| m.joint)
+        && keys(nm.map(|m| &m.keys), km.map(|m| &m.keys), |n, k| {
+            within_a_step(&n[..2], &k[..2], grids.length)
+                && within_a_step(&n[2..], &k[2..], YAW_EXP)
+        })
+        && new.tracks.len() == kept.tracks.len()
+        && new.tracks.iter().zip(&kept.tracks).all(|(n, k)| {
+            n.joint == k.joint
+                && keys(n.translation.as_ref(), k.translation.as_ref(), length)
+                && keys(n.rotation.as_ref(), k.rotation.as_ref(), same_rotation)
+                && keys(n.scale.as_ref(), k.scale.as_ref(), scale)
+        })
+}
+
+/// Whether `bytes` are a clip in the current form.
+pub(crate) fn is_stored(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
 }
 
 #[cfg(test)]
@@ -365,7 +644,84 @@ mod tests {
         let b = encode(&data).unwrap();
         assert_eq!(a, b);
         assert!(a.starts_with(MAGIC));
-        assert_eq!(decode(&a).unwrap(), data);
+        let stored = decode(&a).unwrap();
+        assert_eq!(encode(&stored).unwrap(), a, "rounding twice is once");
+        // Exact where it's on the grid, a rounding off elsewhere.
+        assert_eq!(stored.root_motion, data.root_motion);
+        let (new, old) = (&stored.tracks[0].rotation, &data.tracks[0].rotation);
+        let (new, old) = (new.as_ref().unwrap(), old.as_ref().unwrap());
+        assert_eq!(new.times, old.times);
+        assert_eq!(new.values[0], old.values[0]);
+        for (n, o) in new.values[1].iter().zip(old.values[1]) {
+            assert!((n - o).abs() <= 0.5 / 131_072.0, "{n} {o}");
+        }
+    }
+
+    /// A track that doesn't move is stored as one key, and samples as it
+    /// did.
+    #[test]
+    fn a_still_track_is_one_key() {
+        let mut data = arm();
+        data.tracks[0].translation = Some(Keyframes {
+            times: vec![0.0, 0.5, 1.0],
+            values: vec![[0.1, 0.0, 1.0], [0.100_000_01, 1e-7, 1.0], [0.1, 0.0, 1.0]],
+        });
+        let stored = decode(&encode(&data).unwrap()).unwrap();
+        let track = stored.tracks[0].translation.as_ref().unwrap();
+        assert_eq!(track.times, [0.0]);
+        for t in [0.0, 0.3, 1.0] {
+            let want = data.tracks[0].translation.as_ref().unwrap().sample(t);
+            assert!(track.sample(t).abs_diff_eq(want, 1e-5));
+        }
+    }
+
+    #[test]
+    fn a_corrupt_clip_fails() {
+        let good = encode(&arm()).unwrap();
+        for n in 0..good.len() {
+            assert!(decode(&good[..n]).is_err(), "{n} bytes");
+        }
+        // Counts far past the bytes there are.
+        for counts in [vec![u32::MAX], vec![1, u32::MAX], vec![1, 0]] {
+            let mut w = Writer::default();
+            w.f32(1.0);
+            w.i16(-16);
+            counts.into_iter().for_each(|c| w.u32(c));
+            assert!(decode(&seal(MAGIC, &w.0).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_clip_that_cant_be_stored_fails() {
+        for bad in [
+            Keyframes {
+                times: vec![],
+                values: vec![],
+            },
+            Keyframes {
+                times: vec![0.0, 1.0],
+                values: vec![[0.0; 4]],
+            },
+            Keyframes {
+                times: vec![0.0],
+                values: vec![[f32::NAN; 4]],
+            },
+        ] {
+            let mut clip = arm();
+            clip.tracks[0].rotation = Some(bad);
+            assert_eq!(encode(&clip).unwrap_err().code(), "ASSET_ENCODE_ERROR");
+        }
+    }
+
+    /// A clip stored before quantizing still loads, as it was.
+    #[test]
+    fn a_clip_stored_before_quantizing_loads_as_it_was() {
+        let mut clip = arm();
+        clip.root_motion = RootMotion::extract(&clip, &root_at([0.0; 3]));
+        let mut bytes = PLAIN_MAGIC.to_vec();
+        bincode::serialize_into(&mut bytes, &clip).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), clip);
+        assert!(decode(b"weftclp2garbage").is_err());
     }
 
     /// A clip stored before root motion still loads, without it.
@@ -383,7 +739,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(decode(&bytes).unwrap(), clip);
-        assert!(decode(b"weftclp2garbage").is_err());
     }
 
     fn close(a: GroundMotion, b: GroundMotion) -> bool {

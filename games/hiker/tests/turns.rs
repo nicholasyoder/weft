@@ -1,14 +1,7 @@
 //! Turning on the spot by Rocketbox's own turn clips (ADR-0096), in the
-//! real scene on the trail. The clips and the idle are too big for the
-//! fixture store (hiker P13), so this is ignored without them:
-//!
-//! ```sh
-//! cargo test --release -p hiker --test turns -- --ignored
-//! ```
-//!
-//! It takes the scene from `HIKER_SCENE` (`scenes/hiker.toml` if unset)
-//! and its assets from `games/hiker/assets`. The engine's own turns, over
-//! made-up clips, are `crates/engine-controller/tests/turns.rs`.
+//! real scene on the trail, over a store of its committed heightmap and
+//! the fixture store's skeleton and clips (ADR-0097). The engine's own
+//! turns, over made-up clips, are `crates/engine-controller/tests/turns.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -21,15 +14,30 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The scene's `FootIk` toes (left, right).
 const TOES: [usize; 2] = [12, 13];
 
+/// A store holding the ground's heightmap and the fixture's clips, made
+/// once per test binary.
+fn store() -> &'static Path {
+    static STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("hiker-turns-store-{}", std::process::id()));
+        let store = engine_assets::AssetStore::new(&dir);
+        let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
+        engine_assets::import_heightmap(&png, &store).unwrap();
+        for shard in std::fs::read_dir(Path::new(ROOT).join("tests/fixtures/store")).unwrap() {
+            for blob in std::fs::read_dir(shard.unwrap().path()).unwrap() {
+                store
+                    .put(&std::fs::read(blob.unwrap().path()).unwrap())
+                    .unwrap();
+            }
+        }
+        dir
+    })
+}
+
 fn build() -> Sim {
-    let scene = std::env::var("HIKER_SCENE")
-        .map_or_else(|_| Path::new(ROOT).join("scenes/hiker.toml"), PathBuf::from);
+    let scene = Path::new(ROOT).join("scenes/hiker.toml");
     hiker::game()
-        .build_sim(
-            engine_cli::SimSource::Scene(scene),
-            1,
-            &Path::new(ROOT).join("assets"),
-        )
+        .build_sim(engine_cli::SimSource::Scene(scene), 1, store())
         .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
@@ -53,7 +61,7 @@ fn toes(sim: &Sim) -> [(Vec3, f32); 2] {
         .world
         .query::<(&Locomotion, &Transform, &JointPalette)>();
     let (_, (_, t, palette)) = q.iter().next().unwrap();
-    let store = engine_assets::AssetStore::new(Path::new(ROOT).join("assets"));
+    let store = engine_assets::AssetStore::new(store());
     let skeleton = the::<engine_anim::Animator>(sim).skeleton;
     thread_local!(static REST: std::cell::OnceCell<[Vec3; 2]> = const { std::cell::OnceCell::new() });
     let rest = REST.with(|rest| {
@@ -174,7 +182,7 @@ fn play(swing: f32, sweep: u64, ticks: u64, keys: impl Fn(u64) -> Vec<KeyCode>) 
 /// when: sampled on its own at 60 Hz, over its own floor.
 fn authored(clip: &str) -> (f32, f32) {
     let animator = the::<engine_anim::Animator>(&build());
-    let store = engine_assets::AssetStore::new(Path::new(ROOT).join("assets"));
+    let store = engine_assets::AssetStore::new(store());
     let skeleton =
         engine_assets::skeleton::decode(&store.get(&animator.skeleton).unwrap()).unwrap();
     let clip =
@@ -207,7 +215,6 @@ fn authored(clip: &str) -> (f32, f32) {
 }
 
 #[test]
-#[ignore = "needs the hiker's built assets"]
 fn rocketboxs_turn_clips_turn_the_hiker_on_the_spot() {
     std::thread::scope(|threads| {
         for (swing, want) in [

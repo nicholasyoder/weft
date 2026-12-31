@@ -204,6 +204,11 @@ enum Command {
         /// heightmap (ADR-0070), not a texture; the fragment is a terrain.
         #[arg(long)]
         heightmap: bool,
+        /// glTF only: keep the skeleton and clips of an earlier import, in
+        /// the asset store at DIR, where this one's are the same within
+        /// the stored precision, so their hashes don't change (ADR-0097).
+        #[arg(long, value_name = "DIR")]
+        like: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
@@ -602,6 +607,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             kit,
             lod,
             heightmap,
+            like,
             format,
         } => commands::import::run(
             game,
@@ -612,6 +618,7 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
                 kit: Some(kit),
                 lod: Some(lod),
                 heightmap: Some(heightmap),
+                like,
             },
             out.as_deref(),
             format,

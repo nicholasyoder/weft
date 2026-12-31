@@ -71,8 +71,14 @@ fn fixture(fade: f32) -> Fixture {
     };
     let (slow, fast) = (clip(0.5), clip(1.5));
     let skeleton_hash = store.put(&skeleton::encode(&skeleton).unwrap()).unwrap();
-    let slow_hash = store.put(&animation::encode(&slow).unwrap()).unwrap();
-    let fast_hash = store.put(&animation::encode(&fast).unwrap()).unwrap();
+    // The clips as they're stored, rounded (ADR-0097).
+    let [(slow, slow_hash), (fast, fast_hash)] = [slow, fast].map(|clip| {
+        let bytes = animation::encode(&clip).unwrap();
+        (
+            animation::decode(&bytes).unwrap(),
+            store.put(&bytes).unwrap(),
+        )
+    });
 
     let mut sim = Sim::new(1, DT);
     sim.resources.insert(AssetsDir(dir.clone()));

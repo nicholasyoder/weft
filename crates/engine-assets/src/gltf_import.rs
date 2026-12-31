@@ -5,8 +5,9 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::animation::{AnimationClip, GroundMotion, JointTrack, Keyframes, RootMotion};
 use crate::error::AssetError;
+use crate::kept::KeptPoses;
 use crate::mesh::{self, MeshData};
-use crate::skeleton::{self, Joint, Skeleton, Trs};
+use crate::skeleton::{Joint, Skeleton, Trs};
 use crate::skin::{self, SkinData};
 use crate::store::{self, AssetStore};
 use crate::tangent::{self, TangentData};
@@ -224,10 +225,14 @@ pub enum MeshSpace {
 
 /// Options for [`import_gltf_with`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct GltfImportOptions {
+pub struct GltfImportOptions<'a> {
     pub space: MeshSpace,
     /// Generate levels of detail for every unskinned part (ADR-0068).
     pub lod: bool,
+    /// A store of an earlier import's skeleton and clips: each of this
+    /// one's within a grid step of one of them everywhere is stored as
+    /// that one, hash and all (ADR-0097).
+    pub like: Option<&'a Path>,
 }
 
 /// An axis-aligned box: the min and max corners.
@@ -337,9 +342,11 @@ pub fn import_gltf(path: &Path, store: &AssetStore) -> Result<ImportedAsset, Ass
 pub fn import_gltf_with(
     path: &Path,
     store: &AssetStore,
-    options: GltfImportOptions,
+    options: GltfImportOptions<'_>,
 ) -> Result<ImportedAsset, AssetError> {
     let label = path.display().to_string();
+    let kept = options.like.map(KeptPoses::load).transpose()?;
+    let kept = kept.unwrap_or_default();
     // Buffers only: each texture's image is read from its encoded bytes
     // when a material uses it (`TextureImages`), so a JPEG can be stored
     // as itself (ADR-0066).
@@ -405,7 +412,7 @@ pub fn import_gltf_with(
         if let (Some(skin), None) = (&mesh_node.skin, &skin_ordering) {
             let ordering = JointOrdering::build(&document, skin);
             let skeleton = ordering.build_skeleton(skin, &buffers, &label)?;
-            skeleton_hash = Some(store.put(&skeleton::encode(&skeleton)?)?);
+            skeleton_hash = Some(store.put(&kept.skeleton(&skeleton)?)?);
 
             let names = crate::naming::clip_names(&document);
             for (animation, name) in document.animations().zip(names) {
@@ -414,7 +421,7 @@ pub fn import_gltf_with(
                 clip.root_motion = RootMotion::extract(&clip, &skeleton);
                 clips.push(ImportedClip {
                     name,
-                    hash: store.put(&crate::animation::encode(&clip)?)?,
+                    hash: store.put(&kept.clip(&clip)?)?,
                     duration: clip.duration,
                     root_motion: clip.root_motion.as_ref().map(RootMotion::cycle),
                 });

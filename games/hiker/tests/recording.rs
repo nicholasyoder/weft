@@ -6,10 +6,9 @@
 //! through, where it turns, and that a planted foot stays planted through
 //! the start, the turn and the stop.
 //!
-//! The store is the trail's committed heightmap and the fixture store's
-//! skeleton and walk, walk_start and walk_stop clips. The idle (1.46 MB,
-//! hiker P13) isn't in it, so the walk is followed to the end of its
-//! stop, where the idle would begin, and the CLI runs it to tick 300.
+//! The store is the trail's committed heightmap and the fixture store:
+//! the skeleton and every clip the scene names (ADR-0097). The walk is
+//! followed to the end of its stop, where the idle begins.
 
 use std::path::{Path, PathBuf};
 
@@ -26,7 +25,7 @@ const RECORDING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/recordings/walk.to
 /// round after it.
 const TURNING: std::ops::Range<u64> = 100..170;
 const TURN_TICKS: u64 = 30;
-const SKELETON: &str = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08";
+const SKELETON: &str = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2";
 
 /// A store holding the ground's heightmap and the fixture's clips, made
 /// once per test binary.
@@ -217,7 +216,7 @@ fn play(recording: &Recording, sharper: f32, longer: u64) -> Walk {
         }
         before.insert(0, now);
         before.truncate(2);
-        // The stop's end is where the idle (not in the fixture) begins.
+        // The stop's end is where the idle begins.
         if gait == Gait::WalkStop && the::<Animator>(&sim).time >= 2.0 {
             break;
         }

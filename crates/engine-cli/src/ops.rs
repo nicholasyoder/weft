@@ -377,6 +377,12 @@ pub struct ImportRequest {
     /// `heightmap_samples` in the response, and a `Terrain` entity as the
     /// fragment. Alone, not with the glTF options.
     pub heightmap: Option<bool>,
+    /// glTF only: an asset store directory holding an earlier import's
+    /// skeleton and animation clips. Each of this import's that is the
+    /// same within the stored precision is stored as that one, so its hash
+    /// stays the one scenes name though another build of a converter moved
+    /// its floats' last bits (ADR-0097).
+    pub like: Option<PathBuf>,
 }
 
 /// What `run` answers: `{status: "ok", scene, seed, ticks, world}`, plus
@@ -975,6 +981,7 @@ impl Game {
             kit: request.kit.unwrap_or(false),
             lod: request.lod.unwrap_or(false),
             heightmap: request.heightmap.unwrap_or(false),
+            like: request.like,
         };
         let result = import_asset_with(&request.input, &assets_dir, &options)?;
         Ok(ImportResponse {

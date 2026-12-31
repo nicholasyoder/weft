@@ -43,12 +43,12 @@ impl<const N: usize> Grid<N> {
     }
 }
 
-fn exp2(e: i16) -> f64 {
+pub(crate) fn exp2(e: i16) -> f64 {
     2f64.powi(i32::from(e))
 }
 
 /// The exponent of the largest power of two at most `x` (> 0).
-fn floor_log2(x: f64) -> i16 {
+pub(crate) fn floor_log2(x: f64) -> i16 {
     let e = x.log2().floor();
     // log2 can land a hair off for a value right at a power of two.
     let mut e = e as i32;
@@ -190,6 +190,19 @@ impl Writer {
     pub fn i64(&mut self, v: i64) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    pub fn f32(&mut self, v: f32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    /// A signed integer in as few bytes as it needs: zigzag, then seven
+    /// bits a byte, low first.
+    pub fn varint(&mut self, v: i64) {
+        let mut z = ((v << 1) ^ (v >> 63)) as u64;
+        while z >= 0x80 {
+            self.0.push(z as u8 | 0x80);
+            z >>= 7;
+        }
+        self.0.push(z as u8);
+    }
     /// A length-prefixed block.
     pub fn block(&mut self, bytes: &[u8]) {
         self.u32(bytes.len() as u32);
@@ -231,6 +244,28 @@ impl<'a> Reader<'a> {
     }
     pub fn i64(&mut self) -> Result<i64, String> {
         Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    pub fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    pub fn varint(&mut self) -> Result<i64, String> {
+        let mut z = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.u8()?;
+            z |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok((z >> 1) as i64 ^ -((z & 1) as i64));
+            }
+        }
+        Err("an integer runs past 64 bits".to_string())
+    }
+    /// Fails unless at least `n` more bytes are there: what a count read
+    /// from the blob is checked against before anything is allocated.
+    pub fn expect(&self, n: usize) -> Result<(), String> {
+        match self.bytes.len() >= n {
+            true => Ok(()),
+            false => Err("the blob ends early".to_string()),
+        }
     }
     pub fn block(&mut self) -> Result<&'a [u8], String> {
         let n = self.u32()? as usize;

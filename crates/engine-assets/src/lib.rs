@@ -6,9 +6,11 @@ mod font_import;
 mod gltf_import;
 pub mod heightmap;
 pub mod impostor;
+mod kept;
 pub mod lod;
 pub mod mesh;
 mod naming;
+mod pose_codec;
 pub mod skeleton;
 pub mod skin;
 mod store;
@@ -26,5 +28,6 @@ pub use gltf_import::{
     PartImpostor, UvTransform,
 };
 pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid};
+pub use kept::KeptPoses;
 pub use store::{is_hash, AssetStore};
 pub use texture_import::{decode_texture, import_texture, TextureFormat};

@@ -182,6 +182,14 @@ fn cases() -> Vec<(&'static str, Value)> {
             "weft_import",
             json!({ "input": "Cargo.toml", "assets_dir": store }),
         ),
+        (
+            "weft_import",
+            json!({ "input": GLTF, "assets_dir": store, "like": store }),
+        ),
+        (
+            "weft_import",
+            json!({ "input": GLTF, "assets_dir": store, "like": "no/such/store" }),
+        ),
     ]
 }
 

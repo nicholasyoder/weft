@@ -1,4 +1,4 @@
-# History: phases 97–116 — Hiker M1
+# History: phases 97–116 — Hiker M1 and M2
 
 Part of the [build log](README.md).
 
@@ -120,4 +120,19 @@ Part of the [build log](README.md).
 - Tests: `engine-controller/tests/turns.rs` (made-up clips: each turn lands within 0.5°, threshold and delay, a camera that keeps turning or swings back, walking off mid-turn, blocked, no clips or no store, bad clips, the planted foot staying put), unit tests of the clip choice, gait changes, scale and round trip, `engine-cli/tests/root_motion.rs` (through the `engine` binary: dump, determinism, errors), `engine-anim` (`the_planted_point_is_the_foot_thats_down`).
 - The real Rocketbox clips (`games/hiker/tests/turns.rs`, `--ignored`, on a scratch scene with the Blender 5.3.1 build's hashes): swings of ±90°, ±179°, 65°, −130° and 140° each play the right clip once, end within 0.1° of the camera and move the body at most 6 cm. A planted toe slides within 0.1 m/s of the clip's own as authored.
 - Seen on a Quadro RTX 5000 from the side (`--camera hiker/body:...`): the 90° left turn stepping round on the trail's start and on its steepest stretch, and a 45° turn walking up that stretch, feet on the ground throughout.
+- Gate: full Lavapipe CI gate (`fmt`, `clippy -D warnings`, `nextest`, doc-tests, `pytest tools/asset-gen`) clean.
+
+## Phase 104 — Skeletons and clips quantized, and Hiker M2 signed off — **done** (2026-12-31)
+
+**Goal**: close out Hiker M2. The user play-tested the release build and said it looks good; what was left was *hiker P13*, pulled forward from M4, because a rebuild with Blender 5.3.1 had given the skeleton and all 14 clips new hashes by their floats' last bits, so the committed scene couldn't run against a fresh store. See [ADR-0097](../decisions/0097-skeletons-and-clips-quantized-and-kept-across-reimports.md).
+
+- **Quantized skeletons and clips** (`engine-assets` `pose_codec.rs`, `skeleton.rs`, `animation.rs`): power-of-two grids, still tracks as one key, differences as varints, zstd; `weftskl1` and `weftclp3`, with every earlier form still read. The 14 clips 4.44 MB → 201 KB, joints within 0.05 mm. — **done**
+- **`engine import --like <store>`** (`engine-assets` `kept.rs`; `engine-cli`, `engine-mcp`, `tools/asset-fetch/direct.py`): keeps an earlier import's skeleton and clips where the new ones are within a grid step. Rounding alone wasn't enough: 132 of the walk's 8,906 stored values still rounded apart between the two Blender builds. — **done**
+- **The hiker re-imported**: 15 new hashes in `scenes/hiker.toml`, meshes, skins and textures unchanged; `tests/fixtures/store` holds the skeleton and all 14 clips (204 KB, from 546 KB for four blobs) and is the import's reference. — **done**
+
+**Definition of done**:
+- Tests: `engine-assets` (`a_reimport_whose_last_bits_differ_stores_the_same_bytes`: every value of a 40-joint rig nudged by up to 2 units in the last place, 100 seeds, and by up to 1.9·10⁻⁶, 20 seeds; `a_change_is_stored_as_its_own`; `a_stored_clip_plays_as_the_file_does`; old forms, corrupt blobs, still tracks), `engine-cli/tests/import.rs` (`like_keeps_the_hashes_of_a_rig_whose_last_bits_moved`), a CLI/MCP parity case, `games/hiker/tests/cli.rs` (the fixture store is exactly the scene's 15).
+- By hand, on the real rig: the older Blender's four committed blobs and a fresh 5.3.1 conversion map to the pinned hashes; the GLB's 839,646 animation and skeleton floats nudged by up to 1, 2 and 8 units in the last place import to 15 of 15 with `--like`, 0 of 15 without.
+- CI now steps the shipped scene itself: `cli.rs` without its copy whose idle was the walk, `walk.rs` running and stopping by the real clips, and `turns.rs`, no longer ignored, by the real turns. The bounds on planted toes, turns and foot IK are unchanged.
+- On a Quadro RTX 5000, the shipped `scenes/hiker.toml`: `turns.rs` and the windowed `play.rs` pass, `render --frames 30` takes 9.7 ms of GPU standing and 15.3 with `--moving`, and the recorded walk seen from the side at tick 112 is a whole figure with its feet on the ground.
 - Gate: full Lavapipe CI gate (`fmt`, `clippy -D warnings`, `nextest`, doc-tests, `pytest tools/asset-gen`) clean.

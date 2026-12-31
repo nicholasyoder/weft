@@ -3,7 +3,7 @@
 
 pub mod fragment;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::diagnostics::CliError;
 use fragment::Layout;
@@ -215,11 +215,14 @@ pub struct ImportOptions {
     /// Import an image as a terrain's heightmap (ADR-0070) rather than a
     /// texture: 16 bits of gray, and a `Terrain` entity as the fragment.
     pub heightmap: bool,
+    /// An earlier import's store, whose skeleton and clips are kept where
+    /// this import's are the same within a grid step (ADR-0097).
+    pub like: Option<PathBuf>,
 }
 
 impl ImportOptions {
     fn is_default(&self) -> bool {
-        self.prefab.is_none() && !self.kit && !self.lod && !self.heightmap
+        self.prefab.is_none() && !self.kit && !self.lod && !self.heightmap && self.like.is_none()
     }
 
     fn validate(&self) -> Result<(), CliError> {
@@ -277,6 +280,7 @@ pub fn import_asset_with(
             options.prefab.as_ref().map(|_| "prefab"),
             options.kit.then_some("kit"),
             options.lod.then_some("lod"),
+            options.like.as_ref().map(|_| "like"),
         ]
         .into_iter()
         .flatten()
@@ -311,13 +315,14 @@ pub fn import_asset_with(
             options.prefab.as_ref().map(|_| "prefab"),
             options.kit.then_some("kit"),
             options.lod.then_some("lod"),
+            options.like.as_ref().map(|_| "like"),
         ]
         .into_iter()
         .flatten()
         .collect();
         return Err(CliError::invalid_import_options(
             format!(
-                "'prefab', 'kit' and 'lod' only apply to a glTF file, not '{}'",
+                "'prefab', 'kit', 'lod' and 'like' only apply to a glTF file, not '{}'",
                 input.display()
             ),
             serde_json::json!({
@@ -340,6 +345,7 @@ pub fn import_asset_with(
                 engine_assets::GltfImportOptions {
                     space,
                     lod: options.lod,
+                    like: options.like.as_deref(),
                 },
             )
             .map_err(|e| CliError::from_asset_error(&e))?;

@@ -7,12 +7,8 @@
 //! stepping the scene samples the hiker's clips (the engine's "animation"
 //! system), which carry the body (root motion, ADR-0088), so each test
 //! gets a store holding the trail's committed heightmap and the fixture
-//! store's skeleton and the walk, walk_start and walk_stop clips
-//! (`tests/fixtures/store`). The idle clip is 1.46 MB (hiker P13), too
-//! big for a fixture, so these hold W from the first tick and never stand
-//! still with the animation sampled; the run test takes the store away
-//! once the ground is built, which leaves the clip choice to check
-//! without sampling it.
+//! store: the skeleton and every clip the scene names
+//! (`tests/fixtures/store`, ADR-0097).
 
 use std::path::{Path, PathBuf};
 
@@ -25,9 +21,9 @@ use glam::{Mat4, Quat, Vec3};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// The walk clip's hash, in the fixture store.
-const WALK: &str = "14e569ced992b94ed5480a6656bf25c5adb0383547ba139be5b359937a29a14d";
+const WALK: &str = "b29097d5ef84472cac27fbaeb6c08152b64856a0f0a0744d3cf15f5a49f2b6ca";
 /// The skeleton's.
-const SKELETON: &str = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08";
+const SKELETON: &str = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2";
 
 /// A store holding the ground's heightmap and the fixture's clips, made
 /// once per test binary.
@@ -184,7 +180,7 @@ fn view(sim: &Sim) -> (Vec3, Vec3) {
 #[test]
 fn the_hiker_is_three_parts_on_the_body_facing_up_the_trail() {
     let mut sim = load();
-    // One tick: starting to walk, so the idle is never sampled.
+    // One tick: starting to walk.
     hold(&mut sim, &[KeyCode::W]);
     sim.step().unwrap();
     let parts = parts(&sim);
@@ -508,36 +504,34 @@ fn the_wheel_zooms_the_camera_within_its_range() {
 #[test]
 fn running_and_letting_go_runs_then_stops_to_the_idle() {
     let mut sim = load();
-    // The walk's start first (the run's isn't in the fixture), then Shift.
-    hold(&mut sim, &[KeyCode::W]);
-    sim.step().unwrap();
     hold(&mut sim, &[KeyCode::W, KeyCode::LeftShift]);
-    // The run clips aren't in the fixture: past the first tick (the ground
-    // built), take the store away and the animation system skips
-    // sampling, leaving the clip choice; a start or a stop with no clip
-    // playing counts as ended, and with nothing playing nothing moves
-    // the body.
-    sim.resources.remove::<AssetsDir>();
-    // The start's first tick of motion, left before the store went, is
-    // the last.
-    sim.step().unwrap();
-    let at = body(&sim);
-    sim.run(88).unwrap();
-    assert!(
-        (body(&sim) - at).with_y(0.0).length() < 1e-4,
-        "moved unplayed"
-    );
+    sim.run(90).unwrap();
     let (_, hiker, a) = the_hiker(&sim);
     assert_eq!(hiker.gait, Gait::Run);
     assert_eq!(a.clip, "run");
-    assert!(a.sync, "walk to run in step");
-    assert!((a.speed - 3.07 / 3.07).abs() < 0.01, "{}", a.speed);
+    assert!((a.speed - 1.0).abs() < 0.01, "{}", a.speed);
+    // The clip carries it at its own 3.07 m/s, a cycle's mean.
+    let at = body(&sim);
+    sim.run(46).unwrap();
+    let speed = (body(&sim) - at).with_y(0.0).length() * 60.0 / 46.0;
+    assert!((2.6..3.4).contains(&speed), "ran at {speed} m/s");
+
+    // Let go, the run's stop plays out into the idle, and it stands.
     hold(&mut sim, &[]);
+    let mut gaits = vec![];
+    for _ in 0..180 {
+        sim.step().unwrap();
+        let gait = the_hiker(&sim).1.gait;
+        if gaits.last() != Some(&gait) {
+            gaits.push(gait);
+        }
+    }
+    assert_eq!(gaits, [Gait::Run, Gait::RunStop, Gait::Idle]);
+    assert_eq!(the_hiker(&sim).2.clip, "idle");
+    let at = body(&sim);
     sim.run(30).unwrap();
-    let (_, hiker, a) = the_hiker(&sim);
-    assert_eq!(hiker.gait, Gait::Idle);
-    assert_eq!(a.clip, "idle");
-    // Unsampled without a store, the parts still move as one.
+    let drift = (body(&sim) - at).length();
+    assert!(drift < 1e-3, "drifted {drift} m standing");
     assert_posed_as_one(&parts(&sim));
 }
 

@@ -51,6 +51,12 @@ to one glTF in headless Blender (`blender_convert.py`, ADR-0061):
     [asset.convert.args]                 # optional: JSON, for apply(context, args)
     clips = [{ name = "walk", file = "clips/m_walk_neutral.max.fbx" }]
 
+An entry can also have `like`, a directory relative to the manifest: an
+asset store holding the skeleton and clips of the import the scenes name
+(`engine import --like`, ADR-0097). Another Blender's floats differ in
+their last bits; what is the same within the stored precision keeps the
+hash it has there.
+
 The hook's args also get `dir`, the directory the files were fetched to.
 
 A clip is one moment of a longer recording (a rattle out of a minute of
@@ -260,11 +266,10 @@ def main():
 
     for entry in manifest.get("asset", []):
         path = fetch_asset(entry, cache, manifest_dir, args.blender)
-        r = subprocess.run(
-            [args.engine, "import", path, "--assets-dir", args.assets_dir, "--format", "json"],
-            capture_output=True,
-            text=True,
-        )
+        cmd = [args.engine, "import", path, "--assets-dir", args.assets_dir, "--format", "json"]
+        if "like" in entry:
+            cmd += ["--like", os.path.normpath(os.path.join(manifest_dir, entry["like"]))]
+        r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"error: importing {path}: {r.stderr.strip()}")
         print(json.dumps({"id": entry["id"], "file": os.path.basename(path),

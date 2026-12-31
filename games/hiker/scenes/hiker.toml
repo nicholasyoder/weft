@@ -63,25 +63,25 @@ casts_shadow = true
 # body, next to the Animator: the third-person controller picks the idle,
 # the walk and run and their starts and stops from it, by name.
 [prefab.hiker.components.Animator]
-skeleton = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08"
+skeleton = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2"
 clip = "idle"
 root_motion = "controller"
 
 [prefab.hiker.components.Animator.clips]
-idle = "bc3a682f283acb412855e194b846d34187834330e6133ea5d183217cce8ba596"  # 11.667 s
-idle_look = "69ce27175c8d75e2e3b2b145c7f720b09d5cf186e6f872b58fa58b9a777aaa85"  # 4.633 s
-walk = "14e569ced992b94ed5480a6656bf25c5adb0383547ba139be5b359937a29a14d"  # 1.067 s, moves 1.50 m
-run = "dd0d1a8bc842c20b8a75b5752c0f85da9eacac3fa9c7b1b521f06b06fdb70c36"  # 0.767 s, moves 2.36 m
-walk_start = "fd81f5f2923d586f18bae8e22bc2496d77ff26fc3d0bd67e0bdb35fbee455684"  # 0.967 s, moves 0.61 m
-walk_stop = "137ba95d734928b2f9d66dd936672bf9c1d66d3e5832b95d56cbe6a0ad532a5a"  # 2.000 s, moves 1.39 m
-run_start = "feb4fb642e015e0091847686c43b5151a2cdc260edb79dfbc665364801cb6f89"  # 0.633 s, moves 0.57 m
-run_stop = "983ce9eb041c5f5360d4183eb6f29f1ceccdd9ae02d99d22d1a7032ce6bf4030"  # 1.267 s, moves 1.63 m
-walk_to_run = "d7a53aa76a6fefeb2e0fb282331e472b70a5a0d0d6ab3488f42c63d91fe149d3"  # 0.933 s, moves 1.64 m
-run_to_walk = "43f0a60295bdb6ee19ff4a207950f3305be8d0370aff8fddb6f857b3c9601cb8"  # 0.800 s, moves 2.09 m
-turn_left_90 = "d5fcdc9ccdcb4d99b364347b9dc9863f4e2dd748d8d5ec3c9181fb60b7109da2"  # 2.333 s, turns 90°
-turn_right_90 = "fb0d19a94db0b552b0212f4734d1583cb9c9be553c8455062229b23ac470410e"  # 2.167 s, turns -90°
-turn_left_180 = "59fdc5460dee570afbc1d077dc62959c08f5870e886ded97850974d024901664"  # 2.433 s, turns 180°
-turn_right_180 = "63de920a6b31539a8d22d9d8a05115180a14b706726db5943ed9353b79831e30"  # 2.367 s, moves 0.07 m, turns -179°
+idle = "ce0c989b539dca2a7e5c2c5657f8b8a4c8785c659e33687bc6b23c80387914c6"  # 11.667 s
+idle_look = "81a2a0c0d585db2ff5494b443c7909540e23f1d5b059d129bd69a8cdae537283"  # 4.633 s
+walk = "b29097d5ef84472cac27fbaeb6c08152b64856a0f0a0744d3cf15f5a49f2b6ca"  # 1.067 s, moves 1.50 m
+run = "28663e5a9988b2f021928d1330493f3ff3a3e7a1d9de3eecf43dd2f27afa0ceb"  # 0.767 s, moves 2.36 m
+walk_start = "4dabff4623fabe4537790ce5cb3940962478af91079ae0a2c7851e583ced2e72"  # 0.967 s, moves 0.61 m
+walk_stop = "02581c4df04c9c2c7517c31a7511b237f5d9b110124723e75f596c97baed6c09"  # 2.000 s, moves 1.39 m
+run_start = "c3f9c9262f46c80f0e10203cb65804a65f05c81a4cf6e2e29be7e52dc456f3a4"  # 0.633 s, moves 0.57 m
+run_stop = "c57912918e5fee599da846f00f287e5b27de8369b25a30ced93585a32833800d"  # 1.267 s, moves 1.63 m
+walk_to_run = "a9c013bfdcd3409be40d51541e1771c39a34327c4e6a7d7d228777bedcc086b1"  # 0.933 s, moves 1.64 m
+run_to_walk = "7aa726c65a9492b232bbbac7f834e62053b8315d0470ef334b694a88822aaa91"  # 0.800 s, moves 2.09 m
+turn_left_90 = "a8eba769182c6828d8f74fbc9439d591c797f39ba7807261e806ce1a6c03ec7c"  # 2.333 s, turns 90°
+turn_right_90 = "f310b05abe89a968a85b1de0c0d5d2d0f5b1effa339e23160b0438f895e7c60e"  # 2.167 s, turns -90°
+turn_left_180 = "6aedfe1cb477faf6844c093b0f4c20fab4f0d0a28df8052c05e25adca8bc9ac5"  # 2.433 s, turns 180°
+turn_right_180 = "27b0ee143c527a0583e626548a94919605c1ea537e02631acf1f07663c7d2ddb"  # 2.367 s, moves 0.07 m, turns -179°
 
 [[prefab.hiker.part]]
 name = "body"

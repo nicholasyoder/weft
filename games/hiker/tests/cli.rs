@@ -5,12 +5,8 @@
 //!
 //! Stepping the scene reads the ground's heightmap (ADR-0070) and the
 //! hiker's clips from a store, so each run gets one holding the trail's
-//! committed heightmap and the fixture store's skeleton and walk, walk
-//! start and walk stop clips (`tests/fixtures/store`). The idle clip the
-//! hiker stands in is 1.46 MB (hiker P13), too big for a fixture, so the
-//! commands that step run a copy of the scene, written per test binary,
-//! whose `idle` is the walk: standing, the hiker walks off, carried by
-//! the clip (ADR-0088). Everything else is the real scene.
+//! committed heightmap and the fixture store: the skeleton and every clip
+//! the scene names, quantized (`tests/fixtures/store`, ADR-0097).
 
 use std::path::{Path, PathBuf};
 
@@ -23,11 +19,8 @@ use serde_json::{json, Map, Value};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/hiker.toml");
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store");
-const IDLE: &str = "bc3a682f283acb412855e194b846d34187834330e6133ea5d183217cce8ba596";
-const WALK: &str = "14e569ced992b94ed5480a6656bf25c5adb0383547ba139be5b359937a29a14d";
-const SKELETON: &str = "e0aa18d348f09dd4dbde645158ab0235855b2d218daa96b0be5437fa98556d08";
-const WALK_START: &str = "fd81f5f2923d586f18bae8e22bc2496d77ff26fc3d0bd67e0bdb35fbee455684";
-const WALK_STOP: &str = "137ba95d734928b2f9d66dd936672bf9c1d66d3e5832b95d56cbe6a0ad532a5a";
+const IDLE: &str = "ce0c989b539dca2a7e5c2c5657f8b8a4c8785c659e33687bc6b23c80387914c6";
+const SKELETON: &str = "c9480c230dcf5b28463dd8dd36caa3d650e199dcb40c48f2747e1ff725c1c2c2";
 
 fn scratch() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -46,39 +39,16 @@ fn store() -> &'static str {
         let store = engine_assets::AssetStore::new(&dir);
         let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
         engine_assets::import_heightmap(&png, &store).unwrap();
-        for hash in [SKELETON, WALK, WALK_START, WALK_STOP] {
-            let shard = dir.join(&hash[..2]);
-            std::fs::create_dir_all(&shard).unwrap();
-            std::fs::copy(
-                Path::new(FIXTURE).join(&hash[..2]).join(hash),
-                shard.join(hash),
-            )
-            .unwrap();
+        for shard in std::fs::read_dir(FIXTURE).unwrap() {
+            let shard = shard.unwrap().path();
+            let to = dir.join(shard.file_name().unwrap());
+            std::fs::create_dir_all(&to).unwrap();
+            for blob in std::fs::read_dir(&shard).unwrap() {
+                let blob = blob.unwrap().path();
+                std::fs::copy(&blob, to.join(blob.file_name().unwrap())).unwrap();
+            }
         }
         dir.to_str().unwrap().to_string()
-    })
-}
-
-/// The scene with the Animator's `idle` clip swapped for the walk's hash,
-/// its libraries by absolute path.
-fn stepping_scene() -> &'static str {
-    static SCENE_COPY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SCENE_COPY.get_or_init(|| {
-        let text = std::fs::read_to_string(SCENE).unwrap();
-        let library = Path::new(ROOT).join("scenes/hillside.toml");
-        let text = text
-            .replace(
-                r#"prefab_files = ["hillside.toml"]"#,
-                &format!("prefab_files = [{:?}]", library.to_str().unwrap()),
-            )
-            .replace(&format!("idle = \"{IDLE}\""), &format!("idle = \"{WALK}\""));
-        assert!(
-            !text.contains(&format!("= \"{IDLE}\"")),
-            "the idle is still played"
-        );
-        let path = scratch().join("hiker.toml");
-        std::fs::write(&path, text).unwrap();
-        path.to_str().unwrap().to_string()
     })
 }
 
@@ -126,7 +96,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     let world = stdout_json(&[
         "inspect",
         "--scene",
-        stepping_scene(),
+        SCENE,
         "--ticks",
         "5",
         "--assets-dir",
@@ -144,10 +114,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     let animator = &hiker["Animator"];
     assert_eq!(animator["clip"], "idle");
     assert_eq!(animator["sampled"]["clip"], "idle");
-    assert_eq!(
-        animator["clips"]["idle"], WALK,
-        "the copy's idle is the walk"
-    );
+    assert_eq!(animator["clips"]["idle"], IDLE);
     assert_eq!(animator["clips"].as_object().unwrap().len(), 14);
     // The clips carry the player's capsule (ADR-0088): the animator
     // leaves its motion, which the capsule is moved by.
@@ -156,10 +123,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
     let motion = &hiker["RootMotion"];
     let forward = vec3(&motion["translation"]);
     let step = forward[0].hypot(forward[2]) * 60.0;
-    assert!(
-        (0.5..2.5).contains(&step),
-        "the copy's idle walks: {motion}"
-    );
+    assert!(step < 0.01, "standing, it stays put: {motion}");
     for part in ["body", "head", "hair"] {
         let c = &named(&world, &format!("hiker/{part}"))["components"];
         assert_eq!(c["ScenePrefab"], "hiker");
@@ -195,7 +159,7 @@ fn inspect_shows_the_hiker_on_the_body_and_the_camera_behind() {
 fn run_and_test_use_the_game_registry() {
     let run = stdout_json(&[
         "run",
-        stepping_scene(),
+        SCENE,
         "--ticks",
         "5",
         "--assets-dir",
@@ -207,7 +171,7 @@ fn run_and_test_use_the_game_registry() {
     let test = stdout_json(&[
         "test",
         "--scene",
-        stepping_scene(),
+        SCENE,
         "--ticks",
         "30",
         "--assets-dir",
@@ -218,16 +182,26 @@ fn run_and_test_use_the_game_registry() {
     assert_eq!(test["status"], "pass");
 }
 
-/// Without the idle clip in the store, the real scene fails on it, with
-/// the entity named: what the copy above works around.
+/// Without the clips in the store, the scene fails on the first it plays,
+/// by hash.
 #[test]
-fn the_real_scene_needs_the_idle_clip() {
+fn a_store_without_the_clips_fails_on_the_idle() {
+    let bare = scratch().join("bare");
+    let kept = bare.join(&SKELETON[..2]);
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::copy(
+        Path::new(store()).join(&SKELETON[..2]).join(SKELETON),
+        kept.join(SKELETON),
+    )
+    .unwrap();
+    let png = Path::new(ROOT).join("../trail/assets-src/hillside-height.png");
+    engine_assets::import_heightmap(&png, &engine_assets::AssetStore::new(&bare)).unwrap();
     let output = hiker(&[
         "inspect",
         "--ticks",
         "1",
         "--assets-dir",
-        store(),
+        bare.to_str().unwrap(),
         "--format",
         "json",
     ]);
@@ -288,7 +262,7 @@ async fn mcp_subcommand_serves_the_tools_over_the_game_registry() {
     let inspect = client
         .call_tool(
             CallToolRequestParams::new("weft_inspect").with_arguments(args(json!({
-                "scene": stepping_scene(),
+                "scene": SCENE,
                 "ticks": 2,
                 "assets_dir": store(),
             }))),
@@ -324,29 +298,38 @@ fn the_hillside_is_the_trails() {
     }
 }
 
-/// The fixture store holds the skeleton and the walk, walk start and walk
-/// stop clips, the hashes the scene plays, and nothing else, so a
-/// re-imported hiker with new hashes fails here first.
+/// The fixture store holds the skeleton and the 14 clips the scene names,
+/// each under its own hash in the quantized form (ADR-0097), and nothing
+/// else, so a re-imported hiker with new hashes fails here first.
 #[test]
-fn the_fixture_store_holds_the_skeleton_and_the_walk() {
+fn the_fixture_store_holds_the_scenes_skeleton_and_clips() {
     let scene = std::fs::read_to_string(SCENE).unwrap();
-    let mut files = 0;
+    let animator = &scene[scene
+        .find("[prefab.hiker.components.Animator]")
+        .expect("the hiker's Animator")..];
+    let store = engine_assets::AssetStore::new(FIXTURE);
+    let scratch = engine_assets::AssetStore::new(scratch().join("fixture"));
+    let (mut skeletons, mut clips) = (0, 0);
     for shard in std::fs::read_dir(FIXTURE).unwrap() {
         for blob in std::fs::read_dir(shard.unwrap().path()).unwrap() {
             let name = blob.unwrap().file_name().into_string().unwrap();
             assert!(
-                scene.contains(&format!("\"{name}\"")),
+                animator.contains(&format!("= \"{name}\"")),
                 "{name} isn't the scene's"
             );
-            files += 1;
+            let bytes = store.get(&name).unwrap();
+            // Decoded and stored again, it's the same blob.
+            let again = if name == SKELETON {
+                skeletons += 1;
+                engine_assets::skeleton::encode(&engine_assets::skeleton::decode(&bytes).unwrap())
+            } else {
+                clips += 1;
+                engine_assets::animation::encode(&engine_assets::animation::decode(&bytes).unwrap())
+            };
+            assert_eq!(scratch.put(&again.unwrap()).unwrap(), name);
         }
     }
-    assert_eq!(files, 4);
-    assert!(scene.contains(&format!("walk = \"{WALK}\"")));
-    assert!(scene.contains(&format!("walk_start = \"{WALK_START}\"")));
-    assert!(scene.contains(&format!("walk_stop = \"{WALK_STOP}\"")));
-    assert!(scene.contains(&format!("skeleton = \"{SKELETON}\"")));
-    assert!(scene.contains(&format!("idle = \"{IDLE}\"")));
+    assert_eq!((skeletons, clips), (1, 14));
 }
 
 /// `hiker package` ships NOTES.md as the package's credits (ADR-0044): the

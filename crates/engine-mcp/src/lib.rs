@@ -232,7 +232,7 @@ impl WeftServer {
     /// written out).
     #[tool(
         name = "weft_import",
-        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail and impostors. `heightmap` imports a grayscale image as a terrain's heights."
+        description = "Import a glTF, image, HDR environment map (.hdr/.exr), font (.ttf/.otf), or audio (.wav/.ogg) file into the asset store and return a pasteable scene-text-file fragment, the hashes, and (glTF) each part by name with its mesh bounds. A glTF's parts are named after their nodes; `prefab` wraps them in one prefab, `kit` emits one prefab per node at its own origin, `lod` generates levels of detail and impostors. `like` names an earlier import's store, whose skeleton and clips are kept where the same. `heightmap` imports a grayscale image as a terrain's heights."
     )]
     async fn import(&self, Parameters(r): Parameters<ImportRequest>) -> CallToolResult {
         self.blocking(move |s| reply(s.game.import_op(r))).await
