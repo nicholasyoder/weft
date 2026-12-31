@@ -1,8 +1,9 @@
 use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
+use super::ambient_occlusion::{OcclusionPipelines, OcclusionSettings, OcclusionTargets};
 use super::frame::color_pass;
-use super::pipelines::fullscreen_pipeline;
+use super::pipelines::{fullscreen_pipeline, IndirectTarget};
 use super::timing::{GpuTimer, Mark};
 use super::uniforms::TonemapParams;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
@@ -63,6 +64,9 @@ pub(super) struct FrameTargets {
     /// which case the main pass draws straight into `hdr_view`.
     pub(super) msaa_view: Option<wgpu::TextureView>,
     pub(super) hdr_view: wgpu::TextureView,
+    /// The main pass's second target, for the environment's light, and
+    /// what ambient occlusion makes of it (ADR-0105); `None` when it's off.
+    pub(super) indirect: Option<OcclusionTargets>,
     tonemap_bind_group: wgpu::BindGroup,
     /// One render-target view per bloom level, largest (half the frame)
     /// first — see `bloom_level_count`. Allocated with the other targets
@@ -96,6 +100,8 @@ pub(super) struct PostResources {
     bloom_downsample_karis: wgpu::RenderPipeline,
     bloom_downsample: wgpu::RenderPipeline,
     bloom_upsample: wgpu::RenderPipeline,
+    /// Ambient occlusion's (ADR-0105), built on first use.
+    occlusion: Option<OcclusionPipelines>,
     targets: Option<FrameTargets>,
 }
 
@@ -218,6 +224,7 @@ impl PostResources {
                 blend,
                 None,
                 1,
+                IndirectTarget::None,
             )
         };
         let bloom_downsample_karis = bloom_pipeline(
@@ -253,6 +260,7 @@ impl PostResources {
             bloom_downsample_karis,
             bloom_downsample,
             bloom_upsample,
+            occlusion: None,
             targets: None,
         }
     }
@@ -279,9 +287,32 @@ impl PostResources {
                     None,
                     None,
                     1,
+                    IndirectTarget::None,
                 )
             })
             .clone()
+    }
+
+    /// Records ambient occlusion (ADR-0105) over the resolved HDR frame of
+    /// the current targets, which `prepare_targets` readied for it.
+    pub(super) fn encode_ambient_occlusion(
+        &self,
+        queue: &GpuQueue,
+        encoder: &mut wgpu::CommandEncoder,
+        settings: &OcclusionSettings,
+        timer: &GpuTimer,
+    ) {
+        let targets = self.targets();
+        if let (Some(pipelines), Some(indirect)) = (&self.occlusion, &targets.indirect) {
+            indirect.encode(
+                queue,
+                encoder,
+                pipelines,
+                settings,
+                &targets.hdr_view,
+                timer,
+            );
+        }
     }
 
     /// Records bloom and the tone map from the current targets'
@@ -314,7 +345,7 @@ impl PostResources {
                     store: wgpu::StoreOp::Store,
                 };
                 let timestamps = timer.pass(Mark::Bloom);
-                let mut pass = color_pass(encoder, label, &[(target, None)], ops, None, timestamps);
+                let mut pass = color_pass(encoder, label, &[(target, None, ops)], None, timestamps);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, source, &[]);
                 pass.draw(0..3, 0..1);
@@ -363,8 +394,7 @@ impl PostResources {
         let mut pass = color_pass(
             encoder,
             "weft-tonemap-pass",
-            &[(color_view, None)],
-            ops,
+            &[(color_view, None, ops)],
             None,
             timer.pass(Mark::Tonemap),
         );
@@ -374,17 +404,18 @@ impl PostResources {
     }
 
     /// Readies this frame's depth/HDR targets (`targets`) at
-    /// `width`x`height` with `samples` samples per pixel, reusing the
-    /// cached set when neither has changed.
+    /// `width`x`height` with `samples` samples per pixel, with or without
+    /// ambient occlusion's, reusing the cached set when none has changed.
     pub(super) fn prepare_targets(
         &mut self,
         device: &wgpu::Device,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         samples: u32,
+        ambient_occlusion: bool,
     ) {
         let stale = !matches!(&self.targets,
-            Some(t) if t.width == width && t.height == height && t.samples == samples);
+            Some(t) if t.width == width && t.height == height && t.samples == samples
+                && t.indirect.is_some() == ambient_occlusion);
         if stale {
             let make = |label, format, usage, sample_count| {
                 device
@@ -407,7 +438,13 @@ impl PostResources {
             let depth_view = make(
                 "weft-depth-target",
                 DEPTH_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                match ambient_occlusion {
+                    true => {
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING
+                    }
+                    false => wgpu::TextureUsages::RENDER_ATTACHMENT,
+                },
                 samples,
             );
             // Never sampled: the main pass resolves it into `hdr_view`.
@@ -497,6 +534,12 @@ impl PostResources {
                     },
                 ],
             });
+            let indirect = ambient_occlusion.then(|| {
+                let pipelines = self
+                    .occlusion
+                    .get_or_insert_with(|| OcclusionPipelines::new(device));
+                OcclusionTargets::new(device, pipelines, (width, height), samples, &depth_view)
+            });
             self.targets = Some(FrameTargets {
                 width,
                 height,
@@ -504,6 +547,7 @@ impl PostResources {
                 depth_view,
                 msaa_view,
                 hdr_view,
+                indirect,
                 tonemap_bind_group,
                 bloom_levels,
                 bloom_down,

@@ -125,6 +125,7 @@ mod tests {
         assert_eq!(
             fields,
             [
+                "ambient_occlusion",
                 "ground_albedo",
                 "ground_color",
                 "haze",

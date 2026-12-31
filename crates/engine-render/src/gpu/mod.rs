@@ -1,3 +1,4 @@
+mod ambient_occlusion;
 mod core;
 mod cull;
 mod extract;

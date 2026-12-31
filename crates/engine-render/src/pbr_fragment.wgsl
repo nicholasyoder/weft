@@ -707,6 +707,18 @@ fn direct_light(in: VertexOutput, s: Surface, albedo: vec3<f32>) -> vec3<f32> {
     return radiance;
 }
 
+// Ambient occlusion (ADR-0105) darkens only the environment's light, once
+// the whole frame's depth is known, so the main pass then also writes how
+// much of each pixel's color that is, haze included. Like haze, the
+// pipelines are built both ways.
+override AMBIENT_OCCLUSION: bool = false;
+var<private> indirect: vec3<f32>;
+
+struct SurfaceOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) indirect: vec4<f32>,
+};
+
 // The lit color of the surface at `in` with base color `base_color`:
 // every light, image-based lighting and emission. Shared by the three
 // fragment entry points below, which differ only in what they do with the
@@ -726,6 +738,9 @@ fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
         s.occlusion,
         u.material.w,
     );
+    if (AMBIENT_OCCLUSION) {
+        indirect = ambient;
+    }
     return ambient + radiance;
 }
 
@@ -866,6 +881,9 @@ fn apply_haze(color: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
     if (transmittance >= 1.0) {
         return color;
     }
+    if (AMBIENT_OCCLUSION) {
+        indirect *= transmittance;
+    }
     let v = normalize(world_position - lighting.haze_origin.xyz);
     let g = lighting.haze_sun.w;
     let lobe = 1.0 + g * g - 2.0 * g * dot(v, lighting.haze_sun_dir.xyz);
@@ -882,12 +900,16 @@ fn base_color_at(uv: vec2<f32>) -> vec4<f32> {
 
 // `alpha_mode = "opaque"`: alpha is ignored (glTF).
 @fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return vec4<f32>(apply_haze(shade(in, base_color_at(in.uv), front), in.world_position), 1.0);
+fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> SurfaceOutput {
+    var out: SurfaceOutput;
+    out.color = vec4<f32>(apply_haze(shade(in, base_color_at(in.uv), front), in.world_position), 1.0);
+    out.indirect = vec4<f32>(indirect, 1.0);
+    return out;
 }
 
 struct CutoutOutput {
     @location(0) color: vec4<f32>,
+    @location(1) indirect: vec4<f32>,
     @builtin(sample_mask) mask: u32,
 };
 
@@ -917,6 +939,7 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
     let covered = cutout_samples(base_color.a, u.emissive.w, u32(view.camera_pos.w));
     var out: CutoutOutput;
     out.color = vec4<f32>(apply_haze(shade(in, base_color, front), in.world_position), 1.0);
+    out.indirect = vec4<f32>(indirect, 1.0);
     // The lowest `covered` bits. A pass has at most 16 samples.
     out.mask = (1u << covered) - 1u;
     if (covered == 0u) {
@@ -930,10 +953,16 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
 // its light (reflections and emission too) is scaled by alpha. A glass
 // pane is its dark reflections, not a pale sheet.
 @fragment
-fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> SurfaceOutput {
     let base_color = base_color_at(in.uv);
     let color = shade(in, base_color, front) * base_color.a;
-    return vec4<f32>(apply_haze(color, in.world_position), 1.0);
+    if (AMBIENT_OCCLUSION) {
+        indirect *= base_color.a;
+    }
+    var out: SurfaceOutput;
+    out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
+    out.indirect = vec4<f32>(indirect, 1.0);
+    return out;
 }
 
 // Levels of detail crossfading (ADR-0068). Near a switch both levels are
@@ -979,6 +1008,7 @@ fn fs_main_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> Cutout
     var out: CutoutOutput;
     let color = shade(in, base_color_at(in.uv), front);
     out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
+    out.indirect = vec4<f32>(indirect, 1.0);
     out.mask = mask;
     if (mask == 0u) {
         discard;
@@ -993,6 +1023,7 @@ fn fs_main_mask_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> C
     let covered = cutout_samples(base_color.a, u.emissive.w, samples);
     var out: CutoutOutput;
     out.color = vec4<f32>(apply_haze(shade(in, base_color, front), in.world_position), 1.0);
+    out.indirect = vec4<f32>(indirect, 1.0);
     out.mask = ((1u << covered) - 1u) & fade_mask(in.fade, in.clip_position.xy, samples);
     if (out.mask == 0u) {
         discard;
@@ -1006,7 +1037,11 @@ fn fs_main_blend_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> 
     let base_color = base_color_at(in.uv);
     var out: CutoutOutput;
     let color = shade(in, base_color, front) * base_color.a;
+    if (AMBIENT_OCCLUSION) {
+        indirect *= base_color.a;
+    }
     out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
+    out.indirect = vec4<f32>(indirect, 1.0);
     out.mask = mask;
     if (mask == 0u) {
         discard;

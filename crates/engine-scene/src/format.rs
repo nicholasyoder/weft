@@ -118,6 +118,9 @@ pub(crate) struct EnvironmentMeta {
     /// Wind (ADR-0082), `[environment.wind]`: every key optional, off
     /// unless `strength > 0`.
     pub wind: engine_core::Wind,
+    /// Ambient occlusion (ADR-0105), `[environment.ambient_occlusion]`:
+    /// every key optional, off unless `strength > 0`.
+    pub ambient_occlusion: engine_core::AmbientOcclusion,
 }
 
 /// `[environment]` exactly as written, before defaults.
@@ -141,6 +144,7 @@ pub(crate) struct RawEnvironmentMeta {
     ground_albedo: Option<[f32; 3]>,
     haze: Option<engine_core::Haze>,
     wind: Option<engine_core::Wind>,
+    ambient_occlusion: Option<engine_core::AmbientOcclusion>,
 }
 
 impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
@@ -239,6 +243,7 @@ impl TryFrom<RawEnvironmentMeta> for EnvironmentMeta {
             ground_albedo: raw.ground_albedo,
             haze: raw.haze.unwrap_or_default(),
             wind: raw.wind.unwrap_or_default(),
+            ambient_occlusion: raw.ambient_occlusion.unwrap_or_default(),
         })
     }
 }
@@ -272,6 +277,7 @@ impl Default for EnvironmentMeta {
             ground_albedo: None,
             haze: engine_core::Haze::OFF,
             wind: engine_core::Wind::OFF,
+            ambient_occlusion: engine_core::AmbientOcclusion::OFF,
         }
     }
 }

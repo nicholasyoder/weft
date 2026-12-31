@@ -115,6 +115,7 @@ fn stats_carry_the_frames_cpu_and_gpu_times() {
             assert_eq!(
                 keys(gpu),
                 [
+                    "ambient_occlusion",
                     "bloom",
                     "cull",
                     "frame",
@@ -134,8 +135,10 @@ fn stats_carry_the_frames_cpu_and_gpu_times() {
             );
             assert!(views.iter().all(Value::is_f64), "{gpu}");
             assert!(gpu["frame"].as_f64().unwrap() >= gpu["main"].as_f64().unwrap());
-            // No bloom, no text.
-            assert!(gpu["bloom"].is_null() && gpu["ui"].is_null(), "{gpu}");
+            // No ambient occlusion, bloom or text.
+            for off in ["ambient_occlusion", "bloom", "ui"] {
+                assert!(gpu[off].is_null(), "{gpu}");
+            }
             assert_eq!(gpu["main_sections"].is_object(), source == "sections");
         }
     }

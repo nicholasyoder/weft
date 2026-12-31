@@ -303,8 +303,10 @@ impl ProbeResources {
                     let mut pass = color_pass(
                         &mut encoder,
                         "weft-capture-pass",
-                        &[(&local_faces[face], None), (&bounce_faces[face], None)],
-                        clear,
+                        &[
+                            (&local_faces[face], None, clear),
+                            (&bounce_faces[face], None, clear),
+                        ],
                         Some((&depth_view, wgpu::StoreOp::Discard)),
                         None,
                     );

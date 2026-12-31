@@ -41,6 +41,8 @@ pub(super) enum Mark {
     /// The `n`th of the frame's shadow targets.
     Shadow(usize),
     Main,
+    /// Ambient occlusion's passes (ADR-0105).
+    AmbientOcclusion,
     Bloom,
     Tonemap,
     Ui,
@@ -379,6 +381,7 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
                 times.main = t;
                 main_end = Some(at + 1);
             }
+            Mark::AmbientOcclusion => *times.ambient_occlusion.get_or_insert(0.0) += t,
             Mark::Bloom => *times.bloom.get_or_insert(0.0) += t,
             Mark::Tonemap => times.tonemap = t,
             Mark::Ui => *times.ui.get_or_insert(0.0) += t,

@@ -220,3 +220,30 @@ Part of the [build log](README.md).
 - From the follow camera at 1920×1080, 537 pixels differ from the 2,048 render, by at most 5 of 255.
 - `nvidia-smi` shows no difference: the allocator reserves large blocks. The figures are from its own report.
 - *hiker P8* corrected: cutouts have had alpha-to-coverage since phase 43, so the hair's dark bands are something else.
+
+## Phase 111 — Hair cards modelled twice — **done** (2026-12-31)
+
+**Goal**: *hiker P8*, dark bands across the crown up close. See [ADR-0104](../decisions/0104-one-side-of-a-card-modelled-twice.md).
+
+- **The cause**: each of the 190 hair cards is modelled on both sides at the same place, in a double-sided material, and the inner copies' normals are wrong in Rocketbox's own file. Which copy a pixel showed was chance. Culling back faces cleared the bands; shadows, cutout edges and texture size made no difference. — **done**
+- **Import** (`engine-assets` `twins.rs`, `gltf_import.rs`): one of each such pair is dropped, the side whose normals fit worse; `dropped_twins` in the answer. — **done**
+- **The hiker**: hair 380 → 190 triangles, and as rough as the scalp under it (0.65 → 0.92, `rocketbox.py`). Body, head, skeleton and clips kept their hashes. — **done**
+
+**Definition of done**:
+- Tests: `twins.rs` (which side goes, pictures that differ, ties), `engine-assets/tests/import.rs` (a skinned card modelled twice stores the plain card's hashes; single-sided keeps both).
+- 43 glTFs (the fixtures, and what the trail and the hiker import) through the build before and this one: only the hiker's hair changed.
+- Close-ups on an RTX 5000 from in front, above, behind and beside, in sun and without it.
+
+## Phase 112 — Ambient occlusion — **done** (2026-12-31)
+
+**Goal**: contact shadows for the hiker, on the environment's light only. See [ADR-0105](../decisions/0105-screen-space-ambient-occlusion.md).
+
+- **Settings** (`engine-types`, `engine-scene`): `[environment.ambient_occlusion]` with `strength`, `radius` and `quality`, off by default, in the world dump. — **done**
+- **Renderer** (`engine-render` `gpu/ambient_occlusion.rs`, `ambient_occlusion*.wgsl`): GTAO from the main pass's depth, a blur that follows surfaces, and a second target so only the environment's light is darkened. `gpu_ms.ambient_occlusion`. — **done**
+- **The hiker**: `strength = 2`, `radius = 0.5`. The campsite and the alley can have it, and are left as they were. — **done**
+
+**Definition of done**:
+- Tests: `engine-render/tests/ambient_occlusion.rs` (open floors and convex shapes untouched, creases, direct light, silhouettes, off byte for byte, errors), `engine-cli/tests/ambient_occlusion.rs`, `environment_round_trip.rs`, `frame_time.rs`.
+- Off, the hiker's scene and the 34 engine fixtures that render give the same PNG from the build before and this one.
+- RTX 5000, 1280×720: 9.33 → 10.12 ms standing, 14.55 → 15.37 with `--moving`.
+- Two faults the tests found in the usual recipe: a floor at a grazing angle hid itself, and few slices don't average to an open sky at each pixel.

@@ -880,3 +880,81 @@ fn a_joint_index_past_the_skin_is_a_structured_error() {
     assert!(err.to_string().contains("JOINTS_0 names joint 1"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `skinned.gltf` with its card modelled on both sides (ADR-0104): the
+/// back first, every vertex twice, the back's normals the front's own
+/// (wrong for it), in a material double-sided or not.
+fn two_sided_card(dir: &Path, double_sided: bool) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut gltf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("skinned.gltf")).unwrap()).unwrap();
+    let mut bytes = std::fs::read(fixture("skinned.bin")).unwrap();
+    let view = |gltf: &serde_json::Value, accessor: usize| {
+        let view = &gltf["bufferViews"][accessor];
+        let at = view["byteOffset"].as_u64().unwrap() as usize;
+        at..at + view["byteLength"].as_u64().unwrap() as usize
+    };
+    // In this file accessor `i` is the whole of buffer view `i`: 0 is the
+    // indices (u16), 1 to 4 the vertices' attributes.
+    for accessor in 0..5 {
+        let old = bytes[view(&gltf, accessor)].to_vec();
+        let vertices = gltf["accessors"][1]["count"].as_u64().unwrap();
+        let doubled = match accessor {
+            0 => {
+                let front: Vec<u16> = old
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
+                    .collect();
+                // The attributes aren't doubled yet: `vertices` is a side's.
+                let mut both: Vec<u16> = front.iter().rev().copied().collect();
+                both.extend(front.iter().map(|i| i + vertices as u16));
+                both.iter().flat_map(|i| i.to_le_bytes()).collect()
+            }
+            _ => [old.clone(), old.clone()].concat(),
+        };
+        let at = bytes.len();
+        bytes.extend(&doubled);
+        gltf["bufferViews"][accessor]["byteOffset"] = at.into();
+        gltf["bufferViews"][accessor]["byteLength"] = doubled.len().into();
+    }
+    for accessor in 0..5 {
+        let count = gltf["accessors"][accessor]["count"].as_u64().unwrap();
+        gltf["accessors"][accessor]["count"] = (count * 2).into();
+        if accessor == 0 {
+            gltf["accessors"][0]["max"] = serde_json::json!([7]);
+        }
+    }
+    gltf["materials"][0]["doubleSided"] = double_sided.into();
+    gltf["buffers"][0] = serde_json::json!({ "byteLength": bytes.len(), "uri": "two_sided.bin" });
+    std::fs::write(dir.join("two_sided.bin"), bytes).unwrap();
+    let path = dir.join("two_sided.gltf");
+    std::fs::write(&path, serde_json::to_string(&gltf).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn a_card_modelled_on_both_sides_keeps_its_right_one() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let plain = import_gltf(&fixture("skinned.gltf"), &store).unwrap();
+    let (front, back) = (&plain.parts[0], |double_sided| {
+        let path = two_sided_card(&dir.join("src"), double_sided);
+        import_gltf(&path, &store).unwrap().parts.remove(0)
+    });
+    assert_eq!((front.triangles, front.dropped_twins), (2, 0));
+
+    // Its material lights both sides: what's left is the front alone, its
+    // joints and weights with it, to the byte.
+    let part = back(true);
+    assert_eq!((part.triangles, part.dropped_twins), (2, 2));
+    assert_eq!(part.mesh_hash, front.mesh_hash);
+    assert_eq!(part.skin_hash, front.skin_hash);
+    assert!(part.double_sided);
+
+    // A single-sided one needs both.
+    let part = back(false);
+    assert_eq!((part.triangles, part.dropped_twins), (4, 0));
+    std::fs::remove_dir_all(&dir).ok();
+}

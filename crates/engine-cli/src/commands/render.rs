@@ -55,6 +55,9 @@ fn timing_line(t: &engine_render::RenderTiming) -> String {
                     s.meshes, s.terrain, s.impostors, s.sky, s.particles
                 );
             }
+            if let Some(ao) = g.ambient_occlusion {
+                line += &format!(", ambient occlusion {ao:.2}");
+            }
             if let Some(bloom) = g.bloom {
                 line += &format!(", bloom {bloom:.2}");
             }

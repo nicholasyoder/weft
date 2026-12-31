@@ -78,7 +78,7 @@ async fn weft_inspect_dumps_the_environment_and_audio() {
     )
     .await;
     assert!(world["environment"]["map"].is_null(), "{world}");
-    assert_eq!(world["environment"].as_object().unwrap().len(), 17);
+    assert_eq!(world["environment"].as_object().unwrap().len(), 18);
     // Distance haze (ADR-0071), off, every field present.
     assert_eq!(
         world["environment"]["haze"],
@@ -93,6 +93,11 @@ async fn weft_inspect_dumps_the_environment_and_audio() {
         world["environment"]["wind"],
         json!({ "strength": 0.0, "direction": [1.0, 0.0], "gust": 0.5,
                 "gust_size": 40.0, "gust_speed": 6.0 })
+    );
+    // Ambient occlusion (ADR-0105), off, every field present.
+    assert_eq!(
+        world["environment"]["ambient_occlusion"],
+        json!({ "strength": 0.0, "radius": 0.5, "quality": "medium" })
     );
     assert_eq!(world["environment"]["sun_disc_intensity"], 1.0);
     assert!(world["environment"]["ground_albedo"].is_null(), "{world}");

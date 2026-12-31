@@ -7,7 +7,7 @@ use super::uniforms::ParticleInstance;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
 use crate::batch::{Classes, DrawKey, FrameDraws};
 use crate::components::AlphaMode;
-use crate::drawables::{Drawable, DrawableCache, Prepared};
+use crate::drawables::{Drawable, DrawableCache, MainPass, Prepared};
 use crate::mesh::{SkinnedVertex, Vertex};
 use crate::sway::sway_vertex_layout;
 use crate::terrain::TerrainGpu;
@@ -328,6 +328,7 @@ pub(super) fn build_pipeline(
         constants: &constants,
         ..Default::default()
     };
+    let targets = color_targets(format, blend, overrides.indirect);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -340,11 +341,7 @@ pub(super) fn build_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry_point),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &targets,
             compilation_options: options(),
         }),
         primitive: wgpu::PrimitiveState {
@@ -378,9 +375,58 @@ pub(super) struct Overrides {
     pub haze: bool,
     /// `WIND` (ADR-0082): a `Sway`'s pipelines while there's wind.
     pub wind: bool,
+    /// The main pass's second target, when there's ambient occlusion
+    /// (ADR-0105). One that writes it is built with `AMBIENT_OCCLUSION`.
+    pub indirect: IndirectTarget,
+}
+
+/// What a pipeline does with the main pass's target for the environment's
+/// light (ADR-0105).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum IndirectTarget {
+    /// Its pass has none.
+    #[default]
+    None,
+    /// Leaves it as it is.
+    Kept,
+    Written,
+}
+
+impl IndirectTarget {
+    /// The target's state, `color`'s but for what it writes.
+    fn state(self, color: &wgpu::ColorTargetState) -> Option<wgpu::ColorTargetState> {
+        match self {
+            Self::None => None,
+            Self::Kept => Some(wgpu::ColorTargetState {
+                blend: None,
+                write_mask: wgpu::ColorWrites::empty(),
+                ..color.clone()
+            }),
+            Self::Written => Some(color.clone()),
+        }
+    }
+}
+
+impl MainPass {
+    /// `target` for a pipeline of this pass, if the pass has it.
+    fn indirect(self, target: IndirectTarget) -> IndirectTarget {
+        match self.ambient_occlusion {
+            true => target,
+            false => IndirectTarget::None,
+        }
+    }
 }
 
 impl Overrides {
+    /// Those of a pipeline of `main_pass`, bent by the wind or not.
+    fn main(main_pass: MainPass, wind: bool) -> Self {
+        Self {
+            haze: main_pass.haze,
+            wind,
+            indirect: main_pass.indirect(IndirectTarget::Written),
+        }
+    }
+
     fn constants(self) -> Vec<(&'static str, f64)> {
         let mut constants = Vec::new();
         if self.haze {
@@ -389,8 +435,27 @@ impl Overrides {
         if self.wind {
             constants.push(("WIND", 1.0));
         }
+        if self.indirect == IndirectTarget::Written {
+            constants.push(("AMBIENT_OCCLUSION", 1.0));
+        }
         constants
     }
+}
+
+/// A pipeline's color targets: one of `format`, blended with `blend`, and
+/// the main pass's second (ADR-0105).
+fn color_targets(
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    indirect: IndirectTarget,
+) -> Vec<Option<wgpu::ColorTargetState>> {
+    let color = wgpu::ColorTargetState {
+        format,
+        blend,
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    let second = indirect.state(&color);
+    std::iter::once(color).chain(second).map(Some).collect()
 }
 
 /// A fullscreen pass's pipeline (the sky, tone map and bloom): one
@@ -410,6 +475,7 @@ pub(super) fn fullscreen_pipeline(
     blend: Option<wgpu::BlendState>,
     depth: Option<wgpu::CompareFunction>,
     sample_count: u32,
+    indirect: IndirectTarget,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -423,11 +489,7 @@ pub(super) fn fullscreen_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry_point),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &color_targets(format, blend, indirect),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
         primitive: wgpu::PrimitiveState::default(),
@@ -514,7 +576,7 @@ pub(super) fn build_shadow_pipeline(
 pub(super) struct PipelineCache {
     // The 3D pipelines always target `HDR_FORMAT`, whatever the output
     // format, but their sample count follows `Camera.msaa` (ADR-0032), so
-    // they're cached per sample count, and with or without haze (ADR-0071),
+    // they're cached per `MainPass`,
     // and built on first use from these shaders and layouts. `main` holds
     // the mesh, sky and particle pipelines for each pair seen.
     shader: wgpu::ShaderModule,
@@ -525,7 +587,7 @@ pub(super) struct PipelineCache {
     sky_pipeline_layout: wgpu::PipelineLayout,
     particle_shader: wgpu::ShaderModule,
     particle_pipeline_layout: wgpu::PipelineLayout,
-    main: HashMap<(u32, bool), MainPipelines>,
+    main: HashMap<MainPass, MainPipelines>,
     /// What the drawables need beyond the plain mesh pipelines, for the
     /// drawable list (`DrawableCache::list`) it was found for.
     needs: Option<(u64, bool, PipelineNeeds)>,
@@ -870,8 +932,7 @@ impl PipelineCache {
         &self,
         device: &wgpu::Device,
         key: MeshPipelineKey,
-        samples: u32,
-        haze: bool,
+        main_pass: MainPass,
     ) -> wgpu::RenderPipeline {
         self.build_mesh_pipeline(
             device,
@@ -883,11 +944,8 @@ impl PipelineCache {
             },
             key.fragment_entry_point(),
             (!key.two_sided).then_some(wgpu::Face::Back),
-            samples,
-            Overrides {
-                haze,
-                wind: key.sway,
-            },
+            main_pass.samples,
+            Overrides::main(main_pass, key.sway),
         )
     }
 
@@ -898,14 +956,13 @@ impl PipelineCache {
         device: &wgpu::Device,
         pipelines: &mut MainPipelines,
         key: MeshPipelineKey,
-        samples: u32,
-        haze: bool,
+        main_pass: MainPass,
     ) -> bool {
         if pipelines.meshes.contains_key(&key) {
             return false;
         }
-        let pipeline = self.mesh_pipeline(device, key, samples, haze);
-        self.add_depth_first(device, pipelines, key, &pipeline, samples, haze);
+        let pipeline = self.mesh_pipeline(device, key, main_pass);
+        self.add_depth_first(device, pipelines, key, &pipeline, main_pass);
         pipelines.meshes.insert(key, pipeline);
         true
     }
@@ -918,8 +975,7 @@ impl PipelineCache {
         pipelines: &mut MainPipelines,
         key: MeshPipelineKey,
         main: &wgpu::RenderPipeline,
-        samples: u32,
-        haze: bool,
+        main_pass: MainPass,
     ) {
         let Some((prepass, shade)) = key.depth_first() else {
             return;
@@ -928,10 +984,7 @@ impl PipelineCache {
             true => "vs_main_sway",
             false => "vs_main",
         };
-        let overrides = Overrides {
-            haze,
-            wind: key.sway,
-        };
+        let overrides = Overrides::main(main_pass, key.sway);
         let constants = overrides.constants();
         let options = || wgpu::PipelineCompilationOptions {
             constants: &constants,
@@ -939,8 +992,12 @@ impl PipelineCache {
         };
         let buffers = [Some(vertex_layout()), key.sway.then(sway_vertex_layout)];
         let cull_mode = (!key.two_sided).then_some(wgpu::Face::Back);
-        // Depth only: the color target is there (it's the main pass's)
+        // Depth only: the color targets are there (they're the main pass's)
         // and written nothing.
+        let mut targets = color_targets(HDR_FORMAT, None, main_pass.indirect(IndirectTarget::Kept));
+        for target in targets.iter_mut().flatten() {
+            target.write_mask = wgpu::ColorWrites::empty();
+        }
         let depth = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("weft-prepass-pipeline"),
             layout: Some(&self.pipeline_layout),
@@ -953,11 +1010,7 @@ impl PipelineCache {
             fragment: Some(wgpu::FragmentState {
                 module: &self.shader,
                 entry_point: Some(prepass),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::empty(),
-                })],
+                targets: &targets,
                 compilation_options: options(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -974,7 +1027,7 @@ impl PipelineCache {
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: samples,
+                count: main_pass.samples,
                 ..Default::default()
             },
             multiview_mask: None,
@@ -992,13 +1045,13 @@ impl PipelineCache {
             None,
             cull_mode,
             Some((false, wgpu::CompareFunction::Equal)),
-            samples,
+            main_pass.samples,
             overrides,
         );
         pipelines.depth_first.insert(main.clone(), (depth, equal));
     }
 
-    /// The main pass's pipelines for `samples` samples per pixel, with
+    /// The main pass's pipelines for `main_pass`, with
     /// every double-sided (ADR-0049), crossfading (ADR-0068), impostor
     /// (ADR-0069), terrain (ADR-0070) and, with `wind`, swaying (ADR-0082)
     /// pipeline `cache`'s drawables need. Each is built on first use and
@@ -1009,8 +1062,8 @@ impl PipelineCache {
         &mut self,
         device: &wgpu::Device,
         terrain: &mut TerrainGpu,
-        samples: u32,
-        (haze, wind): (bool, bool),
+        main_pass: MainPass,
+        wind: bool,
         cache: &DrawableCache,
     ) -> MainPipelines {
         let needs = match self.needs.take() {
@@ -1035,10 +1088,10 @@ impl PipelineCache {
         if wind && self.sway_shadow.is_none() {
             self.sway_shadow = Some(self.build_sway_shadows(device));
         }
-        let mut pipelines = self.main_pipelines_for(device, samples, haze);
+        let mut pipelines = self.main_pipelines_for(device, main_pass);
         let mut built = false;
         for &key in &needs.meshes {
-            built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, samples, haze);
+            built |= self.ensure_mesh_pipeline(device, &mut pipelines, key, main_pass);
         }
         for (sway, need, label) in [
             (false, needs.impostor, "weft-impostor-pipeline"),
@@ -1059,8 +1112,8 @@ impl PipelineCache {
                 "vs_impostor",
                 "fs_impostor",
                 None,
-                samples,
-                Overrides { haze, wind: sway },
+                main_pass.samples,
+                Overrides::main(main_pass, sway),
             );
             match sway {
                 false => pipelines.impostor = Some(pipeline),
@@ -1084,8 +1137,8 @@ impl PipelineCache {
                     None,
                     Some(wgpu::Face::Back),
                     Some((true, wgpu::CompareFunction::Less)),
-                    samples,
-                    Overrides { haze, wind: false },
+                    main_pass.samples,
+                    Overrides::main(main_pass, false),
                 )
             };
             pipelines.terrain = Some(build("weft-terrain-pipeline", "fs_terrain"));
@@ -1094,7 +1147,7 @@ impl PipelineCache {
             built = true;
         }
         if built {
-            self.main.insert((samples, haze), pipelines.clone());
+            self.main.insert(main_pass, pipelines.clone());
         }
         self.needs = Some((cache.list, wind, needs));
         pipelines
@@ -1108,8 +1161,8 @@ impl PipelineCache {
     ) -> ([[wgpu::RenderPipeline; 2]; 2], wgpu::RenderPipeline) {
         let b = &self.shadow_build;
         let wind = Overrides {
-            haze: false,
             wind: true,
+            ..Overrides::default()
         };
         let meshes = [false, true].map(|two_sided| {
             [false, true].map(|cutout| {
@@ -1149,15 +1202,9 @@ impl PipelineCache {
     }
 
     /// The mesh, sky, and particle pipelines for a main pass with
-    /// `samples` samples per pixel, built on first use (ADR-0032), with or
-    /// without haze (ADR-0071).
-    fn main_pipelines_for(
-        &mut self,
-        device: &wgpu::Device,
-        samples: u32,
-        haze: bool,
-    ) -> MainPipelines {
-        if let Some(pipelines) = self.main.get(&(samples, haze)) {
+    /// `main_pass`, built on first use.
+    fn main_pipelines_for(&mut self, device: &wgpu::Device, main_pass: MainPass) -> MainPipelines {
+        if let Some(pipelines) = self.main.get(&main_pass) {
             return pipelines.clone();
         }
         // One opaque, depth-tested static and skinned pipeline per alpha
@@ -1177,7 +1224,7 @@ impl PipelineCache {
                     faded: false,
                     sway: false,
                 };
-                meshes.insert(key, self.mesh_pipeline(device, key, samples, haze));
+                meshes.insert(key, self.mesh_pipeline(device, key, main_pass));
             }
         }
         let built: Vec<(MeshPipelineKey, wgpu::RenderPipeline)> =
@@ -1194,7 +1241,8 @@ impl PipelineCache {
             HDR_FORMAT,
             None,
             Some(wgpu::CompareFunction::LessEqual),
-            samples,
+            main_pass.samples,
+            main_pass.indirect(IndirectTarget::Kept),
         );
         // Additive billboards (ADR-0039): one instance per particle, no
         // culling (a quad faces the camera anyway), depth-tested against
@@ -1226,8 +1274,12 @@ impl PipelineCache {
             }),
             None,
             Some((false, wgpu::CompareFunction::Less)),
-            samples,
-            Overrides { haze, wind: false },
+            main_pass.samples,
+            Overrides {
+                // Particles aren't lit by the environment.
+                indirect: main_pass.indirect(IndirectTarget::Kept),
+                ..Overrides::main(main_pass, false)
+            },
         );
         let mut pipelines = MainPipelines {
             meshes,
@@ -1240,9 +1292,9 @@ impl PipelineCache {
             depth_first: HashMap::new(),
         };
         for (key, main) in &built {
-            self.add_depth_first(device, &mut pipelines, *key, main, samples, haze);
+            self.add_depth_first(device, &mut pipelines, *key, main, main_pass);
         }
-        self.main.insert((samples, haze), pipelines.clone());
+        self.main.insert(main_pass, pipelines.clone());
         pipelines
     }
 

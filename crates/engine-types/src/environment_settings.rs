@@ -42,6 +42,9 @@
 /// `wind` (ADR-0082) bends what has a `Sway` component, in gusts that
 /// travel across the scene, off by default.
 ///
+/// `ambient_occlusion` (ADR-0105) darkens the environment's light where
+/// nearby surfaces hide the sky from each other, off by default.
+///
 /// `engine inspect` dumps it whole, as the world's `environment` key
 /// (ADR-0041), field names as in `[environment]`, `null` for an absent
 /// map.
@@ -104,6 +107,81 @@ pub struct EnvironmentSettings {
     /// Wind (ADR-0082), `[environment.wind]`. Off at its default
     /// (`strength = 0`).
     pub wind: Wind,
+    /// Screen-space ambient occlusion (ADR-0105),
+    /// `[environment.ambient_occlusion]`. Off at its default
+    /// (`strength = 0`).
+    pub ambient_occlusion: AmbientOcclusion,
+}
+
+/// Screen-space ambient occlusion (ADR-0105),
+/// `[environment.ambient_occlusion]`: the environment's light, diffuse and
+/// reflected, darkened where the surfaces in view within `radius` of a
+/// point hide the sky from it (a sleeve's folds, under a collar, where a
+/// foot meets the ground). The lights' own light isn't changed: their
+/// shadow maps do that.
+///
+/// A renderer's effect over what the camera sees, so a frame is still a
+/// pure function of the world and the tick. Light probes are captured
+/// without it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AmbientOcclusion {
+    /// 0 (off, the default: a frame is byte-identical to one without it)
+    /// to 4. The share of the sky a point sees is raised to this power: 1
+    /// is what's measured, 2 twice as dark, as a ratio.
+    pub strength: f32,
+    /// How far away, in metres, a surface can still hide the sky. 0.5 by
+    /// default; 0.01 to 10.
+    pub radius: f32,
+    /// How many directions and distances it looks in per pixel.
+    pub quality: AmbientOcclusionQuality,
+}
+
+/// How finely ambient occlusion is measured (ADR-0105): `"low"`,
+/// `"medium"` (the default) or `"high"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AmbientOcclusionQuality {
+    /// 2 slices of 2 steps each way, 8 samples a pixel.
+    Low,
+    /// 3 slices of 3 steps each way, 18 samples a pixel.
+    #[default]
+    Medium,
+    /// 6 slices of 4 steps each way, 48 samples a pixel.
+    High,
+}
+
+impl AmbientOcclusion {
+    /// None: what every scene has unless it sets a `strength`.
+    pub const OFF: AmbientOcclusion = AmbientOcclusion {
+        strength: 0.0,
+        radius: 0.5,
+        quality: AmbientOcclusionQuality::Medium,
+    };
+
+    /// Whether these settings can be drawn: what the renderer checks every
+    /// frame, since a system can write them. The error names the field.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(0.0..=4.0).contains(&self.strength) {
+            return Err(format!(
+                "ambient_occlusion.strength must be a number from 0 to 4 (got {})",
+                self.strength
+            ));
+        }
+        if !(0.01..=10.0).contains(&self.radius) {
+            return Err(format!(
+                "ambient_occlusion.radius must be from 0.01 to 10 metres (got {})",
+                self.radius
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for AmbientOcclusion {
+    fn default() -> Self {
+        Self::OFF
+    }
 }
 
 /// The wind (ADR-0082), `[environment.wind]`: what bends every mesh with a
@@ -322,6 +400,7 @@ impl Default for EnvironmentSettings {
             ground_albedo: None,
             haze: Haze::OFF,
             wind: Wind::OFF,
+            ambient_occlusion: AmbientOcclusion::OFF,
         }
     }
 }
@@ -366,8 +445,50 @@ mod tests {
                     gust_size: 40.0,
                     gust_speed: 6.0,
                 },
+                ambient_occlusion: AmbientOcclusion {
+                    strength: 0.0,
+                    radius: 0.5,
+                    quality: AmbientOcclusionQuality::Medium,
+                },
             }
         );
+    }
+
+    #[test]
+    fn ambient_occlusion_defaults_off_and_refuses_unknown_keys_and_bad_values() {
+        let parse = serde_json::from_str::<AmbientOcclusion>;
+        let ao = parse(r#"{"strength": 1.5, "quality": "high"}"#).unwrap();
+        assert_eq!(
+            ao,
+            AmbientOcclusion {
+                strength: 1.5,
+                radius: 0.5,
+                quality: AmbientOcclusionQuality::High,
+            }
+        );
+        assert!(ao.validate().is_ok() && AmbientOcclusion::OFF.validate().is_ok());
+        assert_eq!(serde_json::to_value(&ao).unwrap()["quality"], "high");
+        assert!(parse(r#"{"intensity": 1.0}"#).is_err());
+        let error = parse(r#"{"quality": "ultra"}"#).unwrap_err().to_string();
+        assert!(error.contains("medium"), "{error}");
+        for (strength, radius, field) in [
+            (-0.1, 0.5, "ambient_occlusion.strength"),
+            (4.1, 0.5, "ambient_occlusion.strength"),
+            (f32::NAN, 0.5, "ambient_occlusion.strength"),
+            (1.0, 0.0, "ambient_occlusion.radius"),
+            (1.0, 11.0, "ambient_occlusion.radius"),
+            (1.0, f32::INFINITY, "ambient_occlusion.radius"),
+            // Checked even when it's off.
+            (0.0, f32::NAN, "ambient_occlusion.radius"),
+        ] {
+            let bad = AmbientOcclusion {
+                strength,
+                radius,
+                ..AmbientOcclusion::OFF
+            };
+            let error = bad.validate().unwrap_err();
+            assert!(error.starts_with(field), "{error}");
+        }
     }
 
     #[test]

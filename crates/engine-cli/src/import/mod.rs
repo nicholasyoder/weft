@@ -158,6 +158,10 @@ pub struct ImportedPartSummary {
     pub mesh_hash: String,
     /// The stored mesh's triangle count.
     pub triangles: usize,
+    /// How many of the file's triangles were left out, each the other
+    /// side of a card modelled twice over in a double-sided material
+    /// (ADR-0104).
+    pub dropped_twins: usize,
     /// Its levels of detail (ADR-0068), with `--lod` and when the mesh is
     /// big enough for any; `null` otherwise. What the fragment's
     /// `MeshRef.lod` holds, plus each level's size and method.
@@ -426,6 +430,7 @@ pub fn import_asset_with(
                     material_name: p.material_name.clone(),
                     mesh_hash: p.mesh_hash.clone(),
                     triangles: p.triangles,
+                    dropped_twins: p.dropped_twins,
                     lod: p.lod_sphere.map(|sphere| LodSummary {
                         center: sphere.center,
                         radius: sphere.radius,

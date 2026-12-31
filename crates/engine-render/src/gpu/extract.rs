@@ -2,6 +2,7 @@ use std::path::Path;
 
 use glam::{Mat4, Vec3};
 
+use super::ambient_occlusion::OcclusionSettings;
 use super::core::validate_msaa;
 use super::lighting::{
     environment_lighting, ground_direct_irradiance, haze_uniforms, light_direction, spot_cone,
@@ -65,6 +66,9 @@ pub(super) struct ExtractedScene {
     pub(super) probes: Vec<ProbeVolume>,
     /// The wind (ADR-0082), validated, when it blows (`strength > 0`).
     pub(super) wind: Option<Wind>,
+    /// Ambient occlusion (ADR-0105), validated, when it's on
+    /// (`strength > 0`).
+    pub(super) ambient_occlusion: Option<OcclusionSettings>,
 }
 
 /// Packs a `Material`'s UV transform for the shader, rejecting values that
@@ -828,6 +832,17 @@ fn extract_by_id(
         .validate()
         .map_err(RenderError::InvalidEnvironment)?;
     let wind = (environment.wind.strength > 0.0).then(|| environment.wind.clone());
+    environment
+        .ambient_occlusion
+        .validate()
+        .map_err(RenderError::InvalidEnvironment)?;
+    let ambient_occlusion =
+        (environment.ambient_occlusion.strength > 0.0).then(|| OcclusionSettings {
+            settings: environment.ambient_occlusion.clone(),
+            near: camera.near,
+            far: camera.far,
+            tan_half_fov_y: cascade_camera.tan_half_fov_y,
+        });
 
     Ok(ExtractedScene {
         view_proj,
@@ -847,6 +862,7 @@ fn extract_by_id(
         msaa,
         probes,
         wind,
+        ambient_occlusion,
     })
 }
 

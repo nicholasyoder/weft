@@ -157,8 +157,8 @@ impl UiResources {
             store: wgpu::StoreOp::Store,
         };
         let timestamps = timer.pass(Mark::Ui);
-        let targets = [(color_view, None)];
-        let mut pass = color_pass(encoder, "weft-ui-pass", &targets, ops, None, timestamps);
+        let targets = [(color_view, None, ops)];
+        let mut pass = color_pass(encoder, "weft-ui-pass", &targets, None, timestamps);
 
         let screen_uniform = ScreenUniform {
             size: [width as f32, height as f32],

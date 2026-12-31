@@ -78,6 +78,8 @@ pub struct GpuTimes {
     pub main: f64,
     /// `None` when the adapter can't write timestamps inside a pass.
     pub main_sections: Option<MainSections>,
+    /// Ambient occlusion's passes (ADR-0105), summed; `None` when it's off.
+    pub ambient_occlusion: Option<f64>,
     /// `None` when bloom is off.
     pub bloom: Option<f64>,
     pub tonemap: f64,
@@ -234,6 +236,7 @@ impl GpuTimes {
                 sky: s(|s| s.sky),
                 particles: s(|s| s.particles),
             }),
+            ambient_occlusion: median_of(frames, |g| g.ambient_occlusion),
             bloom: median_of(frames, |g| g.bloom),
             tonemap: m(|g| g.tonemap),
             ui: median_of(frames, |g| g.ui),

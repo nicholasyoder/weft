@@ -97,6 +97,10 @@ pub struct ImportedPart {
     pub skin_hash: Option<String>,
     /// The stored mesh's triangle count.
     pub triangles: usize,
+    /// How many of the file's triangles the import left out: each the
+    /// other side of a card modelled twice over, in a double-sided
+    /// material (ADR-0104).
+    pub dropped_twins: usize,
     /// Its levels of detail (ADR-0068), finest first, when the import
     /// asked for them ([`GltfImportOptions::lod`]) and the mesh is big
     /// enough to have any.
@@ -543,6 +547,22 @@ pub fn import_gltf_with(
 
             let material = primitive.material();
             let pbr = material.pbr_metallic_roughness();
+            // Of a card modelled on both sides, one is enough when the
+            // material lights both (ADR-0104).
+            let double_sided = material.double_sided();
+            let untwinned = match double_sided {
+                true => crate::twins::drop_twins(&positions, &normals, &uvs, &indices),
+                false => None,
+            };
+            let (positions, normals, uvs, indices) = match &untwinned {
+                Some(u) => (
+                    u.keep(&positions),
+                    u.keep(&normals),
+                    u.keep(&uvs),
+                    u.indices.clone(),
+                ),
+                None => (positions, normals, uvs, indices),
+            };
             let base_color_factor = pbr.base_color_factor();
             let base_color = [
                 base_color_factor[0],
@@ -563,7 +583,6 @@ pub fn import_gltf_with(
             // One UV transform for the whole material (ADR-0049), or a
             // structured error naming the textures that disagree.
             let uv_transform = material_uv_transform(&material, &label)?;
-            let double_sided = material.double_sided();
 
             // A cutout's coverage survives a texture cap (ADR-0103).
             let cutoff = (alpha_mode == AlphaMode::Mask).then_some(alpha_cutoff);
@@ -633,14 +652,16 @@ pub fn import_gltf_with(
                 Some(match reader.read_tangents() {
                     Some(iter) => {
                         let rotation = Mat3::from_mat4(transform);
-                        iter.map(|t| {
-                            let rotated = rotation
-                                .mul_vec3(Vec3::new(t[0], t[1], t[2]))
-                                .normalize_or(Vec3::X);
-                            let w = if mirrored { -t[3] } else { t[3] };
-                            [rotated.x, rotated.y, rotated.z, w]
-                        })
-                        .collect()
+                        let tangents = iter
+                            .map(|t| {
+                                let rotated = rotation
+                                    .mul_vec3(Vec3::new(t[0], t[1], t[2]))
+                                    .normalize_or(Vec3::X);
+                                let w = if mirrored { -t[3] } else { t[3] };
+                                [rotated.x, rotated.y, rotated.z, w]
+                            })
+                            .collect();
+                        kept_of(&untwinned, tangents)
                     }
                     None => tangent::generate(&positions, &normals, &uvs, &indices),
                 })
@@ -726,8 +747,8 @@ pub fn import_gltf_with(
                         })
                         .collect::<Result<_, AssetError>>()?;
                     let skin_data = SkinData {
-                        joints: remapped_joints,
-                        weights,
+                        joints: kept_of(&untwinned, remapped_joints),
+                        weights: kept_of(&untwinned, weights),
                     };
                     let hash = store.put(&skin::encode(&skin_data)?)?;
                     if options.lod {
@@ -774,6 +795,7 @@ pub fn import_gltf_with(
                 tangent_hash,
                 skin_hash,
                 triangles,
+                dropped_twins: untwinned.as_ref().map_or(0, |u| u.dropped),
                 lods,
                 lod_sphere: None,
                 impostor: None,
@@ -1815,6 +1837,14 @@ fn validate_primitive(
         }
     }
     Ok(())
+}
+
+/// A vertex attribute without the vertices only dropped twins used.
+fn kept_of<T: Copy>(untwinned: &Option<crate::twins::Untwinned>, attribute: Vec<T>) -> Vec<T> {
+    match untwinned {
+        Some(u) => u.keep(&attribute),
+        None => attribute,
+    }
 }
 
 fn unsupported(path: &str, reason: &str) -> AssetError {

@@ -1,6 +1,6 @@
 //! A dumped `environment` writes back as `[environment]` (AGENTS.md,
 //! "Output shape"): drop its `null` keys, write the rest as they are
-//! (`haze` and `wind` as subtables), and the scene loads to the same dump.
+//! (`haze`, `wind` and `ambient_occlusion` as subtables), and the scene loads to the same dump.
 //! The dump prints every key, the map-only and hemisphere ones included,
 //! so those load at their defaults whichever side of `map` they're on.
 
@@ -64,7 +64,8 @@ fn a_dumped_environment_loads_back_to_the_same_dump() {
          intensity = 0.6\n\
          [environment.haze]\ndensity = 0.002\nheight_falloff = 0.01\ncolor = [0.5, 0.6, 0.7]\n\
          sun_scatter = 0.3\n\
-         [environment.wind]\nstrength = 0.4\ndirection = [0.6, 0.8]\ngust_size = 25.0"
+         [environment.wind]\nstrength = 0.4\ndirection = [0.6, 0.8]\ngust_size = 25.0\n\
+         [environment.ambient_occlusion]\nstrength = 1.5\nradius = 0.8\nquality = \"high\""
             .to_string(),
         // One map, its settings and the sun disc.
         format!(

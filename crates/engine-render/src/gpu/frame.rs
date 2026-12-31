@@ -17,6 +17,7 @@ use super::RenderContext;
 use crate::batch::{
     frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform, WindFrame,
 };
+use crate::drawables::MainPass;
 use crate::drawables::{
     count_view, fresh_generation, ClusterView, CullInput, DrawIds, DrawableCache, FrameTables,
     LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod, NO_MATERIAL, WIND_TIME_PERIOD,
@@ -79,7 +80,11 @@ impl RenderContext {
     ) -> Result<(), RenderError> {
         let lights = &scene.lights;
         let msaa = scene.msaa;
-        let haze = lights.haze.is_some();
+        let main_pass = MainPass {
+            samples: msaa,
+            haze: lights.haze.is_some(),
+            ambient_occlusion: scene.ambient_occlusion.is_some(),
+        };
         // Wind (ADR-0082): the frame's, from the sim's time.
         let wind = scene.wind.is_some();
         let wind_frame = scene
@@ -115,13 +120,14 @@ impl RenderContext {
         let main_pipelines = self.pipelines.main_pipelines_for_drawables(
             device,
             &mut self.terrain,
-            msaa,
-            (haze, wind),
+            main_pass,
+            wind,
             cache,
         );
         let ui_pipeline = self.ui.pipeline_for(device, color_format);
         let tonemap_pipeline = self.post.tonemap_pipeline_for(device, color_format);
-        self.post.prepare_targets(device, width, height, msaa);
+        self.post
+            .prepare_targets(device, (width, height), msaa, main_pass.ambient_occlusion);
         let sky_bind_group = self
             .sky
             .prepare(device, queue, scene.sky.as_ref(), &asset_store)?;
@@ -148,7 +154,7 @@ impl RenderContext {
         )?;
         frame_tables(
             cache,
-            (msaa, haze, wind),
+            (main_pass, wind),
             &main_pipelines,
             &self.pipelines,
             self.shared.draw_stride,
@@ -329,6 +335,13 @@ impl RenderContext {
             &self.timer,
         );
         cpu.main = lap(since);
+
+        // The environment's light darkened where surfaces hide the sky
+        // from each other (ADR-0105), before anything reads the frame.
+        if let Some(settings) = &scene.ambient_occlusion {
+            self.post
+                .encode_ambient_occlusion(queue, encoder, settings, &self.timer);
+        }
 
         // Bloom (ADR-0038) and the tone map, into `color_view`.
         self.post.encode(
@@ -825,19 +838,27 @@ fn encode_main_pass(
         Some(msaa_view) => (msaa_view, Some(&targets.hdr_view), wgpu::StoreOp::Discard),
         None => (&targets.hdr_view, None, wgpu::StoreOp::Store),
     };
+    let background = wgpu::Color {
+        r: 0.05,
+        g: 0.05,
+        b: 0.08,
+        a: 1.0,
+    };
+    let clear = |color| wgpu::Operations {
+        load: wgpu::LoadOp::Clear(color),
+        store,
+    };
+    let mut attachments = vec![(view, resolve_target, clear(background))];
+    // The part of it that is the environment's light (ADR-0105): none
+    // where nothing is drawn.
+    if let Some(indirect) = &targets.indirect {
+        let (view, resolve_target) = indirect.attachment();
+        attachments.push((view, resolve_target, clear(wgpu::Color::BLACK)));
+    }
     let mut pass = color_pass(
         encoder,
         "weft-render-pass",
-        &[(view, resolve_target)],
-        wgpu::Operations {
-            load: wgpu::LoadOp::Clear(wgpu::Color {
-                r: 0.05,
-                g: 0.05,
-                b: 0.08,
-                a: 1.0,
-            }),
-            store,
-        },
+        &attachments,
         Some((&targets.depth_view, wgpu::StoreOp::Store)),
         timer.pass(Mark::Main),
     );
@@ -924,8 +945,8 @@ fn encode_main_pass(
 }
 
 /// The frame's tables (ADR-0058) for `cache`'s drawables and the main
-/// pipelines for `pipelines` (the sample count, and whether there's haze,
-/// ADR-0071), `main_pipelines`, with the shadow pipelines from
+/// pipelines for `pipelines` (the main pass, and whether there's wind),
+/// `main_pipelines`, with the shadow pipelines from
 /// `pipeline_cache` and draw buffers `draw_stride` apart: kept while
 /// neither changes, else rebuilt. A rebuild interns only the drawables
 /// that changed (`DrawIds`), then numbers every material and class in
@@ -934,7 +955,7 @@ fn encode_main_pass(
 /// tables' id.
 fn frame_tables(
     cache: &mut DrawableCache,
-    pipelines: (u32, bool, bool),
+    pipelines: (MainPass, bool),
     main_pipelines: &MainPipelines,
     pipeline_cache: &PipelineCache,
     draw_stride: usize,
@@ -951,7 +972,7 @@ fn frame_tables(
     }
     for i in 0..cache.drawables.len() {
         if cache.ids[i].is_none() {
-            intern(cache, i, pipelines.2, main_pipelines, pipeline_cache);
+            intern(cache, i, pipelines.1, main_pipelines, pipeline_cache);
         }
     }
     build_tables(cache, key, draw_stride);
@@ -966,7 +987,7 @@ fn frame_tables(
 /// make. Returns whether it did.
 fn patch_tables(
     cache: &mut DrawableCache,
-    pipelines: (u32, bool, bool),
+    pipelines: (MainPass, bool),
     main_pipelines: &MainPipelines,
     pipeline_cache: &PipelineCache,
 ) -> bool {
@@ -987,7 +1008,7 @@ fn patch_tables(
             let ids = intern(
                 cache,
                 i as usize,
-                pipelines.2,
+                pipelines.1,
                 main_pipelines,
                 pipeline_cache,
             );
@@ -1085,7 +1106,7 @@ fn intern(
 }
 
 /// Builds the frame's tables from every drawable's interned numbers.
-fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool, bool)), draw_stride: usize) {
+fn build_tables(cache: &mut DrawableCache, key: (u64, (MainPass, bool)), draw_stride: usize) {
     // Every drawable's model, then each scatter cell's placements'
     // (ADR-0078), which a visible-list entry names by their index.
     let mut models: Vec<[[f32; 4]; 4]> = cache
@@ -1168,7 +1189,7 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool, bool)), draw_s
     let mut shadow_sway = vec![false; shadow_keys.len()];
     for (d, class) in cache.drawables.iter().zip(&shadow_class) {
         if let Some(class) = class {
-            shadow_sway[*class as usize] |= d.sways(key.1 .2);
+            shadow_sway[*class as usize] |= d.sways(key.1 .1);
         }
     }
     let bounds = cache.prepared().map(|p| p.bounds).collect();
@@ -1231,22 +1252,29 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (u32, bool, bool)), draw_s
     });
 }
 
+/// A color attachment: its view, what it resolves into, and how it's
+/// loaded and stored.
+pub(super) type ColorTarget<'a> = (
+    &'a wgpu::TextureView,
+    Option<&'a wgpu::TextureView>,
+    wgpu::Operations<wgpu::Color>,
+);
+
 /// Begins a pass that draws into the color `targets`, each a view and an
-/// optional MSAA resolve target, all with the same `ops`. With `depth`,
+/// optional MSAA resolve target and its `ops`. With `depth`,
 /// the depth attachment is cleared to 1.0 and stored or discarded as it
 /// says. No stencil or occlusion queries; `timestamps` times the pass
 /// (`GpuTimer::pass`, ADR-0075).
 pub(super) fn color_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
-    targets: &[(&wgpu::TextureView, Option<&wgpu::TextureView>)],
-    ops: wgpu::Operations<wgpu::Color>,
+    targets: &[ColorTarget],
     depth: Option<(&wgpu::TextureView, wgpu::StoreOp)>,
     timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     let color_attachments: Vec<_> = targets
         .iter()
-        .map(|&(view, resolve_target)| {
+        .map(|&(view, resolve_target, ops)| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target,

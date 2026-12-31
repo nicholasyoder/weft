@@ -146,3 +146,5 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 108 — The ground underfoot, and footsteps — done (2026-12-31)](phases-97-116.md#phase-108--the-ground-underfoot-and-footsteps--done-2026-12-31)
 - [Phase 109 — Skinned levels of detail — done (2026-12-31)](phases-97-116.md#phase-109--skinned-levels-of-detail--done-2026-12-31)
 - [Phase 110 — A texture size cap at import — done (2026-12-31)](phases-97-116.md#phase-110--a-texture-size-cap-at-import--done-2026-12-31)
+- [Phase 111 — Hair cards modelled twice — done (2026-12-31)](phases-97-116.md#phase-111--hair-cards-modelled-twice--done-2026-12-31)
+- [Phase 112 — Ambient occlusion — done (2026-12-31)](phases-97-116.md#phase-112--ambient-occlusion--done-2026-12-31)

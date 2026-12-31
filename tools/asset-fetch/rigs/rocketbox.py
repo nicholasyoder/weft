@@ -58,7 +58,9 @@ FPS = 30
 ROUGH_MAX = 0.92
 ROUGH_SLOPE = 1.1
 ROUGH_MIN = 0.35
-HAIR_ROUGHNESS = 0.65
+# The cards have no specular map, and lie on the scalp's painted hair: its
+# roughness, or they shine as pale patches on it.
+HAIR_ROUGHNESS = ROUGH_MAX
 # The joint the clips' ground motion is keyed on (ADR-0088).
 ROOT = "root"
 

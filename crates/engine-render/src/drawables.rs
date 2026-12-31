@@ -1373,17 +1373,16 @@ impl DrawableCache {
     /// drawables of one mesh could hold different buffers and batch apart.
     pub fn forget_prepared(&mut self) {
         self.prepared.iter_mut().for_each(|p| *p = None);
-        self.forget_ids((0, false, false));
+        self.forget_ids(Default::default());
         self.list = fresh_generation();
         self.changed.rebuilt = None;
         self.unprepared = None;
     }
 
     /// Forgets every drawable's interned numbers and what they number,
-    /// which holds GPU handles; `pipelines` is the sample count, haze
-    /// (ADR-0071) and wind (ADR-0082) of the main pipelines the new ones
-    /// are for.
-    pub fn forget_ids(&mut self, pipelines: (u32, bool, bool)) {
+    /// which holds GPU handles; `pipelines` is the main pass whose
+    /// pipelines the new ones are for, and whether there's wind (ADR-0082).
+    pub fn forget_ids(&mut self, pipelines: (MainPass, bool)) {
         self.ids.iter_mut().for_each(|i| *i = None);
         self.interned = Interned {
             pipelines,
@@ -1441,18 +1440,32 @@ impl<K: std::hash::Hash + Eq + Clone> Interner<K> {
     }
 }
 
+/// What the main pass's pipelines are built for: a pipeline's sample
+/// count and targets must match its pass's, and its shaders leave out
+/// what's off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct MainPass {
+    /// Samples per pixel (ADR-0032).
+    pub samples: u32,
+    /// Whether there's haze (ADR-0071).
+    pub haze: bool,
+    /// Whether there's ambient occlusion (ADR-0105): the pass then has a
+    /// second color target, for the environment's light alone.
+    pub ambient_occlusion: bool,
+}
+
 /// The materials (by bits) and draw keys the drawables' `DrawIds` number.
 /// A key's `material` is an interned material, not an offset; in a shadow
 /// key, `NO_MATERIAL` for a depth-only draw. Never shrunk, only dropped
-/// whole (`DrawableCache::forget_ids`), when the sample count or the
-/// haze (which pick the main pipelines) changes, or
+/// whole (`DrawableCache::forget_ids`), when the main pass (which picks
+/// the main pipelines) changes, or
 /// it grows well past what the drawables use (materials that animate add
 /// one a frame).
 #[derive(Default)]
 pub(crate) struct Interned {
-    /// The sample count, and whether there's haze (ADR-0071) and wind
-    /// (ADR-0082), that the main keys' pipelines are for.
-    pub pipelines: (u32, bool, bool),
+    /// The main pass that the main keys' pipelines are for, and whether
+    /// there's wind (ADR-0082).
+    pub pipelines: (MainPass, bool),
     pub materials: Interner<[u32; MATERIAL_WORDS]>,
     pub main: Interner<DrawKey>,
     pub shadow: Interner<DrawKey>,
@@ -1477,13 +1490,13 @@ impl Interned {
 }
 
 /// What a frame's mesh passes share, derived from the drawables alone
-/// (and the sample count and haze, which pick the main pipelines): the model
+/// (and the main pass, which picks the main pipelines): the model
 /// matrices and material table, each drawable's class in the main pass
 /// and in the shadow views, and its bounds. Rebuilt only when the list
 /// changes (ADR-0058).
 pub(crate) struct FrameTables {
-    /// `(DrawableCache::list, (msaa, haze, wind))` it was built for.
-    pub key: (u64, (u32, bool, bool)),
+    /// `(DrawableCache::list, (main pass, wind))` it was built for.
+    pub key: (u64, (MainPass, bool)),
     /// A generation of its own, which batches key on. Kept by a rebuild
     /// that leaves every class as it was (ADR-0065).
     pub id: u64,

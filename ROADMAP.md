@@ -60,7 +60,9 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 - [ ] **Hiker M4 blockers**
   - [x] Skinned levels of detail: `--lod` on skinned parts, a character's parts switching together, drawn and shadowed like any level (*hiker P7*; phase 109). → [ADR-0102](docs/decisions/0102-skinned-levels-of-detail.md)
   - [x] A texture size cap at import, averaged as the renderer's mips are (*hiker P7*; phase 110). → [ADR-0103](docs/decisions/0103-a-texture-size-cap-at-import.md)
-  - [ ] Hair up close: find what makes the dark bands across the hiker's crown (the cards' lighting and normals are suspected; alpha-to-coverage is in since [ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)), then fix it (*hiker P8*).
+  - [x] Hair up close: the dark bands were each card's second, wrongly shaded copy, facing inward at the same place; import keeps one of the two (*hiker P8*; phase 111). → [ADR-0104](docs/decisions/0104-one-side-of-a-card-modelled-twice.md)
+  - [x] Contact shadows: screen-space ambient occlusion (GTAO) on the environment's light, `[environment.ambient_occlusion]` (phase 112). → [ADR-0105](docs/decisions/0105-screen-space-ambient-occlusion.md)
+  - [ ] Block-compressed textures (BC7) (phase 113), then the package.
 
 ### Not blocking a game milestone
 
@@ -73,8 +75,9 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.* With it, shadows whose penumbra follows the source's size (PCSS), so a lantern's frame can cast again without throwing hard wedges across the street (*alley P28*; [ADR-0051](docs/decisions/0051-shadows-from-spot-and-point-lights.md)).
 - [ ] Sorted alpha blending (glass, smoke). `"blend"` materials draw as an opaque stand-in, blended over black, today ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
-- [ ] Hair shading, beyond what the hiker's bands turn out to need (Hiker M4 blockers, above; *hiker P8*). Cutouts already have alpha-to-coverage ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
-- [ ] Screen-space ambient occlusion (SSAO or GTAO), multiplied with material occlusion maps ([ADR-0043](docs/decisions/0043-occlusion-maps-and-specular-occlusion.md)), with GTSO from its bent normals. *campsite P15*; contact darkening for *alley P1*.
+- [ ] Hair shading: a highlight along the strands, and light through them. The hiker's dark bands were the mesh's ([ADR-0104](docs/decisions/0104-one-side-of-a-card-modelled-twice.md)), not this. Cutouts already have alpha-to-coverage ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
+- [x] Screen-space ambient occlusion (GTAO), multiplied with material occlusion maps (phase 112). → [ADR-0105](docs/decisions/0105-screen-space-ambient-occlusion.md). Off unless a scene asks; *campsite P15* and *alley P1* can now have it.
+- [ ] Bent normals from it, for reflections that know which way the sky is (GTSO).
 - [ ] Color grading.
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
 - [ ] Temporal anti-aliasing (TAA), later upscaling. Also addresses shading aliasing MSAA can't (*campsite P16*).
