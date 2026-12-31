@@ -4,7 +4,7 @@
 //! exactly these; a game's `Game` starts from them and adds its own
 //! registrations (see `crate::game` and ADR-0029).
 
-use engine_anim::{animation_step, Animator, JointPalette, MovedBy, PosedBy, RootMotion};
+use engine_anim::{animation_step, Animator, FootIk, JointPalette, MovedBy, PosedBy, RootMotion};
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
     first_person_camera_system, first_person_system, third_person_camera_system,
@@ -113,6 +113,10 @@ impl Named for RootMotion {
 impl Named for MovedBy {
     const NAME: &'static str = "MovedBy";
 }
+/// Analytical 2-bone foot IK on terrain (ADR-0095).
+impl Named for FootIk {
+    const NAME: &'static str = "FootIk";
+}
 impl Named for AudioSource {
     const NAME: &'static str = "AudioSource";
 }
@@ -197,6 +201,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("PosedBy", load::<PosedBy>, dump::<PosedBy>);
     registry.register("RootMotion", load::<RootMotion>, dump::<RootMotion>);
     registry.register("MovedBy", load::<MovedBy>, dump::<MovedBy>);
+    registry.register("FootIk", load::<FootIk>, dump::<FootIk>);
     registry.register("AudioSource", load::<AudioSource>, dump::<AudioSource>);
     registry.register("SoundsPlayed", load::<SoundsPlayed>, dump::<SoundsPlayed>);
     registry.register("AudioSpatial", load::<AudioSpatial>, dump::<AudioSpatial>);
@@ -238,6 +243,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("ParticleEmitter", &["Transform"]);
     registry.require("AudioSpatial", &["Transform"]);
     registry.require("Animator", &["MeshRef"]);
+    registry.require("FootIk", &["Animator", "Transform"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
     // A controller moves a body by clips (ADR-0088, ADR-0090).
     registry.require("MovedBy", &["FirstPerson|ThirdPerson"]);
@@ -262,7 +268,13 @@ pub fn components() -> ComponentRegistry {
     // placement it's given.
     registry.exclude(
         "PosedBy",
-        &["Animator", "RigidBody", "Collider", "CharacterSettings"],
+        &[
+            "Animator",
+            "FootIk",
+            "RigidBody",
+            "Collider",
+            "CharacterSettings",
+        ],
     );
     // A scatter draws its mesh at every placement (ADR-0078); these would
     // act once, at the entity, which a scene listing placements can't
@@ -275,6 +287,7 @@ pub fn components() -> ComponentRegistry {
             "Collider",
             "CharacterSettings",
             "Animator",
+            "FootIk",
             "PosedBy",
             "Camera",
             "Light",

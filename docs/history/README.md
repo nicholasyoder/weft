@@ -137,3 +137,4 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 99 — The raised view's frame: shadow layers kept by their casters, and a detail setting — done (2026-12-30)](phases-97-116.md#phase-99--the-raised-views-frame-shadow-layers-kept-by-their-casters-and-a-detail-setting--done-2026-12-30)
 - [Phase 100 — Render from another viewpoint (`--camera`) — done (2026-12-30)](phases-97-116.md#phase-100--render-from-another-viewpoint---camera--done-2026-12-30)
 - [Phase 101 — Corner-safe step-up and `CharacterSettings` on the body — done (2026-12-30)](phases-97-116.md#phase-101--corner-safe-step-up-and-charactersettings-on-the-body--done-2026-12-30)
+- [Phase 102 — Analytical 2-bone foot IK on terrain — done (2026-12-31)](phases-97-116.md#phase-102--analytical-2-bone-foot-ik-on-terrain--done-2026-12-31)

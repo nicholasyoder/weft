@@ -209,3 +209,145 @@ name = "physics"
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn foot_ik_component_loads_dumps_and_validates() {
+    let dir = std::env::temp_dir().join(format!("engine-cli-foot-ik-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let valid = dir.join("valid.toml");
+    std::fs::write(
+        &valid,
+        r#"
+[[entity]]
+name = "hero"
+[entity.components.Transform]
+[entity.components.MeshRef]
+mesh = "cube"
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+[entity.components.Animator]
+skeleton = "0000000000000000000000000000000000000000000000000000000000000000"
+clip = "idle"
+[entity.components.Animator.clips]
+idle = "1111111111111111111111111111111111111111111111111111111111111111"
+[entity.components.FootIk]
+pelvis = 1
+body = "player"
+legs = [
+  { hip = 3, knee = 6, ankle = 9, toe = 12 },
+  { hip = 4, knee = 7, ankle = 10, toe = 13 },
+]
+"#,
+    )
+    .unwrap();
+    let out = Command::cargo_bin("engine")
+        .unwrap()
+        .args([
+            "inspect",
+            "--scene",
+            valid.to_str().unwrap(),
+            "--ticks",
+            "1",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dump: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hero = dump["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["components"]["SceneName"] == "hero")
+        .unwrap();
+    let ik = &hero["components"]["FootIk"];
+    assert_eq!(ik["pelvis"], 1);
+    assert_eq!(ik["body"], "player");
+    assert_eq!(ik["legs"].as_array().unwrap().len(), 2);
+    assert_eq!(ik["legs"][0]["toe"], 12);
+
+    let err_cases = [
+        (
+            "missing_animator.toml",
+            r#"
+[[entity]]
+name = "orphan"
+[entity.components.Transform]
+[entity.components.FootIk]
+pelvis = 1
+legs = [{ hip = 2, knee = 3, ankle = 4 }]
+"#,
+            "SCENE_MISSING_COMPONENT",
+        ),
+        (
+            "bad_legs.toml",
+            r#"
+[[entity]]
+name = "hero"
+[entity.components.Transform]
+[entity.components.MeshRef]
+mesh = "cube"
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+[entity.components.Animator]
+skeleton = "0000000000000000000000000000000000000000000000000000000000000000"
+clip = "idle"
+[entity.components.Animator.clips]
+idle = "1111111111111111111111111111111111111111111111111111111111111111"
+[entity.components.FootIk]
+pelvis = 1
+legs = []
+"#,
+            "SCENE_COMPONENT_ERROR",
+        ),
+        (
+            "scatter_conflict.toml",
+            r#"
+[[entity]]
+name = "hero"
+[entity.components.Transform]
+[entity.components.MeshRef]
+mesh = "cube"
+[entity.components.Material]
+color = [1.0, 1.0, 1.0]
+[entity.components.Animator]
+skeleton = "0000000000000000000000000000000000000000000000000000000000000000"
+clip = "idle"
+[entity.components.Animator.clips]
+idle = "1111111111111111111111111111111111111111111111111111111111111111"
+[entity.components.FootIk]
+pelvis = 1
+legs = [{ hip = 2, knee = 3, ankle = 4 }]
+[entity.components.Scatter]
+placements = [[0.0, 0.0, 0.0]]
+"#,
+            "SCENE_COMPONENT_CONFLICT",
+        ),
+    ];
+    for (file, body, expected_code) in err_cases {
+        let path = dir.join(file);
+        std::fs::write(&path, body).unwrap();
+        let out = Command::cargo_bin("engine")
+            .unwrap()
+            .args([
+                "inspect",
+                "--scene",
+                path.to_str().unwrap(),
+                "--ticks",
+                "1",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{file} should fail");
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["error"]["code"], expected_code, "{file}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

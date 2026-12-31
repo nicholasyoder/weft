@@ -13,7 +13,14 @@ use glam::{Mat4, Quat, Vec3};
 /// calls this once per animated entity per tick) deterministic for free,
 /// and what makes this function directly unit-testable without a `Sim`.
 pub fn sample(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4> {
-    skinning_matrices(skeleton, &local_poses(skeleton, clip, time))
+    with_inverse_binds(skeleton, sample_model(skeleton, clip, time))
+}
+
+/// Model-space joint transforms for [`sample`], before multiplying by each
+/// joint's inverse bind matrix (used by `animation_step` so [`crate::FootIk`]
+/// can adjust the posed skeleton before skinning matrices are built).
+pub(crate) fn sample_model(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Mat4> {
+    model_matrices(skeleton, &local_poses(skeleton, clip, time))
 }
 
 /// Like [`sample`], for a crossfade (ADR-0061): `from` at `from_time`
@@ -27,9 +34,19 @@ pub fn sample_blend(
     to: (&AnimationClip, f32),
     weight: f32,
 ) -> Vec<Mat4> {
+    with_inverse_binds(skeleton, sample_blend_model(skeleton, from, to, weight))
+}
+
+/// Model-space joint transforms for [`sample_blend`].
+pub(crate) fn sample_blend_model(
+    skeleton: &Skeleton,
+    from: (&AnimationClip, f32),
+    to: (&AnimationClip, f32),
+    weight: f32,
+) -> Vec<Mat4> {
     let a = local_poses(skeleton, from.0, from.1);
     let b = local_poses(skeleton, to.0, to.1);
-    skinning_matrices(skeleton, &blend(&a, &b, weight))
+    model_matrices(skeleton, &blend(&a, &b, weight))
 }
 
 /// A clip at a time, for [`sample_moving`].
@@ -43,6 +60,16 @@ pub type ClipAt<'a> = (&'a AnimationClip, f32);
 /// hasn't yet been moved by. A clip without a root-motion track is sampled
 /// as authored. Equally pure.
 pub fn sample_moving(
+    skeleton: &Skeleton,
+    to: ClipAt,
+    from: Option<(ClipAt, f32)>,
+    offset: GroundMotion,
+) -> Vec<Mat4> {
+    with_inverse_binds(skeleton, sample_moving_model(skeleton, to, from, offset))
+}
+
+/// Model-space joint transforms for [`sample_moving`].
+pub(crate) fn sample_moving_model(
     skeleton: &Skeleton,
     to: ClipAt,
     from: Option<(ClipAt, f32)>,
@@ -64,7 +91,21 @@ pub fn sample_moving(
             (None, None) => local,
         });
     }
-    with_inverse_binds(skeleton, world)
+    world
+}
+
+/// Each joint's rest pose composed root-first into model space.
+pub(crate) fn rest_model_poses(skeleton: &Skeleton) -> Vec<Mat4> {
+    let poses: Vec<Pose> = skeleton
+        .joints
+        .iter()
+        .map(|joint| Pose {
+            translation: Vec3::from(joint.local_rest_transform.translation),
+            rotation: Quat::from_array(joint.local_rest_transform.rotation),
+            scale: Vec3::from(joint.local_rest_transform.scale),
+        })
+        .collect();
+    model_matrices(skeleton, &poses)
 }
 
 /// `clip`'s local poses at `time`, its root-motion joint taken back by the
@@ -113,9 +154,8 @@ fn local_poses(skeleton: &Skeleton, clip: &AnimationClip, time: f32) -> Vec<Pose
         .collect()
 }
 
-/// Composes local poses root-first into world matrices, then each times
-/// its joint's inverse bind matrix.
-fn skinning_matrices(skeleton: &Skeleton, poses: &[Pose]) -> Vec<Mat4> {
+/// Composes local poses root-first into model-space matrices.
+fn model_matrices(skeleton: &Skeleton, poses: &[Pose]) -> Vec<Mat4> {
     let mut world: Vec<Mat4> = Vec::with_capacity(skeleton.joints.len());
     for (joint, pose) in skeleton.joints.iter().zip(poses) {
         let local =
@@ -126,11 +166,11 @@ fn skinning_matrices(skeleton: &Skeleton, poses: &[Pose]) -> Vec<Mat4> {
         };
         world.push(world_matrix);
     }
-    with_inverse_binds(skeleton, world)
+    world
 }
 
-/// Each joint's world matrix times its inverse bind matrix.
-fn with_inverse_binds(skeleton: &Skeleton, world: Vec<Mat4>) -> Vec<Mat4> {
+/// Each joint's model-space matrix times its inverse bind matrix.
+pub(crate) fn with_inverse_binds(skeleton: &Skeleton, world: Vec<Mat4>) -> Vec<Mat4> {
     world
         .into_iter()
         .zip(&skeleton.joints)

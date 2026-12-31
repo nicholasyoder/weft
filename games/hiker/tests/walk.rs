@@ -293,9 +293,16 @@ fn toes(sim: &Sim) -> [(Vec3, f32); 2] {
     let palette = body.palette.unwrap();
     let t = body.transform;
     let place = Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.position);
+    let player_entity = player(sim);
+    let physics = sim.resources.required::<PhysicsState>();
     [lowest[0], lowest[1]].map(|j| {
         let local = Mat4::from_cols_array_2d(&palette.matrices[j]).transform_point3(rest[j]);
-        (place.transform_point3(local), local.y)
+        let world = place.transform_point3(local);
+        let ground_y = physics
+            .cast_ray(world + Vec3::Y * 0.6, Vec3::NEG_Y, 2.0, Some(player_entity))
+            .unwrap()
+            .map_or(t.position.y, |hit| hit.point.y);
+        (world, world.y - ground_y)
     })
 }
 
@@ -532,4 +539,178 @@ fn running_and_letting_go_runs_then_stops_to_the_idle() {
     assert_eq!(a.clip, "idle");
     // Unsampled without a store, the parts still move as one.
     assert_posed_as_one(&parts(&sim));
+}
+
+/// On the trail's steepest ~28% slope (segment 71->72, +27.3% grade),
+/// Foot IK lowers the pelvis and plants both the uphill and downhill toes
+/// onto the terrain instead of sinking/floating ~10 cm (hiker P5, ADR-0095).
+#[test]
+fn foot_ik_plants_uphill_and_downhill_feet_on_the_steepest_slope() {
+    let skeleton = engine_assets::skeleton::decode(
+        &engine_assets::AssetStore::new(store())
+            .get(SKELETON)
+            .unwrap(),
+    )
+    .unwrap();
+    let rest: Vec<Vec3> = skeleton
+        .joints
+        .iter()
+        .map(|j| {
+            Mat4::from_cols_array_2d(&j.inverse_bind_matrix)
+                .inverse()
+                .w_axis
+                .truncate()
+        })
+        .collect();
+    // Rocketbox L Toe0 (12) and R Toe0 (13), rest height 2.4 mm above sole.
+    let toe_indices = [12_usize, 13_usize];
+
+    // Segment 71->72 of the trail: +27.3% grade, heading northeast.
+    let start = Vec3::new(-35.52, 32.83, -26.90);
+    let ahead = (Vec3::new(-32.11, 34.19, -30.52) - start)
+        .with_y(0.0)
+        .normalize();
+    let yaw = (-ahead.x).atan2(-ahead.z);
+
+    let run_slope_walk = |with_ik: bool| -> (Vec<[f32; 2]>, Vec<[f32; 2]>, f32) {
+        let mut sim = load();
+        let p_ent = player(&sim);
+        let body_ent = sim
+            .world
+            .query::<&SceneName>()
+            .iter()
+            .find(|(_, n)| n.0 == "hiker/body")
+            .unwrap()
+            .0;
+        if !with_ik {
+            sim.world
+                .remove_one::<engine_anim::FootIk>(body_ent)
+                .unwrap();
+        }
+        // Place player capsule and camera facing straight up the 27.3% grade.
+        sim.world.get::<&mut Transform>(p_ent).unwrap().position = start + Vec3::Y * 0.95;
+        sim.world.get::<&mut ThirdPerson>(p_ent).unwrap().facing = yaw;
+        let cam_ent = sim
+            .world
+            .query::<&ThirdPersonCamera>()
+            .iter()
+            .next()
+            .unwrap()
+            .0;
+        sim.world
+            .get::<&mut ThirdPersonCamera>(cam_ent)
+            .unwrap()
+            .yaw = yaw;
+
+        hold(&mut sim, &[KeyCode::W]);
+        // Settle onto the slope for 20 ticks, then measure across 120 ticks
+        // (~2 full walk strides up the 27% slope).
+        let mut deepest_pelvis = 0.0_f32;
+        let mut heights_per_tick = Vec::new();
+        let mut local_ys_per_tick = Vec::new();
+        for tick in 0..140 {
+            sim.step().unwrap();
+            if tick < 20 {
+                continue;
+            }
+            if with_ik {
+                assert_posed_as_one(&parts(&sim));
+                if let Some(off) = sim
+                    .world
+                    .get::<&engine_anim::FootIk>(body_ent)
+                    .unwrap()
+                    .pelvis_offset
+                {
+                    deepest_pelvis = deepest_pelvis.min(off);
+                }
+            }
+            let body_part = parts(&sim)
+                .into_iter()
+                .find(|p| p.name == "hiker/body")
+                .unwrap();
+            let palette = body_part.palette.unwrap();
+            let t = body_part.transform;
+            let place = Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.position);
+            let physics = sim.resources.required::<PhysicsState>();
+
+            let mut heights = [0.0_f32; 2];
+            let mut local_ys = [0.0_f32; 2];
+            for (slot, &j) in toe_indices.iter().enumerate() {
+                let local =
+                    Mat4::from_cols_array_2d(&palette.matrices[j]).transform_point3(rest[j]);
+                let world = place.transform_point3(local);
+                let ground = physics
+                    .cast_ray(world + Vec3::Y * 0.8, Vec3::NEG_Y, 2.5, Some(p_ent))
+                    .unwrap()
+                    .expect("terrain under toe")
+                    .point
+                    .y;
+                heights[slot] = world.y - ground;
+                local_ys[slot] = local.y;
+            }
+            heights_per_tick.push(heights);
+            local_ys_per_tick.push(local_ys);
+        }
+        (heights_per_tick, local_ys_per_tick, deepest_pelvis)
+    };
+
+    let (no_ik_heights, anim_local_ys, _) = run_slope_walk(false);
+    let (ik_heights, _, pelvis_drop) = run_slope_walk(true);
+
+    let (mut no_ik_sink, mut no_ik_float) = (0.0_f32, 0.0_f32);
+    let (mut ik_sink, mut ik_float) = (0.0_f32, 0.0_f32);
+    let mut ik_abs_sum = 0.0_f32;
+    let mut planted_samples = 0usize;
+    for ((no_h, ik_h), anim_y) in no_ik_heights.iter().zip(&ik_heights).zip(&anim_local_ys) {
+        for slot in 0..2 {
+            // Only judge toes that the animation clip itself has planted
+            // (`anim_y < 0.01`, i.e. flat-ground sole height ~2.4 mm).
+            if anim_y[slot] < 0.01 {
+                planted_samples += 1;
+                no_ik_sink = no_ik_sink.min(no_h[slot]);
+                no_ik_float = no_ik_float.max(no_h[slot]);
+                ik_sink = ik_sink.min(ik_h[slot]);
+                ik_float = ik_float.max(ik_h[slot]);
+                ik_abs_sum += ik_h[slot].abs();
+            }
+        }
+    }
+    assert!(planted_samples > 40, "expected plenty of planted ticks");
+    let ik_mean_abs = ik_abs_sum / planted_samples as f32;
+
+    // Without Foot IK, the uphill planted toe sinks (~10 cm) and the downhill
+    // planted toe floats (~13.5 cm) on the 27.3% slope.
+    assert!(
+        no_ik_sink < -0.06,
+        "expected significant uphill sink without FootIk (got {no_ik_sink:.4} m)"
+    );
+    assert!(
+        no_ik_float > 0.06,
+        "expected significant downhill float without FootIk (got {no_ik_float:.4} m)"
+    );
+    // With Foot IK, uphill sink is eliminated (< 1.5 cm), worst downhill float
+    // across convex heightfield ridges drops from ~13.5 cm to < 3.2 cm (mean
+    // planted height error < 1.5 cm), and the pelvis lowers to keep the
+    // downhill leg within reach.
+    assert!(
+        ik_sink > -0.015,
+        "FootIk uphill planted toe still sank by {:.1} cm (without IK: {:.1} cm)",
+        -ik_sink * 100.0,
+        -no_ik_sink * 100.0
+    );
+    assert!(
+        ik_float < 0.032,
+        "FootIk downhill planted toe still floated by {:.1} cm (without IK: {:.1} cm)",
+        ik_float * 100.0,
+        no_ik_float * 100.0
+    );
+    assert!(
+        ik_mean_abs < 0.016,
+        "FootIk mean planted toe height error {:.2} cm is too high",
+        ik_mean_abs * 100.0
+    );
+    assert!(
+        pelvis_drop < -0.04,
+        "expected pelvis to lower on 27% slope, got {pelvis_drop:.4} m"
+    );
 }

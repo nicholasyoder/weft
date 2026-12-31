@@ -108,15 +108,24 @@ fn toe_joints() -> Vec<(usize, Vec3)> {
     lowest[..2].iter().map(|&j| (j, rest[j])).collect()
 }
 
-/// The toes in the world and their height over the model's origin.
+/// The toes in the world and their height over the ground beneath them
+/// (with foot IK, a planted toe on a slope sits on the ground rather than
+/// at `local.y == 0`).
 fn toes(sim: &Sim, joints: &[(usize, Vec3)]) -> Vec<(Vec3, f32)> {
     let (t, palette) = model(sim);
     let place = Mat4::from_scale_rotation_translation(t.scale, t.rotation, t.position);
+    let player_entity = sim.world.query::<&ThirdPerson>().iter().next().unwrap().0;
+    let physics = sim.resources.required::<engine_physics::PhysicsState>();
     joints
         .iter()
         .map(|&(j, rest)| {
             let local = Mat4::from_cols_array_2d(&palette.matrices[j]).transform_point3(rest);
-            (place.transform_point3(local), local.y)
+            let world = place.transform_point3(local);
+            let ground_y = physics
+                .cast_ray(world + Vec3::Y * 0.6, Vec3::NEG_Y, 2.0, Some(player_entity))
+                .unwrap()
+                .map_or(t.position.y, |hit| hit.point.y);
+            (world, world.y - ground_y)
         })
         .collect()
 }

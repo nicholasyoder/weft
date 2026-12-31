@@ -6,9 +6,11 @@ use engine_assets::skeleton::Skeleton;
 use engine_assets::{animation, skeleton, AssetError, AssetStore};
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{AssetsDir, JointPalette, Transform};
+use engine_core::{AssetsDir, JointPalette, Resources, Transform};
+use engine_physics::PhysicsState;
 
 use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
+use crate::foot_ik::{self, FootIk};
 use crate::sampling;
 
 /// Lazily-decoded skeleton/clip data, held in a `Sim`'s `Resources` bag —
@@ -178,8 +180,7 @@ pub(crate) fn check_clip(clip: &AnimationClip) -> Result<(), AssetError> {
 pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     if let Some(assets_dir) = args.resources.get::<AssetsDir>() {
         let store = AssetStore::new(assets_dir.0.clone());
-        let cache = args.resources.get_or_insert_with(AnimCache::default);
-        sample_all(args.world, cache, &store, args.dt)?;
+        sample_all(args.world, args.resources, &store, args.dt)?;
     } else {
         // Nothing plays, so nothing moves: no `RootMotion` is left for a
         // body to keep moving by (ADR-0088).
@@ -202,7 +203,7 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
 /// motion in its `RootMotion`.
 fn sample_all(
     world: &mut hecs::World,
-    cache: &mut AnimCache,
+    resources: &mut Resources,
     store: &AssetStore,
     dt: f32,
 ) -> Result<(), SystemError> {
@@ -228,7 +229,8 @@ fn sample_all(
             )
             .with_entity(label)
         };
-        let (matrices, motion, mode) = {
+        let (skeleton, mut model_matrices, motion, mode) = {
+            let cache = resources.get_or_insert_with(AnimCache::default);
             let mut animator = world.get::<&mut Animator>(entity).expect(
                 "entity came from a query over &Animator taken moments ago on this same world",
             );
@@ -342,14 +344,18 @@ fn sample_all(
                 (Some(to), _, _) => to,
                 _ => GroundMotion::IDENTITY,
             };
-            let matrices = match (mode, blend) {
-                (RootMotionMode::Off, Some((from, from_time, weight))) => sampling::sample_blend(
-                    &skeleton,
-                    (&from, from_time),
-                    (&clip, animator.time),
-                    weight,
-                ),
-                (RootMotionMode::Off, None) => sampling::sample(&skeleton, &clip, animator.time),
+            let model_matrices = match (mode, blend) {
+                (RootMotionMode::Off, Some((from, from_time, weight))) => {
+                    sampling::sample_blend_model(
+                        &skeleton,
+                        (&from, from_time),
+                        (&clip, animator.time),
+                        weight,
+                    )
+                }
+                (RootMotionMode::Off, None) => {
+                    sampling::sample_model(&skeleton, &clip, animator.time)
+                }
                 (_, blend) => {
                     // With a controller, the pose is drawn ahead of the
                     // entity by the motion it'll be moved by next tick.
@@ -361,17 +367,42 @@ fn sample_all(
                     let from = blend
                         .as_ref()
                         .map(|(from, time, weight)| ((&**from, *time), *weight));
-                    sampling::sample_moving(&skeleton, (&clip, animator.time), from, offset)
+                    sampling::sample_moving_model(&skeleton, (&clip, animator.time), from, offset)
                 }
             };
-            (matrices, motion, mode)
+            (skeleton, model_matrices, motion, mode)
         };
 
+        apply_root_motion(world, entity, mode, motion);
+
+        if let Some(mut ik) = world.get::<&FootIk>(entity).ok().map(|c| FootIk::clone(&c)) {
+            let transform = world
+                .get::<&Transform>(entity)
+                .ok()
+                .map(|t| *t)
+                .unwrap_or_default();
+            let physics = resources.get::<PhysicsState>();
+            let new_pelvis = foot_ik::apply_foot_ik(
+                world,
+                physics,
+                entity,
+                transform,
+                &skeleton,
+                &mut model_matrices,
+                &ik,
+                dt,
+            )?;
+            if ik.pelvis_offset != new_pelvis {
+                ik.pelvis_offset = new_pelvis;
+                set(world, entity, ik);
+            }
+        }
+
+        let matrices = sampling::with_inverse_binds(&skeleton, model_matrices);
         let palette = JointPalette {
             matrices: matrices.into_iter().map(|m| m.to_cols_array_2d()).collect(),
         };
-        let _ = world.insert_one(entity, palette);
-        apply_root_motion(world, entity, mode, motion);
+        set(world, entity, palette);
     }
     Ok(())
 }

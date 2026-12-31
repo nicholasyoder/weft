@@ -98,6 +98,15 @@ run_start = "run_start"
 run_stop = "run_stop"
 walk_stop_in_step = 0.55
 run_stop_in_step = 0.05
+# Analytical 2-bone foot IK on terrain (hiker P5, ADR-0095): pelvis is
+# Bip01 Pelvis (1), left leg is Thigh/Calf/Foot/Toe0 (3/6/9/12), right
+# leg is 4/7/10/13. The instance below names its physics capsule (`body`).
+[prefab.hiker.part.components.FootIk]
+pelvis = 1
+legs = [
+  { hip = 3, knee = 6, ankle = 9, toe = 12 },
+  { hip = 4, knee = 7, ankle = 10, toe = 13 },
+]
 [prefab.hiker.part.components.MeshRef]
 mesh = { asset = "4ecd75a32cea3897ebcce3d54fad3225fb5f16310e873904b99db582b6f696f3" }
 skin = "0d23a2fe8d1e840624c532a475ed9bcfc2af48f4905fe3f13811692a3cd635a1"
@@ -174,6 +183,8 @@ animator = "hiker/body"
 name = "hiker"
 prefab = "hiker"
 components.Transform = { position = [0.45, 0.745, 185.05], rotation = [0.0, -0.99806, 0.0, 0.06221] }
+[entity.parts.body.components.FootIk]
+body = "player"
 
 # The camera, placed behind the hiker every tick by the engine's
 # third-person camera (ADR-0090): 3.6 m back along the view and 0.5 m
