@@ -21,6 +21,7 @@ mod test_support;
 mod timing;
 mod ui;
 mod uniforms;
+mod water;
 
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -479,7 +480,7 @@ fn render_offscreen(
         ctx.camera.as_ref(),
     )?;
     scene.lod_scale *= ctx.detail.factor(height);
-    fluids::extract(world, &ctx.fluids, &mut scene)?;
+    fluids::extract(world, &ctx.fluids, ctx.sim_time, &mut scene)?;
     cpu.extract = lap(&mut since);
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
@@ -604,7 +605,7 @@ pub(crate) fn draw_to_surface(
         ctx.camera.as_ref(),
     )?;
     scene.lod_scale *= ctx.detail.factor(height);
-    fluids::extract(world, &ctx.fluids, &mut scene)?;
+    fluids::extract(world, &ctx.fluids, ctx.sim_time, &mut scene)?;
     cpu.extract = lap(since);
     let mut encoder = ctx
         .core

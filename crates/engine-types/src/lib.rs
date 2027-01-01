@@ -22,6 +22,7 @@ pub mod scatter;
 pub mod sway;
 pub mod terrain;
 pub mod transform;
+pub mod water;
 
 pub use assets_dir::AssetsDir;
 pub use audio_events::{SoundEvent, SoundEventQueue};
@@ -44,3 +45,7 @@ pub use scatter::{
 pub use sway::{Sway, SwayPivot, MAX_SWAY_FREQUENCY, MIN_SWAY_FREQUENCY};
 pub use terrain::{Terrain, TerrainLayer, MAX_TERRAIN_LAYERS};
 pub use transform::Transform;
+pub use water::{
+    Disturber, FluidVolume, Ripples, RipplesSummary, WaterPoint, WaterRipples, WaterSurface, Wave,
+    Waves, CHOP_COUNT, WATER_GRAVITY, WAVE_COUNT,
+};

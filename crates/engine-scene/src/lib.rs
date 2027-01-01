@@ -193,9 +193,11 @@ pub fn load_reaching(
         // A fluid no profile describes (ADR-0110).
         let decal = sim.world.get::<&engine_core::Decal>(spawned).ok();
         let burst = sim.world.get::<&engine_core::DropletBurst>(spawned).ok();
+        let volume = sim.world.get::<&engine_core::FluidVolume>(spawned).ok();
         let named = [
             decal.map(|d| d.fluid.clone()),
             burst.map(|b| b.fluid.clone()),
+            volume.map(|v| v.fluid.clone()),
         ];
         if let Some(fluid) = named
             .into_iter()

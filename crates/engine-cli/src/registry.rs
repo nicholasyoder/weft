@@ -14,9 +14,13 @@ use engine_controller::{
     third_person_system, FirstPerson, FirstPersonCamera, Locomotion, ThirdPerson,
     ThirdPersonCamera,
 };
-use engine_core::{Decal, DropletBurst, Grounded, Scatter, Sway, Terrain, Transform};
+use engine_core::{
+    Decal, DropletBurst, FluidVolume, Grounded, Scatter, Sway, Terrain, Transform, WaterRipples,
+};
 use engine_fluids::fluids_step;
-use engine_physics::{physics_step, physics_sync, CharacterSettings, Collider, RigidBody};
+use engine_physics::{
+    physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, RigidBody,
+};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
 };
@@ -204,6 +208,18 @@ impl Named for Decal {
 impl Named for DropletBurst {
     const NAME: &'static str = "DropletBurst";
 }
+/// A body of water (ADR-0111).
+impl Named for FluidVolume {
+    const NAME: &'static str = "FluidVolume";
+}
+/// The ripples on one, the `fluids` system's (ADR-0112).
+impl Named for WaterRipples {
+    const NAME: &'static str = "WaterRipples";
+}
+/// What floats in one (ADR-0112).
+impl Named for Buoyancy {
+    const NAME: &'static str = "Buoyancy";
+}
 
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
@@ -264,6 +280,9 @@ pub fn components() -> ComponentRegistry {
     registry.register("Sway", load::<Sway>, dump::<Sway>);
     registry.register("Decal", load::<Decal>, dump::<Decal>);
     registry.register("DropletBurst", load::<DropletBurst>, dump::<DropletBurst>);
+    registry.register("FluidVolume", load::<FluidVolume>, dump::<FluidVolume>);
+    registry.register("WaterRipples", load::<WaterRipples>, dump::<WaterRipples>);
+    registry.register("Buoyancy", load::<Buoyancy>, dump::<Buoyancy>);
 
     // What each built-in does nothing without (ADR-0064): the systems
     // that read these query for the whole set and skip an entity missing
@@ -275,6 +294,8 @@ pub fn components() -> ComponentRegistry {
     registry.written_whole("Scatter");
     // Writing a burst throws it again: its dump sums up its drops (ADR-0110).
     registry.written_whole("DropletBurst");
+    // The same, of a grid of ripples (ADR-0112).
+    registry.written_whole("WaterRipples");
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
@@ -287,6 +308,9 @@ pub fn components() -> ComponentRegistry {
     registry.require("AudioSpatial", &["Transform"]);
     registry.require("Decal", &["Transform"]);
     registry.require("DropletBurst", &["Transform"]);
+    registry.require("FluidVolume", &["Transform"]);
+    registry.require("WaterRipples", &["FluidVolume"]);
+    registry.require("Buoyancy", &["Transform", "RigidBody", "Collider"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
@@ -363,6 +387,8 @@ pub fn components() -> ComponentRegistry {
             "ParticleEmitter",
             "Decal",
             "DropletBurst",
+            "FluidVolume",
+            "Buoyancy",
             "AudioSource",
             "AudioSpatial",
             "Text",

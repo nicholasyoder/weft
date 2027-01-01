@@ -65,7 +65,7 @@ Water, spray, blood and smoke, as layers that share a few pieces rather than one
 
 - [x] **Wave 1: see-through rendering** (phase 114): sorted blending after ambient occlusion, copies of the scene's depth and color, refraction, absorption, blended, soft and lit particles. Shown on the alley's windows and the campsite's smoke; to judge in play. → ADR [0107](docs/decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md), [0108](docs/decisions/0108-blended-soft-and-lit-particles.md)
 - [x] **Wave 2: spatter and wetness** (phase 115): lights and decals sorted into clusters by one compute pass, decals that wet a surface and dry, a fluid's look as a named profile, one-shot bursts whose drops are traced to where they land, and Lua calls for both. Shown on a fixture scene, `spatter.toml`: one burst on a wall and floor, as blood and as water; to judge in play. → ADR [0109](docs/decisions/0109-lights-and-decals-in-one-set-of-clusters.md), [0110](docs/decisions/0110-fluid-profiles-and-drops-traced-once.md)
-- [ ] **Wave 3: a lake.** A water surface with waves that physics and rendering agree on, reflections of what's on screen, shore foam, volumes with buoyancy and drag, ripples from wading, the view from under water. A new slice: walk into a lake, float a crate. No swimming animations.
+- [x] **Wave 3: a lake** (phase 116): a water surface whose waves physics and rendering share, reflections of what's on screen, shore foam and a wet band, the view from under water, floating and sinking bodies, wading, ripples and splashes. Shown in a new slice, [`games/lake`](games/lake/ROADMAP.md); to judge in play. No swimming, by choice. → ADR [0111](docs/decisions/0111-a-lakes-surface-drawn-from-the-waves-bodies-float-on.md), [0112](docs/decisions/0112-floating-wading-and-ripples.md)
 - [ ] **Wave 4: a stream and a waterfall.** Flow maps, a falling sheet, mist, foam, ribbons, sound. The same slice, continued uphill.
 - [ ] *Optional, later:* particle fluid on the GPU with a screen-space surface, if a game needs pouring seen close up.
 
@@ -88,7 +88,7 @@ Water, spray, blood and smoke, as layers that share a few pieces rather than one
 - [ ] Color grading.
 - [ ] Specular anti-aliasing: Toksvig-style roughness from normal-map variance, baked into the mip chain, so bumpy glossy surfaces don't crawl. *campsite P16.*
 - [ ] Temporal anti-aliasing (TAA), later upscaling. Also addresses shading aliasing MSAA can't (*campsite P16*).
-- [ ] Screen-space reflections (reflection probes done as local light probes, [ADR-0054](docs/decisions/0054-local-light-probes.md)).
+- [ ] Screen-space reflections for materials; water has them (phase 116, [ADR-0111](docs/decisions/0111-a-lakes-surface-drawn-from-the-waves-bodies-float-on.md)) (reflection probes done as local light probes, [ADR-0054](docs/decisions/0054-local-light-probes.md)).
 - [ ] Light probes that keep up with moving lights: a sun moving every tick or a flickering lamp recaptures every probe each frame it changes (~0.2 s on the alley). Time-sliced recapture (a probe or a face a frame), GPU prefiltering, or a relit layer per directional light, like the sky's. *alley P32.* → [ADR-0054](docs/decisions/0054-local-light-probes.md)
 - [ ] An option to draw `ground_albedo`'s ground below the horizon in the visible sky, not only in the lighting ([ADR-0045](docs/decisions/0045-ground-occluded-lower-hemisphere.md)), for pure skies seen past a scene's edge. *alley P9.*
 - [x] Blended, soft and lit particles (phase 114). → [ADR-0108](docs/decisions/0108-blended-soft-and-lit-particles.md)

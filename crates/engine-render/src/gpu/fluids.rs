@@ -95,7 +95,7 @@ impl Mark<'_> {
     }
 }
 
-fn profile<'a>(
+pub(super) fn profile<'a>(
     fluids: &'a Fluids,
     entity: hecs::Entity,
     name: &str,
@@ -195,10 +195,16 @@ fn extract_decals(world: &hecs::World, fluids: &Fluids) -> Result<Vec<GpuDecal>,
 pub(super) fn extract(
     world: &hecs::World,
     fluids: &Fluids,
+    time: f64,
     scene: &mut ExtractedScene,
 ) -> Result<(), RenderError> {
+    let waters = super::water::extract(world, fluids, time);
+    scene.waters = waters.map_err(|e| e.naming_entities(world))?;
     let decals = extract_decals(world, fluids);
-    scene.decals = decals.map_err(|e| e.naming_entities(world))?;
+    let decals = decals.map_err(|e| e.naming_entities(world))?;
+    // The water's own first: what's spilt on a wet shore lies over it.
+    let bands = scene.waters.iter().filter_map(|w| w.wet_band());
+    scene.decals = bands.chain(decals).collect();
     extract_drops(world, fluids, &mut scene.particles).map_err(|e| e.naming_entities(world))
 }
 

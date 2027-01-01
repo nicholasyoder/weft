@@ -262,6 +262,8 @@ impl ScriptHost {
         let self_id = entity.to_bits().get() as f64;
         let lua = &self.lua;
 
+        let time = engine_physics::water_time(ctx.tick, ctx.dt);
+
         self.used.store(0, Ordering::Relaxed);
         let called: mlua::Result<mlua::Value> = lua.scope(|scope| {
             let engine_table = lua.create_table()?;
@@ -537,6 +539,63 @@ impl ScriptHost {
                 queue_fluid(&mut resources_cell.borrow_mut(), &decal.fluid, event, call)
             })?;
             engine_table.set("decal", decal_fn)?;
+
+            // The water over or under a point, as it's drawn after this
+            // tick (ADR-0112); nil where there's none.
+            let water_at_fn = scope.create_function(|lua_ctx, (x, z): (f32, f32)| {
+                let waters = engine_physics::Waters::of(&world_cell.borrow(), time);
+                let Some(water) = waters.at(x, z) else {
+                    return Ok(mlua::Value::Nil);
+                };
+                let result = lua_ctx.create_table()?;
+                result.set("id", water.entity.to_bits().get() as f64)?;
+                result.set("fluid", water.volume.fluid.as_str())?;
+                result.set("height", water.height)?;
+                result.set("bottom", water.bottom)?;
+                result.set("rise", water.rise)?;
+                result.set("normal", lua_ctx.to_value(&water.normal)?)?;
+                Ok(mlua::Value::Table(result))
+            })?;
+            engine_table.set("water_at", water_at_fn)?;
+            let water_height_fn = scope.create_function(|_, (x, z): (f32, f32)| {
+                let world = world_cell.borrow();
+                Ok(engine_physics::water_height_at(&world, time, x, z))
+            })?;
+            engine_table.set("water_height", water_height_fn)?;
+
+            // `engine.apply_force(id, {x, y, z}[, point])`: for the next
+            // physics step, at the body's middle or a world point of it.
+            let apply_force_fn = scope.create_function(
+                |lua_ctx, (id, force, point): (Option<f64>, mlua::Value, Option<mlua::Value>)| {
+                    let call = "engine.apply_force";
+                    let target = match id {
+                        None => entity,
+                        Some(id) => decode_entity_id(id, call)?,
+                    };
+                    let read = |value: mlua::Value, name: &str| -> mlua::Result<glam::Vec3> {
+                        let v: glam::Vec3 = lua_ctx.from_value(value)?;
+                        match v.is_finite() {
+                            true => Ok(v),
+                            false => Err(mlua::Error::RuntimeError(format!(
+                                "{call}: {name} must be three finite numbers (got {v})"
+                            ))),
+                        }
+                    };
+                    let force = read(force, "force")?;
+                    let point = point.map(|p| read(p, "point")).transpose()?;
+                    let mut resources = resources_cell.borrow_mut();
+                    physics_of(&resources, call)?;
+                    let physics = resources
+                        .get_mut::<engine_physics::PhysicsState>()
+                        .expect("just found");
+                    match point {
+                        None => physics.apply_force(target, force, true),
+                        Some(point) => physics.apply_force_at_point(target, force, point, true),
+                    }
+                    .map_err(|e| physics_error(call, e.named(&world_cell.borrow(), target)))
+                },
+            )?;
+            engine_table.set("apply_force", apply_force_fn)?;
 
             lua.globals().set("engine", engine_table)?;
             func.call((input_value, ctx.tick, ctx.dt, self_id))

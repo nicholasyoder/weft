@@ -298,3 +298,20 @@ Part of the [build log](README.md).
 - The hiker, the campsite, the alley and 36 engine fixtures give the same PNG from the build before and this one on an RTX 5000, and all but the alley were also compared, and the same, on lavapipe.
 - RTX 5000, 1280×720: the alley 5.2 → 3.0–3.4 ms standing; the hiker 10.13 standing and 15.40 with `--moving`, as before; `spatter.toml` 0.59 with some 400 marks.
 - A lamp's glint on a bead fell between pixels until the bead's turn within a pixel widened it.
+
+## Phase 116 — A lake (Fluids Wave 3) — **done; to judge in play** (2027-01-01)
+
+**Goal**: a lake to walk into, with things that float, sink and ring it, the same every run. See [ADR-0111](../decisions/0111-a-lakes-surface-drawn-from-the-waves-bodies-float-on.md) and [ADR-0112](../decisions/0112-floating-wading-and-ripples.md).
+
+- **The surface** (`engine-types` `water.rs`; `engine-render` `gpu/water.rs`, `water.wgsl`, `water_waves.wgsl`): `FluidVolume`, in the see-through pass. — **done**
+- **Floating** (`engine-physics` `water.rs`): `Buoyancy`, `water_height_at`, `apply_force_at_point`, `velocity_at_point`, `mass`; torques cleared with forces after a step. — **done**
+- **Ripples and splashes** (`engine-fluids` `ripples.rs`): `WaterRipples`, bursts from what falls or wades in, drops that end in water. — **done**
+- **Wading and pushing** (`engine-controller`, `engine-physics` `character.rs`): both controllers, and `CharacterSettings.push`. — **done**
+- **Lua** (`engine-script`): `engine.water_at`, `engine.water_height`, `engine.apply_force`. — **done**
+- **The slice** ([`games/lake`](../../games/lake/ROADMAP.md)): generated, committed, nothing to fetch. — **done**
+
+**Definition of done**:
+- Tests: the shader's `wave_height` run on the GPU against `WaterSurface::at` at 1,000 points, to a day in; `engine-cli/tests/water.rs` (floating and sinking, frames and ripples the same twice, each of reflections, foam, wet shore and caustics on and off, over, under and half under, Lua, wading, drops, errors); `engine-physics` (equilibrium, tilt on a wave, sinking, drag, pushing), `engine-fluids` (rings, splashes, the square), `games/lake/tests`.
+- The hiker, the campsite, the alley and 36 engine fixtures give the same PNG from the build before and this one on an RTX 5000, and all but the alley were also compared, and the same, on lavapipe.
+- RTX 5000, 1280×720: the lake 5.7 ms standing or with `--moving`, 4.7 under water, its water 0.9–1.2. The hiker 10.15 and 15.39 with `--moving`, the alley 3.3, as before.
+- Rings from wading didn't show until strides pulsed at a length the grid carries. Mirrored hills were speckled with sky until a ray that left the frame behind distant ground took that ground.

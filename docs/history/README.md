@@ -151,3 +151,4 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 113 — Textures compressed to BC7 — done (2026-12-31)](phases-97-116.md#phase-113--textures-compressed-to-bc7--done-2026-12-31)
 - [Phase 114 — See-through rendering (Fluids Wave 1) — done; to judge in play (2027-01-01)](phases-97-116.md#phase-114--see-through-rendering-fluids-wave-1--done-to-judge-in-play-2027-01-01)
 - [Phase 115 — Spatter and wetness (Fluids Wave 2) — done; to judge in play (2027-01-01)](phases-97-116.md#phase-115--spatter-and-wetness-fluids-wave-2--done-to-judge-in-play-2027-01-01)
+- [Phase 116 — A lake (Fluids Wave 3) — done; to judge in play (2027-01-01)](phases-97-116.md#phase-116--a-lake-fluids-wave-3--done-to-judge-in-play-2027-01-01)

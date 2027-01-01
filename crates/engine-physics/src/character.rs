@@ -48,6 +48,16 @@ pub struct CharacterSettings {
     /// Slopes steeper than this slide the character down, in radians from
     /// horizontal, in `[0, π/2)`. Default `π/4` (45°).
     pub min_slope_slide: f32,
+    /// How hard it pushes a dynamic body it walks into, in newtons, as
+    /// `PhysicsState::apply_force` has them (a collider weighs 1 kg a cubic
+    /// metre): at most that, and no more than gets the body to the speed
+    /// it's walked at. `0.0` (the default) stops at one as at a wall.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub push: f32,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 #[derive(Deserialize)]
@@ -59,6 +69,8 @@ struct CharacterSettingsFields {
     max_slope_climb: f32,
     #[serde(default = "default_slope_angle")]
     min_slope_slide: f32,
+    #[serde(default)]
+    push: f32,
 }
 
 fn default_slope_angle() -> f32 {
@@ -73,6 +85,7 @@ impl TryFrom<CharacterSettingsFields> for CharacterSettings {
             step_height: f.step_height,
             max_slope_climb: f.max_slope_climb,
             min_slope_slide: f.min_slope_slide,
+            push: f.push,
         };
         settings.validate()?;
         Ok(settings)
@@ -86,18 +99,25 @@ impl Default for CharacterSettings {
             step_height: 0.0,
             max_slope_climb: rapier.max_slope_climb_angle,
             min_slope_slide: rapier.min_slope_slide_angle,
+            push: 0.0,
         }
     }
 }
 
 impl CharacterSettings {
-    /// Checks that `step_height` is finite and non-negative, and both slope
+    /// Checks that `step_height` and `push` are finite and non-negative, and both slope
     /// angles are finite and in `[0, π/2)`.
     pub fn validate(&self) -> Result<(), String> {
         if !(self.step_height.is_finite() && self.step_height >= 0.0) {
             return Err(format!(
                 "CharacterSettings step_height must be a finite, non-negative number of meters (got {})",
                 self.step_height
+            ));
+        }
+        if !(self.push.is_finite() && self.push >= 0.0) {
+            return Err(format!(
+                "CharacterSettings push must be a finite, non-negative number of newtons (got {})",
+                self.push
             ));
         }
         for (name, value) in [
@@ -480,6 +500,8 @@ impl PhysicsState {
         let dt = self.world.integration_parameters.dt;
         let settings = self.character_settings(entity);
 
+        // What it walks into, each once, and which way that is from it.
+        let mut met: Vec<(rp::ColliderHandle, glam::Vec3)> = Vec::new();
         let (next_translation, move_result) = {
             let body = &self.world.bodies[body_handle];
             let collider = &self.world.colliders[collider_handle];
@@ -540,6 +562,13 @@ impl PhysicsState {
                         {
                             hit_steep_obstacle = true;
                         }
+                        let into = -(normal - controller.up * normal.dot(controller.up));
+                        if settings.push > 0.0
+                            && into.dot(desired_horiz) > 0.0
+                            && met.iter().all(|(other, _)| *other != collision.handle)
+                        {
+                            met.push((collision.handle, into.normalize_or_zero()));
+                        }
                     },
                 );
                 if hit_steep_obstacle {
@@ -569,6 +598,22 @@ impl PhysicsState {
         };
 
         self.world.bodies[body_handle].set_next_kinematic_translation(next_translation);
+        for (handle, into) in met {
+            let collider = &self.world.colliders[handle];
+            let from = self.world.bodies[body_handle].translation();
+            let at = collider
+                .shape()
+                .project_point(collider.position(), from, true)
+                .point;
+            let Some(pushed) = collider.parent().map(|b| &mut self.world.bodies[b]) else {
+                continue;
+            };
+            let short = desired_translation.dot(into) / dt - pushed.velocity_at_point(at).dot(into);
+            if pushed.is_dynamic() && short > 0.0 {
+                let force = settings.push.min(pushed.mass() * short / dt);
+                pushed.add_force_at_point(into * force, at, true);
+            }
+        }
         Ok(move_result)
     }
 
@@ -599,6 +644,73 @@ mod tests {
     use engine_core::sim::Sim;
     use engine_core::Transform;
     use glam::Vec3;
+
+    /// A character walks into a box for two seconds.
+    fn walks_into_a_box(push: f32) -> (f32, f32) {
+        let mut sim = Sim::new(1, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_tick_start("physics", crate::physics_sync);
+        sim.scheduler_mut().add_system("walk", |args| {
+            let who = args
+                .world
+                .query::<&CharacterSettings>()
+                .iter()
+                .map(|(e, _)| e)
+                .next()
+                .unwrap();
+            let physics = args.resources.get_mut::<PhysicsState>().unwrap();
+            physics.move_character(who, Vec3::new(0.0, -0.01, -1.5 / 60.0))?;
+            Ok(())
+        });
+        sim.scheduler_mut()
+            .add_system("physics", crate::physics_step);
+        spawn_floor(&mut sim);
+        let body = |body_type| RigidBody {
+            body_type,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        };
+        let half = Vec3::splat(0.4);
+        let pushed = sim.world.spawn((
+            Transform::from_position(Vec3::new(0.0, 0.4, -1.5)),
+            body(BodyType::Dynamic),
+            Collider::new(ColliderShape::Box { half_extents: half }),
+        ));
+        let who = sim.world.spawn((
+            Transform::from_position(Vec3::new(0.0, 0.92, 0.0)),
+            body(BodyType::KinematicPositionBased),
+            Collider::new(ColliderShape::Capsule {
+                half_height: 0.6,
+                radius: 0.3,
+            }),
+            CharacterSettings {
+                push,
+                ..CharacterSettings::default()
+            },
+        ));
+        for _ in 0..120 {
+            sim.step().unwrap();
+        }
+        let z = |e| sim.world.get::<&Transform>(e).unwrap().position.z;
+        (z(who), z(pushed))
+    }
+
+    #[test]
+    fn push_moves_a_box_it_walks_into_and_without_it_the_box_stands() {
+        let (stopped, stood) = walks_into_a_box(0.0);
+        assert!((stood + 1.5).abs() < 0.02, "{stood}");
+        assert!(stopped > -0.85, "{stopped}");
+        let (walked, moved) = walks_into_a_box(8.0);
+        assert!(moved < -2.5 && walked < -1.8, "{moved} {walked}");
+        // No faster than it's walked at.
+        assert!(moved > -3.8, "{moved}");
+        assert!(CharacterSettings {
+            push: -1.0,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+    }
 
     fn spawn_floor(sim: &mut Sim) {
         sim.world.spawn((

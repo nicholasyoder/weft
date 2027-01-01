@@ -23,6 +23,7 @@ use super::post::FrameTargets;
 use super::resources::SharedResources;
 use super::timing::{GpuTimer, Mark};
 use super::uniforms::SeeThroughParticle;
+use super::water::{WaterDraw, WaterRenderer};
 use super::{GpuQueue, HDR_FORMAT};
 use crate::batch::{
     frustum_planes, DrawBuffers, DrawKey, FrameDraws, PassStats, ViewUniform, WindFrame,
@@ -43,6 +44,8 @@ const MAX_COLOR_COPIES: usize = 8;
 struct Item {
     /// Its center's distance along the view direction.
     depth: f32,
+    /// From the camera to its center.
+    way: Vec3,
     /// Where it is in the frame: `[min x, min y, max x, max y]` in clip
     /// space over `w`, at least as large as it.
     rect: [f32; 4],
@@ -61,6 +64,9 @@ enum What {
     },
     /// An instance of `ExtractedParticles` and its batch.
     Particle { instance: u32, batch: u32 },
+    /// One of the scene's waters (ADR-0111), and what's between its
+    /// surface and a camera under it.
+    Water { index: usize },
 }
 
 /// What a frame's pass reads of the scene behind it, which its targets
@@ -154,7 +160,10 @@ impl SeeThroughList {
         let tables = cache.tables.as_ref().expect("built by frame_tables");
         let particles = &scene.particles;
         let particles_need = particles.batches.iter().any(|b| b.mode.needs_see_through());
-        if tables.see_through.is_empty() && !particles_need {
+        let waters: Vec<usize> = (0..scene.waters.len())
+            .filter(|&i| scene.waters[i].in_view(scene.view_proj))
+            .collect();
+        if tables.see_through.is_empty() && !particles_need && waters.is_empty() {
             return None;
         }
         let eye = Eye {
@@ -202,7 +211,8 @@ impl SeeThroughList {
                     let m = tables.template.models[(entry & INDEX_MASK) as usize];
                     Vec3::new(m[3][0], m[3][1], m[3][2])
                 };
-                let depth = eye.depth(bounds.map_or_else(origin, |b| b.center));
+                let center = bounds.map_or_else(origin, |b| b.center);
+                let depth = eye.depth(center);
                 let rect = bounds.map_or(WHOLE_FRAME, |b| eye.mesh_rect(&b));
                 let sides: &[wgpu::Face] = match d.double_sided {
                     true => &[wgpu::Face::Front, wgpu::Face::Back],
@@ -210,6 +220,7 @@ impl SeeThroughList {
                 };
                 items.extend(sides.iter().map(|&cull| Item {
                     depth,
+                    way: center - eye.position,
                     rect,
                     what: What::Mesh {
                         drawable: i,
@@ -225,7 +236,7 @@ impl SeeThroughList {
                 };
             }
         }
-        if items.is_empty() && !particles_need {
+        if items.is_empty() && !particles_need && waters.is_empty() {
             return None;
         }
         for (batch, b) in particles.batches.iter().enumerate() {
@@ -235,6 +246,7 @@ impl SeeThroughList {
                 let center = Vec3::new(x, y, z);
                 Item {
                     depth: eye.depth(center),
+                    way: center - eye.position,
                     // A square's corners are √2 of its half width away.
                     rect: eye.rect((center, size * 0.71)),
                     what: What::Particle {
@@ -246,6 +258,36 @@ impl SeeThroughList {
         }
         // Farthest first; what's as far as another stays in entity order.
         items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        // A surface of water lies between what's over it and what's under,
+        // however far off either is: what's across it from the camera is
+        // drawn before it, and the rest after.
+        if !waters.is_empty() {
+            reads = SceneReads {
+                depth: true,
+                color: true,
+            };
+        }
+        let mut waters: Vec<(f32, usize)> = waters
+            .into_iter()
+            .map(|i| (eye.depth(scene.waters[i].center), i))
+            .collect();
+        waters.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (depth, index) in waters {
+            let water = &scene.waters[index];
+            let (mut ordered, beside): (Vec<Item>, Vec<Item>) =
+                items.into_iter().partition(|item| {
+                    matches!(item.what, What::Water { .. })
+                        || !water.beside(eye.position, eye.position + item.way)
+                });
+            ordered.push(Item {
+                depth,
+                way: water.center - eye.position,
+                rect: WHOLE_FRAME,
+                what: What::Water { index },
+            });
+            ordered.extend(beside);
+            items = ordered;
+        }
 
         let copies = match reads.color {
             true => color_copies(&items, |i| {
@@ -275,13 +317,18 @@ impl SeeThroughList {
 /// behind, at most `MAX_COLOR_COPIES` in all, the nearest of them.
 /// `clear` tells of a drawable whether it lets the scene through, and
 /// whether it has a thickness: the far side of one without is the same
-/// surface from within, which isn't seen through itself.
+/// surface from within, which isn't seen through itself. Water always has
+/// one of its own, over that many.
 fn color_copies(items: &[Item], clear: impl Fn(usize) -> (bool, bool)) -> Vec<usize> {
     let wanted = |skip: usize| {
         let mut copies = Vec::new();
         let mut drawn: Vec<&Item> = Vec::new();
         let mut skipped = 0;
         for (k, item) in items.iter().enumerate() {
+            if let What::Water { .. } = item.what {
+                copies.push(k);
+                drawn.clear();
+            }
             if let What::Mesh {
                 drawable, entry, ..
             } = item.what
@@ -308,12 +355,16 @@ fn color_copies(items: &[Item], clear: impl Fn(usize) -> (bool, bool)) -> Vec<us
         }
         copies
     };
+    let waters = items
+        .iter()
+        .filter(|i| matches!(i.what, What::Water { .. }));
+    let most = MAX_COLOR_COPIES + waters.count();
     // A copy left out may be wanted by more of what follows, so leave out
     // more until few enough are left.
     let mut skip = 0;
     loop {
         let copies = wanted(skip);
-        match copies.len().checked_sub(MAX_COLOR_COPIES) {
+        match copies.len().checked_sub(most) {
             None | Some(0) => return copies,
             Some(over) => skip += over,
         }
@@ -331,6 +382,7 @@ enum Draw {
         batch: usize,
         instances: std::ops::Range<u32>,
     },
+    Water(WaterDraw),
 }
 
 /// A frame's pass, ready to record: its draws, each after whether the
@@ -385,6 +437,8 @@ struct Built {
     scene_depth: [(wgpu::BindGroupLayout, wgpu::RenderPipeline); 2],
     near_far: wgpu::Buffer,
     copies: Option<SceneCopies>,
+    /// Once there's water.
+    water: Option<WaterRenderer>,
 }
 
 #[derive(Default)]
@@ -545,6 +599,7 @@ impl Built {
                 mapped_at_creation: false,
             }),
             copies: None,
+            water: None,
         }
     }
 
@@ -809,6 +864,15 @@ impl SeeThrough {
                         )),
                     }
                 }
+                What::Water { index } => {
+                    let layout = &built.lights_layout;
+                    let water = built
+                        .water
+                        .get_or_insert_with(|| WaterRenderer::new(device, queue, layout));
+                    let height = targets.size().1;
+                    let draw = water.prepare((device, queue), scene, index, main_pass, height);
+                    draws.push((copy, Draw::Water(draw)));
+                }
             }
         }
 
@@ -939,10 +1003,17 @@ impl SeeThrough {
                     store,
                 },
             })],
-            // Read only: tested against, never written.
+            // Tested against, and written only by water, whose waves hide
+            // each other and what's behind them.
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &targets.depth_view,
-                depth_ops: None,
+                depth_ops: stretch
+                    .iter()
+                    .any(|(_, d)| matches!(d, Draw::Water(_)))
+                    .then_some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
                 stencil_ops: None,
             }),
             timestamp_writes: timer.pass(Mark::SeeThrough),
@@ -962,6 +1033,12 @@ impl SeeThrough {
                         &draws.lights,
                     );
                     pass.draw_indexed(0..key.count, 0, instances.clone());
+                }
+                Draw::Water(draw) => {
+                    state = PassState::default();
+                    let built = self.built.as_ref().expect("prepared");
+                    let water = built.water.as_ref().expect("prepared with it");
+                    water.encode(&mut pass, draw, &draws.lights);
                 }
                 Draw::Particles { batch, instances } => {
                     let (buffer, groups, pipeline) = draws
@@ -1022,6 +1099,7 @@ mod tests {
     fn mesh(entry: u32, cull: wgpu::Face, rect: [f32; 4]) -> Item {
         Item {
             depth: 0.0,
+            way: Vec3::ZERO,
             rect,
             what: What::Mesh {
                 drawable: entry as usize,

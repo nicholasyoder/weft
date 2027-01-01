@@ -273,3 +273,165 @@ fn bad_fluids_and_a_missing_physics_fail_the_tick_by_entity() {
     throw_at(&mut d, burst());
     assert_eq!(code(&mut d).code, "FLUID_NO_PHYSICS");
 }
+
+mod water {
+    use super::*;
+    use engine_core::{FluidVolume, WaterRipples};
+    use engine_physics::Buoyancy;
+
+    fn pool(waves: f32) -> (Sim, hecs::Entity) {
+        let mut sim = Sim::new(1, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_tick_start("physics", engine_physics::physics_sync);
+        sim.scheduler_mut().add_system("fluids", fluids_step);
+        sim.scheduler_mut()
+            .add_system("physics", engine_physics::physics_step);
+        let mut volume = FluidVolume::new("water", [40.0, 4.0, 40.0]);
+        volume.waves.height = waves;
+        let pool = sim.world.spawn((Transform::default(), volume));
+        (sim, pool)
+    }
+
+    fn body(sim: &mut Sim, body_type: BodyType, shape: ColliderShape, at: Vec3) -> hecs::Entity {
+        let body = RigidBody {
+            body_type,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        };
+        let from = Transform::from_position(at);
+        sim.world.spawn((from, body, Collider::new(shape)))
+    }
+
+    fn highest(sim: &Sim, pool: hecs::Entity) -> f32 {
+        sim.world
+            .get::<&WaterRipples>(pool)
+            .unwrap()
+            .summary()
+            .highest
+    }
+
+    fn bursts(sim: &Sim) -> usize {
+        sim.world.query::<&DropletBurst>().iter().count()
+    }
+
+    const WADER: ColliderShape = ColliderShape::Capsule {
+        half_height: 0.6,
+        radius: 0.3,
+    };
+
+    /// Someone waist deep, walking at 1.4 m/s for `seconds`.
+    fn wade(seconds: f32) -> (Sim, hecs::Entity) {
+        let (mut sim, pool) = pool(0.05);
+        let start = Vec3::new(-2.0, 0.0, 0.0);
+        let who = body(&mut sim, BodyType::KinematicPositionBased, WADER, start);
+        for i in 0..(seconds * 60.0) as usize {
+            let x = -2.0 + 1.4 * i as f32 / 60.0;
+            sim.world.get::<&mut Transform>(who).unwrap().position.x = x;
+            sim.step().unwrap();
+        }
+        (sim, pool)
+    }
+
+    #[test]
+    fn standing_still_makes_none_and_wading_does() {
+        let (mut sim, pool) = pool(0.0);
+        body(
+            &mut sim,
+            BodyType::KinematicPositionBased,
+            WADER,
+            Vec3::ZERO,
+        );
+        for _ in 0..120 {
+            sim.step().unwrap();
+        }
+        assert_eq!(highest(&sim, pool), 0.0);
+        assert_eq!(bursts(&sim), 0);
+
+        let (mut sim, pool) = wade(2.0);
+        let wake = highest(&sim, pool);
+        assert!((0.02..0.24).contains(&wake), "{wake}");
+        // Drops at each stride, for as long as they're in the air.
+        let splashing = [1.6, 1.8, 2.0].map(|s| bursts(&wade(s).0));
+        assert!(splashing.iter().any(|n| *n >= 1), "{splashing:?}");
+        // They die down, to what the waves make around someone's legs.
+        for _ in 0..900 {
+            sim.step().unwrap();
+        }
+        assert!(highest(&sim, pool) < 0.006, "{}", highest(&sim, pool));
+        assert_eq!(bursts(&sim), 0);
+    }
+
+    #[test]
+    fn the_same_walk_makes_the_same_ripples() {
+        let digest = || {
+            let (sim, pool) = wade(1.5);
+            let ripples = sim.world.get::<&WaterRipples>(pool).unwrap();
+            ripples.summary()
+        };
+        assert_eq!(digest(), digest());
+    }
+
+    #[test]
+    fn a_falling_crate_splashes_once_and_rings() {
+        let (mut sim, pool) = pool(0.0);
+        let cube = ColliderShape::Box {
+            half_extents: Vec3::splat(0.4),
+        };
+        let crate_ = body(&mut sim, BodyType::Dynamic, cube, Vec3::new(0.0, 2.5, 0.0));
+        sim.world.insert_one(crate_, Buoyancy::default()).unwrap();
+        let (mut most, mut rang, mut thrown) = (0, 0.0_f32, 0);
+        for _ in 0..240 {
+            sim.step().unwrap();
+            let now = bursts(&sim);
+            thrown += usize::from(now > most);
+            most = now.max(most);
+            rang = rang.max(highest(&sim, pool));
+        }
+        assert_eq!((most, thrown), (1, 1));
+        assert!((0.015..0.25).contains(&rang), "{rang}");
+        // Its drops fell back in: none marked the bed.
+        let burst = sim.world.query::<&DropletBurst>().iter().count();
+        assert_eq!(burst, 0);
+    }
+
+    #[test]
+    fn the_square_goes_with_what_it_follows_and_keeps_its_ripples() {
+        let (mut sim, pool) = wade(1.0);
+        sim.world
+            .get::<&mut FluidVolume>(pool)
+            .unwrap()
+            .ripples
+            .follow = Some("who".to_string());
+        assert_eq!(sim.step().unwrap_err().1.code, "FLUID_UNKNOWN_FOLLOW");
+        let who = sim.world.spawn((
+            engine_core::SceneName("who".to_string()),
+            Transform::from_position(Vec3::new(1.0, 0.0, 0.0)),
+        ));
+        let at = |sim: &Sim| {
+            let r = sim.world.get::<&WaterRipples>(pool).unwrap();
+            (r.summary().center, r.summary().highest)
+        };
+        sim.step().unwrap();
+        let (center, before) = at(&sim);
+        assert!((center[0] - 1.0).abs() < 0.2, "{center:?}");
+        sim.world.get::<&mut Transform>(who).unwrap().position.x = 3.0;
+        sim.step().unwrap();
+        let (center, after) = at(&sim);
+        assert!((center[0] - 3.0).abs() < 0.2, "{center:?}");
+        assert!((after - before).abs() < before * 0.2, "{before} {after}");
+        // And no farther than the volume's edge.
+        sim.world.get::<&mut Transform>(who).unwrap().position.x = 300.0;
+        sim.step().unwrap();
+        assert!((at(&sim).0[0] - 12.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn a_volume_no_one_can_draw_fails_by_name() {
+        let (mut sim, pool) = pool(0.1);
+        sim.world.get::<&mut Transform>(pool).unwrap().rotation = glam::Quat::from_rotation_x(0.3);
+        assert_eq!(sim.step().unwrap_err().1.code, "FLUID_INVALID_VOLUME");
+        *sim.world.get::<&mut Transform>(pool).unwrap() = Transform::default();
+        sim.world.get::<&mut FluidVolume>(pool).unwrap().fluid = "slime".to_string();
+        assert_eq!(sim.step().unwrap_err().1.code, "FLUID_UNKNOWN_PROFILE");
+    }
+}

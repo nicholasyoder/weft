@@ -1,16 +1,20 @@
 //! The `fluids` system (ADR-0110): throws [`DropletBurst`]s, following each
 //! drop's arc through the physics world once, to what it will hit; ages
-//! [`Decal`]s as they dry; and spawns what scripts asked for.
+//! [`Decal`]s as they dry; and spawns what scripts asked for. In a
+//! [`FluidVolume`] it floats what has a `Buoyancy` and moves the ripples
+//! (ADR-0112).
 
 mod burst;
+mod ripples;
 
 use std::sync::Arc;
 
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{
-    entity_label, Decal, DropletBurst, FluidEvent, FluidEventQueue, Fluids, Thrown, Transform,
+    entity_label, Decal, DropletBurst, FluidEvent, FluidEventQueue, FluidVolume, Fluids, Thrown,
+    Transform,
 };
-use engine_physics::PhysicsState;
+use engine_physics::{float_bodies, water_time, PhysicsState, Waters};
 use rand::Rng;
 
 /// At most this many marks and drops of entities that despawn when they're
@@ -60,6 +64,20 @@ pub fn fluids_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     }
     check(args.world, &fluids)?;
 
+    let waters = Waters::of(args.world, water_time(args.tick, args.dt));
+    if let Some(physics) = args.resources.get_mut::<PhysicsState>() {
+        float_bodies(args.world, physics, &waters, &fluids, args.dt)?;
+    }
+    let physics = args.resources.get::<PhysicsState>();
+    for splash in ripples::step(args.world, physics, &waters, &fluids, args.tick, args.dt)? {
+        let transform = Transform {
+            position: splash.position,
+            ..Transform::default()
+        };
+        let burst = args.world.spawn((transform, splash.burst));
+        leaving.push((burst, Some(splash.from)));
+    }
+
     let mut due = Vec::new();
     for (entity, (burst, _)) in args.world.query_mut::<(&mut DropletBurst, &Transform)>() {
         if burst.thrown.is_some() {
@@ -77,7 +95,7 @@ pub fn fluids_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             .iter()
             .find(|(burst, _)| *burst == entity)
             .map_or(Some(entity), |(_, from)| *from);
-        throw(args, &fluids, entity, from)?;
+        throw(args, &fluids, &waters, entity, from)?;
     }
 
     let done = despawnable(args.world, &fluids);
@@ -124,6 +142,13 @@ fn check(world: &hecs::World, fluids: &Fluids) -> Result<(), SystemError> {
             burst.validate(),
         );
     }
+    for (entity, (volume, transform)) in world.query::<(&FluidVolume, Option<&Transform>)>().iter()
+    {
+        let valid = volume
+            .validate()
+            .and_then(|()| transform.map_or(Ok(()), FluidVolume::validate_transform));
+        see(entity, "FLUID_INVALID_VOLUME", &volume.fluid, valid);
+    }
     match bad {
         None => Ok(()),
         Some((entity, code, reason)) => {
@@ -137,6 +162,7 @@ fn check(world: &hecs::World, fluids: &Fluids) -> Result<(), SystemError> {
 fn throw(
     args: &mut SystemArgs,
     fluids: &Fluids,
+    waters: &Waters,
     entity: hecs::Entity,
     from: Option<hecs::Entity>,
 ) -> Result<(), SystemError> {
@@ -180,6 +206,7 @@ fn throw(
             world: args.world,
             physics,
             from: from.filter(|&e| physics.has_body(e)),
+            waters,
         },
     )
     .map_err(|e| failed(args.world, e.code(), e.to_string()))?;

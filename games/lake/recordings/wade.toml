@@ -1,0 +1,16 @@
+# Walks in from the shore until the camera is under, throwing a stone on
+# the way: `lake render --recording games/lake/recordings/wade.toml
+# --ticks 420 --to wade.png`, and 900 for the view from under water.
+version = 1
+scene = "../scenes/lake.toml"
+seed = 1
+ticks = 900
+
+[[inputs]]
+at = 0
+for = 900
+hold = ["W"]
+
+[[inputs]]
+at = 20
+buttons = ["Left"]

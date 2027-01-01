@@ -932,6 +932,8 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         // already-zero force is a no-op per `reset_forces`'s own check, so
         // this never spuriously wakes a sleeping body).
         body.reset_forces(false);
+        // A force off the middle turned it, and that stays on too.
+        body.reset_torques(false);
     }
     Ok(())
 }

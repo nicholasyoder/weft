@@ -3,7 +3,7 @@
 //! they ask for, and a look at the ground under a body before it moves.
 
 use engine_core::{Input, KeyCode, Transform};
-use engine_physics::{CastShape, Collider, ColliderShape, PhysicsState};
+use engine_physics::{CastShape, Collider, ColliderShape, PhysicsState, Waters};
 use glam::{Vec2, Vec3};
 
 /// What the player is asking for this tick, read from the live loop's
@@ -128,4 +128,51 @@ pub(crate) fn ground_under(
         Some(body),
     )?;
     Ok(hit.is_some_and(|h| h.normal.y >= std::f32::consts::FRAC_PI_4.cos()))
+}
+
+/// What the water a body stands in does to how it moves (ADR-0112).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Wading {
+    /// What its speed over the ground is multiplied by.
+    pub speed: f32,
+    /// The fastest it falls, m/s: a body up to its neck sinks, and doesn't
+    /// drop.
+    pub fall: f32,
+}
+
+/// How deep a body stands before water slows it all it can, as a share of
+/// its height: about the chest.
+const CHEST: f32 = 0.75;
+
+pub(crate) fn wading(world: &hecs::World, waters: &Waters, body: hecs::Entity) -> Wading {
+    let dry = Wading {
+        speed: 1.0,
+        fall: f32::INFINITY,
+    };
+    if waters.is_empty() {
+        return dry;
+    }
+    let Some((shape, centre, _)) = body_shape(world, body) else {
+        return dry;
+    };
+    let half = match shape {
+        CastShape::Sphere { radius } => radius,
+        CastShape::Capsule {
+            half_height,
+            radius,
+        } => half_height + radius,
+    };
+    let Some(water) = waters.at(centre.x, centre.z) else {
+        return dry;
+    };
+    let depth = water.height - (centre.y - half);
+    if depth <= 0.0 || centre.y + half < water.bottom {
+        return dry;
+    }
+    let t = (depth / (2.0 * half * CHEST)).min(1.0);
+    let smooth = t * t * (3.0 - 2.0 * t);
+    Wading {
+        speed: 1.0 - water.volume.wading * smooth,
+        fall: if t < 1.0 { f32::INFINITY } else { 1.5 },
+    }
 }

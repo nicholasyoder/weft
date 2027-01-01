@@ -37,11 +37,11 @@ use engine_anim::{
 };
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{entity_label, AssetsDir, Camera, Input, SceneName, Transform};
-use engine_physics::{PhysicsError, PhysicsState};
+use engine_physics::{water_time, PhysicsError, PhysicsState, Waters};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{body_shape, ground_under, steer, Controls, Rates};
+use crate::common::{body_shape, ground_under, steer, wading, Controls, Rates};
 use crate::PITCH_LIMIT;
 
 /// Which way a model faces before it's turned.
@@ -1239,6 +1239,7 @@ fn turn_scale(way: f32, off: f32, turn: f32, left: f32) -> f32 {
 pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let dt = args.dt;
     let controls = Controls::read(args.resources.get::<Input>());
+    let waters = Waters::of(args.world, water_time(args.tick, args.dt));
 
     let mut bodies: Vec<(hecs::Entity, ThirdPerson)> = args
         .world
@@ -1330,6 +1331,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             } else {
                 tp.walk_speed
             };
+            let water = wading(args.world, &waters, entity);
             let rates = Rates {
                 acceleration: tp.acceleration,
                 deceleration: tp.deceleration,
@@ -1337,7 +1339,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             };
             tp.wish = steer(
                 tp.wish,
-                Vec2::new(asked.x, asked.z) * speed,
+                Vec2::new(asked.x, asked.z) * (speed * water.speed),
                 tp.grounded,
                 rates,
                 dt,
@@ -1357,7 +1359,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 tp.grounded = false;
             }
             tp.jump_held = controls.jump;
-            tp.vertical -= tp.gravity * dt;
+            tp.vertical = (tp.vertical - tp.gravity * dt).max(-water.fall);
 
             // The facing: the clips' own turn the tick before (ADR-0088),
             // then toward where the player asks to go.

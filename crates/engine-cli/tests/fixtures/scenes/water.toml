@@ -1,0 +1,81 @@
+# A shore into a pool: crates and a log that float, a rock that sinks, and
+# someone wading, moved by a script (ADR-0111, ADR-0112).
+
+[environment]
+map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"
+ground_albedo = [0.2, 0.19, 0.17]
+
+[fluid.lake]
+absorption_color = [0.35, 0.72, 0.75]
+absorption_distance = 2.0
+color = [0.3, 0.55, 0.5]
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [-7.0, 1.7, 5.0] }
+components.Camera = { target = [1.5, -0.4, -1.5], fov_y_degrees = 55.0 }
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [0.5, -0.65, 0.45], color = [1.0, 0.95, 0.85], intensity = 4.0, casts_shadow = true }
+
+[[entity]]
+name = "lake"
+components.Transform = { position = [5.0, 0.0, 0.0] }
+components.FluidVolume = { fluid = "lake", size = [40.0, 4.0, 40.0], waves = { height = 0.12, length = 4.0, direction = [-1.0, 0.3] } }
+
+[[entity]]
+name = "shore"
+components.Transform = { position = [3.0, -1.9, 0.0], rotation = [0.0, 0.0, -0.0785, 0.9969], scale = [44.0, 1.0, 44.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.48, 0.42, 0.33], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [22.0, 0.5, 22.0] } }
+
+[[entity]]
+name = "post"
+components.Transform = { position = [1.5, 0.0, -4.0], scale = [0.3, 4.0, 0.3] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.35, 0.22, 0.13], roughness = 0.8 }
+
+[[entity]]
+name = "red_crate"
+components.Transform = { position = [1.0, 0.6, 0.3], rotation = [0.0, 0.3, 0.0, 0.954], scale = [0.7, 0.7, 0.7] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.55, 0.16, 0.1], roughness = 0.7 }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [0.35, 0.35, 0.35] } }
+components.Buoyancy = { density = 400.0 }
+
+[[entity]]
+name = "log"
+components.Transform = { position = [3.5, 0.3, -2.0], rotation = [0.0, -0.3, 0.0, 0.954], scale = [2.4, 0.3, 0.3] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.4, 0.28, 0.17], roughness = 0.85 }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [1.2, 0.15, 0.15] } }
+components.Buoyancy = { density = 600.0 }
+
+[[entity]]
+name = "rock"
+components.Transform = { position = [4.5, 0.5, 2.0], scale = [0.6, 0.6, 0.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.3, 0.32], roughness = 0.9 }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [0.3, 0.3, 0.3] } }
+components.Buoyancy = { density = 2600.0 }
+
+[[entity]]
+name = "wader"
+components.Transform = { position = [-2.0, 0.0, 1.5] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.3, 0.5] }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "capsule", half_height = 0.5, radius = 0.3 } }
+components.Script = { path = "tests/fixtures/scripts/wade.lua", function = "on_tick" }
+
+[[system]]
+name = "physics"
+[[system]]
+name = "fluids"

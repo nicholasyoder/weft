@@ -51,11 +51,11 @@
 
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{Camera, Input, Transform};
-use engine_physics::{PhysicsError, PhysicsState};
+use engine_physics::{water_time, PhysicsError, PhysicsState, Waters};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{ground_under, steer, Controls, Rates};
+use crate::common::{ground_under, steer, wading, Controls, Rates};
 
 /// Every value must be finite; speeds, accelerations, `jump_height` and
 /// `gravity` must also be non-negative. A scene file that breaks that fails
@@ -284,8 +284,8 @@ impl FirstPerson {
     }
 
     /// Moves `velocity` toward what the keys ask for, at most one tick's
-    /// worth of acceleration.
-    fn steer(&mut self, controls: &Controls, dt: f32) {
+    /// worth of acceleration; `slowed` by the water it stands in.
+    fn steer(&mut self, controls: &Controls, slowed: f32, dt: f32) {
         let jogging = controls.run && controls.walk.y < 0.0;
         let speed = if jogging {
             self.jog_speed
@@ -293,7 +293,7 @@ impl FirstPerson {
             self.walk_speed
         };
         let local = Vec3::new(controls.walk.x, 0.0, controls.walk.y);
-        let world = Quat::from_rotation_y(self.yaw) * local * speed;
+        let world = Quat::from_rotation_y(self.yaw) * local * speed * slowed;
         let rates = Rates {
             acceleration: self.acceleration,
             deceleration: self.deceleration,
@@ -314,6 +314,7 @@ impl FirstPerson {
 pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     let dt = args.dt;
     let controls = Controls::read(args.resources.get::<Input>());
+    let waters = Waters::of(args.world, water_time(args.tick, dt));
 
     let mut bodies: Vec<(hecs::Entity, FirstPerson)> = args
         .world
@@ -343,7 +344,8 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 fp.grounded = ground_under(args.world, state, *entity)
                     .map_err(|e| e.named(args.world, *entity))?;
             }
-            fp.steer(&controls, dt);
+            let water = wading(args.world, &waters, *entity);
+            fp.steer(&controls, water.speed, dt);
             // A body moved by an animator's clips (ADR-0088) goes where
             // their ground motion went last tick, not at `velocity`.
             let carried = engine_anim::moved_by(args.world, *entity)?;
@@ -353,7 +355,7 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 fp.grounded = false;
             }
             fp.jump_held = controls.jump;
-            fp.vertical -= fp.gravity * dt;
+            fp.vertical = (fp.vertical - fp.gravity * dt).max(-water.fall);
 
             let along = match carried {
                 Some(motion) => Vec2::new(motion.translation.x, motion.translation.z),

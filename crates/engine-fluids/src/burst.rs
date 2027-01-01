@@ -2,7 +2,7 @@
 //! leaves there.
 
 use engine_core::{DropEnd, DropMark, Droplet, DropletBurst, FluidProfile, Thrown, Transform};
-use engine_physics::{BodyType, PhysicsError, PhysicsState, RigidBody};
+use engine_physics::{BodyType, PhysicsError, PhysicsState, RigidBody, Waters};
 use glam::{Mat3, Quat, Vec3};
 
 /// Seconds of an arc taken as straight: its chord is at most 1.4 mm off
@@ -19,6 +19,8 @@ pub(crate) struct Scene<'a> {
     pub physics: &'a PhysicsState,
     /// The body they leave without hitting it.
     pub from: Option<hecs::Entity>,
+    /// What they're gone in, falling into it: as it is when they're thrown.
+    pub waters: &'a Waters,
 }
 
 /// SplitMix64: a burst's own stream of numbers, integer-only.
@@ -125,6 +127,9 @@ fn fly(
                 });
                 return Ok((end, at));
             }
+        }
+        if way.y < 0.0 && scene.waters.over(there).is_some() {
+            return Ok((DropEnd::Gone, next));
         }
         (t, here) = (next, there);
     }

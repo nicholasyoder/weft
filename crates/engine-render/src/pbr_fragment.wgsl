@@ -777,7 +777,8 @@ struct GpuDecal {
     // roughness. w: how dry it is, 0 to 1.
     surface: vec4<f32>,
     // x: softness. y: irregularity. z: seed. w: strength, negated for a
-    // box rather than a blob.
+    // box rather than a blob; -2 for the band over a body of water, whose
+    // `look` is its height, the band's and how much it levels bumps.
     shape: vec4<f32>,
     // x, y: the cosines between which it fades in by angle. z: how much
     // it levels bumps. w: how far its edge rounds over.
@@ -861,6 +862,19 @@ fn wet_by(
         return;
     }
     let d = decals[i];
+    // What stands in a body of water (ADR-0111): soaked up to it and a
+    // ragged band over it, which glistens.
+    if (d.shape.w < -1.5) {
+        let ragged = decal_noise(position.xz * 1.7, 41u) * 0.35 + decal_noise(position.xz * 6.0, 42u) * 0.2;
+        let over = (position.y - d.look.x) / d.look.y;
+        let damp = 1.0 - smoothstep(0.35, 1.0, over + ragged * step(0.0, over));
+        let glossy = damp * smoothstep(-0.15, 0.1, over);
+        (*wet).soak = max((*wet).soak, d.surface.y * damp);
+        (*wet).f0 = mix((*wet).f0, d.film.w, damp);
+        (*s).roughness = mix((*s).roughness, max(d.surface.x, 0.16), glossy * 0.75);
+        (*s).n = normalize(mix((*s).n, (*s).geometric_normal, d.look.z * 0.6 * glossy));
+        return;
+    }
     let normal = (*s).geometric_normal;
     let facing = smoothstep(d.look.y, d.look.x, dot(normal, d.up.xyz));
     let inside = decal_inside(p.xz, d.shape);

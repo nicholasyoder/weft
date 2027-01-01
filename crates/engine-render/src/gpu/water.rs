@@ -1,0 +1,634 @@
+//! Bodies of water (ADR-0111): each `FluidVolume`'s waves, ripples and
+//! optics as water.wgsl draws them, in the see-through pass, and the wet
+//! band it leaves on what stands in it.
+
+use std::sync::Arc;
+
+use engine_core::{
+    FluidProfile, FluidVolume, Transform, WaterRipples, Wave, CHOP_COUNT, WAVE_COUNT,
+};
+use glam::{Mat4, Vec3};
+
+use super::extract::ExtractedScene;
+use super::lighting::Lights;
+use super::pipelines::{build_pipeline, Overrides};
+use super::uniforms::GpuDecal;
+use super::{GpuQueue, HDR_FORMAT};
+use crate::batch::{frustum_planes, WorldBounds};
+use crate::drawables::MainPass;
+
+/// water.wgsl's `GRID`: cells from the middle of the mesh to its edge.
+const GRID: u32 = 128;
+const SIDE: u32 = 2 * GRID + 1;
+
+/// `Water` of water_waves.wgsl.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct WaterUniform {
+    view_proj: [[f32; 4]; 4],
+    inverse_view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    center: [f32; 4],
+    extent: [f32; 4],
+    waves: [[f32; 4]; WAVE_COUNT],
+    chops: [[f32; 4]; CHOP_COUNT],
+    absorb: [f32; 4],
+    scatter: [f32; 4],
+    look: [f32; 4],
+    more: [f32; 4],
+    ripples: [f32; 4],
+    sun: [f32; 4],
+}
+
+/// A volume in the frame.
+pub(super) struct ExtractedWater {
+    pub(super) volume: FluidVolume,
+    pub(super) center: Vec3,
+    pub(super) fluid: FluidProfile,
+    pub(super) ripples: Option<WaterRipples>,
+    /// Seconds into the sim.
+    pub(super) time: f64,
+}
+
+impl ExtractedWater {
+    /// What it covers, waves and ripples included.
+    fn bounds(&self) -> WorldBounds {
+        let [x, depth, z] = self.volume.size;
+        let over = self.volume.waves.bound() + 0.3;
+        let extents = Vec3::new(x, depth + over, z) * 0.5;
+        let center = self.center + Vec3::Y * ((over - depth) * 0.5);
+        WorldBounds {
+            sphere: (center, extents.length()),
+            center,
+            extents,
+        }
+    }
+
+    /// Whether any of it can be in a view.
+    pub(super) fn in_view(&self, view_proj: Mat4) -> bool {
+        self.bounds().in_frustum(&frustum_planes(view_proj))
+    }
+
+    /// Whether `p` is on the same side of its surface as `eye`: over it,
+    /// or under. What isn't is drawn before it.
+    pub(super) fn beside(&self, eye: Vec3, p: Vec3) -> bool {
+        (eye.y >= self.center.y) == (p.y >= self.center.y)
+    }
+
+    /// The band over its surface it keeps wet, and what's under it soaked:
+    /// a decal of its own kind, `wet_by`'s first case in pbr_fragment.wgsl.
+    pub(super) fn wet_band(&self) -> Option<GpuDecal> {
+        let band = self.volume.wet_shore;
+        if band <= 0.0 || self.fluid.wet_darken <= 0.0 {
+            return None;
+        }
+        let [x, depth, z] = self.volume.size;
+        let (top, bottom) = (self.center.y + band * 1.6, self.center.y - depth);
+        let half = Vec3::new(x * 0.5, (top - bottom) * 0.5, z * 0.5);
+        let center = Vec3::new(self.center.x, (top + bottom) * 0.5, self.center.z);
+        let row = |axis: usize| {
+            let mut row = [0.0; 4];
+            row[axis] = 1.0 / half[axis];
+            row[3] = -center[axis] / half[axis];
+            row
+        };
+        let edge = (self.fluid.ior - 1.0) / (self.fluid.ior + 1.0);
+        Some(GpuDecal {
+            rows: [row(0), row(1), row(2)],
+            sphere: center.extend(half.length()).to_array(),
+            up: [0.0, 1.0, 0.0, half.x.min(half.z)],
+            body: [0.0; 4],
+            dry: [0.0; 4],
+            film: [0.0, 0.0, 0.0, edge * edge],
+            surface: [
+                self.fluid.wet_roughness.max(0.045),
+                self.fluid.wet_darken,
+                1.0,
+                0.0,
+            ],
+            shape: [0.0, 0.0, 0.0, WET_BAND],
+            look: [self.center.y, band, self.fluid.wet_smoothing, 0.0],
+        })
+    }
+
+    fn uniform(&self, scene: &ExtractedScene, height: u32) -> WaterUniform {
+        let volume = &self.volume;
+        let surface = volume.surface(self.center, self.time);
+        let eye = scene.camera_pos;
+        // From the camera, so a point on its near plane is exact wherever
+        // in the world it is.
+        let relative = scene.view_proj.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3());
+        let waves = surface.waves.map(row);
+        let steepest: f32 = surface
+            .waves
+            .iter()
+            .map(|w| w.k.length() * w.amplitude)
+            .sum();
+        let chops = volume.waves.chops(self.time).map(row);
+        let drift = volume.waves.drift(self.time);
+        let [r, g, b] = self.fluid.absorption();
+        let (origin, cell, cells) = match &self.ripples {
+            Some(r) => (r.origin.map(|o| o as f32 * r.cell), r.cell, r.cells as f32),
+            None => ([0.0; 2], 1.0, 0.0),
+        };
+        let sun = sun(&scene.lights);
+        WaterUniform {
+            view_proj: scene.view_proj.to_cols_array_2d(),
+            inverse_view_proj: relative.inverse().as_mat4().to_cols_array_2d(),
+            eye: eye
+                .extend(2.0 / (scene.lod_scale * height as f32))
+                .to_array(),
+            center: self.center.extend(surface.bottom).to_array(),
+            extent: [
+                surface.half.x,
+                surface.half.y,
+                // Seven to the shortest wave.
+                (volume.waves.length * 0.16 / 7.0).clamp(0.04, 0.6),
+                volume.waves.bound() + 0.02,
+            ],
+            waves,
+            chops,
+            absorb: [r, g, b, self.fluid.ior],
+            scatter: Vec3::from(self.fluid.color)
+                .extend(volume.turbidity)
+                .to_array(),
+            look: [
+                volume.shore_foam * self.fluid.foam,
+                volume.crest_foam * self.fluid.foam,
+                volume.reflections,
+                volume.caustics,
+            ],
+            more: [self.fluid.wet_roughness, steepest, drift.x, drift.y],
+            ripples: [origin[0], origin[1], cell, cells],
+            sun,
+        }
+    }
+}
+
+/// `GpuDecal::shape`'s `w` for [`ExtractedWater::wet_band`].
+const WET_BAND: f32 = -2.0;
+
+/// Toward the sun that casts shadows, and its index; -1 for none.
+fn sun(lights: &Lights) -> [f32; 4] {
+    let index = lights.uniforms.shadow_caster_index;
+    match usize::try_from(index).ok().and_then(|i| lights.list.get(i)) {
+        Some(light) => (-Vec3::from_slice(&light.pos_or_dir[..3]))
+            .normalize_or(Vec3::Y)
+            .extend(index as f32)
+            .to_array(),
+        None => [0.0, 1.0, 0.0, -1.0],
+    }
+}
+
+/// A volume's own on the GPU.
+struct Kept {
+    uniform: wgpu::Buffer,
+    texture: wgpu::Texture,
+    group: wgpu::BindGroup,
+    /// The ripples the texture holds: kept, so its address is theirs alone.
+    holds: Option<Arc<[f32]>>,
+}
+
+/// A volume ready to draw.
+#[derive(Clone)]
+pub(super) struct WaterDraw {
+    group: wgpu::BindGroup,
+    surface: wgpu::RenderPipeline,
+    /// The water in front of a camera that may be in it.
+    within: Option<wgpu::RenderPipeline>,
+}
+
+pub(super) struct WaterRenderer {
+    layout: wgpu::BindGroupLayout,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    /// By samples, haze and clusters: the surface's, and the underwater
+    /// view's.
+    pipelines: std::collections::HashMap<(u32, bool, bool), [wgpu::RenderPipeline; 2]>,
+    indices: wgpu::Buffer,
+    kept: Vec<Kept>,
+}
+
+/// A wave as the shader has it.
+fn row(w: Wave) -> [f32; 4] {
+    [w.k.x, w.k.y, w.amplitude, w.phase]
+}
+
+const WAVES_WGSL: &str = include_str!("../water_waves.wgsl");
+
+impl WaterRenderer {
+    /// `lights_layout` is the see-through pass's.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &GpuQueue,
+        lights_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("weft-water-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: both,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: both,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let source = [
+            include_str!("../draw_bindings.wgsl"),
+            include_str!("../shader.wgsl"),
+            include_str!("../pbr_fragment.wgsl"),
+            &include_str!("../see_through.wgsl").replace("@group(LIGHTS_GROUP)", "@group(2)"),
+            WAVES_WGSL,
+            include_str!("../water.wgsl"),
+        ]
+        .concat();
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-water-shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("weft-water-pipeline-layout"),
+            bind_group_layouts: &[Some(&layout), None, Some(lights_layout)],
+            immediate_size: 0,
+        });
+        let indices = grid_indices();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-water-indices"),
+            size: std::mem::size_of_val(&indices[..]) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&indices));
+        Self {
+            layout,
+            shader,
+            pipeline_layout,
+            pipelines: Default::default(),
+            indices: buffer,
+            kept: Vec::new(),
+        }
+    }
+
+    fn pipelines(&mut self, device: &wgpu::Device, pass: MainPass) -> [wgpu::RenderPipeline; 2] {
+        let build = |vertex, fragment, depth| {
+            build_pipeline(
+                device,
+                "weft-water-pipeline",
+                &self.pipeline_layout,
+                &self.shader,
+                vertex,
+                fragment,
+                &[],
+                HDR_FORMAT,
+                None,
+                None,
+                Some(depth),
+                pass.samples,
+                Overrides {
+                    haze: pass.haze,
+                    see_through: true,
+                    clustered: pass.clustered,
+                    ..Overrides::default()
+                },
+            )
+        };
+        self.pipelines
+            .entry((pass.samples, pass.haze, pass.clustered))
+            .or_insert_with(|| {
+                [
+                    build("vs_water", "fs_water", (true, wgpu::CompareFunction::Less)),
+                    build(
+                        "vs_underwater",
+                        "fs_underwater",
+                        (false, wgpu::CompareFunction::Always),
+                    ),
+                ]
+            })
+            .clone()
+    }
+
+    /// Readies volume `i` of `scene`'s for a frame `height` pixels high.
+    pub(super) fn prepare(
+        &mut self,
+        (device, queue): (&wgpu::Device, &GpuQueue),
+        scene: &ExtractedScene,
+        i: usize,
+        pass: MainPass,
+        height: u32,
+    ) -> WaterDraw {
+        let water = &scene.waters[i];
+        let cells = water.ripples.as_ref().map_or(1, |r| r.cells);
+        if self.kept.len() <= i || self.kept[i].texture.width() != cells {
+            let new = self.keep(device, cells);
+            match self.kept.get_mut(i) {
+                Some(kept) => *kept = new,
+                // Volumes out of view before this one aren't drawn, and are
+                // made when they are.
+                None => {
+                    while self.kept.len() < i {
+                        let blank = self.keep(device, 1);
+                        self.kept.push(blank);
+                    }
+                    self.kept.push(new);
+                }
+            }
+        }
+        let uniform = water.uniform(scene, height);
+        let kept = &mut self.kept[i];
+        queue.write_buffer(&kept.uniform, 0, bytemuck::bytes_of(&uniform));
+        if let Some(ripples) = &water.ripples {
+            let held = kept.holds.as_ref();
+            if !held.is_some_and(|h| Arc::ptr_eq(h, &ripples.heights)) {
+                let texels = ripple_texels(ripples);
+                queue.write_texture(
+                    kept.texture.as_image_copy(),
+                    bytemuck::cast_slice(&texels),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(cells * 16),
+                        rows_per_image: None,
+                    },
+                    kept.texture.size(),
+                );
+                kept.holds = Some(ripples.heights.clone());
+            }
+        }
+        let group = kept.group.clone();
+        let [surface, within] = self.pipelines(device, pass);
+        // The near plane's corners are the farthest of it from the eye.
+        let reach = scene.near_far[0] * 4.0;
+        let bounds = water.bounds();
+        let off = (scene.camera_pos - bounds.center).abs() - bounds.extents;
+        WaterDraw {
+            group,
+            surface,
+            within: (off.max_element() < reach).then_some(within),
+        }
+    }
+
+    fn keep(&self, device: &wgpu::Device, cells: u32) -> Kept {
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-water-uniform"),
+            size: std::mem::size_of::<WaterUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("weft-water-ripples"),
+            size: wgpu::Extent3d {
+                width: cells,
+                height: cells,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weft-water-bind-group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+            ],
+        });
+        Kept {
+            uniform,
+            texture,
+            group,
+            holds: None,
+        }
+    }
+
+    /// Draws one: the water before the camera, if it's in it, then the
+    /// surface.
+    pub(super) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        draw: &WaterDraw,
+        lights: &wgpu::BindGroup,
+    ) {
+        pass.set_bind_group(0, &draw.group, &[]);
+        pass.set_bind_group(2, lights, &[]);
+        if let Some(within) = &draw.within {
+            pass.set_pipeline(within);
+            pass.draw(0..3, 0..1);
+        }
+        pass.set_pipeline(&draw.surface);
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..6 * (SIDE - 1) * (SIDE - 1), 0, 0..1);
+    }
+}
+
+fn grid_indices() -> Vec<u32> {
+    let mut indices = Vec::with_capacity((6 * (SIDE - 1) * (SIDE - 1)) as usize);
+    for z in 0..SIDE - 1 {
+        for x in 0..SIDE - 1 {
+            let a = z * SIDE + x;
+            let (b, c, d) = (a + 1, a + SIDE, a + SIDE + 1);
+            indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    indices
+}
+
+/// Each cell's height, and its slopes from its neighbours'.
+fn ripple_texels(ripples: &WaterRipples) -> Vec<[f32; 4]> {
+    let n = ripples.cells as usize;
+    let h = &ripples.heights;
+    let across = 0.5 / ripples.cell;
+    let mut texels = Vec::with_capacity(n * n);
+    for z in 0..n {
+        for x in 0..n {
+            let at = |x: usize, z: usize| h[z * n + x];
+            let (left, right) = (at(x.saturating_sub(1), z), at((x + 1).min(n - 1), z));
+            let (back, front) = (at(x, z.saturating_sub(1)), at(x, (z + 1).min(n - 1)));
+            texels.push([
+                at(x, z),
+                (right - left) * across,
+                (front - back) * across,
+                0.0,
+            ]);
+        }
+    }
+    texels
+}
+
+/// The scene's volumes to draw, by entity, checked.
+pub(super) fn extract(
+    world: &hecs::World,
+    fluids: &engine_core::Fluids,
+    time: f64,
+) -> Result<Vec<ExtractedWater>, crate::error::RenderError> {
+    use crate::error::RenderError;
+    let mut found: Vec<_> = world
+        .query::<(&FluidVolume, &Transform, Option<&WaterRipples>)>()
+        .iter()
+        .map(|(e, (v, t, r))| (e, v.clone(), *t, r.cloned()))
+        .collect();
+    found.sort_by_key(|(e, ..)| e.to_bits());
+    let mut waters = Vec::new();
+    for (entity, volume, transform, ripples) in found {
+        let fluid = super::fluids::profile(fluids, entity, &volume.fluid)?.clone();
+        volume
+            .validate()
+            .and_then(|()| FluidVolume::validate_transform(&transform))
+            .map_err(|reason| RenderError::InvalidWater {
+                entity: format!("{entity:?}"),
+                reason,
+            })?;
+        if volume.visible {
+            waters.push(ExtractedWater {
+                center: transform.position,
+                // Loaded from a dump, a summary: nothing to draw.
+                ripples: ripples.filter(|_| volume.ripples.strength > 0.0),
+                volume,
+                fluid,
+                time,
+            });
+        }
+    }
+    Ok(waters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{WaterSurface, Waves};
+    use glam::Vec2;
+    use wgpu::util::DeviceExt;
+
+    /// The GPU's `wave_height` at `points`, of `surface`'s waves, all of
+    /// them carried.
+    fn on_the_gpu(surface: &WaterSurface, points: &[Vec2]) -> Vec<f32> {
+        let ctx = super::super::RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+        let (device, queue) = (ctx.device(), ctx.queue());
+        let uniform = WaterUniform {
+            waves: surface.waves.map(row),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{WAVES_WGSL}
+                    @group(0) @binding(0) var<storage, read_write> points: array<vec2<f32>>;
+                    @compute @workgroup_size(64)
+                    fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+                        if (id.x < arrayLength(&points)) {{
+                            points[id.x] = vec2<f32>(wave_height(points[id.x], 0.0), 0.0);
+                        }}
+                    }}"
+                )
+                .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let water = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::bytes_of(&uniform),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let flat: Vec<[f32; 2]> = points.iter().map(|p| p.to_array()).collect();
+        let held = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&flat),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let back = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: held.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: held.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: water.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(points.len().div_ceil(64) as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&held, 0, &back, 0, held.size());
+        queue.submit([encoder.finish()]);
+        back.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let view = back.slice(..).get_mapped_range().unwrap();
+        let rows: &[[f32; 2]] = bytemuck::cast_slice(&view);
+        rows.iter().map(|r| r[0]).collect()
+    }
+
+    #[test]
+    fn the_waves_drawn_are_the_ones_bodies_float_on() {
+        let mut volume = FluidVolume::new("water", [200.0, 5.0, 200.0]);
+        volume.waves = Waves {
+            height: 0.6,
+            length: 7.0,
+            ..Waves::default()
+        };
+        let points: Vec<Vec2> = (0..1000)
+            .map(|i| Vec2::new((i % 37) as f32 * 4.7 - 85.0, (i / 37) as f32 * 6.1 - 80.0))
+            .collect();
+        // Right away, and after a day of it: the phase never loses its
+        // place.
+        for time in [0.0, 12.35, 86_400.0] {
+            let surface = volume.surface(Vec3::new(0.0, 1.5, 0.0), time);
+            let drawn = on_the_gpu(&surface, &points);
+            let mut highest = 0.0f32;
+            for (p, h) in points.iter().zip(drawn) {
+                let here = surface.at(p.x, p.y).height - 1.5;
+                assert!((here - h).abs() < 1e-3, "at {p} {time} s: {here} {h}");
+                highest = highest.max(here);
+            }
+            assert!(highest > 0.1, "{highest}");
+        }
+    }
+}

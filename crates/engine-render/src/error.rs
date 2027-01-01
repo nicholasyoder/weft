@@ -93,6 +93,8 @@ pub enum RenderError {
     InvalidParticleEmitter { entity: String, reason: String },
     #[error("entity {entity} has an invalid Decal: {reason}")]
     InvalidDecal { entity: String, reason: String },
+    #[error("entity {entity} has an invalid FluidVolume: {reason}")]
+    InvalidWater { entity: String, reason: String },
     #[error("entity {entity} names unknown fluid '{fluid}' (there are {})", .available.join(", "))]
     UnknownFluid {
         entity: String,
@@ -230,6 +232,7 @@ impl RenderError {
             | Self::InvalidSway { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidDecal { entity, .. }
+            | Self::InvalidWater { entity, .. }
             | Self::UnknownFluid { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
             Self::ShadowBudgetExceeded { casters, .. } => {
@@ -266,6 +269,7 @@ impl RenderError {
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
             Self::InvalidDecal { .. } => "RENDER_INVALID_DECAL",
+            Self::InvalidWater { .. } => "RENDER_INVALID_FLUID_VOLUME",
             Self::UnknownFluid { .. } => "RENDER_UNKNOWN_FLUID",
             Self::TooManyDecals(_) => "RENDER_TOO_MANY_DECALS",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",

@@ -18,6 +18,10 @@ pub enum PhysicsError {
     /// Rust: a scene file fails at load (`SCENE_COMPONENT_ERROR`).
     #[error("entity {entity} has invalid CharacterSettings: {reason}")]
     InvalidCharacter { entity: String, reason: String },
+    /// A `Buoyancy` that [`crate::Buoyancy::validate`] rejects, or on a body
+    /// that isn't dynamic (ADR-0112).
+    #[error("entity {entity} has an invalid Buoyancy: {reason}")]
+    InvalidBuoyancy { entity: String, reason: String },
     /// An entity with a `RigidBody` or a `Collider` but not all three of
     /// `RigidBody`, `Collider` and `Transform` (ADR-0064), which physics
     /// can't place: spawned so in Rust, or a registered body that lost one.
@@ -100,6 +104,7 @@ impl PhysicsError {
             Self::InvalidCollider { entity, .. }
             | Self::InvalidBody { entity, .. }
             | Self::InvalidCharacter { entity, .. }
+            | Self::InvalidBuoyancy { entity, .. }
             | Self::IncompleteBody { entity, .. }
             | Self::BodyNotKinematic { entity, .. }
             | Self::BodyNotDynamic { entity, .. }
@@ -121,6 +126,7 @@ impl PhysicsError {
             Self::InvalidCollider { entity, .. }
             | Self::InvalidBody { entity, .. }
             | Self::InvalidCharacter { entity, .. }
+            | Self::InvalidBuoyancy { entity, .. }
             | Self::IncompleteBody { entity, .. }
             | Self::BodyNotKinematic { entity, .. }
             | Self::BodyNotDynamic { entity, .. }
@@ -139,6 +145,7 @@ impl PhysicsError {
             Self::InvalidCollider { .. } => "PHYSICS_INVALID_COLLIDER",
             Self::InvalidBody { .. } => "PHYSICS_INVALID_BODY",
             Self::InvalidCharacter { .. } => "PHYSICS_INVALID_CHARACTER",
+            Self::InvalidBuoyancy { .. } => "PHYSICS_INVALID_BUOYANCY",
             Self::IncompleteBody { .. } => "PHYSICS_BODY_INCOMPLETE",
             Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
             Self::BodyNotDynamic { .. } => "PHYSICS_BODY_NOT_DYNAMIC",

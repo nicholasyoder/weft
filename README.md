@@ -16,7 +16,7 @@ Phases 0–19 are done:
 - **Assets:** content-addressed glTF/image/font/audio import (`engine-assets`).
 - **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), splashes traced to where they land (`engine-fluids`), and audio with deterministic offline mixdown (`engine-audio`).
 - **Interfaces:** all of it is exposed through a CLI and an MCP server (`engine-cli`, `engine-mcp`).
-- **Games:** `games/sandbox` is a small physics playground built on all of the above. `games/campsite`, the first vertical slice (a sunlit clearing), is finished; `games/alley`, the second (a back alley at dusk), is finished too; `games/trail`, the third (a hillside trail through a fir wood), is under way. See [`games/README.md`](games/README.md).
+- **Games:** `games/sandbox` is a small physics playground built on all of the above. `games/campsite`, the first vertical slice (a sunlit clearing), is finished; `games/alley`, the second (a back alley at dusk), is finished too; `games/trail`, the third (a hillside trail through a fir wood), is under way; `games/lake` is a lake to wade into and float things on, and needs no assets fetched (`cargo run --release -p lake`). See [`games/README.md`](games/README.md).
 
 **What's next:** open terrain and foliage at scale (mesh LOD and impostors, heightmap terrain with blended ground materials, distance haze), driven by the trail vertical slice built from real scanned assets. See [ROADMAP.md](ROADMAP.md).
 
@@ -111,7 +111,7 @@ crates/
   engine-assets/   content-addressed asset store; glTF, image, font, audio import
   engine-render/   wgpu renderer: offscreen PNG export and live windowed presentation
   engine-physics/  rapier3d integration behind engine-native types
-  engine-fluids/   drops thrown, traced to where they land, and their wet marks drying
+  engine-fluids/   drops traced to where they land, wet marks drying, water's ripples
   engine-anim/     deterministic skeletal animation sampling
   engine-audio/    kira-backed live output plus deterministic offline mixdown
   engine-script/   mlua-backed Lua scripting and hot-reload
@@ -123,6 +123,7 @@ games/
   campsite/        first vertical slice: a sunlit clearing, finished; a regression scene
   alley/           second vertical slice: a back alley at dusk going into night, finished
   trail/           third vertical slice: a trail up a wooded hillside in daylight
+  lake/            fifth vertical slice: a lake under a hillside
 tools/
   asset-gen/       headless-Blender asset generation scripts (outside the Cargo workspace)
   asset-fetch/     manifest-driven CC0 fetch + import (Poly Haven, pinned URLs)
