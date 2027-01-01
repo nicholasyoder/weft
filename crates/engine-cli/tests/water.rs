@@ -301,3 +301,90 @@ fn both_controllers_wade_slower_the_deeper_it_is() {
         );
     }
 }
+
+/// What moves by itself (ADR-0116, ADR-0117) is checked as the scene loads.
+#[test]
+fn live_water_and_boxes_of_liquid_are_checked_at_load() {
+    let volume = "components.FluidVolume = { fluid = \"lake\"";
+    let live = |fields: &str| {
+        let text = format!("components.LiveWater = {{ {fields} }}\n{volume}");
+        error(&["run", &variant(WATER, volume, &text), "--ticks", "1"])
+    };
+    let spring = |fields: &str| live(&format!("springs = [{{ at = [0.0, 0.0], {fields} }}]"));
+    for (found, says) in [
+        (live("cell = 0.1"), "`cell`"),
+        (live("levels = 5"), "`levels`"),
+        (live("roughness = -1.0"), "`roughness`"),
+        (live("stirring = 9.0"), "`stirring`"),
+        (live("solids = [\"\"]"), "`solids`"),
+        (live("falls = \"ice\""), "ice"),
+        (live("depth = 1.0"), "depth"),
+        (spring("radius = 0.0, flow = 1.0"), "`radius`"),
+        (spring("radius = 1.0, flow = -1.0"), "`flow`"),
+    ] {
+        assert_eq!(found["code"], "SCENE_COMPONENT_ERROR", "{found}");
+        assert_eq!(found["context"]["entity"], "lake", "{found}");
+        assert!(found["message"].as_str().unwrap().contains(says), "{found}");
+    }
+
+    let system = "[[system]]\nname = \"physics\"";
+    let entity = |components: &str| {
+        let text = format!("[[entity]]\nname = \"it\"\n{components}\n{system}");
+        error(&["run", &variant(WATER, system, &text), "--ticks", "1"])
+    };
+    let boxed = |from: &str, to: &str| {
+        let good = "fluid = \"blood\", size = [0.4, 0.3, 0.3], cell = 0.01, pour = { at = [0.1, 0.2, 0.1], radius = 0.02, velocity = [0.0, -1.0, 0.0], until = 1.0 }";
+        assert!(good.contains(from), "{from}");
+        entity(&format!(
+            "components.Transform = {{}}\ncomponents.LiquidBox = {{ {} }}",
+            good.replace(from, to)
+        ))
+    };
+    for (from, to, says) in [
+        ("cell = 0.01", "cell = 0.0", "`cell`"),
+        ("size = [0.4", "size = [4.0", "`size`"),
+        ("cell = 0.01", "cell = 0.01, stiff = 1.0", "`stiff`"),
+        ("cell = 0.01", "cell = 0.01, particles = 0", "`particles`"),
+        ("at = [0.1", "at = [0.7", "`pour.at`"),
+        ("radius = 0.02", "radius = -1.0", "`pour.radius`"),
+        ("-1.0, 0.0]", "0.0, 0.0]", "`pour.velocity`"),
+        ("until = 1.0", "until = -1.0", "`pour.until`"),
+        (
+            "cell = 0.01",
+            "cell = 0.01, blocks = [{ low = [0.2, 0.0, 0.0], high = [0.1, 0.1, 0.1] }]",
+            "a block",
+        ),
+    ] {
+        let found = boxed(from, to);
+        assert_eq!(found["code"], "SCENE_COMPONENT_ERROR", "{found}");
+        assert!(found["message"].as_str().unwrap().contains(says), "{found}");
+    }
+    let gravy = boxed("blood", "gravy");
+    assert_eq!(gravy["code"], "SCENE_UNKNOWN_FLUID", "{gravy}");
+    assert_eq!(gravy["context"]["entity"], "it");
+
+    let bare = entity("components.Transform = {}\ncomponents.LiveWater = {}");
+    assert_eq!(bare["code"], "SCENE_MISSING_COMPONENT", "{bare}");
+    let scattered = entity(
+        "components.Transform = {}\ncomponents.MeshRef = { mesh = \"cube\" }\ncomponents.Material = { color = [1.0, 1.0, 1.0] }\ncomponents.FluidVolume = { size = [4.0, 1.0, 4.0] }\ncomponents.LiveWater = {}\ncomponents.Scatter = { placements = [[0.0, 0.0, 0.0]] }",
+    );
+    assert_eq!(scattered["code"], "SCENE_COMPONENT_CONFLICT", "{scattered}");
+
+    // With no terrain to run over, it's the render that can't be.
+    let out = scratch("out.png");
+    let wet = variant(
+        WATER,
+        volume,
+        &format!("components.LiveWater = {{}}\n{volume}"),
+    );
+    let found = error(&[
+        "render",
+        &wet,
+        "--ticks",
+        "1",
+        "--to",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(found["code"], "RENDER_INVALID_LIVE_WATER", "{found}");
+    assert_eq!(found["context"]["entity"], "lake", "{found}");
+}

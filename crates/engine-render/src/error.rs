@@ -97,6 +97,10 @@ pub enum RenderError {
     InvalidWater { entity: String, reason: String },
     #[error("entity {entity} has an invalid Stream: {reason}")]
     InvalidStream { entity: String, reason: String },
+    #[error("entity {entity} has an invalid LiveWater: {reason}")]
+    InvalidLiveWater { entity: String, reason: String },
+    #[error("entity {entity} has an invalid LiquidBox: {reason}")]
+    InvalidLiquidBox { entity: String, reason: String },
     #[error("entity {entity} has an invalid Ribbon: {reason}")]
     InvalidRibbon { entity: String, reason: String },
     #[error("entity {entity} names unknown fluid '{fluid}' (there are {})", .available.join(", "))]
@@ -238,6 +242,8 @@ impl RenderError {
             | Self::InvalidDecal { entity, .. }
             | Self::InvalidWater { entity, .. }
             | Self::InvalidStream { entity, .. }
+            | Self::InvalidLiveWater { entity, .. }
+            | Self::InvalidLiquidBox { entity, .. }
             | Self::InvalidRibbon { entity, .. }
             | Self::UnknownFluid { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
@@ -277,6 +283,8 @@ impl RenderError {
             Self::InvalidDecal { .. } => "RENDER_INVALID_DECAL",
             Self::InvalidWater { .. } => "RENDER_INVALID_FLUID_VOLUME",
             Self::InvalidStream { .. } => "RENDER_INVALID_STREAM",
+            Self::InvalidLiveWater { .. } => "RENDER_INVALID_LIVE_WATER",
+            Self::InvalidLiquidBox { .. } => "RENDER_INVALID_LIQUID_BOX",
             Self::InvalidRibbon { .. } => "RENDER_INVALID_RIBBON",
             Self::UnknownFluid { .. } => "RENDER_UNKNOWN_FLUID",
             Self::TooManyDecals(_) => "RENDER_TOO_MANY_DECALS",

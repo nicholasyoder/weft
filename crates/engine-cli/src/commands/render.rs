@@ -64,6 +64,17 @@ fn timing_line(t: &engine_render::RenderTiming) -> String {
             if let Some(see_through) = g.see_through {
                 line += &format!(", see-through {see_through:.2}");
             }
+            if let Some(sim) = g.water_sim {
+                line += &format!(", water sim {sim:.2}");
+            }
+            if let Some(sim) = g.liquid_sim {
+                let sort = g.liquid_sort.unwrap_or_default();
+                let surface = g.liquid_surface.unwrap_or_default();
+                line += &format!(", liquid {sim:.2} (sort {sort:.2}, surface {surface:.2})");
+            }
+            if let Some(surface) = g.water_surface {
+                line += &format!(", water surface {surface:.2}");
+            }
             if let Some(bloom) = g.bloom {
                 line += &format!(", bloom {bloom:.2}");
             }

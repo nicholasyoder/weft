@@ -87,6 +87,21 @@ pub struct GpuTimes {
     /// See-through surfaces and the particles sorted with them (ADR-0107),
     /// every pass summed; `None` on a frame without any.
     pub see_through: Option<f64>,
+    /// Live water's grids stepped and laid out (ADR-0116), and its surface
+    /// drawn, the latter part of `see_through` too. This and the next four
+    /// are left out of a frame without any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub water_sim: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub water_surface: Option<f64>,
+    /// Liquids' steps, sorting their particles, and finding their surface
+    /// (ADR-0117).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liquid_sim: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liquid_sort: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liquid_surface: Option<f64>,
     /// `None` when bloom is off.
     pub bloom: Option<f64>,
     pub tonemap: f64,
@@ -246,6 +261,11 @@ impl GpuTimes {
             ambient_occlusion: median_of(frames, |g| g.ambient_occlusion),
             clusters: median_of(frames, |g| g.clusters),
             see_through: median_of(frames, |g| g.see_through),
+            water_sim: median_of(frames, |g| g.water_sim),
+            water_surface: median_of(frames, |g| g.water_surface),
+            liquid_sim: median_of(frames, |g| g.liquid_sim),
+            liquid_sort: median_of(frames, |g| g.liquid_sort),
+            liquid_surface: median_of(frames, |g| g.liquid_surface),
             bloom: median_of(frames, |g| g.bloom),
             tonemap: m(|g| g.tonemap),
             ui: median_of(frames, |g| g.ui),

@@ -456,6 +456,64 @@ fn lace(p: vec2<f32>, pixel: f32) -> f32 {
     return mix(0.5, clamp(all, 0.0, 1.0), seen);
 }
 
+fn bubble_hash2(c: vec2<i32>, seed: u32) -> vec2<f32> {
+    let q = bitcast<vec2<u32>>(c);
+    var h = q.x * 0x8da6b343u + q.y * 0xd8163841u + seed * 0xcb1ab31fu;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    h = h ^ (h >> 16u);
+    return vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) / 65535.0;
+}
+
+// Cells like those of a raft of bubbles: how far from the middle of the
+// one `p` is in, and how far inside its wall, 0 on it.
+fn bubble_cells(p: vec2<f32>, seed: u32) -> vec2<f32> {
+    let i = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    var near = vec2<f32>(8.0);
+    // None's far enough from the middle of its square for more than the
+    // four about `p` to matter.
+    let first = select(vec2<i32>(-1), vec2<i32>(0), f > vec2<f32>(0.5));
+    for (var k = 0; k < 4; k++) {
+        let o = first + vec2<i32>(k & 1, k >> 1u);
+        let h = bubble_hash2(i + o, seed);
+        let at = vec2<f32>(o) + 0.18 + 0.64 * h - f;
+        let d = dot(at, at);
+        near = select(vec2<f32>(near.x, min(near.y, d)), vec2<f32>(d, near.x), d < near.x);
+    }
+    let r = sqrt(near);
+    return vec2<f32>(r.x, r.y - r.x);
+}
+
+// Broken water's froth at `p`: in x how thick it must be to show there, 0
+// to 1, holes of every size open in it as it thins; in y its bubbles' own
+// light and dark.
+fn froth_at(p: vec2<f32>, pixel: f32) -> vec2<f32> {
+    let push = vec2<f32>(decal_noise(p * 2.1, 121u), decal_noise(p * 2.1 + 9.0, 122u))
+        + 0.5 * vec2<f32>(decal_noise(p * 6.3, 123u), decal_noise(p * 6.3 + 9.0, 124u));
+    let q = p + push * 0.11;
+    let big = 1.0 - bubble_cells(q * 4.1, 125u).y;
+    var sum = vec2<f32>(big * big, 1.0) * 0.36;
+    let mid = shows(11.0, pixel);
+    if (mid > 0.0) {
+        let c = 1.0 - bubble_cells(q * 11.0 + push, 127u).y;
+        sum += vec2<f32>(c * c, 1.0) * (0.36 * mid);
+    }
+    let fine = shows(31.0, pixel);
+    var grain = 0.5;
+    if (fine > 0.0) {
+        let c = bubble_cells(p * 31.0 + push * 2.0, 129u);
+        sum += vec2<f32>(1.0 - c.y, 1.0) * (0.28 * fine);
+        // Its smallest are only a sparkle.
+        let tiny = shows(74.0, pixel);
+        grain += 0.16 * fine * (0.45 - c.x) + 0.22 * tiny * decal_noise(p * 74.0, 131u)
+            + 0.2 * fine * decal_noise(p * 23.0, 132u);
+    }
+    // It lies thicker here and thinner there.
+    grain += 0.22 * decal_noise(q * 4.7, 133u) + 0.3 * (big - 0.62);
+    return vec2<f32>(clamp((sum.x / sum.y - 0.18) / 0.66, 0.0, 1.0), clamp(grain, 0.0, 1.0));
+}
+
 // Every light at the surface, as `direct_light` without emission.
 fn water_lights(in: VertexOutput, s: Surface, albedo: vec3<f32>) -> vec3<f32> {
     var radiance = vec3<f32>(0.0);

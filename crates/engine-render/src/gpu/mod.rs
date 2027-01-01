@@ -7,6 +7,8 @@ mod faults;
 mod fluids;
 mod frame;
 mod lighting;
+mod liquid;
+mod liquid_draw;
 mod particles_gpu;
 mod pipelines;
 mod post;
@@ -14,9 +16,11 @@ mod probes;
 mod queue;
 mod resources;
 mod ribbons;
+mod rivers;
 mod see_through;
 mod shadows;
 mod sky;
+mod steps;
 mod streams;
 #[cfg(test)]
 mod test_support;
@@ -33,12 +37,14 @@ use self::core::supported_msaa_counts;
 use self::extract::extract_scene;
 pub(crate) use self::faults::GpuFaults;
 use self::lighting::{IblResources, LightingBindings};
+pub use self::liquid::LiquidStats;
 use self::particles_gpu::ParticleResources;
 use self::pipelines::PipelineCache;
 use self::post::PostResources;
 use self::probes::ProbeResources;
 pub(crate) use self::resources::{bc7_format, level_layout, rgba_format};
 use self::resources::{copy_out, AssetCaches, SharedResources};
+pub use self::rivers::LiveWaterGrid;
 use self::shadows::ShadowResources;
 use self::sky::SkyResources;
 pub(crate) use self::timing::lap;
@@ -148,6 +154,9 @@ pub struct RenderContext {
     terrain: TerrainGpu,
     sky: SkyResources,
     particles: ParticleResources,
+    /// Live water (ADR-0116), and boxes of liquid (ADR-0117).
+    rivers: rivers::Rivers,
+    liquids: liquid::Liquids,
     /// What's drawn over the opaque scene (ADR-0107).
     see_through: see_through::SeeThrough,
     /// What its meshes add to `stats.main`, kept apart since the GPU's
@@ -214,6 +223,8 @@ impl RenderContext {
             probes,
             sky,
             particles,
+            rivers: rivers::Rivers::default(),
+            liquids: liquid::Liquids::default(),
             see_through: see_through::SeeThrough::default(),
             see_through_stats: crate::batch::PassStats::default(),
             core,
@@ -386,6 +397,25 @@ impl RenderContext {
     pub fn forget_views(&mut self) {
         self.drawable_cache.views.clear();
         self.shadows.forget_layers();
+        self.rivers.again = true;
+    }
+
+    /// What the last frame's liquids in three dimensions held, the foot of
+    /// live water's fall first and then each `LiquidBox` (ADR-0117): read
+    /// back from the GPU and waited for.
+    pub fn measure_liquids(&self) -> Result<Vec<LiquidStats>, RenderError> {
+        let gpu = (&self.core.device, &self.core.queue);
+        let mut out: Vec<_> = self.rivers.measure(gpu.0, gpu.1)?.into_iter().collect();
+        out.extend(self.liquids.measure(gpu.0, gpu.1)?);
+        Ok(out)
+    }
+
+    /// The coarsest grid of the last frame's live water, with what the finer
+    /// ones found in it (ADR-0116): read back from the GPU and waited for.
+    /// `None` without any.
+    pub fn measure_live_water(&self) -> Result<Option<LiveWaterGrid>, RenderError> {
+        self.rivers
+            .measure_grid(&self.core.device, &self.core.queue)
     }
 
     /// A window's frame was submitted: its CPU times, and its timestamps

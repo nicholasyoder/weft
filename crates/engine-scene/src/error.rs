@@ -95,8 +95,8 @@ pub enum SceneError {
         fluid: String,
         reason: String,
     },
-    /// A `Decal`, `DropletBurst` or `FluidVolume` of a fluid that's neither built in nor
-    /// defined by the scene (ADR-0110).
+    /// A `Decal`, `DropletBurst`, `FluidVolume`, `Stream` or `LiquidBox` of a
+    /// fluid that's neither built in nor defined by the scene (ADR-0110).
     #[error(
         "scene '{path}': entity '{entity}'{} names unknown fluid '{fluid}' (there are {})",
         via(.prefab), .available.join(", ")

@@ -198,11 +198,13 @@ pub fn load_reaching(
         let burst = sim.world.get::<&engine_core::DropletBurst>(spawned).ok();
         let volume = sim.world.get::<&engine_core::FluidVolume>(spawned).ok();
         let stream = sim.world.get::<&engine_core::Stream>(spawned).ok();
+        let liquid = sim.world.get::<&engine_core::LiquidBox>(spawned).ok();
         let named = [
             decal.map(|d| d.fluid.clone()),
             burst.map(|b| b.fluid.clone()),
             volume.map(|v| v.fluid.clone()),
             stream.map(|s| s.fluid.clone()),
+            liquid.map(|l| l.fluid.clone()),
         ];
         if let Some(fluid) = named
             .into_iter()

@@ -48,9 +48,37 @@ pub(super) struct ExtractedStream {
     pub(super) runs_into: Option<f32>,
     /// Seconds into the sim.
     pub(super) time: f64,
+    /// The first station drawn: where it falls, when live water runs down
+    /// to there.
+    pub(super) from: usize,
 }
 
 impl ExtractedStream {
+    /// Where its last fall begins: the first station that's 3 m over one
+    /// a step further on.
+    pub(super) fn falls_from(&self) -> Option<usize> {
+        let stations = &self.course.stations;
+        let falls = |i: usize| {
+            let here = stations[i].position;
+            stations[i..].iter().any(|s| {
+                let off = s.position - here;
+                off.y < -3.0 && Vec3::new(off.x, 0.0, off.z).length() < 1.3
+            })
+        };
+        (0..stations.len()).find(|&i| falls(i))
+    }
+
+    /// The first station its sheet is drawn from, over that fall.
+    pub(super) fn lip(&self) -> usize {
+        let stations = &self.course.stations;
+        let Some(lip) = self.falls_from() else {
+            return 0;
+        };
+        // From a little before that, under the live water till it ends.
+        let before = |i: &usize| stations[lip].along - stations[*i].along < 1.7;
+        (0..=lip).find(before).unwrap_or(lip)
+    }
+
     pub(super) fn bounds(&self) -> WorldBounds {
         let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
         for s in &self.course.stations {
@@ -140,16 +168,24 @@ fn whitens(s: &Station, stream: &Stream) -> f32 {
 }
 
 /// The strip's vertices, a row of `ACROSS + 1` a station, and its indices.
-fn strip(stream: &Stream, course: &StreamCourse) -> (Vec<StreamVertex>, Vec<u32>) {
+/// From station `from` on, where it's as low as live water is.
+fn strip(stream: &Stream, course: &StreamCourse, from: usize) -> (Vec<StreamVertex>, Vec<u32>) {
     let mut vertices = Vec::with_capacity(course.stations.len() * (ACROSS + 1));
     let (mut white, mut before) = (0.0_f32, 0.0_f32);
-    for s in &course.stations {
+    for (i, s) in course.stations.iter().enumerate() {
         // It carries its foam on into the slow water after a fall.
         white = (white * (-(s.time - before) / CLEARS).exp()).max(whitens(s, stream));
         before = s.time;
-        for i in 0..=ACROSS {
-            let across = i as f32 / ACROSS as f32 * 2.0 - 1.0;
-            let position = s.position + s.side * (across * s.width * 0.5);
+        if i < from {
+            continue;
+        }
+        let sunk = match from {
+            0 => 0.0,
+            _ => 0.07 * (1.0 - (course.stations[from].position.y - s.position.y)).clamp(0.0, 1.0),
+        };
+        for k in 0..=ACROSS {
+            let across = k as f32 / ACROSS as f32 * 2.0 - 1.0;
+            let position = s.position + s.side * (across * s.width * 0.5) - Vec3::Y * sunk;
             vertices.push(StreamVertex {
                 position_speed: position.extend(s.speed).to_array(),
                 normal_across: s.normal.extend(across).to_array(),
@@ -160,7 +196,7 @@ fn strip(stream: &Stream, course: &StreamCourse) -> (Vec<StreamVertex>, Vec<u32>
     }
     let side = ACROSS as u32 + 1;
     let mut indices = Vec::new();
-    for row in 0..course.stations.len() as u32 - 1 {
+    for row in 0..(course.stations.len() - from) as u32 - 1 {
         for i in 0..side - 1 {
             let a = row * side + i;
             let (b, c, d) = (a + 1, a + side, a + side + 1);
@@ -172,7 +208,7 @@ fn strip(stream: &Stream, course: &StreamCourse) -> (Vec<StreamVertex>, Vec<u32>
 
 /// A stream's strip on the GPU, kept while it runs where it did.
 pub(super) struct StreamMesh {
-    of: (Stream, Vec3),
+    of: (Stream, Vec3, usize),
     pub(super) vertices: wgpu::Buffer,
     pub(super) indices: wgpu::Buffer,
     pub(super) count: u32,
@@ -180,11 +216,11 @@ pub(super) struct StreamMesh {
 
 impl StreamMesh {
     pub(super) fn is_of(&self, stream: &ExtractedStream) -> bool {
-        self.of.1 == stream.origin && self.of.0 == stream.stream
+        self.of.2 == stream.from && self.of.1 == stream.origin && self.of.0 == stream.stream
     }
 
     pub(super) fn new(device: &wgpu::Device, stream: &ExtractedStream) -> Self {
-        let (vertices, indices) = strip(&stream.stream, &stream.course);
+        let (vertices, indices) = strip(&stream.stream, &stream.course, stream.from);
         let buffer = |label, contents, usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -193,7 +229,7 @@ impl StreamMesh {
             })
         };
         Self {
-            of: (stream.stream.clone(), stream.origin),
+            of: (stream.stream.clone(), stream.origin, stream.from),
             vertices: buffer(
                 "weft-stream-vertices",
                 bytemuck::cast_slice(&vertices),
@@ -239,6 +275,7 @@ pub(super) fn extract(
             fluid,
             runs_into: None,
             time,
+            from: 0,
         });
     }
     Ok(streams)
@@ -266,13 +303,14 @@ mod tests {
             fluid: engine_core::Fluids::default().get("water").unwrap().clone(),
             runs_into: None,
             time: 0.0,
+            from: 0,
         }
     }
 
     #[test]
     fn a_strip_faces_up_is_whole_and_whitens_where_it_falls() {
         let s = fall();
-        let (vertices, indices) = strip(&s.stream, &s.course);
+        let (vertices, indices) = strip(&s.stream, &s.course, 0);
         assert_eq!(vertices.len(), s.course.stations.len() * (ACROSS + 1));
         for t in indices.as_chunks::<3>().0 {
             let p = |i: u32| Vec3::from_slice(&vertices[i as usize].position_speed[..3]);

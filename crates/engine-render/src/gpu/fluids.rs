@@ -215,6 +215,20 @@ pub(super) fn extract(
     let bands = bands.chain(streams.iter().flat_map(|s| s.bands()));
     scene.decals = bands.chain(decals).collect();
     scene.streams = streams;
+    let live = super::rivers::extract(world, scene);
+    scene.live = live.map_err(|e| e.naming_entities(world))?;
+    let boxes = super::liquid::extract(world, fluids);
+    scene.boxes = boxes.map_err(|e| e.naming_entities(world))?;
+    if let Some(live) = &scene.live {
+        if live.has_foot() {
+            // What falls is drawn as what it is.
+            let into = scene.waters[live.water].center.y;
+            scene.streams.retain(|s| s.runs_into != Some(into));
+        }
+        for stream in &mut scene.streams {
+            stream.from = stream.lip();
+        }
+    }
     scene.ribbons = super::ribbons::extract(world, scene.camera_pos, time)
         .map_err(|e| e.naming_entities(world))?;
     extract_drops(world, fluids, &mut scene.particles).map_err(|e| e.naming_entities(world))

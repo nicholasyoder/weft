@@ -15,8 +15,8 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{
-    Decal, DropletBurst, FluidVolume, Grounded, Ribbon, RibbonTrail, Scatter, Stream, StreamBodies,
-    Sway, Terrain, Transform, WaterRipples,
+    Decal, DropletBurst, FluidVolume, Grounded, LiquidBox, LiveWater, Ribbon, RibbonTrail, Scatter,
+    Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
 };
 use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
@@ -217,6 +217,14 @@ impl Named for FluidVolume {
 impl Named for WaterRipples {
     const NAME: &'static str = "WaterRipples";
 }
+/// Water that moves by itself (ADR-0116).
+impl Named for LiveWater {
+    const NAME: &'static str = "LiveWater";
+}
+/// A box of any fluid that moves by itself (ADR-0117).
+impl Named for LiquidBox {
+    const NAME: &'static str = "LiquidBox";
+}
 /// What floats in one (ADR-0112).
 impl Named for Buoyancy {
     const NAME: &'static str = "Buoyancy";
@@ -303,6 +311,8 @@ pub fn components() -> ComponentRegistry {
     registry.register("Decal", load::<Decal>, dump::<Decal>);
     registry.register("DropletBurst", load::<DropletBurst>, dump::<DropletBurst>);
     registry.register("FluidVolume", load::<FluidVolume>, dump::<FluidVolume>);
+    registry.register("LiveWater", load::<LiveWater>, dump::<LiveWater>);
+    registry.register("LiquidBox", load::<LiquidBox>, dump::<LiquidBox>);
     registry.register("WaterRipples", load::<WaterRipples>, dump::<WaterRipples>);
     registry.register("Buoyancy", load::<Buoyancy>, dump::<Buoyancy>);
     registry.register("Stream", load::<Stream>, dump::<Stream>);
@@ -338,6 +348,8 @@ pub fn components() -> ComponentRegistry {
     registry.require("Decal", &["Transform"]);
     registry.require("DropletBurst", &["Transform"]);
     registry.require("FluidVolume", &["Transform"]);
+    registry.require("LiveWater", &["FluidVolume"]);
+    registry.require("LiquidBox", &["Transform"]);
     registry.require("WaterRipples", &["FluidVolume"]);
     registry.require("Stream", &["Transform"]);
     registry.require("StreamBodies", &["Stream"]);
@@ -422,6 +434,8 @@ pub fn components() -> ComponentRegistry {
             "Decal",
             "DropletBurst",
             "FluidVolume",
+            "LiveWater",
+            "LiquidBox",
             "Stream",
             "Ribbon",
             "Buoyancy",

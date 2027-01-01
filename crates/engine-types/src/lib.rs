@@ -17,6 +17,7 @@ pub mod fluid;
 pub mod ground;
 pub mod input;
 pub mod joint_palette;
+pub mod live_water;
 pub mod mouse;
 pub mod ribbon;
 pub mod scatter;
@@ -42,6 +43,7 @@ pub use fluid::{
 pub use ground::{GroundAnchor, Grounded, MAX_GROUNDED_FEET};
 pub use input::{Input, KeyCode, MouseButton, SCROLL_PIXELS_PER_LINE};
 pub use joint_palette::JointPalette;
+pub use live_water::{Block, Falls, LiquidBox, LiveWater, Pour, Spring, MAX_BLOCKS, MAX_SPRINGS};
 pub use mouse::MouseDelta;
 pub use ribbon::{
     Ribbon, RibbonBlend, RibbonFacing, RibbonPattern, RibbonPoint, RibbonSummary, RibbonTrail,

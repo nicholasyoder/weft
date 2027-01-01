@@ -48,6 +48,15 @@ pub(super) enum Mark {
     /// What's drawn over the opaque scene, and its depth in metres
     /// (ADR-0107).
     SeeThrough,
+    /// Live water's steps, a compute pass.
+    WaterSim,
+    /// Liquids' steps, and putting their particles in order.
+    Liquid,
+    LiquidSort,
+    /// Drawing them, but for the last of it, which is `SeeThrough`'s.
+    LiquidSurface,
+    /// Live water's surface, inside a see-through pass.
+    WaterSurface,
     Bloom,
     Tonemap,
     Ui,
@@ -229,6 +238,24 @@ impl GpuTimer {
         })
     }
 
+    /// Times what `draw` records inside a pass as `mark`, when the adapter
+    /// can.
+    pub(super) fn span(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        mark: Mark,
+        draw: impl FnOnce(&mut wgpu::RenderPass),
+    ) {
+        let queries = self.queries.as_ref().filter(|q| q.inside_passes);
+        let Some((queries, at)) = queries.and_then(|q| Some((q, self.take(2, 0)?))) else {
+            return draw(pass);
+        };
+        pass.write_timestamp(&queries.set, at);
+        draw(pass);
+        pass.write_timestamp(&queries.set, at + 1);
+        self.layout.borrow_mut().passes.push((mark, at));
+    }
+
     /// Marks where `section` of the main pass begins, when the adapter can
     /// write timestamps inside a pass.
     pub(super) fn section(&self, pass: &mut wgpu::RenderPass, section: Section) {
@@ -389,6 +416,11 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
             }
             Mark::AmbientOcclusion => *times.ambient_occlusion.get_or_insert(0.0) += t,
             Mark::SeeThrough => *times.see_through.get_or_insert(0.0) += t,
+            Mark::WaterSim => *times.water_sim.get_or_insert(0.0) += t,
+            Mark::Liquid => *times.liquid_sim.get_or_insert(0.0) += t,
+            Mark::LiquidSort => *times.liquid_sort.get_or_insert(0.0) += t,
+            Mark::LiquidSurface => *times.liquid_surface.get_or_insert(0.0) += t,
+            Mark::WaterSurface => *times.water_surface.get_or_insert(0.0) += t,
             Mark::Bloom => *times.bloom.get_or_insert(0.0) += t,
             Mark::Tonemap => times.tonemap = t,
             Mark::Ui => *times.ui.get_or_insert(0.0) += t,

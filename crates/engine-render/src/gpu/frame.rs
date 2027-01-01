@@ -325,6 +325,25 @@ impl RenderContext {
             )
         });
 
+        if see_through.is_some() {
+            let live = self.rivers.advance(
+                (device, queue),
+                encoder,
+                scene,
+                self.sim_time,
+                self.core.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
+                &mut self.terrain.geometries,
+                &asset_store,
+                &self.timer,
+            )?;
+            let (river, foot) = live.unzip();
+            self.see_through.river = river;
+            self.see_through.foot = foot.flatten();
+            self.see_through.boxes =
+                self.liquids
+                    .advance((device, queue), encoder, scene, self.sim_time, &self.timer);
+        }
+
         // A see-through pass draws every particle, in order with its
         // surfaces; otherwise the main pass does.
         let (particle_draws, see_through) = match see_through {

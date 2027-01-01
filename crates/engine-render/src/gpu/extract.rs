@@ -105,6 +105,10 @@ pub(super) struct ExtractedScene {
     pub(super) decals: Vec<GpuDecal>,
     /// Bodies of water (ADR-0111), set by `fluids::extract` too.
     pub(super) waters: Vec<super::water::ExtractedWater>,
+    /// What makes one of them live (ADR-0116).
+    pub(super) live: Option<super::rivers::ExtractedLive>,
+    /// The scene's `LiquidBox`es (ADR-0117).
+    pub(super) boxes: Vec<super::liquid::ExtractedBox>,
     /// Running water (ADR-0113), and strips (ADR-0114): from there too.
     pub(super) streams: Vec<super::streams::ExtractedStream>,
     pub(super) ribbons: Vec<super::ribbons::ExtractedRibbon>,
@@ -999,6 +1003,8 @@ fn extract_by_id(
         ambient_occlusion,
         decals: Vec::new(),
         waters: Vec::new(),
+        live: None,
+        boxes: Vec::new(),
         streams: Vec::new(),
         ribbons: Vec::new(),
         cluster_view: ClusterView {

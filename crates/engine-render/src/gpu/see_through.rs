@@ -15,6 +15,8 @@ use glam::{Mat4, Vec3};
 use super::extract::{ExtractedParticles, ExtractedScene};
 use super::frame::{bind_mesh_draw, lod_select, PassState};
 use super::lighting::LightingBindings;
+use super::liquid::LiquidView;
+use super::liquid_draw::{LiquidDraw, LiquidRenderer, Look};
 use super::pipelines::{
     build_pipeline, fullscreen_pipeline, skinned_vertex_layout, vertex_layout, IndirectTarget,
     Overrides,
@@ -72,6 +74,14 @@ enum What {
     Stream { index: usize },
     /// One of its ribbons (ADR-0114).
     Ribbon { index: usize },
+    /// A liquid in three dimensions: its water's fall, or a box of it.
+    Liquid(Liquid),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Liquid {
+    Foot { water: usize },
+    Box { index: usize },
 }
 
 /// What a frame's pass reads of the scene behind it, which its targets
@@ -166,12 +176,19 @@ impl SeeThroughList {
         let particles = &scene.particles;
         let particles_need = particles.batches.iter().any(|b| b.mode.needs_see_through());
         let waters: Vec<usize> = (0..scene.waters.len())
-            .filter(|&i| scene.waters[i].in_view(scene.view_proj))
+            .filter(|&i| {
+                // Live water is out of its volume too.
+                let live = scene.live.as_ref().is_some_and(|l| l.water == i);
+                live || scene.waters[i].in_view(scene.view_proj)
+            })
             .collect();
         let streams: Vec<usize> = (0..scene.streams.len())
             .filter(|&i| scene.streams[i].in_view(scene.view_proj))
             .collect();
-        let others = !(waters.is_empty() && streams.is_empty() && scene.ribbons.is_empty());
+        let others = !(waters.is_empty()
+            && streams.is_empty()
+            && scene.ribbons.is_empty()
+            && scene.boxes.is_empty());
         if tables.see_through.is_empty() && !particles_need && !others {
             return None;
         }
@@ -275,12 +292,22 @@ impl SeeThroughList {
                 what: What::Ribbon { index },
             });
         }
+        for (index, b) in scene.boxes.iter().enumerate() {
+            let center = b.center();
+            let radius = Vec3::from(b.it.size).length() * 0.5;
+            items.push(Item {
+                depth: eye.depth(center),
+                way: center - eye.position,
+                rect: eye.rect((center, radius)),
+                what: What::Liquid(Liquid::Box { index }),
+            });
+        }
         // Farthest first; what's as far as another stays in entity order.
         items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         // A surface of water lies between what's over it and what's under,
         // however far off either is: what's across it from the camera is
         // drawn before it, and the rest after.
-        if !(waters.is_empty() && streams.is_empty()) {
+        if !(waters.is_empty() && streams.is_empty() && scene.boxes.is_empty()) {
             reads = SceneReads {
                 depth: true,
                 color: true,
@@ -324,6 +351,16 @@ impl SeeThroughList {
                 rect: WHOLE_FRAME,
                 what: What::Water { index },
             });
+            // What falls into it, over it: they're one surface.
+            let foot = scene.live.as_ref();
+            if foot.is_some_and(|l| l.water == index && l.has_foot()) {
+                ordered.push(Item {
+                    depth,
+                    way: water.center - eye.position,
+                    rect: WHOLE_FRAME,
+                    what: What::Liquid(Liquid::Foot { water: index }),
+                });
+            }
             ordered.extend(beside);
             items = ordered;
         }
@@ -364,7 +401,7 @@ fn color_copies(items: &[Item], clear: impl Fn(usize) -> (bool, bool)) -> Vec<us
         let mut drawn: Vec<&Item> = Vec::new();
         let mut skipped = 0;
         for (k, item) in items.iter().enumerate() {
-            if let What::Water { .. } = item.what {
+            if let What::Water { .. } | What::Liquid(_) = item.what {
                 copies.push(k);
                 drawn.clear();
             }
@@ -400,7 +437,7 @@ fn color_copies(items: &[Item], clear: impl Fn(usize) -> (bool, bool)) -> Vec<us
     };
     let waters = items
         .iter()
-        .filter(|i| matches!(i.what, What::Water { .. }));
+        .filter(|i| matches!(i.what, What::Water { .. } | What::Liquid(_)));
     let running = matches!(items.first(), Some(i) if matches!(i.what, What::Stream { .. }));
     let most = MAX_COLOR_COPIES + waters.count() + usize::from(running);
     // A copy left out may be wanted by more of what follows, so leave out
@@ -428,6 +465,7 @@ enum Draw {
     },
     Water(WaterDraw),
     Stream(StreamDraw),
+    Liquid(Box<LiquidDraw>),
     /// Vertices of the frame's ribbons.
     Ribbon(std::ops::Range<u32>),
 }
@@ -464,6 +502,9 @@ struct SceneCopies {
     color: wgpu::Texture,
     depth: wgpu::TextureView,
     reads: SceneReads,
+    /// The scene's depth again with water's surface in it, where there's
+    /// liquid.
+    with_water: Option<wgpu::TextureView>,
     /// The bind group the depth is made with, and the depth buffer it's of.
     depth_source: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
@@ -488,10 +529,17 @@ struct Built {
     copies: Option<SceneCopies>,
     /// Once there's water.
     water: Option<WaterRenderer>,
+    /// Once there's liquid.
+    liquid: Option<LiquidRenderer>,
 }
 
 #[derive(Default)]
 pub(super) struct SeeThrough {
+    /// What draws the scene's live water this frame.
+    pub(super) river: Option<super::rivers::RiverDraw>,
+    /// The liquids it has: its fall's foot, and the scene's boxes'.
+    pub(super) foot: Option<LiquidView>,
+    pub(super) boxes: Vec<LiquidView>,
     built: Option<Built>,
     buffers: Option<DrawBuffers>,
     instances: Option<wgpu::Buffer>,
@@ -500,7 +548,7 @@ pub(super) struct SeeThrough {
 
 /// Over what's behind, by a color already times its coverage; an additive
 /// particle covers nothing. The target's alpha stays 1.
-const OVER: wgpu::BlendState = wgpu::BlendState {
+pub(super) const OVER: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -652,6 +700,7 @@ impl Built {
             }),
             copies: None,
             water: None,
+            liquid: None,
         }
     }
 
@@ -763,6 +812,26 @@ impl Built {
             .clone()
     }
 
+    /// A second depth for the copies, with water's surface in it.
+    fn ensure_with_water(&mut self, device: &wgpu::Device) {
+        let copies = self.copies.as_mut().expect("ensured");
+        copies.with_water.get_or_insert_with(|| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("weft-scene-depth-with-water"),
+                    size: copies.depth.texture().size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: SCENE_DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        });
+    }
+
     /// The copies for a frame of `targets`, kept while its size and what's
     /// read fit.
     fn ensure_copies(&mut self, device: &wgpu::Device, targets: &FrameTargets, reads: SceneReads) {
@@ -796,6 +865,7 @@ impl Built {
                 depth: make("weft-scene-depth", SCENE_DEPTH_FORMAT, reads.depth, depth)
                     .create_view(&wgpu::TextureViewDescriptor::default()),
                 reads,
+                with_water: None,
                 depth_source: None,
             });
         }
@@ -957,6 +1027,51 @@ impl SeeThrough {
                     strips.extend(&scene.ribbons[index].vertices);
                     draws.push((false, Draw::Ribbon(from..strips.len() as u32)));
                 }
+                What::Liquid(which) => {
+                    let size = targets.size();
+                    let (slot, liquid, uniform, look) = match which {
+                        Liquid::Foot { water } => {
+                            let Some(foot) = &self.foot else {
+                                continue;
+                            };
+                            let water = &scene.waters[water];
+                            let look = Look {
+                                opacity: 0.0,
+                                body: foot.low.y + foot.cell * 3.0 + super::liquid::FOOT_DEEP,
+                                foam: 1.0,
+                            };
+                            (0, foot, water.uniform(scene, size.1), look)
+                        }
+                        Liquid::Box { index } => {
+                            let fluid = &scene.boxes[index].fluid;
+                            let look = Look {
+                                opacity: fluid.opacity,
+                                body: fluid.absorption_distance * 2.0,
+                                foam: fluid.foam,
+                            };
+                            let uniform = super::water::fluid_uniform(fluid, scene, size.1);
+                            (index + 1, &self.boxes[index], uniform, look)
+                        }
+                    };
+                    built.ensure_with_water(device);
+                    let layout = &built.lights_layout;
+                    let renderer = built
+                        .liquid
+                        .get_or_insert_with(|| LiquidRenderer::new(device, layout));
+                    let copies = built.copies.as_ref().expect("ensured above");
+                    let with_water = copies.with_water.as_ref().expect("just made");
+                    let draw = renderer.prepare(
+                        (device, queue),
+                        scene,
+                        (slot, liquid),
+                        &uniform,
+                        &look,
+                        size,
+                        main_pass,
+                        [with_water, &copies.depth],
+                    );
+                    draws.push((true, Draw::Liquid(Box::new(draw))));
+                }
                 What::Stream { index } => {
                     let layout = &built.lights_layout;
                     let water = built
@@ -973,7 +1088,10 @@ impl SeeThrough {
                         .water
                         .get_or_insert_with(|| WaterRenderer::new(device, queue, layout));
                     let height = targets.size().1;
-                    let draw = water.prepare((device, queue), scene, index, main_pass, height);
+                    let live = scene.live.as_ref().is_some_and(|l| l.water == index);
+                    let river = self.river.as_ref().filter(|_| live);
+                    let draw =
+                        water.prepare((device, queue), scene, index, main_pass, height, river);
                     draws.push((copy, Draw::Water(draw)));
                 }
             }
@@ -1047,7 +1165,10 @@ impl SeeThrough {
     ) {
         let built = self.built.as_ref().expect("prepared");
         let copies = built.copies.as_ref().expect("prepared");
-        if let (true, Some((_, source))) = (draws.reads.depth, &copies.depth_source) {
+        let measure = |encoder: &mut wgpu::CommandEncoder, into: &wgpu::TextureView, mark| {
+            let Some((_, source)) = &copies.depth_source else {
+                return;
+            };
             let ops = wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 store: wgpu::StoreOp::Store,
@@ -1055,16 +1176,25 @@ impl SeeThrough {
             let mut pass = super::frame::color_pass(
                 encoder,
                 "weft-scene-depth-pass",
-                &[(&copies.depth, None, ops)],
+                &[(into, None, ops)],
                 None,
-                timer.pass(Mark::SeeThrough),
+                timer.pass(mark),
             );
             pass.set_pipeline(&built.scene_depth[usize::from(targets.msaa_view.is_some())].1);
             pass.set_bind_group(0, source, &[]);
             pass.draw(0..3, 0..1);
+        };
+        if draws.reads.depth {
+            measure(encoder, &copies.depth, Mark::SeeThrough);
         }
         let mut rest = &draws.draws[..];
-        while let Some((copy, _)) = rest.first() {
+        while let Some((copy, first)) = rest.first() {
+            if let Draw::Liquid(draw) = first {
+                let with_water = copies.with_water.as_ref().expect("prepared with it");
+                measure(encoder, with_water, Mark::LiquidSurface);
+                let liquid = built.liquid.as_ref().expect("prepared with it");
+                liquid.find(encoder, draw, timer);
+            }
             if *copy {
                 encoder.copy_texture_to_texture(
                     targets.hdr_view.texture().as_image_copy(),
@@ -1117,7 +1247,7 @@ impl SeeThrough {
                 view: &targets.depth_view,
                 depth_ops: stretch
                     .iter()
-                    .any(|(_, d)| matches!(d, Draw::Water(_) | Draw::Stream(_)))
+                    .any(|(_, d)| matches!(d, Draw::Water(_) | Draw::Stream(_) | Draw::Liquid(_)))
                     .then_some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -1146,11 +1276,15 @@ impl SeeThrough {
                     state = PassState::default();
                     let built = self.built.as_ref().expect("prepared");
                     let water = built.water.as_ref().expect("prepared with it");
-                    water.encode(&mut pass, draw, &draws.lights);
+                    water.encode(&mut pass, draw, &draws.lights, timer);
                 }
                 Draw::Stream(draw) => {
                     state = PassState::default();
                     WaterRenderer::encode_stream(&mut pass, draw, &draws.lights);
+                }
+                Draw::Liquid(draw) => {
+                    state = PassState::default();
+                    LiquidRenderer::shade(&mut pass, draw, &draws.lights);
                 }
                 Draw::Ribbon(vertices) => {
                     let (buffer, group, pipeline) =

@@ -13,7 +13,9 @@ use glam::{Mat4, Vec3};
 use super::extract::ExtractedScene;
 use super::lighting::Lights;
 use super::pipelines::{build_pipeline, Overrides};
+use super::rivers::RiverDraw;
 use super::streams::{ExtractedStream, StreamMesh, StreamVertex, VERTEX_ATTRIBUTES};
+use super::timing::{GpuTimer, Mark};
 use super::uniforms::GpuDecal;
 use super::{GpuQueue, HDR_FORMAT};
 use crate::batch::{frustum_planes, WorldBounds};
@@ -47,6 +49,7 @@ pub(super) struct WaterUniform {
 
 /// A volume in the frame.
 pub(super) struct ExtractedWater {
+    pub(super) entity: hecs::Entity,
     pub(super) volume: FluidVolume,
     pub(super) center: Vec3,
     pub(super) fluid: FluidProfile,
@@ -144,7 +147,7 @@ impl ExtractedWater {
         })
     }
 
-    fn uniform(&self, scene: &ExtractedScene, height: u32) -> WaterUniform {
+    pub(super) fn uniform(&self, scene: &ExtractedScene, height: u32) -> WaterUniform {
         let volume = &self.volume;
         let surface = volume.surface(self.center, self.time);
         let eye = scene.camera_pos;
@@ -248,6 +251,30 @@ fn stream_uniform(s: &ExtractedStream, scene: &ExtractedScene, height: u32) -> W
     }
 }
 
+/// What liquid.wgsl reads of a fluid by itself, for a frame `height`
+/// pixels high.
+pub(super) fn fluid_uniform(
+    fluid: &FluidProfile,
+    scene: &ExtractedScene,
+    height: u32,
+) -> WaterUniform {
+    let eye = scene.camera_pos;
+    let relative = scene.view_proj.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3());
+    let [r, g, b] = fluid.absorption();
+    WaterUniform {
+        view_proj: scene.view_proj.to_cols_array_2d(),
+        inverse_view_proj: relative.inverse().as_mat4().to_cols_array_2d(),
+        eye: eye
+            .extend(2.0 / (scene.lod_scale * height as f32))
+            .to_array(),
+        absorb: [r, g, b, fluid.ior],
+        scatter: Vec3::from(fluid.color).extend(0.0).to_array(),
+        more: [fluid.wet_roughness, 0.0, 0.0, 0.0],
+        sun: sun(&scene.lights),
+        ..bytemuck::Zeroable::zeroed()
+    }
+}
+
 /// `GpuDecal::shape`'s `w` for [`ExtractedWater::wet_band`].
 const WET_BAND: f32 = -2.0;
 
@@ -295,10 +322,22 @@ pub(super) struct WaterDraw {
     surface: wgpu::RenderPipeline,
     /// The water in front of a camera that may be in it.
     within: Option<wgpu::RenderPipeline>,
+    /// Live water's tiles, drawn instead of the volume's own surface.
+    river: Option<wgpu::Buffer>,
+}
+
+/// What draws live water, made when there is any.
+struct RiverPipelines {
+    layout: wgpu::BindGroupLayout,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipelines: std::collections::HashMap<(u32, bool, bool), [wgpu::RenderPipeline; 2]>,
+    indices: wgpu::Buffer,
 }
 
 pub(super) struct WaterRenderer {
     layout: wgpu::BindGroupLayout,
+    lights_layout: wgpu::BindGroupLayout,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
     /// By samples, haze and clusters: the surface's, and the underwater
@@ -308,11 +347,255 @@ pub(super) struct WaterRenderer {
     kept: Vec<Kept>,
     stream_pipelines: std::collections::HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     streams: Vec<KeptStream>,
+    river: Option<RiverPipelines>,
 }
 
 /// A wave as the shader has it.
 fn row(w: Wave) -> [f32; 4] {
     [w.k.x, w.k.y, w.amplitude, w.phase]
+}
+
+fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+    [
+        uniform_entry(4),
+        texture_entry(5, wgpu::TextureViewDimension::D2, false),
+    ]
+}
+
+fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn texture_entry(
+    binding: u32,
+    view_dimension: wgpu::TextureViewDimension,
+    filterable: bool,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// The shader of lakes and streams.
+pub(super) fn water_source() -> String {
+    [
+        include_str!("../draw_bindings.wgsl"),
+        include_str!("../shader.wgsl"),
+        include_str!("../pbr_fragment.wgsl"),
+        &include_str!("../see_through.wgsl").replace("@group(LIGHTS_GROUP)", "@group(2)"),
+        WAVES_WGSL,
+        include_str!("../water.wgsl"),
+        include_str!("../stream.wgsl"),
+    ]
+    .concat()
+}
+
+/// The same with live water's surface (ADR-0116): its foam is carried by what the
+/// water does, and its eye is under that.
+fn river_source() -> String {
+    let swap = |source: String, from: &str, to: &str| {
+        assert!(source.contains(from), "water.wgsl has no `{from}`");
+        source.replace(from, to)
+    };
+    let source = swap(
+        water_source(),
+        "carried_lace(world.xz, pixel)",
+        "live_lace(world.xz, pixel)",
+    );
+    let source = swap(
+        source,
+        "ripples_at(p.xz).x - p.y",
+        "ripples_at(p.xz).x + live_rise(p.xz) - p.y",
+    );
+    let source = swap(
+        source,
+        "mix(0.85, 0.97, shape.churn) * smoothstep(1.0 - amount, 1.3 - amount, pattern) * smoothstep(0.0, 0.25, amount)",
+        "live_foam(amount, pattern)",
+    );
+    let source = swap(
+        source,
+        "let white = vec3<f32>(0.8);",
+        "let white = vec3<f32>((0.40 + 0.46 * foam) * (0.62 + 0.55 * live_grain));",
+    );
+    let source = swap(source, "shallow)) * film;", "shallow)) * film * live_line;");
+    // What it mirrors isn't looked for where it hardly mirrors: from
+    // above, most of a stream.
+    let source = swap(
+        source,
+        "fresnel > 0.015) {\n        mirrored = march(world + up * 0.01, r, true);",
+        "fresnel > 0.03) {\n        mirrored = march(world + up * 0.01, r, true);\n        mirrored.a *= smoothstep(0.03, 0.06, fresnel);",
+    );
+    let source = swap(
+        source,
+        "const MARCH_STEPS: i32 = 36;",
+        "const MARCH_STEPS: i32 = 18;",
+    );
+    source + include_str!("../river.wgsl")
+}
+
+impl RiverPipelines {
+    fn new(
+        (device, queue): (&wgpu::Device, &GpuQueue),
+        lights_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let layers = wgpu::TextureViewDimension::D2Array;
+        let mut entries = layout_entries().to_vec();
+        entries.extend([
+            uniform_entry(6),
+            texture_entry(7, layers, false),
+            texture_entry(8, layers, true),
+            texture_entry(9, layers, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ]);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("weft-river-surface-layout"),
+            entries: &entries,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weft-river-surface-shader"),
+            source: wgpu::ShaderSource::Wgsl(river_source().into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("weft-river-surface-pipeline-layout"),
+            bind_group_layouts: &[Some(&layout), None, Some(lights_layout)],
+            immediate_size: 0,
+        });
+        let mut indices = Vec::with_capacity(384);
+        for z in 0..8u32 {
+            for x in 0..8 {
+                let a = z * 9 + x;
+                indices.extend([a, a + 9, a + 1, a + 1, a + 9, a + 10]);
+            }
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-river-indices"),
+            size: 384 * 4,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&indices));
+        Self {
+            layout,
+            shader,
+            pipeline_layout,
+            pipelines: Default::default(),
+            indices: buffer,
+        }
+    }
+
+    fn group(
+        &self,
+        device: &wgpu::Device,
+        uniform: &wgpu::Buffer,
+        ripples: &wgpu::Texture,
+        draw: &RiverDraw,
+    ) -> wgpu::BindGroup {
+        let ripples = ripples.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let whole = |binding, buffer: &'_ wgpu::Buffer| (binding, buffer.clone());
+        let buffers = [
+            whole(4, uniform),
+            whole(6, &draw.uniform),
+            whole(10, &draw.list),
+        ];
+        let mut entries: Vec<_> = buffers
+            .iter()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: *binding,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        entries.extend([
+            view(5, &ripples),
+            view(7, &draw.heights),
+            view(8, &draw.looks),
+            view(9, &draw.flows),
+        ]);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weft-river-surface-bind-group"),
+            layout: &self.layout,
+            entries: &entries,
+        })
+    }
+
+    fn pipelines(&mut self, device: &wgpu::Device, pass: MainPass) -> [wgpu::RenderPipeline; 2] {
+        let (layout, shader) = (&self.pipeline_layout, &self.shader);
+        self.pipelines
+            .entry((pass.samples, pass.haze, pass.clustered))
+            .or_insert_with(|| {
+                surface_pipelines(device, layout, shader, "vs_river", "fs_river", pass)
+            })
+            .clone()
+    }
+}
+
+/// A surface's pipeline, and the underwater view's.
+fn surface_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    vertex: &str,
+    fragment: &str,
+    pass: MainPass,
+) -> [wgpu::RenderPipeline; 2] {
+    let build = |vertex, fragment, depth| {
+        build_pipeline(
+            device,
+            "weft-water-pipeline",
+            layout,
+            shader,
+            vertex,
+            fragment,
+            &[],
+            HDR_FORMAT,
+            None,
+            None,
+            Some(depth),
+            pass.samples,
+            Overrides {
+                haze: pass.haze,
+                see_through: true,
+                clustered: pass.clustered,
+                ..Overrides::default()
+            },
+        )
+    };
+    [
+        build(vertex, fragment, (true, wgpu::CompareFunction::Less)),
+        build(
+            "vs_underwater",
+            "fs_underwater",
+            (false, wgpu::CompareFunction::Always),
+        ),
+    ]
 }
 
 const WAVES_WGSL: &str = include_str!("../water_waves.wgsl");
@@ -324,42 +607,11 @@ impl WaterRenderer {
         queue: &GpuQueue,
         lights_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("weft-water-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: both,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: both,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &layout_entries(),
         });
-        let source = [
-            include_str!("../draw_bindings.wgsl"),
-            include_str!("../shader.wgsl"),
-            include_str!("../pbr_fragment.wgsl"),
-            &include_str!("../see_through.wgsl").replace("@group(LIGHTS_GROUP)", "@group(2)"),
-            WAVES_WGSL,
-            include_str!("../water.wgsl"),
-            include_str!("../stream.wgsl"),
-        ]
-        .concat();
+        let source = water_source();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weft-water-shader"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -379,6 +631,7 @@ impl WaterRenderer {
         queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&indices));
         Self {
             layout,
+            lights_layout: lights_layout.clone(),
             shader,
             pipeline_layout,
             pipelines: Default::default(),
@@ -386,6 +639,7 @@ impl WaterRenderer {
             kept: Vec::new(),
             stream_pipelines: Default::default(),
             streams: Vec::new(),
+            river: None,
         }
     }
 
@@ -472,39 +726,11 @@ impl WaterRenderer {
     }
 
     fn pipelines(&mut self, device: &wgpu::Device, pass: MainPass) -> [wgpu::RenderPipeline; 2] {
-        let build = |vertex, fragment, depth| {
-            build_pipeline(
-                device,
-                "weft-water-pipeline",
-                &self.pipeline_layout,
-                &self.shader,
-                vertex,
-                fragment,
-                &[],
-                HDR_FORMAT,
-                None,
-                None,
-                Some(depth),
-                pass.samples,
-                Overrides {
-                    haze: pass.haze,
-                    see_through: true,
-                    clustered: pass.clustered,
-                    ..Overrides::default()
-                },
-            )
-        };
+        let (layout, shader) = (&self.pipeline_layout, &self.shader);
         self.pipelines
             .entry((pass.samples, pass.haze, pass.clustered))
             .or_insert_with(|| {
-                [
-                    build("vs_water", "fs_water", (true, wgpu::CompareFunction::Less)),
-                    build(
-                        "vs_underwater",
-                        "fs_underwater",
-                        (false, wgpu::CompareFunction::Always),
-                    ),
-                ]
+                surface_pipelines(device, layout, shader, "vs_water", "fs_water", pass)
             })
             .clone()
     }
@@ -517,6 +743,7 @@ impl WaterRenderer {
         i: usize,
         pass: MainPass,
         height: u32,
+        river: Option<&RiverDraw>,
     ) -> WaterDraw {
         let water = &scene.waters[i];
         let cells = water.ripples.as_ref().map_or(1, |r| r.cells);
@@ -555,8 +782,19 @@ impl WaterRenderer {
                 kept.holds = Some(ripples.heights.clone());
             }
         }
-        let group = kept.group.clone();
-        let [surface, within] = self.pipelines(device, pass);
+        let (group, [surface, within]) = match river {
+            None => (kept.group.clone(), self.pipelines(device, pass)),
+            Some(draw) => {
+                let (uniform, texture) = (kept.uniform.clone(), kept.texture.clone());
+                let river = self.river.get_or_insert_with(|| {
+                    RiverPipelines::new((device, queue), &self.lights_layout)
+                });
+                (
+                    river.group(device, &uniform, &texture, draw),
+                    river.pipelines(device, pass),
+                )
+            }
+        };
         // The near plane's corners are the farthest of it from the eye.
         let reach = scene.near_far[0] * 4.0;
         let bounds = water.bounds();
@@ -565,6 +803,7 @@ impl WaterRenderer {
             group,
             surface,
             within: (off.max_element() < reach).then_some(within),
+            river: river.map(|r| r.args.clone()),
         }
     }
 
@@ -620,6 +859,7 @@ impl WaterRenderer {
         pass: &mut wgpu::RenderPass,
         draw: &WaterDraw,
         lights: &wgpu::BindGroup,
+        timer: &GpuTimer,
     ) {
         pass.set_bind_group(0, &draw.group, &[]);
         pass.set_bind_group(2, lights, &[]);
@@ -628,6 +868,17 @@ impl WaterRenderer {
             pass.draw(0..3, 0..1);
         }
         pass.set_pipeline(&draw.surface);
+        if let Some(args) = &draw.river {
+            let river = self.river.as_ref().expect("made with it");
+            pass.set_index_buffer(river.indices.slice(..), wgpu::IndexFormat::Uint32);
+            timer.span(pass, Mark::WaterSurface, |pass| {
+                // The finest grid's first: it's the nearest.
+                for k in 0..args.size() / 20 {
+                    pass.draw_indexed_indirect(args, k * 20);
+                }
+            });
+            return;
+        }
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..6 * (SIDE - 1) * (SIDE - 1), 0, 0..1);
     }
@@ -695,6 +946,7 @@ pub(super) fn extract(
             let half = glam::Vec2::new(volume.size[0], volume.size[2]) * 0.5;
             let courses = streams.iter().map(|s| &s.course);
             waters.push(ExtractedWater {
+                entity,
                 mouths: mouths_in(courses, transform.position, half),
                 center: transform.position,
                 // Loaded from a dump, a summary: nothing to draw.
