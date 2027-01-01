@@ -54,6 +54,12 @@ pub struct MeshRef {
     /// probes from recapturing every frame; it's still drawn and lit by
     /// them as usual.
     pub in_light_probes: bool,
+    /// Whether decals wet this mesh (ADR-0109). `true` by default. A mesh
+    /// that moves through a scene's puddles and stains sets it to `false`,
+    /// since they're painted where they lie, not on what passes. A skinned
+    /// mesh never takes them.
+    #[serde(skip_serializing_if = "is_true")]
+    pub receives_decals: bool,
     /// Whether this mesh is drawn at all (ADR-0060). `true` by default.
     /// `false` hides it from every pass: the camera's view, every shadow
     /// view and the light probes, whatever `casts_shadow` and
@@ -85,6 +91,8 @@ struct MeshRefFields {
     two_sided_shadow: bool,
     #[serde(default = "default_in_light_probes")]
     in_light_probes: bool,
+    #[serde(default = "default_receives_decals")]
+    receives_decals: bool,
     #[serde(default = "default_visible")]
     visible: bool,
     #[serde(default)]
@@ -102,6 +110,7 @@ impl TryFrom<MeshRefFields> for MeshRef {
             casts_shadow: f.casts_shadow,
             two_sided_shadow: f.two_sided_shadow,
             in_light_probes: f.in_light_probes,
+            receives_decals: f.receives_decals,
             visible: f.visible,
             lod: f.lod,
         };
@@ -315,6 +324,14 @@ impl MeshLod {
 
 fn default_visible() -> bool {
     true
+}
+
+fn default_receives_decals() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn default_casts_shadow() -> bool {

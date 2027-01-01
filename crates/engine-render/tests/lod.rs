@@ -97,6 +97,7 @@ fn mesh_ref(mesh: &str, lod: Option<MeshLod>) -> MeshRef {
         casts_shadow: true,
         two_sided_shadow: false,
         in_light_probes: true,
+        receives_decals: true,
         visible: true,
         lod,
     }

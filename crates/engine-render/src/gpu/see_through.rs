@@ -354,6 +354,7 @@ struct PipelineKey {
     sway: bool,
     samples: u32,
     haze: bool,
+    clustered: bool,
 }
 
 /// The copies of the scene behind, each the frame's size when it's read
@@ -582,6 +583,7 @@ impl Built {
                 haze: key.haze,
                 wind: key.sway,
                 see_through: true,
+                clustered: key.clustered,
                 ..Overrides::default()
             },
         );
@@ -594,8 +596,9 @@ impl Built {
         self.particles
             .entry((pass.samples, pass.haze))
             .or_insert_with(|| {
-                const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-                    wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+                const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+                    0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
+                ];
                 build_pipeline(
                     device,
                     "weft-see-through-particle-pipeline",
@@ -749,6 +752,7 @@ impl SeeThrough {
                                 sway,
                                 samples: main_pass.samples,
                                 haze: main_pass.haze,
+                                clustered: main_pass.clustered,
                             },
                         ),
                         vertex: p.vertex.clone(),
@@ -990,6 +994,7 @@ fn particle(particles: &ExtractedParticles, instance: u32, batch: u32) -> SeeThr
             f32::from(u8::from(mode.lit)),
             f32::from(u8::from(mode.alpha)),
         ],
+        streak: particles.streaks[instance as usize],
     }
 }
 

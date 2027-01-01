@@ -64,7 +64,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 Water, spray, blood and smoke, as layers that share a few pieces rather than one simulation. Four waves, in this order (agreed 2027-01-01), each useful without the next:
 
 - [x] **Wave 1: see-through rendering** (phase 114): sorted blending after ambient occlusion, copies of the scene's depth and color, refraction, absorption, blended, soft and lit particles. Shown on the alley's windows and the campsite's smoke; to judge in play. → ADR [0107](docs/decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md), [0108](docs/decisions/0108-blended-soft-and-lit-particles.md)
-- [ ] **Wave 2: spatter and wetness.** Lights and decals binned in one compute pass (clustered light culling, below, with it), wet materials, one-shot particle bursts, droplets traced to where they land, a fluid's look as data, and Lua calls to trigger them. Shown on the sandbox: a burst on a wall and floor, as blood and as water.
+- [x] **Wave 2: spatter and wetness** (phase 115): lights and decals sorted into clusters by one compute pass, decals that wet a surface and dry, a fluid's look as a named profile, one-shot bursts whose drops are traced to where they land, and Lua calls for both. Shown on a fixture scene, `spatter.toml`: one burst on a wall and floor, as blood and as water; to judge in play. → ADR [0109](docs/decisions/0109-lights-and-decals-in-one-set-of-clusters.md), [0110](docs/decisions/0110-fluid-profiles-and-drops-traced-once.md)
 - [ ] **Wave 3: a lake.** A water surface with waves that physics and rendering agree on, reflections of what's on screen, shore foam, volumes with buoyancy and drag, ripples from wading, the view from under water. A new slice: walk into a lake, float a crate. No swimming animations.
 - [ ] **Wave 4: a stream and a waterfall.** Flow maps, a falling sheet, mist, foam, ribbons, sound. The same slice, continued uphill.
 - [ ] *Optional, later:* particle fluid on the GPU with a screen-space surface, if a game needs pouring seen close up.
@@ -72,7 +72,7 @@ Water, spray, blood and smoke, as layers that share a few pieces rather than one
 ### Not blocking a game milestone
 
 - [x] **Game-registry-aware CLI/MCP** (phase 25). → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md)
-- [ ] **Clustered light culling.** A compute pass bins lights into view-space clusters, and the forward shader loops only over its cluster's lights. → [rendering](docs/design/rendering.md#4-clustered-lighting)
+- [x] **Clustered light culling** (phase 115). → [ADR-0109](docs/decisions/0109-lights-and-decals-in-one-set-of-clusters.md)
 
 ## Rendering backlog
 
@@ -94,7 +94,8 @@ Water, spray, blood and smoke, as layers that share a few pieces rather than one
 - [x] Blended, soft and lit particles (phase 114). → [ADR-0108](docs/decisions/0108-blended-soft-and-lit-particles.md)
 - [ ] Particles that interact with the world (collisions, wind), and evaluated on the GPU for large counts.
 - [ ] Cables: a thin tube (or camera-facing ribbon) along a sagging curve between two points, for overhead wires, hanging cables and ropes, so they're round close up and follow their anchors when one moves. The alley's line is 70 stretched cubes written by a script today. *alley P44.*
-- [ ] Decals.
+- [x] Decals: projected boxes of a fluid, wet and drying (phase 115). → [ADR-0109](docs/decisions/0109-lights-and-decals-in-one-set-of-clusters.md)
+- [ ] Decals with textures (posters, cracks, drawn stains), and marks on things that move: characters, doors.
 - [ ] Volumetric fog / light shafts.
 - [ ] Global illumination beyond IBL (baked lightmaps/probes, then possibly real-time).
 - [ ] Built-in mesh UVs are vertically flipped: the built-in cube and plane put UV `(0, 0)` at a face's bottom-left while texture row 0 is the image's top, so textures appear upside down compared with glTF assets. Fixing it moves every built-in-mesh golden (noted in [history](docs/history/README.md), Phase 24).

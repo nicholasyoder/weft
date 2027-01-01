@@ -102,6 +102,13 @@ fn fs_impostor(in: ImpostorVertex) -> CutoutOutput {
     }
     var v_in: VertexOutput;
     v_in.clip_position = in.clip_position;
+    if (CLUSTERED) {
+        // Where the point it stands for is on screen, not the card's.
+        let clip = view.view_proj * vec4<f32>(world_position, 1.0);
+        let uv = clip.xy / max(clip.w, 1e-6) * vec2<f32>(0.5, -0.5) + 0.5;
+        let size = vec2<f32>(lighting.cluster_grid.xy) / lighting.cluster_scale.xy;
+        v_in.clip_position = vec4<f32>(max(uv, vec2<f32>(0.0)) * size, in.clip_position.zw);
+    }
     v_in.world_normal = n_world;
     v_in.world_position = world_position;
     v_in.uv = vec2<f32>(0.0);

@@ -24,6 +24,7 @@ impl Sim {
         let mut resources = Resources::new();
         resources.insert(crate::AudioSettings::default());
         resources.insert(crate::EnvironmentSettings::default());
+        resources.insert(crate::Fluids::default());
         Self {
             world: hecs::World::new(),
             rng: rng::seeded(seed),

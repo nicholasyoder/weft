@@ -96,6 +96,8 @@ pub(crate) struct Drawable {
     /// `MeshRef.in_light_probes` (ADR-0054), and visible: seen by the
     /// light probes' captures, and casting shadows in them.
     pub in_light_probes: bool,
+    /// `MeshRef.receives_decals` (ADR-0109), of a mesh that isn't skinned.
+    pub receives_decals: bool,
     /// How the base color's alpha is used (ADR-0048), and the material's
     /// `alpha` factor and `alpha_cutoff`, validated by `validate_alpha`.
     pub alpha_mode: AlphaMode,
@@ -513,7 +515,7 @@ impl Drawable {
                 self.uv_rotation[0],
                 self.uv_rotation[1],
                 if self.double_sided { 1.0 } else { 0.0 },
-                0.0,
+                if self.receives_decals { 0.0 } else { 1.0 },
             ],
             sway: sway[0],
             sway_origin: sway[1],
@@ -948,6 +950,7 @@ fn same_mesh_ref(a: &MeshRef, b: &MeshRef) -> bool {
         casts_shadow,
         two_sided_shadow,
         in_light_probes,
+        receives_decals,
         visible,
         lod,
     } = a;
@@ -957,6 +960,7 @@ fn same_mesh_ref(a: &MeshRef, b: &MeshRef) -> bool {
         && *casts_shadow == b.casts_shadow
         && *two_sided_shadow == b.two_sided_shadow
         && *in_light_probes == b.in_light_probes
+        && *receives_decals == b.receives_decals
         && *visible == b.visible
         && match (lod, &b.lod) {
             (None, None) => true,
@@ -1499,6 +1503,10 @@ pub(crate) struct MainPass {
     /// Whether there's ambient occlusion (ADR-0105): the pass then has a
     /// second color target, for the environment's light alone.
     pub ambient_occlusion: bool,
+    /// Whether its lights and decals are found by cluster (ADR-0109).
+    pub clustered: bool,
+    /// Whether there are decals (ADR-0109).
+    pub decals: bool,
 }
 
 /// The materials (by bits) and draw keys the drawables' `DrawIds` number.

@@ -109,6 +109,14 @@ struct Lighting {
     // The inscattered color by world direction: HAZE_AZIMUTHS entries per
     // row, one row per HAZE_ELEVATIONS (gpu.rs, ibl.rs).
     haze_sky: array<vec4<f32>, 120>,
+    // Clusters (ADR-0109): how many across, down and deep, and the words
+    // each takes in `clusters`.
+    cluster_grid: vec4<u32>,
+    // xy: tiles a pixel. z, w: the scale and bias that take log2 of a view
+    // depth to a slice.
+    cluster_scale: vec4<f32>,
+    // x: how many of `decals` are live. y: the lights' words in a cluster.
+    decal_count: vec4<u32>,
 };
 
 // One light probe (ADR-0054): its box (`box_min`/`box_max`; `box_min.w`
@@ -168,6 +176,13 @@ var<storage, read> shadow_views: array<ShadowView>;
 var<storage, read> probes: array<GpuProbe>;
 @group(3) @binding(11)
 var probe_cubes: texture_cube_array<f32>;
+// 12 and 13 are the see-through pass's. What clusters.wgsl found (ADR-0109):
+// each cluster's walk (`light_radiance`, `wetted` in pbr_fragment.wgsl),
+// then a bit per light and per decal.
+@group(3) @binding(14)
+var<storage, read> clusters: array<u32>;
+@group(3) @binding(15)
+var<storage, read> decals: array<GpuDecal>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,

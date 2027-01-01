@@ -88,6 +88,26 @@ pub enum SceneError {
         #[source]
         source: serde_json::Error,
     },
+    /// A `[fluid.<name>]` that isn't a fluid (ADR-0110).
+    #[error("scene '{path}': [fluid.{fluid}] is invalid: {reason}")]
+    InvalidFluid {
+        path: String,
+        fluid: String,
+        reason: String,
+    },
+    /// A `Decal` or `DropletBurst` of a fluid that's neither built in nor
+    /// defined by the scene (ADR-0110).
+    #[error(
+        "scene '{path}': entity '{entity}'{} names unknown fluid '{fluid}' (there are {})",
+        via(.prefab), .available.join(", ")
+    )]
+    UnknownFluid {
+        path: String,
+        entity: String,
+        prefab: Option<String>,
+        fluid: String,
+        available: Vec<String>,
+    },
     /// An entity with a component that does nothing without others it
     /// lacks (ADR-0064): a `RigidBody` with no `Transform`, a `MeshRef`
     /// with no `Material`. The registry declares which
@@ -267,6 +287,8 @@ impl SceneError {
             Self::InvalidInstance { .. } => "SCENE_PREFAB_INSTANCE_ERROR",
             Self::PrefabCycle { .. } => "SCENE_PREFAB_CYCLE",
             Self::PrefabIncludeCycle { .. } => "SCENE_PREFAB_INCLUDE_CYCLE",
+            Self::InvalidFluid { .. } => "SCENE_INVALID_FLUID",
+            Self::UnknownFluid { .. } => "SCENE_UNKNOWN_FLUID",
             Self::GroundNoTerrain { .. } => "SCENE_GROUND_NO_TERRAIN",
             Self::GroundOffTerrain { .. } => "SCENE_GROUND_OFF_TERRAIN",
             Self::GroundHeightmap { .. } => "SCENE_GROUND_HEIGHTMAP_ERROR",

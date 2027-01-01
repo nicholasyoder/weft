@@ -379,6 +379,10 @@ pub(super) struct Overrides {
     pub indirect: IndirectTarget,
     /// `SEE_THROUGH` (ADR-0107): a see-through mesh's pipelines.
     pub see_through: bool,
+    /// `CLUSTERED` (ADR-0109): lights and decals by cluster.
+    pub clustered: bool,
+    /// `DECALS` (ADR-0109): what's drawn is wet where a decal holds it.
+    pub decals: bool,
 }
 
 /// What a pipeline does with the main pass's target for the environment's
@@ -426,6 +430,8 @@ impl Overrides {
             wind,
             indirect: main_pass.indirect(IndirectTarget::Written),
             see_through: false,
+            clustered: main_pass.clustered,
+            decals: main_pass.decals,
         }
     }
 
@@ -442,6 +448,12 @@ impl Overrides {
         }
         if self.see_through {
             constants.push(("SEE_THROUGH", 1.0));
+        }
+        if self.clustered {
+            constants.push(("CLUSTERED", 1.0));
+        }
+        if self.decals {
+            constants.push(("DECALS", 1.0));
         }
         constants
     }
@@ -928,7 +940,12 @@ impl PipelineCache {
             cull_mode,
             Some((true, wgpu::CompareFunction::Less)),
             samples,
-            overrides,
+            Overrides {
+                // Decals are painted where they lie, not on what passes
+                // (ADR-0109).
+                decals: overrides.decals && !skinned,
+                ..overrides
+            },
         )
     }
 
@@ -1282,6 +1299,8 @@ impl PipelineCache {
             Overrides {
                 // Particles aren't lit by the environment.
                 indirect: main_pass.indirect(IndirectTarget::Kept),
+                clustered: false,
+                decals: false,
                 ..Overrides::main(main_pass, false)
             },
         );

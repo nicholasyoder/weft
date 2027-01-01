@@ -3,6 +3,7 @@ use std::path::Path;
 use glam::{Mat4, Vec3};
 
 use super::ambient_occlusion::OcclusionSettings;
+use super::clusters::ClusterView;
 use super::core::validate_msaa;
 use super::lighting::{
     environment_lighting, ground_direct_irradiance, haze_uniforms, light_direction, spot_cone,
@@ -16,8 +17,8 @@ use super::shadows::{
 use super::sky::SkySettings;
 use super::ui::TextDrawable;
 use super::uniforms::{
-    GpuLight, GpuShadowView, LightingUniforms, ParticleInstance, SkyParams, GROUND_LOBE_VEC4S,
-    HAZE_SKY_VEC4S, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
+    GpuDecal, GpuLight, GpuShadowView, LightingUniforms, ParticleInstance, SkyParams,
+    GROUND_LOBE_VEC4S, HAZE_SKY_VEC4S, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
 };
 use crate::camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
 use crate::components::{AlphaMode, Camera, Light, LightKind, LightProbe, Material, Text};
@@ -38,6 +39,9 @@ pub(super) struct ExtractedParticles {
     /// Each instance's opacity (ADR-0108); 1 for one that adds light,
     /// whose color has it already.
     pub(super) opacities: Vec<f32>,
+    /// Each instance's streak in the world (ADR-0110), xyz in metres; w is
+    /// 1 for a drop, which has an edge, and 0 for a puff.
+    pub(super) streaks: Vec<[f32; 4]>,
     /// One per emitter with live particles.
     pub(super) batches: Vec<ParticleBatch>,
     /// The camera's world-space right and up vectors (`w` unused): the
@@ -97,6 +101,10 @@ pub(super) struct ExtractedScene {
     /// Ambient occlusion (ADR-0105), validated, when it's on
     /// (`strength > 0`).
     pub(super) ambient_occlusion: Option<OcclusionSettings>,
+    /// What the fluids wet (ADR-0109), set by `fluids::extract`.
+    pub(super) decals: Vec<GpuDecal>,
+    /// The camera its clusters are cut from.
+    pub(super) cluster_view: ClusterView,
     /// The camera's near and far planes, metres.
     pub(super) near_far: [f32; 2],
 }
@@ -632,6 +640,7 @@ fn extract_by_id(
             occlusion_strength: occlusion_strength_for(e, mat)?,
             uv_transform: validate_uv_transform(e, mat)?,
             uv_rotation: validate_uv_rotation(e, mat)?,
+            receives_decals: m.receives_decals,
             double_sided: mat.double_sided,
             // A hidden mesh (ADR-0060) is drawn by no pass.
             visible: m.visible,
@@ -880,6 +889,9 @@ fn extract_by_id(
         haze_sun: [0.0; 4],
         haze_sun_dir: [0.0; 4],
         haze_sky: [[0.0; 4]; HAZE_SKY_VEC4S],
+        cluster_grid: [0; 4],
+        cluster_scale: [0.0; 4],
+        decal_count: [0; 4],
     };
     let mut uniforms = uniforms;
     if let Some(haze) = &environment_lighting.haze {
@@ -980,6 +992,16 @@ fn extract_by_id(
         probes,
         wind,
         ambient_occlusion,
+        decals: Vec::new(),
+        cluster_view: ClusterView {
+            view,
+            eye: camera_transform.position,
+            near: camera.near,
+            tan_half: [
+                cascade_camera.tan_half_fov_y * aspect,
+                cascade_camera.tan_half_fov_y,
+            ],
+        },
         near_far: [camera.near, camera.far],
     })
 }
@@ -1108,6 +1130,7 @@ fn extract_particles(world: &hecs::World, view: Mat4) -> Result<ExtractedParticl
                 color_textured: [color[0], color[1], color[2], textured],
             });
             extracted.opacities.push(opacity);
+            extracted.streaks.push([0.0; 4]);
         }
         let end = extracted.instances.len() as u32;
         if end > start {

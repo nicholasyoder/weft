@@ -130,6 +130,30 @@ pub(super) struct LightingUniforms {
     /// `HAZE_AZIMUTHS` entries per row of `ibl::HAZE_ELEVATIONS`, rgb.
     /// Built by `haze_sky_table` each frame.
     pub(super) haze_sky: [[f32; 4]; HAZE_SKY_VEC4S],
+    /// Clusters across, down and deep, and the words each takes
+    /// (ADR-0109). `clusters::Clusters` fills in this and the next two.
+    pub(super) cluster_grid: [u32; 4],
+    /// x, y: tiles a pixel. z, w: log2(depth)'s scale and bias to a slice.
+    pub(super) cluster_scale: [f32; 4],
+    /// x: decals. y: the lights' words in a cluster.
+    pub(super) decal_count: [u32; 4],
+}
+
+/// A decal as the shaders read it (binding 15 of the lighting group,
+/// ADR-0109): `GpuDecal` in pbr_fragment.wgsl, which says what each is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct GpuDecal {
+    /// The world into its box, a row an axis.
+    pub(super) rows: [[f32; 4]; 3],
+    pub(super) sphere: [f32; 4],
+    pub(super) up: [f32; 4],
+    pub(super) body: [f32; 4],
+    pub(super) dry: [f32; 4],
+    pub(super) film: [f32; 4],
+    pub(super) surface: [f32; 4],
+    pub(super) shape: [f32; 4],
+    pub(super) look: [f32; 4],
 }
 
 /// Entries per row of the frame's haze table (ADR-0071), every 15°.
@@ -179,6 +203,9 @@ pub(super) struct SeeThroughParticle {
     pub(super) color_textured: [f32; 4],
     /// `[opacity, soft_distance, lit, alpha]`.
     pub(super) mode: [f32; 4],
+    /// xyz: how far it's drawn out, in the world. w: 1 for a drop, whose
+    /// edge is its own, 0 for a puff (ADR-0110).
+    pub(super) streak: [f32; 4],
 }
 
 /// `particle_shader.wgsl`'s per-frame uniform — see that file.

@@ -1,12 +1,14 @@
 use crate::gpu::GpuQueue;
 use glam::Vec3;
 
+use super::clusters::{ClusterView, Clusters};
 use super::probes::ProbeResources;
 use super::resources::{upload_brdf_lut, write_square_mips};
 use super::shadows::ShadowResources;
+use super::timing::GpuTimer;
 use super::uniforms::{
-    GpuLight, GpuProbe, GpuShadowView, LightingUniforms, GROUND_LOBE_VEC4S, HAZE_AZIMUTHS,
-    HAZE_SKY_VEC4S,
+    GpuDecal, GpuLight, GpuProbe, GpuShadowView, LightingUniforms, GROUND_LOBE_VEC4S,
+    HAZE_AZIMUTHS, HAZE_SKY_VEC4S,
 };
 use crate::components::{Light, LightKind};
 use crate::error::RenderError;
@@ -27,9 +29,8 @@ pub(super) const LIGHT_DIR: Vec3 = Vec3::new(-0.4, -1.0, -0.3);
 /// light list is a storage buffer allocated once at this capacity: 1024 ×
 /// 64 bytes = 64 KiB (48 bytes a light until spot lights, ADR-0050), far inside even downlevel adapters' 128 MiB
 /// `max_storage_buffer_binding_size`. The cap is about shading cost, not
-/// GPU limits: until clustered culling lands, every fragment loops over
-/// every light, so a scene anywhere near this many is already unusably
-/// slow. Exceeding it is `RenderError::TooManyLights`, never truncation.
+/// GPU limits: a fragment pays for the lights that reach its cluster
+/// (ADR-0109), and a light probe's capture for every one. Exceeding it is `RenderError::TooManyLights`, never truncation.
 pub(crate) const MAX_LIGHTS: usize = 1024;
 
 /// One frame's lights: the fixed-size uniform plus the variable-length
@@ -104,6 +105,8 @@ pub(super) enum IblSource {
 ///   7  `map_b`'s specular cube (ADR-0040)
 ///   8  local shadow maps (depth array)   9  their views (ADR-0051)
 ///  10  light probes (storage)  11  their cubes (cube array, ADR-0054)
+///  14  clusters   15  decals (storage, ADR-0109); 12 and 13 are the
+///      see-through pass's own (ADR-0107)
 pub(super) struct LightingBindings {
     pub(super) layout: wgpu::BindGroupLayout,
     /// The `LightingUniforms` (binding 0).
@@ -111,6 +114,9 @@ pub(super) struct LightingBindings {
     /// The light list (binding 3, ADR-0030), allocated once at
     /// `MAX_LIGHTS` (64 KiB) so it never has to grow.
     light_list_buffer: wgpu::Buffer,
+    /// Lights and decals by cluster, and the decals (bindings 14 and 15,
+    /// ADR-0109).
+    clusters: Clusters,
     bind_group: wgpu::BindGroup,
     /// Whether a resource `bind_group` binds was replaced since it was
     /// built.
@@ -142,11 +148,13 @@ impl LightingBindings {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let clusters = Clusters::new(device);
         let bind_group = build_bind_group(
             device,
             &layout,
             &lights_buffer,
             &light_list_buffer,
+            &clusters,
             shadows,
             ibl,
             probes,
@@ -156,6 +164,7 @@ impl LightingBindings {
             layout,
             lights_buffer,
             light_list_buffer,
+            clusters,
             bind_group,
             stale: false,
         }
@@ -181,6 +190,7 @@ impl LightingBindings {
                 &self.layout,
                 &self.lights_buffer,
                 &self.light_list_buffer,
+                &self.clusters,
                 shadows,
                 ibl,
                 probes,
@@ -206,11 +216,40 @@ impl LightingBindings {
             layout,
             &self.lights_buffer,
             &self.light_list_buffer,
+            &self.clusters,
             shadows,
             ibl,
             probes,
             extra,
         )
+    }
+
+    /// Writes a frame's decals, and its clusters' layout when it's drawn
+    /// `by_cluster`, which `encode_clusters` then fills (ADR-0109). Call
+    /// before `write`, which uploads what this sets in `uniforms`.
+    pub(super) fn write_clusters(
+        &mut self,
+        gpu: (&wgpu::Device, &GpuQueue),
+        view: &ClusterView,
+        size: (u32, u32),
+        reach: (&[GpuLight], &[GpuDecal]),
+        by_cluster: bool,
+        uniforms: &mut LightingUniforms,
+    ) {
+        self.stale |= self
+            .clusters
+            .write(gpu, view, size, reach, by_cluster, uniforms);
+    }
+
+    /// Fills the clusters `write_clusters` laid out.
+    pub(super) fn encode_clusters(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        timer: &GpuTimer,
+    ) {
+        self.clusters
+            .encode(device, encoder, &self.light_list_buffer, timer);
     }
 
     /// Writes the lighting uniforms and the live prefix of the light list
@@ -223,7 +262,7 @@ impl LightingBindings {
 
 /// The lighting group's layout entries (`LightingBindings`), read in
 /// `visibility`.
-pub(super) fn layout_entries(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 12] {
+pub(super) fn layout_entries(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 14] {
     [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -337,7 +376,24 @@ pub(super) fn layout_entries(visibility: wgpu::ShaderStages) -> [wgpu::BindGroup
             },
             count: None,
         },
+        fragment_storage(14, 4),
+        fragment_storage(15, std::mem::size_of::<GpuDecal>() as u64),
     ]
+}
+
+/// A storage buffer only fragments read: the see-through pass's particles
+/// are lit in the vertex stage, from the light list itself.
+fn fragment_storage(binding: u32, least: u64) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(least),
+        },
+        count: None,
+    }
 }
 
 /// The lighting bind group around the given resources (`LightingBindings`).
@@ -347,6 +403,7 @@ fn build_bind_group(
     layout: &wgpu::BindGroupLayout,
     lights_buffer: &wgpu::Buffer,
     light_list_buffer: &wgpu::Buffer,
+    clusters: &Clusters,
     shadows: &ShadowResources,
     ibl: &IblResources,
     probes: &ProbeResources,
@@ -412,6 +469,14 @@ fn build_bind_group(
         wgpu::BindGroupEntry {
             binding: 11,
             resource: wgpu::BindingResource::TextureView(&probe_cubes),
+        },
+        wgpu::BindGroupEntry {
+            binding: 14,
+            resource: clusters.clusters.buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 15,
+            resource: clusters.decals.buffer.as_entire_binding(),
         },
     ];
     entries.extend_from_slice(extra);

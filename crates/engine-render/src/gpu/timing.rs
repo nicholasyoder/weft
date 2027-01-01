@@ -40,6 +40,8 @@ pub(super) enum Mark {
     Cull,
     /// The `n`th of the frame's shadow targets.
     Shadow(usize),
+    /// Lights and decals into clusters (ADR-0109), a compute pass.
+    Clusters,
     Main,
     /// Ambient occlusion's passes (ADR-0105).
     AmbientOcclusion,
@@ -380,6 +382,7 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
                     *view = Some(t);
                 }
             }
+            Mark::Clusters => *times.clusters.get_or_insert(0.0) += t,
             Mark::Main => {
                 times.main = t;
                 main_end = Some(at + 1);

@@ -91,6 +91,7 @@ impl Figure {
             casts_shadow: true,
             two_sided_shadow: false,
             in_light_probes: true,
+            receives_decals: true,
             visible: true,
             lod: None,
         };
@@ -191,6 +192,7 @@ fn scene(figure: &Figure, d: f32, bend: f32, draw: Draw) -> hecs::World {
             casts_shadow: true,
             two_sided_shadow: false,
             in_light_probes: true,
+            receives_decals: true,
             visible: true,
             lod: None,
         },

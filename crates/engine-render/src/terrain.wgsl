@@ -212,7 +212,13 @@ fn terrain_surface(in: VertexOutput) -> TerrainSurface {
 // The lit terrain, as `shade` lights a mesh, its occlusion at full
 // strength.
 fn terrain_shade(in: VertexOutput) -> vec3<f32> {
-    let ts = terrain_surface(in);
+    var ts = terrain_surface(in);
+    if (DECALS) {
+        // A whole variable: naga can't pass a pointer into one.
+        var s = ts.s;
+        ts.albedo = wetted(in, &s, ts.albedo);
+        ts.s = s;
+    }
     let radiance = direct_light(in, ts.s, ts.albedo);
     let ambient = image_based_lighting(
         ts.s.n,

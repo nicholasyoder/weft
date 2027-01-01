@@ -113,6 +113,11 @@ impl WindowRenderer {
         self.ctx.set_sim_time(seconds);
     }
 
+    /// What the worlds' fluids are ([`RenderContext::set_fluids`]).
+    pub fn set_fluids(&mut self, fluids: engine_core::Fluids) {
+        self.ctx.set_fluids(fluids);
+    }
+
     /// Scales the screen sizes levels of detail are chosen by
     /// ([`RenderContext::set_detail`]).
     pub fn set_detail(&mut self, detail: crate::Detail) -> Result<(), RenderError> {

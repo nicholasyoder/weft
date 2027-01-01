@@ -282,3 +282,19 @@ Part of the [build log](README.md).
 - The hiker, the campsite before its smoke, and 34 engine fixtures give the same PNG from the build before and this one, on an RTX 5000 and on lavapipe; `render_alpha`, which has a pane in it, doesn't.
 - RTX 5000, 1280×720: the hiker 10.16 → 10.18 ms standing and 15.41 → 15.44 with `--moving`, within its noise. The alley 3.9 → 5.2, 0.9 of it ten more lamps.
 - Side by side, windows were counted as in front of each other by their bounding spheres, and the color was copied eight times a frame. By their boxes: 0.68 → 0.23 ms.
+
+## Phase 115 — Spatter and wetness (Fluids Wave 2) — **done; to judge in play** (2027-01-01)
+
+**Goal**: a splash of blood or water that flies, lands, glistens and dries, the same every run, and lights that cost only where they shine. See [ADR-0109](../decisions/0109-lights-and-decals-in-one-set-of-clusters.md) and [ADR-0110](../decisions/0110-fluid-profiles-and-drops-traced-once.md).
+
+- **Clusters** (`engine-render` `gpu/clusters.rs`, `clusters.wgsl`): one compute pass sorts lights and decals, two more buffers in the lighting group, `gpu_ms.clusters`. — **done**
+- **Decals** (`gpu/fluids.rs`, `pbr_fragment.wgsl`): `Decal` on meshes and terrain, `MeshRef.receives_decals`. — **done**
+- **Fluid profiles** (`engine-types` `fluid.rs`, `engine-scene`): `water`, `blood`, `oil`, `mud`, and `[fluid.<name>]`. — **done**
+- **Bursts** (the new crate `engine-fluids`): `DropletBurst` and the `fluids` system. — **done**
+- **Lua** (`engine-script`): `engine.burst`, `engine.decal`. — **done**
+
+**Definition of done**:
+- Tests: `engine-render/tests/fluids.rs` (clusters against every light and decal everywhere, over meshes, a skinned arm and terrain; a decal's outline, angle fade, gloss and drying; a mesh opted out; errors), `engine-cli/tests/fluids.rs` (a burst by the tick, drying, `[fluid]`, Lua, errors), `engine-fluids` and `engine-types` unit tests.
+- The hiker, the campsite, the alley and 36 engine fixtures give the same PNG from the build before and this one on an RTX 5000, and all but the alley were also compared, and the same, on lavapipe.
+- RTX 5000, 1280×720: the alley 5.2 → 3.0–3.4 ms standing; the hiker 10.13 standing and 15.40 with `--moving`, as before; `spatter.toml` 0.59 with some 400 marks.
+- A lamp's glint on a bead fell between pixels until the bead's turn within a pixel widened it.

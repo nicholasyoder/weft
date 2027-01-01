@@ -58,6 +58,9 @@ fn timing_line(t: &engine_render::RenderTiming) -> String {
             if let Some(ao) = g.ambient_occlusion {
                 line += &format!(", ambient occlusion {ao:.2}");
             }
+            if let Some(clusters) = g.clusters {
+                line += &format!(", clusters {clusters:.2}");
+            }
             if let Some(see_through) = g.see_through {
                 line += &format!(", see-through {see_through:.2}");
             }

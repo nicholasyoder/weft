@@ -34,8 +34,8 @@ pub use engine_core::{
 };
 pub use error::RenderError;
 pub use gpu::{
-    render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE, MAX_LIGHT_PROBES,
-    MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
+    render_scene, render_scene_with_context, RenderContext, LOCAL_SHADOW_SIZE, MAX_DECALS,
+    MAX_LIGHT_PROBES, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
 };
 pub use particles::{particles_step, EmitterShape, ParticleBlend, ParticleEmitter, MAX_PARTICLES};
 pub use timing::{
@@ -88,7 +88,8 @@ pub struct RenderReport {
 /// `Material` content hashes are resolved from. Renders `repeat.frames`
 /// frames (at least one); the image and the stats are the last one's.
 /// `sim_time` is the world's time in seconds (`tick × dt`), which the wind
-/// follows (ADR-0082).
+/// follows (ADR-0082), and `fluids` what its decals and drops are of
+/// (ADR-0110).
 #[allow(clippy::too_many_arguments)]
 pub fn render_scene_to_png(
     world: &hecs::World,
@@ -98,6 +99,7 @@ pub fn render_scene_to_png(
     path: &Path,
     environment: EnvironmentSettings,
     sim_time: f64,
+    fluids: engine_core::Fluids,
     repeat: FrameRepeat,
 ) -> Result<RenderReport, RenderError> {
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN)?;
@@ -105,6 +107,7 @@ pub fn render_scene_to_png(
     ctx.set_detail(repeat.detail)?;
     ctx.set_camera(repeat.camera)?;
     ctx.set_sim_time(sim_time);
+    ctx.set_fluids(fluids);
     let mut timings = Vec::new();
     let mut image = None;
     for _ in 0..repeat.frames.max(1) {

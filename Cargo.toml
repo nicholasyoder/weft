@@ -13,6 +13,7 @@ members = [
     "crates/engine-cli",
     "crates/engine-mcp",
     "crates/engine-controller",
+    "crates/engine-fluids",
     "games/sandbox",
     "games/campsite",
     "games/alley",

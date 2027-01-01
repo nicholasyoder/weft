@@ -14,7 +14,8 @@ use engine_controller::{
     third_person_system, FirstPerson, FirstPersonCamera, Locomotion, ThirdPerson,
     ThirdPersonCamera,
 };
-use engine_core::{Grounded, Scatter, Sway, Terrain, Transform};
+use engine_core::{Decal, DropletBurst, Grounded, Scatter, Sway, Terrain, Transform};
+use engine_fluids::fluids_step;
 use engine_physics::{physics_step, physics_sync, CharacterSettings, Collider, RigidBody};
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
@@ -195,6 +196,15 @@ impl Named for Sway {
     const NAME: &'static str = "Sway";
 }
 
+/// A fluid on the surfaces around it (ADR-0109).
+impl Named for Decal {
+    const NAME: &'static str = "Decal";
+}
+/// Drops of a fluid, thrown once (ADR-0110).
+impl Named for DropletBurst {
+    const NAME: &'static str = "DropletBurst";
+}
+
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
     registry.register("Transform", load::<Transform>, dump::<Transform>);
@@ -252,6 +262,8 @@ pub fn components() -> ComponentRegistry {
     registry.register("Grounded", load::<Grounded>, dump::<Grounded>);
     registry.register("Scatter", load::<Scatter>, dump::<Scatter>);
     registry.register("Sway", load::<Sway>, dump::<Sway>);
+    registry.register("Decal", load::<Decal>, dump::<Decal>);
+    registry.register("DropletBurst", load::<DropletBurst>, dump::<DropletBurst>);
 
     // What each built-in does nothing without (ADR-0064): the systems
     // that read these query for the whole set and skip an entity missing
@@ -261,6 +273,8 @@ pub fn components() -> ComponentRegistry {
     // components reach collider-only parts too.
     // A script writing a Scatter replaces it: its dump is a summary (ADR-0080).
     registry.written_whole("Scatter");
+    // Writing a burst throws it again: its dump sums up its drops (ADR-0110).
+    registry.written_whole("DropletBurst");
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
@@ -271,6 +285,8 @@ pub fn components() -> ComponentRegistry {
     registry.require("LightProbe", &["Transform"]);
     registry.require("ParticleEmitter", &["Transform"]);
     registry.require("AudioSpatial", &["Transform"]);
+    registry.require("Decal", &["Transform"]);
+    registry.require("DropletBurst", &["Transform"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
@@ -345,6 +361,8 @@ pub fn components() -> ComponentRegistry {
             "Light",
             "LightProbe",
             "ParticleEmitter",
+            "Decal",
+            "DropletBurst",
             "AudioSource",
             "AudioSpatial",
             "Text",
@@ -367,6 +385,7 @@ pub fn systems() -> SystemRegistry {
     registry.register("footsteps", footsteps_step);
     registry.register("audio", audio_step);
     registry.register("particles", particles_step);
+    registry.register("fluids", fluids_step);
     registry.register("first_person", first_person_system);
     registry.register("first_person_camera", first_person_camera_system);
     registry.register("third_person", third_person_system);

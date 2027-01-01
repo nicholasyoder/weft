@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use engine_core::inspect::ComponentDumper;
 use engine_core::rng::EngineRng;
-use engine_core::{Input, KeyCode, MouseButton, Resources, SoundEvent, SoundEventQueue};
+use engine_core::{
+    Decal, DropletBurst, FluidEvent, FluidEventQueue, Fluids, Input, KeyCode, MouseButton,
+    Resources, SoundEvent, SoundEventQueue,
+};
 use engine_scene::ComponentRegistry;
 use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, VmState};
 use rand::Rng;
@@ -475,6 +478,66 @@ impl ScriptHost {
                 })?;
             engine_table.set("play_sound", play_sound_fn)?;
 
+            // Fluids (ADR-0110): drops thrown, and marks laid, from the
+            // next tick's `fluids` on. Both despawn once they've dried
+            // clear, unless told otherwise.
+            let burst_fn = scope.create_function(|lua_ctx, table: mlua::Value| {
+                let call = "engine.burst";
+                let mut fields = fluid_call(lua_ctx, table, call)?;
+                let position = take_vec3(&mut fields, "position", call)?.ok_or_else(|| {
+                    mlua::Error::RuntimeError(format!("{call}: needs a position = {{x, y, z}}"))
+                })?;
+                let burst: DropletBurst = fluid_fields(fields, call)?;
+                let mut resources = resources_cell.borrow_mut();
+                let from = resources
+                    .get::<engine_physics::PhysicsState>()
+                    .is_some_and(|p| p.has_body(entity))
+                    .then_some(entity);
+                let event = FluidEvent::Burst {
+                    position,
+                    from,
+                    burst: burst.clone(),
+                };
+                queue_fluid(&mut resources, &burst.fluid, event, call)
+            })?;
+            engine_table.set("burst", burst_fn)?;
+            let decal_fn = scope.create_function(|lua_ctx, table: mlua::Value| {
+                let call = "engine.decal";
+                let mut fields = fluid_call(lua_ctx, table, call)?;
+                let position = take_vec3(&mut fields, "position", call)?.ok_or_else(|| {
+                    mlua::Error::RuntimeError(format!("{call}: needs a position = {{x, y, z}}"))
+                })?;
+                let normal = take_vec3(&mut fields, "normal", call)?.unwrap_or(glam::Vec3::Y);
+                let normal = normal.try_normalize().ok_or_else(|| {
+                    mlua::Error::RuntimeError(format!("{call}: normal can't be zero"))
+                })?;
+                let turn = match fields.remove("turn") {
+                    None => 0.0,
+                    Some(turn) => turn.as_f64().ok_or_else(|| {
+                        mlua::Error::RuntimeError(format!(
+                            "{call}: turn must be a number of radians (got {turn})"
+                        ))
+                    })? as f32,
+                };
+                // One number for a square or a round one.
+                if let Some(side) = fields.get("size").and_then(serde_json::Value::as_f64) {
+                    fields.insert("size".to_string(), serde_json::json!([side, side]));
+                }
+                let decal: Decal = fluid_fields(fields, call)?;
+                let transform = engine_core::Transform {
+                    position,
+                    rotation: glam::Quat::from_rotation_arc(glam::Vec3::Y, normal)
+                        * glam::Quat::from_rotation_y(turn),
+                    ..Default::default()
+                };
+                let event = FluidEvent::Decal {
+                    transform,
+                    decal: decal.clone(),
+                };
+                queue_fluid(&mut resources_cell.borrow_mut(), &decal.fluid, event, call)
+            })?;
+            engine_table.set("decal", decal_fn)?;
+
             lua.globals().set("engine", engine_table)?;
             func.call((input_value, ctx.tick, ctx.dt, self_id))
         });
@@ -654,6 +717,79 @@ fn physics_of<'a>(
                 "{context}: the scene has no physics (add the \"physics\" system)"
             ))
         })
+}
+
+/// The table `engine.burst` and `engine.decal` take, which despawns what it
+/// makes unless it says otherwise.
+fn fluid_call(
+    lua: &mlua::Lua,
+    table: mlua::Value,
+    call: &str,
+) -> mlua::Result<serde_json::Map<String, serde_json::Value>> {
+    let mut left = MAX_RESULT_VALUES;
+    check_result_size(&table, MAX_RESULT_DEPTH, &mut left)?;
+    match lua.from_value(table)? {
+        serde_json::Value::Object(mut fields) => {
+            fields
+                .entry("despawn")
+                .or_insert(serde_json::Value::Bool(true));
+            Ok(fields)
+        }
+        other => Err(mlua::Error::RuntimeError(format!(
+            "{call}: takes one table of fields (got {other})"
+        ))),
+    }
+}
+
+/// Takes `name` out of a call's fields as a finite vector, if it's there.
+fn take_vec3(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    call: &str,
+) -> mlua::Result<Option<glam::Vec3>> {
+    let Some(value) = fields.remove(name) else {
+        return Ok(None);
+    };
+    serde_json::from_value::<glam::Vec3>(value.clone())
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(Some)
+        .ok_or_else(|| {
+            mlua::Error::RuntimeError(format!(
+                "{call}: {name} must be three finite numbers (got {value})"
+            ))
+        })
+}
+
+/// What's left of a call's fields as the component they're named after.
+fn fluid_fields<T: serde::de::DeserializeOwned>(
+    fields: serde_json::Map<String, serde_json::Value>,
+    call: &str,
+) -> mlua::Result<T> {
+    serde_json::from_value(serde_json::Value::Object(fields))
+        .map_err(|e| mlua::Error::RuntimeError(format!("{call}: {e}")))
+}
+
+/// Queues `event` for the `fluids` system, if the scene has one and the
+/// fluid.
+fn queue_fluid(
+    resources: &mut Resources,
+    fluid: &str,
+    event: FluidEvent,
+    call: &str,
+) -> mlua::Result<()> {
+    let fluids = resources.required::<Fluids>();
+    if fluids.get(fluid).is_none() {
+        let unknown = fluids.unknown(fluid);
+        return Err(mlua::Error::RuntimeError(format!("{call}: {unknown}")));
+    }
+    let Some(queue) = resources.get_mut::<FluidEventQueue>() else {
+        return Err(mlua::Error::RuntimeError(format!(
+            "{call}: the scene has no fluids (add the \"fluids\" system)"
+        )));
+    };
+    queue.0.push(event);
+    Ok(())
 }
 
 /// A physics call's failure as the script's runtime error, its code first.

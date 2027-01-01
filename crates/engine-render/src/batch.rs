@@ -65,7 +65,7 @@ pub(crate) struct MaterialUniform {
     pub uv_transform: [f32; 4],
     /// `[r, g, b, alpha_cutoff]` (ADR-0037, ADR-0048).
     pub emissive: [f32; 4],
-    /// `[cos, sin, double_sided, 0]` (ADR-0049).
+    /// `[cos, sin, double_sided, no_decals]` (ADR-0049, ADR-0109).
     pub uv_rotation: [f32; 4],
     /// A `Sway` (ADR-0083), all zero for none or still air: see
     /// `Material` in `draw_bindings.wgsl`. `[base, height, bend, detail]`

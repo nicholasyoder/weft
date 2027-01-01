@@ -76,6 +76,9 @@ pub struct GpuTimes {
     /// cascades nearest first, then local lights' views); `None` for a
     /// view whose layer already held its depth and wasn't drawn.
     pub shadow_views: Vec<Option<f64>>,
+    /// Lights and decals into clusters (ADR-0109); `None` on a frame with
+    /// neither a decal nor a light but the sun.
+    pub clusters: Option<f64>,
     pub main: f64,
     /// `None` when the adapter can't write timestamps inside a pass.
     pub main_sections: Option<MainSections>,
@@ -241,6 +244,7 @@ impl GpuTimes {
                 particles: s(|s| s.particles),
             }),
             ambient_occlusion: median_of(frames, |g| g.ambient_occlusion),
+            clusters: median_of(frames, |g| g.clusters),
             see_through: median_of(frames, |g| g.see_through),
             bloom: median_of(frames, |g| g.bloom),
             tonemap: m(|g| g.tonemap),

@@ -14,7 +14,7 @@ Phases 0–19 are done:
 - **Core:** a deterministic ECS (`engine-core`) and a text scene format (`engine-scene`).
 - **Rendering:** headless-first `wgpu` rendering with live windowed play. It has basic PBR, up to 1024 lights, one shadow-casting sun, image-based lighting from HDR environment maps, GPU skinning, and screen-space text (`engine-render`).
 - **Assets:** content-addressed glTF/image/font/audio import (`engine-assets`).
-- **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), and audio with deterministic offline mixdown (`engine-audio`).
+- **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), splashes traced to where they land (`engine-fluids`), and audio with deterministic offline mixdown (`engine-audio`).
 - **Interfaces:** all of it is exposed through a CLI and an MCP server (`engine-cli`, `engine-mcp`).
 - **Games:** `games/sandbox` is a small physics playground built on all of the above. `games/campsite`, the first vertical slice (a sunlit clearing), is finished; `games/alley`, the second (a back alley at dusk), is finished too; `games/trail`, the third (a hillside trail through a fir wood), is under way. See [`games/README.md`](games/README.md).
 
@@ -111,6 +111,7 @@ crates/
   engine-assets/   content-addressed asset store; glTF, image, font, audio import
   engine-render/   wgpu renderer: offscreen PNG export and live windowed presentation
   engine-physics/  rapier3d integration behind engine-native types
+  engine-fluids/   drops thrown, traced to where they land, and their wet marks drying
   engine-anim/     deterministic skeletal animation sampling
   engine-audio/    kira-backed live output plus deterministic offline mixdown
   engine-script/   mlua-backed Lua scripting and hot-reload

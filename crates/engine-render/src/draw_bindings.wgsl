@@ -43,7 +43,8 @@ struct Material {
     // material's `alpha_cutoff` (ADR-0048).
     emissive: vec4<f32>,
     // [cos, sin] of the material's uv_rotation, exactly (1, 0) when
-    // unrotated; z: 1 for a double-sided material (ADR-0049). w unused.
+    // unrotated; z: 1 for a double-sided material (ADR-0049). w: 1 for a
+    // mesh that takes no decals (ADR-0109).
     uv_rotation: vec4<f32>,
     // A `Sway` (ADR-0083), read only by pipelines built with `WIND`; all
     // zero otherwise. [base, height, bend, detail], in the placement's

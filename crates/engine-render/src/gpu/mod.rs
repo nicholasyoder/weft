@@ -1,8 +1,10 @@
 mod ambient_occlusion;
+mod clusters;
 mod core;
 mod cull;
 mod extract;
 mod faults;
+mod fluids;
 mod frame;
 mod lighting;
 mod particles_gpu;
@@ -48,6 +50,7 @@ use crate::timing::{CpuTimes, FrameTiming};
 use engine_core::EnvironmentSettings;
 
 pub(crate) use self::core::GraphicsCore;
+pub use self::fluids::MAX_DECALS;
 pub(crate) use self::lighting::MAX_LIGHTS;
 pub use self::probes::MAX_LIGHT_PROBES;
 pub(crate) use self::queue::GpuQueue;
@@ -104,6 +107,10 @@ pub struct RenderContext {
     /// and it's on (`set_gpu_culling`); `None` culls on the CPU.
     cull: Option<cull::GpuCull>,
     gpu_culling: bool,
+    /// Whether lights and decals are found by cluster (`set_clustering`).
+    clustering: bool,
+    /// What the scene's fluids are (`set_fluids`, ADR-0110).
+    fluids: engine_core::Fluids,
     /// Whether the last frame was culled on the GPU (`None` before one).
     culled_on_gpu: Option<bool>,
     /// Whether the main pass draws cutouts and crossfades depth first
@@ -181,6 +188,8 @@ impl RenderContext {
             stats: RenderStats::default(),
             cull: cull::GpuCull::supported(device).then(|| cull::GpuCull::new(device)),
             gpu_culling: true,
+            clustering: true,
+            fluids: engine_core::Fluids::default(),
             culled_on_gpu: None,
             depth_prepass: true,
             detail: crate::Detail::default(),
@@ -288,6 +297,20 @@ impl RenderContext {
     pub fn set_gpu_culling(&mut self, on: bool) {
         self.gpu_culling = on;
         self.forget_views();
+    }
+
+    /// The profiles the worlds' decals and drops name (ADR-0110): a sim's
+    /// `Fluids`. The built-in ones until set.
+    pub fn set_fluids(&mut self, fluids: engine_core::Fluids) {
+        self.fluids = fluids;
+    }
+
+    /// Finds the lights and decals that reach each fragment by cluster
+    /// (ADR-0109), the default, or has every fragment look at all of them.
+    /// Both draw the same frame, to the last bits of a float: the second is
+    /// what the first is checked against.
+    pub fn set_clustering(&mut self, on: bool) {
+        self.clustering = on;
     }
 
     /// Draws the main pass's cutouts and crossfades depth first, then
@@ -456,6 +479,7 @@ fn render_offscreen(
         ctx.camera.as_ref(),
     )?;
     scene.lod_scale *= ctx.detail.factor(height);
+    fluids::extract(world, &ctx.fluids, &mut scene)?;
     cpu.extract = lap(&mut since);
 
     let color_texture = ctx.core.device.create_texture(&wgpu::TextureDescriptor {
@@ -580,6 +604,7 @@ pub(crate) fn draw_to_surface(
         ctx.camera.as_ref(),
     )?;
     scene.lod_scale *= ctx.detail.factor(height);
+    fluids::extract(world, &ctx.fluids, &mut scene)?;
     cpu.extract = lap(since);
     let mut encoder = ctx
         .core

@@ -881,6 +881,7 @@ dependencies = [
  "engine-audio",
  "engine-controller",
  "engine-core",
+ "engine-fluids",
  "engine-mcp",
  "engine-physics",
  "engine-render",
@@ -928,6 +929,17 @@ dependencies = [
  "rand_chacha",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "engine-fluids"
+version = "0.1.0"
+dependencies = [
+ "engine-core",
+ "engine-physics",
+ "glam 0.33.6",
+ "hecs",
+ "rand",
 ]
 
 [[package]]

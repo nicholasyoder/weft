@@ -121,6 +121,17 @@ pub fn load_reaching(
         wind: scene.environment.wind,
         ambient_occlusion: scene.environment.ambient_occlusion,
     });
+    let mut fluids = engine_core::Fluids::default();
+    for (name, fields) in &scene.fluids {
+        let defined = serde_json::to_value(fields)
+            .map_err(|e| e.to_string())
+            .and_then(|fields| fluids.define(name, &fields));
+        defined.map_err(|reason| SceneError::InvalidFluid {
+            path: path_str.clone(),
+            fluid: name.clone(),
+            reason,
+        })?;
+    }
 
     for entity in entities {
         let mut builder = hecs::EntityBuilder::new();
@@ -178,8 +189,29 @@ pub fn load_reaching(
                 conflicts: conflicts.into_iter().map(String::from).collect(),
             });
         }
-        sim.world.spawn(builder.build());
+        let spawned = sim.world.spawn(builder.build());
+        // A fluid no profile describes (ADR-0110).
+        let decal = sim.world.get::<&engine_core::Decal>(spawned).ok();
+        let burst = sim.world.get::<&engine_core::DropletBurst>(spawned).ok();
+        let named = [
+            decal.map(|d| d.fluid.clone()),
+            burst.map(|b| b.fluid.clone()),
+        ];
+        if let Some(fluid) = named
+            .into_iter()
+            .flatten()
+            .find(|name| fluids.get(name).is_none())
+        {
+            return Err(SceneError::UnknownFluid {
+                path: path_str.clone(),
+                entity: entity.name.clone(),
+                prefab: entity.prefab.clone(),
+                available: fluids.names(),
+                fluid,
+            });
+        }
     }
+    sim.resources.insert(fluids);
 
     for system in &scene.systems {
         let f = systems

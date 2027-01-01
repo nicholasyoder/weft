@@ -470,7 +470,11 @@ pub(super) struct Grown {
 }
 
 impl Grown {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        usage: wgpu::BufferUsages,
+    ) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
         Self {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -487,7 +491,7 @@ impl Grown {
     }
 
     /// Grows it to hold `bytes`, which `fits`; whether it's a new buffer.
-    fn fit(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
+    pub(super) fn fit(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
         if bytes <= self.size {
             return false;
         }

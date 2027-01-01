@@ -1,5 +1,5 @@
 use crate::sim::Sim;
-use crate::{AudioSettings, EnvironmentSettings};
+use crate::{AudioSettings, EnvironmentSettings, Fluids};
 
 pub type ComponentDumper = fn(&hecs::EntityRef) -> Option<(&'static str, serde_json::Value)>;
 
@@ -13,7 +13,9 @@ pub type ComponentDumper = fn(&hecs::EntityRef) -> Option<(&'static str, serde_j
 /// included: `Sim::new` seeds both resources for every sim, so the shape
 /// never depends on whether the scene wrote the table. A system that
 /// changes them (a day cycle fading `map_blend`) shows up here, and
-/// `engine test`'s determinism diff covers them.
+/// `engine test`'s determinism diff covers them. `fluids` (ADR-0110)
+/// holds the profiles the scene's `[fluid.<name>]` tables define, whole,
+/// and is there only when it has any.
 pub fn sim_to_json(sim: &Sim, seed: u64, dumpers: &[ComponentDumper]) -> serde_json::Value {
     let mut entities: Vec<_> = sim.world.iter().collect();
     entities.sort_by_key(|e| e.entity().to_bits());
@@ -36,14 +38,18 @@ pub fn sim_to_json(sim: &Sim, seed: u64, dumpers: &[ComponentDumper]) -> serde_j
 
     let environment = sim.resources.required::<EnvironmentSettings>();
     let audio = sim.resources.required::<AudioSettings>();
-    serde_json::json!({
+    let mut dump = serde_json::json!({
         "tick": sim.tick,
         "seed": seed,
         "entities": dumped,
         "environment": serde_json::to_value(environment)
             .expect("EnvironmentSettings serializes to JSON"),
         "audio": serde_json::to_value(audio).expect("AudioSettings serializes to JSON"),
-    })
+    });
+    if let Some(fluids) = sim.resources.required::<Fluids>().dump() {
+        dump["fluids"] = fluids;
+    }
+    dump
 }
 
 #[cfg(test)]

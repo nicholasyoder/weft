@@ -1272,6 +1272,7 @@ impl Game {
             to,
             environment,
             sim.tick as f64 * f64::from(sim.dt),
+            sim.resources.required::<engine_core::Fluids>().clone(),
             repeat,
         )
         .map_err(|e| CliError::from_render_error(&e))

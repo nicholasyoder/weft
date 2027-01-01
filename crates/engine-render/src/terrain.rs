@@ -395,6 +395,7 @@ pub(crate) fn terrain_drawables(
                 casts_shadow: terrain.visible && terrain.casts_shadow,
                 two_sided_shadow: false,
                 in_light_probes: terrain.visible && terrain.in_light_probes,
+                receives_decals: true,
                 alpha_mode: AlphaMode::Opaque,
                 alpha: 1.0,
                 alpha_cutoff: 0.5,

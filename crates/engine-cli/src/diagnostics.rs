@@ -448,6 +448,24 @@ impl CliError {
                     context["prefab"] = prefab.as_str().into();
                 }
             }
+            SceneError::InvalidFluid { fluid, reason, .. } => {
+                context["fluid"] = fluid.as_str().into();
+                context["reason"] = reason.as_str().into();
+            }
+            SceneError::UnknownFluid {
+                entity,
+                prefab,
+                fluid,
+                available,
+                ..
+            } => {
+                context["entity"] = entity.as_str().into();
+                context["fluid"] = fluid.as_str().into();
+                context["available"] = serde_json::json!(available);
+                if let Some(prefab) = prefab {
+                    context["prefab"] = prefab.as_str().into();
+                }
+            }
             SceneError::UnknownSystem { system, .. } => {
                 context["system"] = system.as_str().into();
             }
@@ -625,6 +643,19 @@ impl CliError {
             }
             engine_render::RenderError::TooManyLightProbes(probes) => error.with_context(
                 serde_json::json!({ "probes": probes, "max": engine_render::MAX_LIGHT_PROBES }),
+            ),
+            engine_render::RenderError::InvalidDecal { entity, .. } => {
+                error.with_context(serde_json::json!({ "entity": entity }))
+            }
+            engine_render::RenderError::UnknownFluid {
+                entity,
+                fluid,
+                available,
+            } => error.with_context(serde_json::json!({
+                "entity": entity, "fluid": fluid, "available": available,
+            })),
+            engine_render::RenderError::TooManyDecals(decals) => error.with_context(
+                serde_json::json!({ "decals": decals, "max": engine_render::MAX_DECALS }),
             ),
             engine_render::RenderError::InvalidParticleEmitter { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))

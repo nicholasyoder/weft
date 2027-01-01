@@ -220,12 +220,13 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 
 // Whether this pipeline draws a see-through surface (ADR-0107), whose
 // reflectance follows its index of refraction; see_through.wgsl sets it
-// before shading. Every other surface is glTF's dielectric, 4% face on.
+// before shading, as does a fluid's film (ADR-0109). Every other surface
+// is glTF's dielectric, 4% face on.
 override SEE_THROUGH: bool = false;
 var<private> see_through_f0: f32 = 0.04;
 
 fn dielectric_f0() -> vec3<f32> {
-    if (SEE_THROUGH) {
+    if (SEE_THROUGH || DECALS) {
         return vec3<f32>(see_through_f0);
     }
     return vec3<f32>(0.04);
@@ -667,6 +668,61 @@ fn surface_at(in: VertexOutput, front: bool) -> Surface {
     return surface;
 }
 
+// Lights and decals by the part of the view they reach (ADR-0109): a
+// pipeline built with `CLUSTERED` walks only what clusters.wgsl found in
+// its fragment's cluster, in the lists' order, rather than all of them.
+override CLUSTERED: bool = false;
+
+// Where the cluster of the fragment at `pixel`, `world_position` starts in
+// `clusters`.
+fn cluster_at(pixel: vec2<f32>, world_position: vec3<f32>) -> u32 {
+    let grid = lighting.cluster_grid;
+    let tile = min(vec2<u32>(pixel * lighting.cluster_scale.xy), grid.xy - 1u);
+    let depth = dot(world_position - lighting.shadow_camera.xyz, lighting.shadow_forward.xyz);
+    let slice = log2(max(depth, 1e-4)) * lighting.cluster_scale.z + lighting.cluster_scale.w;
+    let z = u32(clamp(slice, 0.0, f32(grid.z - 1u)));
+    return ((z * grid.y + tile.y) * grid.x + tile.x) * grid.w;
+}
+
+// Light `i`'s share of the surface's radiance.
+fn light_radiance(i: u32, in: VertexOutput, s: Surface, albedo: vec3<f32>) -> vec3<f32> {
+    let light = lights[i];
+    var l: vec3<f32>;
+    var attenuation = 1.0;
+    if light.pos_or_dir.w < 0.5 {
+        // Directional: `pos_or_dir.xyz` is the direction the light
+        // travels, so the direction *toward* the light is its negation.
+        l = normalize(-light.pos_or_dir.xyz);
+    } else {
+        let to_light = light.pos_or_dir.xyz - in.world_position;
+        let dist = max(length(to_light), 1e-4);
+        l = to_light / dist;
+        let range = max(light.range.x, 1e-4);
+        let falloff = clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0);
+        attenuation = (falloff * falloff) / (dist * dist);
+        if light.pos_or_dir.w > 1.5 {
+            // Spot (ADR-0050): KHR_lights_punctual's cone. `range.yz`
+            // is 1 / (cos inner - cos outer) and -cos outer times it,
+            // so the ramp runs from 0 at the outer cone to 1 at the
+            // inner, and is squared for a smooth shoulder.
+            let cd = dot(light.spot_dir.xyz, -l);
+            let cone = clamp(cd * light.range.y + light.range.z, 0.0, 1.0);
+            attenuation = attenuation * (cone * cone);
+        }
+    }
+    var visibility = 1.0;
+    if i32(i) == lighting.shadow_caster_index {
+        visibility = shadow_visibility(in.world_position, s.geometric_normal, l);
+    } else if light.range.w > 0.5 {
+        // A local light's shadow slot (ADR-0051); 0 is none.
+        visibility = local_shadow_visibility(light, in.world_position, s.geometric_normal, l);
+    }
+
+    let contribution = shade_light(s.n, s.v, l, albedo, s.roughness, s.metallic);
+    return contribution * light.color_intensity.rgb * light.color_intensity.w * attenuation
+        * visibility;
+}
+
 // Emission plus every light at the surface.
 fn direct_light(in: VertexOutput, s: Surface, albedo: vec3<f32>) -> vec3<f32> {
     // Emissive (ADR-0037): light the surface gives off itself, untouched by
@@ -679,45 +735,192 @@ fn direct_light(in: VertexOutput, s: Surface, albedo: vec3<f32>) -> vec3<f32> {
     // emission compiles to the same arithmetic as before.
     let emissive = u.emissive.rgb * textureSample(t_emissive, s_color, in.uv).rgb;
     var radiance = emissive;
-    for (var i = 0u; i < lighting.count; i++) {
-        let light = lights[i];
-        var l: vec3<f32>;
-        var attenuation = 1.0;
-        if light.pos_or_dir.w < 0.5 {
-            // Directional: `pos_or_dir.xyz` is the direction the light
-            // travels, so the direction *toward* the light is its negation.
-            l = normalize(-light.pos_or_dir.xyz);
-        } else {
-            let to_light = light.pos_or_dir.xyz - in.world_position;
-            let dist = max(length(to_light), 1e-4);
-            l = to_light / dist;
-            let range = max(light.range.x, 1e-4);
-            let falloff = clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0);
-            attenuation = (falloff * falloff) / (dist * dist);
-            if light.pos_or_dir.w > 1.5 {
-                // Spot (ADR-0050): KHR_lights_punctual's cone. `range.yz`
-                // is 1 / (cos inner - cos outer) and -cos outer times it,
-                // so the ramp runs from 0 at the outer cone to 1 at the
-                // inner, and is squared for a smooth shoulder.
-                let cd = dot(light.spot_dir.xyz, -l);
-                let cone = clamp(cd * light.range.y + light.range.z, 0.0, 1.0);
-                attenuation = attenuation * (cone * cone);
+    if (CLUSTERED) {
+        let base = cluster_at(in.clip_position.xy, in.world_position);
+        let head = clusters[base];
+        for (var w = head & 255u; w < ((head >> 8u) & 255u); w++) {
+            for (var bits = clusters[base + 1u + w]; bits != 0u; bits &= bits - 1u) {
+                let i = w * 32u + firstTrailingBit(bits);
+                radiance += light_radiance(i, in, s, albedo);
             }
         }
-        var visibility = 1.0;
-        if i32(i) == lighting.shadow_caster_index {
-            visibility = shadow_visibility(in.world_position, s.geometric_normal, l);
-        } else if light.range.w > 0.5 {
-            // A local light's shadow slot (ADR-0051); 0 is none.
-            visibility = local_shadow_visibility(light, in.world_position, s.geometric_normal, l);
-        }
-
-        let contribution = shade_light(s.n, s.v, l, albedo, s.roughness, s.metallic);
-        radiance +=
-            contribution * light.color_intensity.rgb * light.color_intensity.w * attenuation
-                * visibility;
+        return radiance;
+    }
+    for (var i = 0u; i < lighting.count; i++) {
+        radiance += light_radiance(i, in, s, albedo);
     }
     return radiance;
+}
+
+// Fluids on surfaces (ADR-0109): a pipeline built with `DECALS` wets what
+// it draws wherever a decal's box holds it, before it's lit.
+override DECALS: bool = false;
+
+struct GpuDecal {
+    // The rows that take a world position into the decal's box, -1 to 1
+    // along each axis; y points out of the surface.
+    x: vec4<f32>,
+    y: vec4<f32>,
+    z: vec4<f32>,
+    // xyz: its center. w: the radius around its box.
+    sphere: vec4<f32>,
+    // xyz: the unit y axis. w: its smaller half size, metres.
+    up: vec4<f32>,
+    // The fluid's own color, and how much a film of it hides.
+    body: vec4<f32>,
+    // What it leaves when it's dry, and how much of it.
+    dry: vec4<f32>,
+    // rgb: how much light it absorbs at its deepest, there and back.
+    // w: the reflectance of its surface, face on.
+    film: vec4<f32>,
+    // x: wet roughness. y: how much it darkens what it soaks. z: dry
+    // roughness. w: how dry it is, 0 to 1.
+    surface: vec4<f32>,
+    // x: softness. y: irregularity. z: seed. w: strength, negated for a
+    // box rather than a blob.
+    shape: vec4<f32>,
+    // x, y: the cosines between which it fades in by angle. z: how much
+    // it levels bumps. w: how far its edge rounds over.
+    look: vec4<f32>,
+};
+
+fn decal_hash(p: vec2<i32>, seed: u32) -> f32 {
+    let q = bitcast<vec2<u32>>(p);
+    var h = q.x * 0x8da6b343u + q.y * 0xd8163841u + seed * 0xcb1ab31fu;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    h = h ^ (h >> 16u);
+    return f32(h & 0xffffffu) / 16777215.0;
+}
+
+// Smooth noise, -1 to 1, one cell a unit.
+fn decal_noise(p: vec2<f32>, seed: u32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = decal_hash(i, seed);
+    let b = decal_hash(i + vec2<i32>(1, 0), seed);
+    let c = decal_hash(i + vec2<i32>(0, 1), seed);
+    let d = decal_hash(i + vec2<i32>(1, 1), seed);
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y) * 2.0 - 1.0;
+}
+
+// How far inside a decal's outline `q` (its box's x and z) is: 0 on the
+// edge, 1 in the middle, negative outside.
+fn decal_inside(q: vec2<f32>, shape: vec4<f32>) -> f32 {
+    let seed = u32(shape.z);
+    if (shape.w < 0.0) {
+        let rough = decal_noise(q * 5.0, seed) * 0.6 + decal_noise(q * 13.0, seed + 1u) * 0.4;
+        return 1.0 - max(abs(q.x), abs(q.y)) - shape.y * 0.35 * (0.5 + 0.5 * rough);
+    }
+    let r = length(q);
+    let way = q / max(r, 1e-4);
+    // Around the rim the noise closes on itself: a few broad lobes, and
+    // where a drop breaks up, narrow fingers.
+    let lobes = 0.5 - 0.5 * decal_noise(way * 1.7 + 8.0, seed);
+    let finger = max(decal_noise(way * 3.4, seed + 1u), 0.0);
+    let rim = 1.0 - shape.y * (0.3 * lobes + 0.4 * (1.0 - finger * finger));
+    let main = 1.0 - r / rim;
+    if (main > 0.0 || shape.y < 0.2) {
+        return main;
+    }
+    // Past it, droplets thrown from the rim: one to a cell, some of them,
+    // smaller further out.
+    let cell = floor(q * 6.0);
+    let at = vec2<i32>(cell);
+    let spot = (cell + 0.3 + 0.4 * vec2<f32>(decal_hash(at, seed + 2u), decal_hash(at, seed + 3u)))
+        / 6.0;
+    let far = length(spot);
+    let size = 0.05 * decal_hash(at, seed + 4u) * (1.15 - far);
+    if (far > 0.94 || decal_hash(at, seed + 5u) > shape.y) {
+        return -1.0;
+    }
+    return 1.0 - length(q - spot) / max(size, 1e-4);
+}
+
+struct Wetness {
+    // How much is soaked, darkening it; the most of any decal.
+    soak: f32,
+    // What the films absorb; the most of any, by channel.
+    absorbed: vec3<f32>,
+    // What covers the surface's own color: color times cover, and cover.
+    paint: vec4<f32>,
+    f0: f32,
+};
+
+// One decal's wetting of the surface at `position`, `pixel` metres across.
+fn wet_by(
+    i: u32, position: vec3<f32>, pixel: f32, s: ptr<function, Surface>, wet: ptr<function, Wetness>
+) {
+    let p = vec3<f32>(
+        dot(decals[i].x, vec4<f32>(position, 1.0)),
+        dot(decals[i].y, vec4<f32>(position, 1.0)),
+        dot(decals[i].z, vec4<f32>(position, 1.0)),
+    );
+    if (any(abs(p) >= vec3<f32>(1.0))) {
+        return;
+    }
+    let d = decals[i];
+    let normal = (*s).geometric_normal;
+    let facing = smoothstep(d.look.y, d.look.x, dot(normal, d.up.xyz));
+    let inside = decal_inside(p.xz, d.shape);
+    if (facing <= 0.0 || inside <= 0.0) {
+        return;
+    }
+    // Never sharper than a pixel.
+    let soft = max(d.shape.x, pixel / d.up.w);
+    let cover = smoothstep(0.0, soft, inside) * facing * clamp((1.0 - abs(p.y)) * 4.0, 0.0, 1.0)
+        * abs(d.shape.w);
+    // Deep in the middle, thin at the edge, which dries first.
+    let depth = clamp(inside * 2.0, 0.0, 1.0);
+    let damp = smoothstep(0.0, 0.35, 0.35 + 0.65 * depth - d.surface.w) * cover;
+    let stain = (cover - damp) * d.dry.a;
+
+    (*wet).soak = max((*wet).soak, d.surface.y * damp);
+    (*wet).absorbed = max((*wet).absorbed, d.film.rgb * ((0.25 + 0.75 * depth) * damp));
+    let body = d.body.a * mix(0.7, 1.0, depth) * damp;
+    let hidden = body + stain;
+    (*wet).paint = (*wet).paint * (1.0 - hidden) + vec4<f32>(d.body.rgb * body + d.dry.rgb * stain, hidden);
+    (*wet).f0 = mix((*wet).f0, d.film.w, damp);
+    (*s).metallic *= 1.0 - hidden;
+    (*s).roughness = mix(mix((*s).roughness, d.surface.z, stain), d.surface.x, damp);
+
+    // The film lies level over the bumps, and rounds over within 3 cm of
+    // its edge: a small drop is a bead, a puddle flat but for its rim.
+    let out = p.x * d.x.xyz * d.up.w + p.z * d.z.xyz * d.up.w;
+    let band = clamp(0.03 / d.up.w, 0.02, 1.0);
+    let edge = clamp(1.0 - inside / band, 0.0, 1.0) * d.look.w * damp;
+    (*s).n = normalize(mix((*s).n, normal, d.look.z * damp) + (out - normal * dot(out, normal)) * edge);
+    // A bead turns through an angle within a pixel, which blurs its glint
+    // over that much: without it a lamp's would fall between pixels.
+    if (edge > 0.0) {
+        let turn = d.look.w * damp * min(pixel / (band * d.up.w), 1.0);
+        let alpha = (*s).roughness * (*s).roughness;
+        (*s).roughness = sqrt(sqrt(alpha * alpha + turn * turn));
+    }
+}
+
+// Every decal's wetting of the surface at `in`, in the scene's order:
+// changes `s`, and returns what its base color becomes.
+fn wetted(in: VertexOutput, s: ptr<function, Surface>, albedo: vec3<f32>) -> vec3<f32> {
+    let pixel = length(fwidth(in.world_position));
+    var wet = Wetness(0.0, vec3<f32>(0.0), vec4<f32>(0.0), see_through_f0);
+    if (CLUSTERED) {
+        let base = cluster_at(in.clip_position.xy, in.world_position);
+        let head = clusters[base];
+        let start = base + 1u + lighting.decal_count.y;
+        for (var w = (head >> 16u) & 255u; w < (head >> 24u); w++) {
+            for (var bits = clusters[start + w]; bits != 0u; bits &= bits - 1u) {
+                wet_by(w * 32u + firstTrailingBit(bits), in.world_position, pixel, s, &wet);
+            }
+        }
+    } else {
+        for (var i = 0u; i < lighting.decal_count.x; i++) {
+            wet_by(i, in.world_position, pixel, s, &wet);
+        }
+    }
+    see_through_f0 = wet.f0;
+    return albedo * ((1.0 - wet.soak) * (1.0 - wet.paint.a)) * exp(-wet.absorbed) + wet.paint.rgb;
 }
 
 // Ambient occlusion (ADR-0105) darkens only the environment's light, once
@@ -737,15 +940,20 @@ struct SurfaceOutput {
 // fragment entry points below, which differ only in what they do with the
 // base color's alpha (ADR-0048).
 fn shade(in: VertexOutput, base_color: vec4<f32>, front: bool) -> vec3<f32> {
-    let s = surface_at(in, front);
+    var s = surface_at(in, front);
+    var albedo = base_color.rgb;
+    // `uv_rotation.w`: a mesh that takes no decals.
+    if (DECALS && u.uv_rotation.w < 0.5) {
+        albedo = wetted(in, &s, albedo);
+    }
     // Emission plus every light (seeded, see `direct_light`).
-    let radiance = direct_light(in, s, base_color.rgb);
+    let radiance = direct_light(in, s, albedo);
     let ambient = image_based_lighting(
         s.n,
         s.geometric_normal,
         s.v,
         in.world_position,
-        base_color.rgb,
+        albedo,
         s.roughness,
         s.metallic,
         s.occlusion,

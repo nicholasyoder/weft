@@ -38,6 +38,7 @@ fn mesh(mesh: MeshKind) -> MeshRef {
         casts_shadow: true,
         two_sided_shadow: false,
         in_light_probes: true,
+        receives_decals: true,
         visible: true,
         lod: None,
     }

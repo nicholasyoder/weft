@@ -538,6 +538,7 @@ impl ApplicationHandler for App<'_> {
                 .required::<engine_core::EnvironmentSettings>()
                 .clone();
             renderer.set_sim_time(self.sim.tick as f64 * f64::from(self.sim.dt));
+            renderer.set_fluids(self.sim.resources.required::<engine_core::Fluids>().clone());
             if let Err(e) = renderer.render(&self.sim.world, &self.assets_dir, environment) {
                 self.error = Some(CliError::from_render_error(&e));
                 event_loop.exit();

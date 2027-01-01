@@ -1,0 +1,90 @@
+# Two bays, each a wall and a floor, and the same burst thrown in both
+# (one seed): blood on the left, water on the right (ADR-0110). Fired at
+# tick 6; in the air at 12-20, wet at 60, and dried by 1500: the blood
+# dark and matte, the water gone. The `[fluid]` tables only hurry the
+# drying.
+
+[fluid.blood]
+dry_time = 20.0
+
+[fluid.water]
+dry_time = 20.0
+
+[environment]
+map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"
+map_intensity = 0.08
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.25, 2.0] }
+components.Camera = { target = [0.0, 0.66, -0.4], fov_y_degrees = 44.0 }
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.45, -0.7, -0.5], color = [1.0, 0.93, 0.82], intensity = 0.5, casts_shadow = true }
+
+[[entity]]
+name = "lamp_left"
+components.Transform = { position = [-1.5, 1.45, 0.9] }
+components.Light = { type = "point", range = 6.0, color = [1.0, 0.82, 0.6], intensity = 2.6 }
+
+[[entity]]
+name = "lamp_middle"
+components.Transform = { position = [0.0, 1.7, 0.7] }
+components.Light = { type = "point", range = 6.0, color = [1.0, 0.95, 0.88], intensity = 2.6 }
+
+[[entity]]
+name = "lamp_right"
+components.Transform = { position = [1.5, 1.45, 0.9] }
+components.Light = { type = "point", range = 6.0, color = [1.0, 0.82, 0.6], intensity = 2.6 }
+
+[[entity]]
+name = "lamp_low_left"
+components.Transform = { position = [-0.95, 0.32, -0.25] }
+components.Light = { type = "point", range = 1.6, color = [1.0, 0.82, 0.6], intensity = 0.16 }
+
+[[entity]]
+name = "lamp_low_right"
+components.Transform = { position = [0.95, 0.32, -0.25] }
+components.Light = { type = "point", range = 1.6, color = [1.0, 0.82, 0.6], intensity = 0.16 }
+
+[[entity]]
+name = "floor"
+components.Transform = { position = [0.0, -0.1, 1.0], scale = [6.0, 0.2, 4.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.12, 0.115, 0.105], roughness = 0.75 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [3.0, 0.1, 2.0] } }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [0.0, 1.5, -0.6], scale = [6.0, 3.0, 0.2] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.2, 0.185], roughness = 0.7 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [3.0, 1.5, 0.1] } }
+
+[[entity]]
+name = "partition"
+components.Transform = { position = [0.0, 0.6, 0.0], scale = [0.06, 1.2, 1.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.28, 0.25], roughness = 0.8 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.03, 0.6, 0.5] } }
+
+[[entity]]
+name = "blood"
+components.Transform = { position = [-0.72, 1.1, 0.55] }
+components.DropletBurst = { fluid = "blood", direction = [0.0, 0.05, -1.0], speed = 4.0, speed_jitter = 0.7, spread_degrees = 32.0, count = 220, size = [0.004, 0.026], delay = 0.1, seed = 5 }
+
+[[entity]]
+name = "water"
+components.Transform = { position = [0.72, 1.1, 0.55] }
+components.DropletBurst = { fluid = "water", direction = [0.0, 0.05, -1.0], speed = 4.0, speed_jitter = 0.7, spread_degrees = 32.0, count = 220, size = [0.004, 0.026], delay = 0.1, seed = 5 }
+
+[[system]]
+name = "physics"
+
+[[system]]
+name = "fluids"

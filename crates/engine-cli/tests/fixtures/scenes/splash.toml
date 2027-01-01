@@ -1,0 +1,37 @@
+# A script throws a burst and lays a decal (ADR-0110): see splash.lua.
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.2, 3.0] }
+components.Camera = { target = [0.0, 0.6, -0.5] }
+
+[[entity]]
+name = "lamp"
+components.Transform = { position = [0.0, 2.0, 1.5] }
+components.Light = { type = "point", range = 8.0, color = [1.0, 1.0, 1.0], intensity = 4.0 }
+
+[[entity]]
+name = "floor"
+components.Transform = { position = [0.0, -0.1, 0.0], scale = [6.0, 0.2, 4.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.4, 0.4, 0.4] }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [3.0, 0.1, 2.0] } }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [0.0, 1.5, -0.6], scale = [6.0, 3.0, 0.2] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.5, 0.5, 0.5] }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [3.0, 1.5, 0.1] } }
+
+[[entity]]
+name = "thrower"
+components.Script = { path = "tests/fixtures/scripts/splash.lua", function = "on_tick" }
+
+[[system]]
+name = "physics"
+
+[[system]]
+name = "fluids"

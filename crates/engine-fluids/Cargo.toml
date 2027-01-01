@@ -1,0 +1,11 @@
+[package]
+name = "engine-fluids"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-physics = { path = "../engine-physics" }
+hecs.workspace = true
+glam.workspace = true
+rand.workspace = true

@@ -1,5 +1,5 @@
 use crate::gpu::{
-    MAX_LIGHTS, MAX_LIGHT_PROBES, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
+    MAX_DECALS, MAX_LIGHTS, MAX_LIGHT_PROBES, MAX_LOCAL_SHADOW_VIEWS, MAX_SINGLE_VIEW_CONE_DEGREES,
 };
 use crate::particles::MAX_PARTICLES;
 
@@ -91,6 +91,16 @@ pub enum RenderError {
     TooManyLightProbes(usize),
     #[error("entity {entity} has an invalid ParticleEmitter: {reason}")]
     InvalidParticleEmitter { entity: String, reason: String },
+    #[error("entity {entity} has an invalid Decal: {reason}")]
+    InvalidDecal { entity: String, reason: String },
+    #[error("entity {entity} names unknown fluid '{fluid}' (there are {})", .available.join(", "))]
+    UnknownFluid {
+        entity: String,
+        fluid: String,
+        available: Vec<String>,
+    },
+    #[error("the scene has {0} decals showing, landed drops included — at most {MAX_DECALS} can be drawn")]
+    TooManyDecals(usize),
     #[error("the scene's ParticleEmitters can have up to {0} particles alive at once — at most {MAX_PARTICLES} are supported per scene (each emitter counts floor(rate * lifetime) + 1)")]
     TooManyParticles(usize),
     #[error(
@@ -219,6 +229,8 @@ impl RenderError {
             | Self::InvalidScatter { entity, .. }
             | Self::InvalidSway { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
+            | Self::InvalidDecal { entity, .. }
+            | Self::UnknownFluid { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
             Self::ShadowBudgetExceeded { casters, .. } => {
                 casters.iter_mut().for_each(|(entity, ..)| rename(entity));
@@ -253,6 +265,9 @@ impl RenderError {
             Self::TooManyInstances { .. } => "RENDER_TOO_MANY_INSTANCES",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
+            Self::InvalidDecal { .. } => "RENDER_INVALID_DECAL",
+            Self::UnknownFluid { .. } => "RENDER_UNKNOWN_FLUID",
+            Self::TooManyDecals(_) => "RENDER_TOO_MANY_DECALS",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",
             Self::TooManyParticles(_) => "RENDER_TOO_MANY_PARTICLES",
             Self::InvalidSize { .. } => "RENDER_INVALID_SIZE",

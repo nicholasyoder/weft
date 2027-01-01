@@ -353,6 +353,10 @@ pub(crate) struct SceneDef {
     pub audio: AudioMeta,
     #[serde(default)]
     pub environment: EnvironmentMeta,
+    /// `[fluid.<name>]` (ADR-0110): profiles over the built-in ones, read
+    /// by `Fluids::define`.
+    #[serde(default, rename = "fluid")]
+    pub fluids: BTreeMap<String, toml::Value>,
     #[serde(default, rename = "prefab")]
     pub prefabs: BTreeMap<String, PrefabDef>,
     #[serde(default, rename = "entity")]

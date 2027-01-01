@@ -25,6 +25,9 @@ struct ParticleInput {
     // x: opacity. y: metres it fades over, 0 for none. z: 1 when lit.
     // w: 1 when blended over what's behind, 0 when added to it.
     @location(2) mode: vec4<f32>,
+    // xyz: how far it's drawn out, metres in the world. w: 1 for a drop,
+    // 0 for a puff (ADR-0110).
+    @location(3) streak: vec4<f32>,
 };
 
 struct ParticleOutput {
@@ -33,6 +36,7 @@ struct ParticleOutput {
     @location(1) color: vec3<f32>,
     @location(2) @interpolate(flat) mode: vec4<f32>,
     @location(3) @interpolate(flat) textured: f32,
+    @location(4) @interpolate(flat) drop: f32,
 };
 
 // The environment's light around direction `n` at `position`: what
@@ -112,13 +116,25 @@ fn vs_particle(@builtin(vertex_index) index: u32, in: ParticleInput) -> Particle
     } else if (HAZE) {
         color *= haze_transmittance(lighting.haze, lighting.haze_origin.xyz, center);
     }
+    var corner = side * (0.5 * in.center_size.w);
+    // Drawn out along its way across the view, a shutter's streak.
+    let right = particle_frame.right.xyz;
+    let up = particle_frame.up.xyz;
+    let across = vec2<f32>(dot(in.streak.xyz, right), dot(in.streak.xyz, up));
+    let streak = length(across);
+    if (streak > 1e-6) {
+        let along = (right * across.x + up * across.y) / streak;
+        let aside = (up * across.x - right * across.y) / streak;
+        corner = along * (x * 0.5 * (in.center_size.w + streak))
+            + aside * (y * 0.5 * in.center_size.w);
+    }
     var out: ParticleOutput;
-    out.position =
-        particle_frame.view_proj * vec4<f32>(center + side * (0.5 * in.center_size.w), 1.0);
+    out.position = particle_frame.view_proj * vec4<f32>(center + corner, 1.0);
     out.corner = vec2<f32>(x, y);
     out.color = color;
     out.mode = in.mode;
     out.textured = in.color_textured.w;
+    out.drop = in.streak.w;
     return out;
 }
 
@@ -129,6 +145,9 @@ fn fs_particle(in: ParticleOutput) -> @location(0) vec4<f32> {
     let soft = max(1.0 - dot(in.corner, in.corner), 0.0);
     let textured = in.textured > 0.5;
     var cover = select(soft * soft, texel.a, textured) * in.mode.x;
+    if (in.drop > 0.5) {
+        cover = smoothstep(0.0, 0.5, soft) * in.mode.x;
+    }
     if (in.mode.y > 0.0) {
         // `position.w` is one over the depth along the view direction.
         let here = 1.0 / in.position.w;

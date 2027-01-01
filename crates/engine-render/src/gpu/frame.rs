@@ -85,6 +85,8 @@ impl RenderContext {
             samples: msaa,
             haze: lights.haze.is_some(),
             ambient_occlusion: scene.ambient_occlusion.is_some(),
+            clustered: self.clustering && super::clusters::wanted(&lights.list, &scene.decals),
+            decals: !scene.decals.is_empty(),
         };
         // Wind (ADR-0082): the frame's, from the sim's time.
         let wind = scene.wind.is_some();
@@ -287,8 +289,20 @@ impl RenderContext {
         if let Some(source_b) = &scene.ibl_source_b {
             self.ibl.ensure(queue, source_b, true, &asset_store)?;
         }
-        let uniforms = self.ibl.lighting_uniforms(lights, scene.probes.len());
+        let mut uniforms = self.ibl.lighting_uniforms(lights, scene.probes.len());
+        // The lights and decals each part of the view sees (ADR-0109).
+        self.lighting.write_clusters(
+            (device, queue),
+            &scene.cluster_view,
+            (width, height),
+            (&lights.list, &scene.decals),
+            main_pass.clustered,
+            &mut uniforms,
+        );
         self.lighting.write(queue, &uniforms, &lights.list);
+        if main_pass.clustered {
+            self.lighting.encode_clusters(device, encoder, &self.timer);
+        }
 
         let particle_draws = self.particles.prepare(
             device,

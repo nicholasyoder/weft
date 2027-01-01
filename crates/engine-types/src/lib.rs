@@ -13,6 +13,7 @@ pub mod audio_events;
 pub mod audio_settings;
 pub mod camera;
 pub mod environment_settings;
+pub mod fluid;
 pub mod ground;
 pub mod input;
 pub mod joint_palette;
@@ -28,6 +29,10 @@ pub use audio_settings::AudioSettings;
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
 pub use environment_settings::{
     AmbientOcclusion, AmbientOcclusionQuality, EnvironmentSettings, Haze, HazeColor, Wind,
+};
+pub use fluid::{
+    Decal, DecalShape, DropEnd, DropMark, Droplet, DropletBurst, FluidEvent, FluidEventQueue,
+    FluidProfile, Fluids, Thrown, ThrownSummary, BUILT_IN_FLUIDS, DROP_GRAVITY, MAX_BURST_DROPS,
 };
 pub use ground::{GroundAnchor, Grounded, MAX_GROUNDED_FEET};
 pub use input::{Input, KeyCode, MouseButton, SCROLL_PIXELS_PER_LINE};

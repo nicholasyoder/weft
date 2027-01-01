@@ -16,6 +16,7 @@ engine-core = { path = "../engine-core" }
 engine-scene = { path = "../engine-scene" }
 engine-assets = { path = "../engine-assets" }
 engine-render = { path = "../engine-render" }
+engine-fluids = { path = "../engine-fluids" }
 engine-physics = { path = "../engine-physics" }
 engine-anim = { path = "../engine-anim" }
 engine-audio = { path = "../engine-audio" }
