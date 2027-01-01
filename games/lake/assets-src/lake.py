@@ -22,7 +22,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 GAME = Path(__file__).resolve().parent.parent
 ENGINE = GAME.parent.parent / "target/release/engine"
@@ -88,6 +88,16 @@ FINE = tile_noise(256, 2, 1.3, low=4, high=60)
 
 def stream_x(z):
     return 9.0 + 6.0 * np.sin(z * 0.075) + 2.0 * np.sin(z * 0.19 + 1.0)
+
+
+def clear_banks(mask):
+    """A rock mask (an image of the whole ground) without the specks along the
+    stream, under a metre across: beside white water they look like foam."""
+    opened = mask.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+    axis = ((np.arange(mask.width) + 0.5) / mask.width - 0.5) * SIZE
+    x, z = np.meshgrid(axis, axis)
+    bank = (np.abs(x - stream_x(z)) < 7.0) & (z < -26.0) & (z > -80.0)
+    return Image.composite(opened, mask, Image.fromarray((bank * 255).astype(np.uint8)))
 
 
 def shore_distance(x, z):
@@ -1185,6 +1195,8 @@ def main():
         masks = {}
         for name, mask in (("shore", shore), ("stone", stone)):
             im = image(mask).resize((512, 512), Image.LANCZOS)
+            if name == "stone":
+                im = clear_banks(im)
             masks[name] = loose(f"mask-{name}", im, None, False)
         sets = {"shore": texture_shore(), "turf": texture_turf(), "rock": texture_rock()}
         layers = []

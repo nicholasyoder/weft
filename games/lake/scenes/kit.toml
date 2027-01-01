@@ -13,7 +13,7 @@ macro_variation = 0.35
 layers = [
   { texture = "35e5be43ce0550b671e8a6d7456f6b4c7ac5d305bc6130aa787e8cf855810229", normal_texture = "09dca0fe38eb4942803fc0908cf5a149dd0a6f439f07f34c032177e2e20518a8", arm_texture = "f6045e94d7c3f6ef8147fbcbcface871a4ceaa0695bda8c5f93465c934e62870", tile = 2.2, surface = "turf" },
   { texture = "85711739a73638102e9f3595d41d1093d23e6b412603a68eb901adecd778922e", normal_texture = "4ce1d3368e2f482639dc377a58e3903295c863171e24093337118ed1399902ca", arm_texture = "2f18ce8e38f351840e892fb4436ab126f8a8982731d51095bb493482e8684537", tile = 1.8, surface = "shore", mask = "75d9aba99a1d0a1e2ba2e31f027d007a394417d7dc013e38dc13b63fb0ec1e2b", height_blend = 0.6 },
-  { texture = "be5b0774bf597117a8e9acce74acac0f9fef0a6454fbd738312c4b93c475a7fb", normal_texture = "a4ef284ff24d8613d1276b6b231f00b695b690c325a9ef2a08394b38eabc323d", arm_texture = "183490de51eb02306728bed36a9c92db6b5950e3f9ad294bda55a7af52559160", tile = 4.0, surface = "rock", mask = "dcf2092cf30a1d4e149682837a6f6f7c6762f76a6650507055c87295326e5892", height_blend = 0.5 },
+  { texture = "be5b0774bf597117a8e9acce74acac0f9fef0a6454fbd738312c4b93c475a7fb", normal_texture = "a4ef284ff24d8613d1276b6b231f00b695b690c325a9ef2a08394b38eabc323d", arm_texture = "183490de51eb02306728bed36a9c92db6b5950e3f9ad294bda55a7af52559160", tile = 4.0, surface = "rock", mask = "57793e1aa5b7e254d4f4def27ab6a13eed4a2e537cf810163824624eccd88538", height_blend = 0.5 },
 ]
 
 # One prefab from 1 part(s); place it with an [[entity]] that has

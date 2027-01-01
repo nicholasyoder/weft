@@ -27,3 +27,4 @@ hecs.workspace = true
 [dev-dependencies]
 assert_cmd.workspace = true
 serde_json.workspace = true
+wgpu.workspace = true

@@ -148,3 +148,47 @@ fn the_deep_is_heard_only_under_water() {
     assert_eq!(volume(300), 0.0);
     assert!(volume(900) > 0.8);
 }
+
+#[test]
+fn its_water_is_live_and_runs_round_every_stone_in_the_stream() {
+    let dump = inspect(1, None);
+    let live = &named(&dump, "lake").unwrap()["LiveWater"];
+    assert_eq!(live["falls"], "volume");
+    assert!(live["springs"][0]["flow"].as_f64().unwrap() > 0.0);
+    // What stands in it is in the scene: a name that isn't fails to render.
+    for solid in live["solids"].as_array().unwrap() {
+        let prefix = solid.as_str().unwrap();
+        let entities = dump["entities"].as_array().unwrap();
+        let named = entities.iter().filter(|e| {
+            let c = &e["components"];
+            c["MeshRef"].is_object()
+                && c["SceneName"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with(prefix))
+        });
+        assert!(named.count() > 0, "{prefix}");
+    }
+}
+
+#[test]
+fn the_trays_pour_three_fluids_over_the_same_shelf() {
+    let scene = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/liquids.toml");
+    let request = InspectRequest {
+        scene: Some(scene.into()),
+        ticks: Some(2),
+        ..Default::default()
+    };
+    let dump = lake::game().inspect_op(request).unwrap().into_json();
+    let of = |name| named(&dump, name).unwrap()["LiquidBox"].clone();
+    let [water, blood, mud] = ["water", "blood", "mud"].map(of);
+    for other in [&blood, &mud] {
+        for same in ["size", "cell", "pour", "blocks"] {
+            assert_eq!(water[same], other[same], "{same}");
+        }
+    }
+    assert_eq!(
+        (&water["stiff"], &blood["stiff"]),
+        (&0.0.into(), &0.0.into())
+    );
+    assert!(mud["stiff"].as_f64().unwrap() > 0.0);
+}
