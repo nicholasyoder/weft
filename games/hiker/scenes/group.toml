@@ -106,6 +106,7 @@ normal_texture = "b52398f360a046d5e0ba5d772b6dc01fd4af23781cf7ba3a6aadae620a0df3
 [[prefab.hiker.part]]
 name = "hair"
 [prefab.hiker.part.components.MeshRef]
+visible = false
 mesh = { asset = "461008a5e7d4c89e967de67a863444b427b80642dffa2144504e28f6db036268" }
 skin = "df50bd2be0de0bbe33e7a36be0d6605fca8a64acebbc00c8048df2858eccf776"
 lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [

@@ -44,6 +44,7 @@ A mesh without twins is stored as it was, hash and all. Checked by importing 39 
 
 - 190 triangles of hair instead of 380. The character's three parts switch to their first coarser level at 0.0810 of the view's height instead of 0.0820, since that size comes from their triangles together.
 - An asset with different, correct normals on both sides of a card keeps only one side's, and the other gets their reverse. Before, which one showed was chance.
+- *Added 2027-01-01*: this was a part of it. In the M4 play-test bands still showed from some angles: the cards' undersides, seen from behind, face the ground and are dark, and their edges draw a grid from above. Both are how the cards are modelled, so the hiker's are hidden (*hiker P8*), and light through thin cards is in the rendering backlog.
 - A few hairline seams still show between the cards from above, where their edges meet. Otherwise what's left is that hair is lit as any rough surface: no anisotropic highlight, no light through it.
 
 ## Revisit when

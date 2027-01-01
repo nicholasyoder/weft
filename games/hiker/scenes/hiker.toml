@@ -427,10 +427,13 @@ metallic = 0.0
 metallic_roughness_texture = "d801255aa0e7a6f9ff2dbaf6a6f7bf04320d31d32c8f201827eb59674b8a8173"
 normal_texture = "b52398f360a046d5e0ba5d772b6dc01fd4af23781cf7ba3a6aadae620a0df3b2"
 
-# Hair cards, alpha-tested (hiker P8).
+# Hair cards, alpha-tested, and not drawn (hiker P8): a sparse grid of
+# strips up to 17 mm over the head's own painted hair, whose dark
+# undersides and edges showed as bands. The painted hair looks better alone.
 [[prefab.hiker.part]]
 name = "hair"
 [prefab.hiker.part.components.MeshRef]
+visible = false
 mesh = { asset = "461008a5e7d4c89e967de67a863444b427b80642dffa2144504e28f6db036268" }
 skin = "df50bd2be0de0bbe33e7a36be0d6605fca8a64acebbc00c8048df2858eccf776"
 lod = { center = [0.000000, 0.905292, 0.019845], radius = 1.144334, levels = [

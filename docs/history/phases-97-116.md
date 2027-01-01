@@ -263,3 +263,5 @@ Part of the [build log](README.md).
 - Without the option: the uncompressed hiker, the 34 engine fixtures that render and 34 imports give the same bytes from the build before and this one.
 - RTX 5000, 1280×720: GPU time unchanged, 10.1 ms standing and 15.4 with `--moving`.
 - Close-ups of the face, hair, vest, back and shoes against uncompressed: no blocks or shifted colors, enlarged four times.
+
+**Hiker M4 signed off** on 2027-01-01 after the user's play-test, and with it the slice. The play-test found two things. A store rebuilt with another Blender build lacked a level of detail the scene names, so the hiker's meshes are now committed with its rig ([ADR-0097](../decisions/0097-skeletons-and-clips-quantized-and-kept-across-reimports.md)). And bands still showed in the hair: its cards' undersides and edges, which the scenes now hide (*hiker P8*).
