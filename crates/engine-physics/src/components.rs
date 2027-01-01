@@ -1,3 +1,4 @@
+use engine_assets::AssetHash;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -174,7 +175,7 @@ impl InitialVelocity {
 ///
 /// Every dimension is in world units (meters) and must be finite and
 /// positive (`Capsule.half_height` may be `0`, which is a sphere); see
-/// [`Collider::validate`]. `Transform.scale` never scales a collider.
+/// [`Collider::validate`]. `Transform.scale` scales no collider but a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ColliderShape {
@@ -209,6 +210,16 @@ pub enum ColliderShape {
     /// with a scale of 1, or the tick that registers it fails with
     /// `PHYSICS_INVALID_COLLIDER`. Its `offset` must be zero.
     Terrain {},
+    /// A stored mesh's own triangles (`kind = "mesh"`, ADR-0121), for
+    /// fixed geometry no simpler shape fits: a ramp, a stair, a hull to
+    /// walk through. It's the surface a `MeshRef` of the same hash draws,
+    /// `Transform.scale` included, and only a surface: it has no inside.
+    /// It needs a `fixed` body. A mesh without a triangle to stand on is
+    /// `PHYSICS_INVALID_COLLIDER` on the tick that registers it, and one
+    /// that isn't in the store `ASSET_NOT_FOUND`.
+    Mesh {
+        mesh: AssetHash,
+    },
 }
 
 impl ColliderShape {
@@ -219,11 +230,11 @@ impl ColliderShape {
     }
 
     /// Whether this shape is only valid on a `Fixed` body: an infinite
-    /// one, or a terrain's.
+    /// one, a terrain's or a mesh's.
     pub fn needs_fixed_body(&self) -> bool {
         matches!(
             self,
-            ColliderShape::HalfSpace {} | ColliderShape::Terrain {}
+            ColliderShape::HalfSpace {} | ColliderShape::Terrain {} | ColliderShape::Mesh { .. }
         )
     }
 }
@@ -241,8 +252,8 @@ impl ColliderShape {
 pub struct Collider {
     pub shape: ColliderShape,
     /// Where the shape's center sits relative to the entity's origin, in
-    /// the entity's local frame: it turns with `Transform.rotation` but,
-    /// like the shape's dimensions, ignores `Transform.scale`. Defaults to
+    /// the entity's local frame: it turns with `Transform.rotation` but
+    /// ignores `Transform.scale`, as every shape but a mesh does. Defaults to
     /// zero (the shape is centered on the origin). Scanned props usually
     /// have their origin at the base, so an upright collider wants
     /// `offset = [0, half_height, 0]` to stand on the ground instead of
@@ -375,7 +386,7 @@ impl Collider {
                 positive("half_height", half_height)?;
                 positive("radius", radius)?;
             }
-            ColliderShape::HalfSpace {} => {}
+            ColliderShape::HalfSpace {} | ColliderShape::Mesh { .. } => {}
             ColliderShape::Terrain {} => {
                 if self.offset != Vec3::ZERO {
                     return Err(format!(

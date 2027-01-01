@@ -870,6 +870,19 @@ Any body's components can change later ([ADR-0080](docs/decisions/0080-live-comp
 
 Bodies are registered at the start of every tick, before any system, so a system before `physics` reaches a body in its first tick, and a `Transform` written then is where it starts. In Rust, a `Sim` built without a scene adds `Scheduler::add_tick_start("physics", engine_physics::physics_sync)`. Every `PhysicsState` call that names an entity returns a `Result`. A body is in the queries (`cast_ray`, `cast_shape`, `overlapping`) from the tick it's registered, and a reshaped collider at its new shape at once, not after the next step.
 
+**Mesh colliders** ([ADR-0121](docs/decisions/0121-triangle-mesh-colliders-from-the-store-for-fixed-geometry.md)): a map's ramps, arches and wrecks collide as they're drawn, by the hash `engine import` gives:
+
+```toml
+components.Transform = { position = [4.0, 0.0, 0.0], scale = [2.0, 2.0, 2.0] }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "mesh", mesh = "<hash>" } }   # no MeshRef needed; a coarser level's hash will do
+```
+
+- `Transform.scale` scales it, as it does no other collider. `offset` stays in metres.
+- It's a surface, with no inside. Bodies are stopped by the side that's drawn and go through from behind; rays, sweeps and characters meet both. Give a wall thickness.
+- A character needs a `step_height` for its steps, as for boxes, and treads of 0.4 m or more: over a steeper stair put a ramp.
+- Failures: `SCENE_COMPONENT_ERROR` at load for what isn't a hash; on the tick that registers it, `PHYSICS_INVALID_COLLIDER` (a body that isn't `fixed`, no triangle with any area at that scale, a scale that isn't finite), `ASSET_NOT_FOUND`, `ASSET_ENCODE_ERROR` (not a mesh), and `PHYSICS_NO_ASSET_STORE` in a `Sim` built in Rust without an `AssetsDir`. All name `context.entity`.
+
 **Shape-casts** ([ADR-0090](docs/decisions/0090-a-third-person-controller-and-camera-beside-the-first-person-one.md)): `PhysicsState::cast_shape(&CastShape::Sphere { radius } | CastShape::Capsule { half_height, radius }, origin, rotation, direction, max_distance, exclude)` sweeps the shape (a capsule along +Y before `rotation`) and returns the first `ShapeHit { entity, distance, point, normal }`, the contact on what it hit, skipping sensors and `exclude`. (`cast_ray` with an `exclude` doesn't skip sensors.) Starting in contact hits at distance 0. A radius that isn't positive and finite, a negative `half_height`, a non-finite origin, a zero or non-finite rotation or direction, or a negative or NaN distance is `PHYSICS_INVALID_QUERY`, naming no entity.
 
 **Choosing what a query sees** ([ADR-0119](docs/decisions/0119-queries-that-choose-what-they-see-and-bodies-that-start-moving.md)), in Rust:

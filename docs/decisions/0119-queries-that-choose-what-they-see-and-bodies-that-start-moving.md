@@ -41,11 +41,11 @@ The only push was `apply_force`, for one tick, before `physics`. A grenade spawn
 ## Consequences
 
 - Groups are still raw bits. A game names its own as constants.
-- A fast body can still pass through something thin between two ticks: nothing here turns on rapier's continuous collision. Fire a bullet as a ray.
+- Rapier sweeps a fast body against what's `fixed`, so a thrown grenade doesn't go through a wall. It can still pass through a thin thing that moves. Fire a bullet as a ray.
 - Scripts have no masks: their two casts skip sensors and the caller.
 
 ## Revisit when
 
-- A projectile that's a body has to hit thin things: a `RigidBody` switch for continuous collision.
+- A projectile that's a body has to hit thin things that move: a `RigidBody` switch for continuous collision.
 - A script needs a mask or a blast.
 - Scenes need group names (the roadmap's collision-layer registry).

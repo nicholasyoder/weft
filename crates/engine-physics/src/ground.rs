@@ -122,12 +122,16 @@ pub fn ground_at(
             None => {
                 let label = || entity_label(world, *entity);
                 let Some(dir) = &assets_dir else {
-                    return Err(PhysicsError::NoAssetStore { entity: label() });
+                    return Err(PhysicsError::NoAssetStore {
+                        entity: label(),
+                        what: "terrain",
+                    });
                 };
                 let mask = LayerMask::load(&AssetStore::new(dir), hash).map_err(|source| {
                     PhysicsError::Asset {
+                        what: "terrain",
                         entity: label(),
-                        source,
+                        source: Box::new(source),
                     }
                 })?;
                 let mask = Arc::new(mask);

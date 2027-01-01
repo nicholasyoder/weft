@@ -63,6 +63,8 @@ struct Built {
     /// `Transform`) shapes it. `None` for any other shape, and for a
     /// terrain collider whose entity has no `Terrain` (which fails).
     terrain: Option<TerrainSource>,
+    /// For a mesh collider: its `Transform`'s scale, which scales it.
+    mesh_scale: Option<glam::Vec3>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,15 +99,19 @@ impl Built {
             }
             _ => None,
         };
+        let is_mesh = matches!(collider.shape, ColliderShape::Mesh { .. });
         Self {
             body,
             collider,
             terrain,
+            mesh_scale: is_mesh.then_some(transform.scale),
         }
     }
 
     fn same_shape(&self, other: &Built) -> bool {
-        self.collider.shape == other.collider.shape && self.terrain == other.terrain
+        self.collider.shape == other.collider.shape
+            && self.terrain == other.terrain
+            && self.mesh_scale == other.mesh_scale
     }
 }
 
@@ -349,6 +355,7 @@ impl PhysicsState {
                     if built.body != *rb
                         || built.collider != *col
                         || built.terrain.is_some()
+                        || built.mesh_scale.is_some_and(|s| s != transform.scale)
                         || matches!(col.shape, ColliderShape::Terrain {})
                     {
                         let now = Built::of(world, entity, *rb, *col, transform);
@@ -380,26 +387,22 @@ impl PhysicsState {
         // (SCENE_COMPONENT_ERROR); this catches components built in Rust or
         // written later, before rapier silently accepts a negative radius
         // or a NaN offset. Everything is checked before anything changes.
-        let mut terrains: HashMap<hecs::Entity, engine_assets::TerrainGrid> = HashMap::new();
+        let mut shapes = StoredShapes::new(assets_dir);
         for (entity, now, transform) in new_entities.iter() {
             check_built(world, *entity, now)?;
             // Checked, not normalized: a fixed body's Transform must keep
             // its exact bits, or the next tick would see it as moved.
             check_pose(world, *entity, transform)?;
-            if matches!(now.collider.shape, ColliderShape::Terrain {}) {
-                let grid = terrain_grid(world, *entity, transform, assets_dir)?;
-                terrains.insert(*entity, grid);
-            }
+            shapes.read(world, *entity, now, transform)?;
         }
         for (entity, now) in &changed {
             check_built(world, *entity, now)?;
             let old = &self.built[entity];
-            if matches!(now.collider.shape, ColliderShape::Terrain {}) && !old.same_shape(now) {
+            if !old.same_shape(now) {
                 let transform = world
                     .get::<&Transform>(*entity)
                     .expect("checked complete above");
-                let grid = terrain_grid(world, *entity, &transform, assets_dir)?;
-                terrains.insert(*entity, grid);
+                shapes.read(world, *entity, now, &transform)?;
             }
         }
 
@@ -454,7 +457,7 @@ impl PhysicsState {
         let launched = launches(world)?;
 
         for (entity, now) in changed {
-            self.rebuild(entity, now, terrains.get(&entity));
+            self.rebuild(entity, now, shapes.of.get(&entity));
         }
         for (entity, now, transform) in new_entities {
             let pose = rp::Pose::from_parts(transform.position, transform.rotation);
@@ -468,7 +471,7 @@ impl PhysicsState {
             .pose(pose)
             .linear_damping(now.body.linear_damping)
             .angular_damping(now.body.angular_damping);
-            let collider = build_collider(&now.collider, terrains.get(&entity));
+            let collider = build_collider(&now.collider, shapes.of.get(&entity));
             let (body_handle, collider_handle) = self.world.insert(body_builder, collider);
             self.index_for_queries(collider_handle);
             self.bodies.insert(entity, body_handle);
@@ -503,14 +506,9 @@ impl PhysicsState {
 
     /// Applies a registered body's changed components to its rapier body
     /// and collider in place (ADR-0080), keeping their handles, contacts
-    /// and velocity. `grid` is the terrain's heights when its shape is a
-    /// changed terrain.
-    fn rebuild(
-        &mut self,
-        entity: hecs::Entity,
-        now: Built,
-        grid: Option<&engine_assets::TerrainGrid>,
-    ) {
+    /// and velocity. `stored` is its shape when that's a changed terrain or
+    /// mesh.
+    fn rebuild(&mut self, entity: hecs::Entity, now: Built, stored: Option<&rp::SharedShape>) {
         let old = self
             .built
             .insert(entity, now.clone())
@@ -531,9 +529,11 @@ impl PhysicsState {
             body.set_angular_damping(now.body.angular_damping);
         }
 
-        if old.collider != now.collider || old.terrain != now.terrain {
-            let built = build_collider(&now.collider, grid).build();
+        if old.collider != now.collider || !old.same_shape(&now) {
             let collider = &mut self.world.colliders[collider_handle];
+            // One whose shape is as it was wasn't read again.
+            let as_it_was = collider.shared_shape().clone();
+            let built = build_collider(&now.collider, stored.or(Some(&as_it_was))).build();
             let reshaped = !old.same_shape(&now) || old.collider.offset != now.collider.offset;
             if !old.same_shape(&now) {
                 collider.set_shape(built.shared_shape().clone());
@@ -646,7 +646,7 @@ pub(crate) fn body_type_name(body: &rp::RigidBody) -> &'static str {
 }
 
 /// Checks a body's components as rapier would take them: a valid
-/// `Collider` (`PHYSICS_INVALID_COLLIDER`), an infinite or terrain shape
+/// `Collider` (`PHYSICS_INVALID_COLLIDER`), an infinite, terrain or mesh shape
 /// only on a fixed body, and a valid `RigidBody` (`PHYSICS_INVALID_BODY`).
 fn check_built(
     world: &hecs::World,
@@ -658,6 +658,9 @@ fn check_built(
         if col.shape.needs_fixed_body() && rb.body_type != BodyType::Fixed {
             let kind = match col.shape {
                 ColliderShape::Terrain {} => "a terrain collider is ground",
+                ColliderShape::Mesh { .. } => {
+                    "a mesh collider is a surface, with no inside to weigh"
+                }
                 _ => "a half_space collider is infinite",
             };
             return Err(format!(
@@ -704,10 +707,140 @@ fn terrain_shape(grid: &engine_assets::TerrainGrid) -> rp::SharedShape {
     )
 }
 
-fn build_collider(
-    collider: &Collider,
-    terrain: Option<&engine_assets::TerrainGrid>,
-) -> rp::ColliderBuilder {
+/// The shapes one sync reads from the store: terrains' and meshes'.
+struct StoredShapes<'a> {
+    assets_dir: Option<&'a std::path::Path>,
+    of: HashMap<hecs::Entity, rp::SharedShape>,
+    /// A mesh at a scale, which a kit's placements share.
+    meshes: HashMap<(engine_assets::AssetHash, [u32; 3]), rp::SharedShape>,
+}
+
+impl<'a> StoredShapes<'a> {
+    fn new(assets_dir: Option<&'a std::path::Path>) -> Self {
+        Self {
+            assets_dir,
+            of: HashMap::new(),
+            meshes: HashMap::new(),
+        }
+    }
+
+    /// Reads `entity`'s shape, if it's one the store holds.
+    fn read(
+        &mut self,
+        world: &hecs::World,
+        entity: hecs::Entity,
+        built: &Built,
+        transform: &Transform,
+    ) -> Result<(), PhysicsError> {
+        let shape = match built.collider.shape {
+            ColliderShape::Terrain {} => {
+                terrain_shape(&terrain_grid(world, entity, transform, self.assets_dir)?)
+            }
+            ColliderShape::Mesh { mesh } => {
+                let key = (mesh, transform.scale.to_array().map(f32::to_bits));
+                match self.meshes.get(&key) {
+                    Some(shape) => shape.clone(),
+                    None => {
+                        let label = || entity_label(world, entity);
+                        let shape = mesh_shape(label, mesh, transform.scale, self.assets_dir)?;
+                        self.meshes.insert(key, shape.clone());
+                        shape
+                    }
+                }
+            }
+            _ => return Ok(()),
+        };
+        self.of.insert(entity, shape);
+        Ok(())
+    }
+}
+
+/// A mesh collider's triangles (ADR-0121), scaled. `label` names the
+/// entity, for errors.
+fn mesh_shape(
+    label: impl Fn() -> String,
+    hash: engine_assets::AssetHash,
+    scale: glam::Vec3,
+    assets_dir: Option<&std::path::Path>,
+) -> Result<rp::SharedShape, PhysicsError> {
+    let what = "mesh collider";
+    let invalid = |reason: String| PhysicsError::InvalidCollider {
+        entity: label(),
+        reason,
+    };
+    if !scale.is_finite() {
+        return Err(invalid(format!(
+            "a mesh collider's Transform must have a finite scale (got {scale})"
+        )));
+    }
+    let Some(assets_dir) = assets_dir else {
+        return Err(PhysicsError::NoAssetStore {
+            entity: label(),
+            what,
+        });
+    };
+    let mesh = engine_assets::AssetStore::new(assets_dir)
+        .get(&hash.to_string())
+        .and_then(|bytes| engine_assets::mesh::decode(&bytes))
+        .map_err(|source| PhysicsError::Asset {
+            entity: label(),
+            what,
+            source: Box::new(source),
+        })?;
+    let (positions, indices) = (&mesh.positions, &mesh.indices);
+    // `decode` checks neither in a mesh stored before ADR-0084.
+    if let Some(i) = indices.iter().find(|&&i| i as usize >= positions.len()) {
+        return Err(invalid(format!(
+            "mesh {hash} names vertex {i} of {}",
+            positions.len()
+        )));
+    }
+    if indices.len() % 3 != 0 {
+        return Err(invalid(format!(
+            "mesh {hash} isn't made of triangles: it has {} indices",
+            indices.len()
+        )));
+    }
+    let vertices: Vec<glam::Vec3> = positions
+        .iter()
+        .map(|&p| glam::Vec3::from(p) * scale)
+        .collect();
+    if let Some(v) = vertices.iter().find(|v| !v.is_finite()) {
+        return Err(invalid(format!("mesh {hash} has a vertex at {v}")));
+    }
+    // A mirroring scale turns every triangle inside out: turned back.
+    let mirrored = scale.x * scale.y * scale.z < 0.0;
+    let triangles: Vec<[u32; 3]> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| match mirrored {
+            false => [t[0], t[1], t[2]],
+            true => [t[0], t[2], t[1]],
+        })
+        // One with no area has no normal to stand on or bounce off.
+        .filter(|t| {
+            let [a, b, c] = t.map(|i| vertices[i as usize]);
+            let (u, v) = (b - a, c - a);
+            let longest = u.length_squared().max(v.length_squared());
+            u.cross(v).length() > 1e-6 * longest
+        })
+        .collect();
+    if triangles.is_empty() {
+        return Err(invalid(format!(
+            "mesh {hash} at scale {scale} has no triangle with any area ({} without)",
+            indices.len() / 3
+        )));
+    }
+    use rapier3d::parry::shape::TriMeshFlags;
+    // As a terrain's (ADR-0070): a body slides over the edges between
+    // triangles without catching. A card modelled from both sides is one.
+    let flags = TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::DELETE_DUPLICATE_TRIANGLES;
+    rp::SharedShape::trimesh_with_flags(vertices, triangles, flags)
+        .map_err(|e| invalid(format!("mesh {hash}: {e}")))
+}
+
+fn build_collider(collider: &Collider, stored: Option<&rp::SharedShape>) -> rp::ColliderBuilder {
     let builder = match collider.shape {
         ColliderShape::Box { half_extents } => {
             rp::ColliderBuilder::cuboid(half_extents.x, half_extents.y, half_extents.z)
@@ -724,9 +857,11 @@ fn build_collider(
         ColliderShape::HalfSpace {} => {
             rp::ColliderBuilder::new(rp::SharedShape::halfspace(rp::Vector::Y))
         }
-        ColliderShape::Terrain {} => rp::ColliderBuilder::new(terrain_shape(
-            terrain.expect("a terrain collider's heights are loaded before it's built"),
-        )),
+        ColliderShape::Terrain {} | ColliderShape::Mesh { .. } => rp::ColliderBuilder::new(
+            stored
+                .expect("a terrain's or a mesh's shape is read before it's built")
+                .clone(),
+        ),
     };
     builder
         // Relative to the body, so it turns with the body's rotation
@@ -779,14 +914,18 @@ pub(crate) fn terrain_grid(
         )));
     }
     let Some(assets_dir) = assets_dir else {
-        return Err(PhysicsError::NoAssetStore { entity: name });
+        return Err(PhysicsError::NoAssetStore {
+            entity: name,
+            what: "terrain",
+        });
     };
     let store = engine_assets::AssetStore::new(assets_dir);
     let map =
         engine_assets::heightmap::load_heightmap(&store, &terrain.heightmap).map_err(|source| {
             PhysicsError::Asset {
                 entity: name.clone(),
-                source,
+                what: "terrain",
+                source: Box::new(source),
             }
         })?;
     Ok(engine_assets::TerrainGrid::new(
@@ -885,8 +1024,8 @@ fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<()
 /// and the collider follows. A write is found by comparing, not marking:
 /// `physics_step` leaves each moving body's `Transform` equal to its rapier
 /// pose bit for bit, so a position or rotation that differs from the
-/// body's pose was written by someone else. Scale is never compared;
-/// colliders don't scale.
+/// body's pose was written by someone else. Scale is never compared here:
+/// it's no part of a pose, and only a mesh's shape has it.
 ///
 /// Checks that `transform` is a pose physics can take: a finite position
 /// and a finite, non-zero rotation (`PHYSICS_INVALID_POSE`). Returns the
@@ -2539,6 +2678,10 @@ mod tests {
             t.height_range = [10.0, 18.0];
             t.macro_variation = 0.9; // drawn only: physics ignores it
         }
+        sim.step().unwrap();
+        assert!((top(&sim) - (before + 10.0)).abs() < 1e-3);
+        // Its other fields change with its heights kept (ADR-0121).
+        sim.world.get::<&mut Collider>(ground).unwrap().friction = 0.9;
         sim.step().unwrap();
         assert!((top(&sim) - (before + 10.0)).abs() < 1e-3);
 

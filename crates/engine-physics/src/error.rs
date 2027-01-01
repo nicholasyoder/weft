@@ -90,18 +90,20 @@ pub enum PhysicsError {
     /// names no entity; a caller with one adds it.
     #[error("invalid physics query: {reason}")]
     InvalidQuery { reason: String },
-    /// A terrain collider or `ground_at` (ADR-0070, ADR-0101) on a sim with no asset store to read
-    /// its heightmap from (no `AssetsDir` resource): a `Sim` built in Rust.
-    #[error(
-        "entity {entity} has a terrain, but there's no asset store to read its heightmap and masks from"
-    )]
-    NoAssetStore { entity: String },
-    /// A terrain's heightmap or mask couldn't be read: its asset error's
-    /// own code (`ASSET_NOT_FOUND`, `ASSET_HEIGHTMAP_ERROR`, ...).
-    #[error("entity {entity}'s terrain: {source}")]
+    /// A terrain or mesh collider or `ground_at` (ADR-0070, ADR-0101,
+    /// ADR-0121) on a sim with no asset store to read its heightmap or mesh
+    /// from (no `AssetsDir` resource): a `Sim` built in Rust.
+    #[error("entity {entity} has a {what}, but there's no asset store to read it from")]
+    NoAssetStore { entity: String, what: &'static str },
+    /// A terrain's heightmap or mask or a collider's mesh couldn't be read:
+    /// its asset error's own code (`ASSET_NOT_FOUND`,
+    /// `ASSET_HEIGHTMAP_ERROR`, ...).
+    #[error("entity {entity}'s {what}: {source}")]
     Asset {
         entity: String,
-        source: engine_assets::AssetError,
+        what: &'static str,
+        /// Boxed, since an asset error is large.
+        source: Box<engine_assets::AssetError>,
     },
 }
 
@@ -120,7 +122,7 @@ impl PhysicsError {
             | Self::PoseConflict { entity, .. }
             | Self::UnknownBody { entity }
             | Self::InvalidPose { entity, .. }
-            | Self::NoAssetStore { entity }
+            | Self::NoAssetStore { entity, .. }
             | Self::Asset { entity, .. } => entity,
             Self::InvalidQuery { .. } => "",
         }
@@ -143,7 +145,7 @@ impl PhysicsError {
             | Self::PoseConflict { entity, .. }
             | Self::UnknownBody { entity }
             | Self::InvalidPose { entity, .. }
-            | Self::NoAssetStore { entity }
+            | Self::NoAssetStore { entity, .. }
             | Self::Asset { entity, .. } => *entity = label,
             Self::InvalidQuery { .. } => {}
         }

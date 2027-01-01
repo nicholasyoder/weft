@@ -34,7 +34,7 @@ pub use gltf_import::{
 };
 pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid};
 pub use kept::KeptPoses;
-pub use store::{is_hash, AssetStore};
+pub use store::{is_hash, AssetHash, AssetStore};
 pub use texture_import::{
     decode_texture, import_texture, import_texture_with, ResizedTexture, StoredTexture,
     TextureFormat, TextureImportOptions,

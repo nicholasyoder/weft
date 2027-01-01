@@ -8,7 +8,7 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use rapier3d::control::{
-    CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
+    CharacterCollision, CharacterLength, EffectiveCharacterMovement, KinematicCharacterController,
 };
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::ShapeCastOptions;
@@ -361,6 +361,29 @@ fn try_step_up(
     })
 }
 
+/// What's left of a move along flat ground that rapier's controller dropped
+/// when it touched that ground (ADR-0121).
+///
+/// Pulled down onto a floor as it walks, a character slides along it for
+/// the rest of the move. Rapier takes the slide for slipping downhill when
+/// its vertical part is below zero by any amount, and then drops all of it
+/// but what goes across the slope, of which a level floor has none. A
+/// triangle's normal is often a rounding short of a unit's length, which is
+/// enough: on a mesh, or a terrain, a walk stopped for a tick here and
+/// there. A box's normal is exact.
+fn dropped_on_the_flat(
+    controller: &KinematicCharacterController,
+    last: &CharacterCollision,
+    moved: &EffectiveCharacterMovement,
+) -> Option<glam::Vec3> {
+    let up = controller.up;
+    let level = |v: glam::Vec3| v - up * v.dot(up);
+    let rest = level(last.translation_remaining);
+    let after = level(moved.translation - last.translation_applied);
+    let flat = last.hit.normal1.angle_between(up) < 1e-3;
+    (flat && rest.length() > 1e-4 && after.length() < 1e-5).then_some(rest)
+}
+
 /// How far past rapier's skin a character still counts as resting on the
 /// ground, measured along the ground's normal: well past the 0.1 mm its
 /// moves leave between the two (`normal_nudge_factor`), well short of
@@ -549,28 +572,48 @@ impl PhysicsState {
                 let desired_horiz =
                     desired_translation - controller.up * desired_translation.dot(controller.up);
                 let mut hit_steep_obstacle = false;
-                let plain = controller.move_shape(
+                let mut touch = |collision: &CharacterCollision| {
+                    let normal = collision.hit.normal1;
+                    if normal.angle_between(controller.up) > settings.max_slope_climb
+                        && normal.dot(desired_horiz) < 0.0
+                    {
+                        hit_steep_obstacle = true;
+                    }
+                    let into = -(normal - controller.up * normal.dot(controller.up));
+                    if settings.push > 0.0
+                        && into.dot(desired_horiz) > 0.0
+                        && met.iter().all(|(other, _)| *other != collision.handle)
+                    {
+                        met.push((collision.handle, into.normalize_or_zero()));
+                    }
+                };
+                let mut last = None;
+                let mut plain = controller.move_shape(
                     dt,
                     &query_pipeline,
                     shape,
                     &shape_pos,
                     desired_translation,
                     |collision| {
-                        let normal = collision.hit.normal1;
-                        if normal.angle_between(controller.up) > settings.max_slope_climb
-                            && normal.dot(desired_horiz) < 0.0
-                        {
-                            hit_steep_obstacle = true;
-                        }
-                        let into = -(normal - controller.up * normal.dot(controller.up));
-                        if settings.push > 0.0
-                            && into.dot(desired_horiz) > 0.0
-                            && met.iter().all(|(other, _)| *other != collision.handle)
-                        {
-                            met.push((collision.handle, into.normalize_or_zero()));
-                        }
+                        touch(&collision);
+                        last = Some(collision);
                     },
                 );
+                if let Some(rest) =
+                    last.and_then(|hit| dropped_on_the_flat(&controller, &hit, &plain))
+                {
+                    let from = rp::Pose::from_translation(plain.translation) * shape_pos;
+                    let more = controller.move_shape(
+                        dt,
+                        &query_pipeline,
+                        shape,
+                        &from,
+                        rest,
+                        |collision| touch(&collision),
+                    );
+                    plain.translation += more.translation;
+                    plain.grounded = more.grounded;
+                }
                 if hit_steep_obstacle {
                     try_step_up(
                         dt,

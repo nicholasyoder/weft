@@ -138,7 +138,9 @@ pub fn hull_parts(collider: &Collider, points: &[[f32; 3]]) -> Vec<HullPart> {
             half_height,
             radius,
         } => Vec3::new(radius * 0.886, half_height, radius * 0.886),
-        ColliderShape::HalfSpace {} | ColliderShape::Terrain {} => return Vec::new(),
+        ColliderShape::HalfSpace {} | ColliderShape::Terrain {} | ColliderShape::Mesh { .. } => {
+            return Vec::new()
+        }
     };
     if !points.is_empty() {
         let volume = half.x * half.y * half.z / points.len() as f32;

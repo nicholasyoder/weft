@@ -86,6 +86,54 @@ pub fn is_hash(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// An asset hash as its 32 bytes, for a component that is `Copy`. It's the
+/// 64 digits everywhere it's written: a scene file, a dump, an error.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AssetHash([u8; 32]);
+
+impl std::str::FromStr for AssetHash {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if !is_hash(s) {
+            return Err(format!(
+                "'{s}' isn't an asset hash (64 lowercase hex digits)"
+            ));
+        }
+        let mut bytes = [0; 32];
+        for (byte, digits) in bytes.iter_mut().zip(s.as_bytes().chunks(2)) {
+            let digit = |d: u8| (d as char).to_digit(16).expect("checked") as u8;
+            *byte = digit(digits[0]) << 4 | digit(digits[1]);
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl std::fmt::Display for AssetHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+impl std::fmt::Debug for AssetHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+impl serde::Serialize for AssetHash {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AssetHash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let digits = <String as serde::Deserialize>::deserialize(deserializer)?;
+        digits.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 fn hex_digest(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
@@ -125,6 +173,16 @@ mod tests {
         ] {
             let err = store.get(bad).unwrap_err();
             assert_eq!(err.code(), "ASSET_NOT_FOUND", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_hash_is_its_digits_in_and_out() {
+        let digits = hex_digest(b"hello");
+        let hash: AssetHash = digits.parse().unwrap();
+        assert_eq!(hash.to_string(), digits);
+        for bad in ["", "abc", &"A".repeat(64), &digits[1..]] {
+            assert!(bad.parse::<AssetHash>().is_err(), "{bad:?}");
         }
     }
 

@@ -180,8 +180,8 @@ fn every_component_loads_back_from_its_own_dump() {
             }
         }
     }
-    // The fixtures' terrains are written by their tests, so these two are
-    // checked from a written value: load it, dump, and the dump loads back.
+    // The fixtures' terrains are written by their tests, and its mesh colliders' meshes, so these
+    // are checked from a written value: load it, dump, and the dump loads back.
     let hash = "0".repeat(64);
     let written = [
         (
@@ -195,6 +195,10 @@ fn every_component_loads_back_from_its_own_dump() {
         (
             "Grounded",
             serde_json::json!({"feet": [[0.5, 0.1, -0.5]], "sink": 0.03, "align": 0.5}),
+        ),
+        (
+            "Collider",
+            serde_json::json!({"shape": {"kind": "mesh", "mesh": hash}}),
         ),
     ];
     for (name, value) in written {

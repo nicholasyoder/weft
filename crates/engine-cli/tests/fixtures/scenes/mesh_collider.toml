@@ -1,0 +1,39 @@
+# Triangle-mesh colliders (ADR-0121): the imported box as a level deck and
+# as a ramp leaning on it, each collided with as it's drawn, its Transform's
+# scale included. A crate rests on the deck; a ball rolls down the ramp.
+
+[prefab.slab.components]
+RigidBody = { body_type = "fixed" }
+Collider = { shape = { kind = "mesh", mesh = "d334da34b651685ed83d89c075b95722078b178df4da1228e12a9ff9b4a90225" } }
+MeshRef = { mesh = { asset = "d334da34b651685ed83d89c075b95722078b178df4da1228e12a9ff9b4a90225" } }
+Material = { color = [0.5, 0.5, 0.55], roughness = 0.9 }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [2.0, 3.0, 8.0] }
+components.Camera = { target = [1.0, 0.5, 0.0] }
+
+[[entity]]
+name = "deck"
+prefab = "slab"
+components.Transform = { position = [-2.0, 0.5, 0.0], scale = [4.0, 1.0, 4.0] }
+
+[[entity]]
+name = "ramp"                                    # 30 degrees down toward +X
+prefab = "slab"
+components.Transform = { position = [1.6, -0.1, 0.0], rotation = [0.0, 0.0, -0.258819, 0.965926], scale = [4.0, 0.2, 4.0] }
+
+[[entity]]
+name = "crate"
+components.Transform = { position = [-2.0, 1.8, 0.0] }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [0.25, 0.25, 0.25] } }
+
+[[entity]]
+name = "ball"
+components.Transform = { position = [1.0, 1.0, 0.0] }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "sphere", radius = 0.2 } }
+
+[[system]]
+name = "physics"

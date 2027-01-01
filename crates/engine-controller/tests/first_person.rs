@@ -99,6 +99,11 @@ impl World {
         );
     }
 
+    fn face(&mut self, yaw: f32) {
+        let mut controller = self.sim.world.get::<&mut FirstPerson>(self.player);
+        controller.as_mut().unwrap().yaw = yaw;
+    }
+
     fn hold(&mut self, keys: &[KeyCode]) {
         let mut input = Input::default();
         for &key in keys {
@@ -256,4 +261,158 @@ fn it_walks_off_a_ledge_falls_and_comes_to_rest_on_the_ground_below() {
     let below = world.comes_to_rest_exactly();
     assert!(below.z < -2.3, "{below}");
     assert!((below.y - STANDING).abs() < 1e-3, "{below}");
+}
+
+/// A mesh collider (ADR-0121) of `profile`, [x, y] points from left to
+/// right, drawn out 6 m along z in half-metre strips, in a store of its
+/// own.
+fn mesh_ground(world: &mut World, name: &str, profile: &[[f32; 2]]) {
+    let (strips, across) = (12u32, profile.len() as u32);
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    for strip in 0..=strips {
+        for (i, &[x, y]) in profile.iter().enumerate() {
+            positions.push([x, y, strip as f32 * 0.5 - 3.0]);
+            let a = strip * across + i as u32;
+            if strip < strips && i as u32 + 1 < across {
+                indices.extend([a, a + across, a + 1, a + 1, a + across, a + across + 1]);
+            }
+        }
+    }
+    let mesh = engine_assets::mesh::MeshData {
+        normals: vec![[0.0, 1.0, 0.0]; positions.len()],
+        uvs: vec![[0.0, 0.0]; positions.len()],
+        positions,
+        indices,
+    };
+    let dir = std::env::temp_dir().join(format!("weft-walk-{name}-{}", std::process::id()));
+    let bytes = engine_assets::mesh::encode(&mesh).unwrap();
+    let hash = engine_assets::AssetStore::new(&dir).put(&bytes).unwrap();
+    let mesh = hash.parse().unwrap();
+    let shape = ColliderShape::Mesh { mesh };
+    fixed(&mut world.sim, shape, Vec3::ZERO, Transform::default());
+    world
+        .sim
+        .resources
+        .insert(engine_core::AssetsDir(dir.clone()));
+    // Read on the first tick, and not again.
+    world.run(1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn it_walks_a_mesh_floor_up_its_ramp_and_rests_on_it() {
+    let mut world = World::new(false);
+    // Flat in half-metre cells, then 25° up toward +X.
+    let rise = 25.0f32.to_radians().tan();
+    let profile: Vec<[f32; 2]> = (0..=24)
+        .map(|i| i as f32 * 0.5 - 4.0)
+        .map(|x| [x, x.max(0.0) * rise])
+        .collect();
+    mesh_ground(&mut world, "ramp", &profile);
+    world.drop_player(Vec3::new(-3.0, 1.0, 0.2));
+    world.face(-std::f32::consts::FRAC_PI_2);
+    let start = world.comes_to_rest_exactly();
+    assert!((start.y - STANDING).abs() < 2e-3, "{start}");
+    world.hold(&[KeyCode::W]);
+    // Over the seams of the flat without a bump or a catch.
+    let mut last = world.body().position;
+    for tick in 0..90 {
+        world.run(1);
+        let now = world.body().position;
+        assert!((now.y - STANDING).abs() < 5e-3, "tick {tick}: {now}");
+        if tick > 30 {
+            let pace = (now.x - last.x) * 60.0;
+            assert!((pace - 1.4).abs() < 0.05, "tick {tick}: {pace} m/s");
+        }
+        last = now;
+    }
+    world.run(200);
+    let climbed = world.body().position;
+    assert!(climbed.x > 1.5, "{climbed}");
+    let over = climbed.y - climbed.x * rise;
+    assert!((over - STANDING).abs() < 0.1, "{climbed}");
+    world.comes_to_rest_exactly();
+}
+
+#[test]
+fn it_climbs_a_mesh_stair_only_with_a_step_height() {
+    // Six steps 0.2 m high and 0.4 m deep, up toward +X.
+    let mut profile = vec![[-4.0, 0.0], [0.0, 0.0]];
+    for step in 0..6 {
+        let (x, y) = (step as f32 * 0.4, (step + 1) as f32 * 0.2);
+        profile.extend([[x, y], [x + 0.4, y]]);
+    }
+    profile.push([8.0, 1.2]);
+    for steps in [false, true] {
+        let mut world = World::new(false);
+        mesh_ground(&mut world, &format!("stair-{steps}"), &profile);
+        world.drop_player(Vec3::new(-1.0, 1.0, 0.2));
+        world.face(-std::f32::consts::FRAC_PI_2);
+        if steps {
+            let settings = engine_physics::CharacterSettings {
+                step_height: 0.25,
+                ..Default::default()
+            };
+            world.sim.world.insert_one(world.player, settings).unwrap();
+        }
+        world.comes_to_rest_exactly();
+        world.hold(&[KeyCode::W]);
+        world.run(300);
+        let rest = world.comes_to_rest_exactly();
+        if steps {
+            assert!(rest.x > 2.4, "{rest}");
+            assert!((rest.y - 1.2 - STANDING).abs() < 2e-3, "{rest}");
+        } else {
+            assert!(rest.x < 0.0 && rest.y < STANDING + 0.05, "{rest}");
+        }
+    }
+}
+
+/// A terrain is triangles too: a level one is walked at an even pace
+/// (ADR-0121).
+#[test]
+fn it_walks_a_level_terrain_without_stopping() {
+    let dir = std::env::temp_dir().join(format!("weft-walk-terrain-{}", std::process::id()));
+    let map = engine_assets::Heightmap {
+        width: 33,
+        depth: 33,
+        samples: vec![0; 33 * 33],
+    };
+    let store = engine_assets::AssetStore::new(&dir);
+    let hash = store.put(&map.encode_png().unwrap()).unwrap();
+    let terrain: engine_core::Terrain = serde_json::from_value(serde_json::json!({
+        "heightmap": hash,
+        "size": [16.0, 16.0],
+        "height_range": [0.0, 4.0],
+        "layers": [{}],
+    }))
+    .unwrap();
+    let mut world = World::new(false);
+    world.sim.world.spawn((
+        RigidBody {
+            body_type: BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        Collider::new(ColliderShape::Terrain {}),
+        terrain,
+        Transform::default(),
+    ));
+    world
+        .sim
+        .resources
+        .insert(engine_core::AssetsDir(dir.clone()));
+    world.drop_player(Vec3::new(-5.0, 1.0, 0.2));
+    world.face(-std::f32::consts::FRAC_PI_2);
+    world.comes_to_rest_exactly();
+    world.hold(&[KeyCode::W]);
+    world.run(30);
+    for tick in 0..300 {
+        let before = world.body().position.x;
+        world.run(1);
+        let pace = (world.body().position.x - before) * 60.0;
+        assert!((pace - 1.4).abs() < 0.05, "tick {tick}: {pace} m/s");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
