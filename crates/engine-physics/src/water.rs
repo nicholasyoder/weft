@@ -1,8 +1,11 @@
 //! Water bodies meet (ADR-0112): what its surface is at a point, and the
 //! lift and drag it gives what floats, sinks or drifts in it.
 
-use engine_core::{entity_label, FluidVolume, Fluids, Transform, WaterSurface};
-use glam::Vec3;
+use engine_core::{
+    entity_label, falling, mouths_in, FluidVolume, Fluids, Mouth, Stream, StreamCourse, Transform,
+    WaterSurface,
+};
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::components::{BodyType, Collider, ColliderShape, RigidBody};
@@ -168,30 +171,58 @@ pub fn hull_parts(collider: &Collider, points: &[[f32; 3]]) -> Vec<HullPart> {
     parts
 }
 
-/// The world's `FluidVolume`s at one moment.
+/// The world's `FluidVolume`s and `Stream`s at one moment.
 #[derive(Debug, Clone, Default)]
-pub struct Waters(Vec<Water>);
+pub struct Waters {
+    volumes: Vec<Water>,
+    streams: Vec<RunningWater>,
+}
 
-/// One of them.
+/// A body of water.
 #[derive(Debug, Clone)]
 pub struct Water {
     pub entity: hecs::Entity,
     pub volume: FluidVolume,
     pub surface: WaterSurface,
+    /// Where streams run into it.
+    pub mouths: Vec<Mouth>,
+}
+
+impl Water {
+    /// How fast it goes at `(x, z)`, m/s along the two.
+    pub fn flow(&self, x: f32, z: f32) -> Vec2 {
+        let own = Vec2::from(self.volume.current);
+        let p = Vec2::new(x, z);
+        self.mouths.iter().fold(own, |sum, m| sum + m.flow(p))
+    }
+}
+
+/// A stream (ADR-0113).
+#[derive(Debug, Clone)]
+pub struct RunningWater {
+    pub entity: hecs::Entity,
+    pub stream: Stream,
+    pub course: StreamCourse,
 }
 
 /// The water over or under a point, from [`Waters::at`].
 #[derive(Debug, Clone, Copy)]
 pub struct WaterAt<'a> {
     pub entity: hecs::Entity,
-    pub volume: &'a FluidVolume,
+    /// The profile it's of.
+    pub fluid: &'a str,
+    /// How much slower someone walks in it up to the chest, 0 to 1.
+    pub wading: f32,
     /// The surface's height there, in the world.
     pub height: f32,
     /// Upward, of the waves there.
     pub normal: Vec3,
     /// How fast the surface rises, m/s.
     pub rise: f32,
-    /// The height of the volume's floor.
+    /// How fast the water goes, m/s: a current's way along the ground, a
+    /// stream's down its slope.
+    pub flow: Vec3,
+    /// The height of its floor.
     pub bottom: f32,
 }
 
@@ -199,53 +230,106 @@ impl Waters {
     /// Every one that's valid, as it is `time` seconds into the sim: a
     /// system's [`water_time`]. By entity.
     pub fn of(world: &hecs::World, time: f64) -> Self {
-        let mut waters: Vec<Water> = world
+        let mut streams: Vec<RunningWater> = world
+            .query::<(&Stream, &Transform)>()
+            .iter()
+            .filter(|(_, (s, t))| {
+                s.validate().is_ok() && FluidVolume::validate_transform(t).is_ok()
+            })
+            .map(|(entity, (stream, transform))| RunningWater {
+                entity,
+                course: stream.course(transform.position),
+                stream: stream.clone(),
+            })
+            .collect();
+        streams.sort_by_key(|s| s.entity.to_bits());
+        let mut volumes: Vec<Water> = world
             .query::<(&FluidVolume, &Transform)>()
             .iter()
             .filter(|(_, (v, t))| {
                 v.validate().is_ok() && FluidVolume::validate_transform(t).is_ok()
             })
-            .map(|(entity, (volume, transform))| Water {
-                entity,
-                surface: volume.surface(transform.position, time),
-                volume: volume.clone(),
+            .map(|(entity, (volume, transform))| {
+                let surface = volume.surface(transform.position, time);
+                let courses = streams.iter().map(|s| &s.course);
+                Water {
+                    entity,
+                    mouths: mouths_in(courses, surface.center, surface.half),
+                    surface,
+                    volume: volume.clone(),
+                }
             })
             .collect();
-        waters.sort_by_key(|w| w.entity.to_bits());
-        Self(waters)
+        volumes.sort_by_key(|w| w.entity.to_bits());
+        Self { volumes, streams }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.volumes.is_empty() && self.streams.is_empty()
     }
 
+    /// The `FluidVolume`s.
     pub fn iter(&self) -> impl Iterator<Item = &Water> {
-        self.0.iter()
+        self.volumes.iter()
+    }
+
+    /// The `Stream`s.
+    pub fn streams(&self) -> impl Iterator<Item = &RunningWater> {
+        self.streams.iter()
     }
 
     /// The water over or under the world point `(x, z)`: the highest
-    /// there, `None` off them all. Its waves, not its ripples.
+    /// there, `None` off it all. Its waves, not its ripples.
     pub fn at(&self, x: f32, z: f32) -> Option<WaterAt<'_>> {
+        self.beneath(x, z, f32::INFINITY)
+    }
+
+    /// The highest water over or under `(x, z)` whose floor is no higher
+    /// than `y`: what something reaching up to `y` there may be in. What's
+    /// under a fall or behind it isn't in the fall.
+    pub fn beneath(&self, x: f32, z: f32, y: f32) -> Option<WaterAt<'_>> {
         let mut best: Option<WaterAt> = None;
-        for w in self.0.iter().filter(|w| w.surface.covers(x, z)) {
-            let point = w.surface.at(x, z);
-            if best.is_none_or(|b| point.height > b.height) {
-                best = Some(WaterAt {
-                    entity: w.entity,
-                    volume: &w.volume,
-                    height: point.height,
-                    normal: point.normal,
-                    rise: point.rise,
-                    bottom: w.surface.bottom,
-                });
+        let mut see = |found| {
+            let found: WaterAt = found;
+            if found.bottom <= y && best.is_none_or(|b| found.height > b.height) {
+                best = Some(found);
             }
+        };
+        for w in self.volumes.iter().filter(|w| w.surface.covers(x, z)) {
+            let point = w.surface.at(x, z);
+            let flow = w.flow(x, z);
+            see(WaterAt {
+                entity: w.entity,
+                fluid: &w.volume.fluid,
+                wading: w.volume.wading,
+                height: point.height,
+                normal: point.normal,
+                rise: point.rise,
+                flow: Vec3::new(flow.x, 0.0, flow.y),
+                bottom: w.surface.bottom,
+            });
+        }
+        for s in &self.streams {
+            let Some(point) = s.course.at(x, z) else {
+                continue;
+            };
+            see(WaterAt {
+                entity: s.entity,
+                fluid: &s.stream.fluid,
+                wading: s.stream.wading,
+                height: point.height,
+                normal: point.normal,
+                rise: 0.0,
+                flow: point.flow,
+                bottom: point.bottom,
+            });
         }
         best
     }
 
     /// The water `p` is under: how deep, and what it's in.
     pub fn over(&self, p: Vec3) -> Option<(f32, WaterAt<'_>)> {
-        let water = self.at(p.x, p.z)?;
+        let water = self.beneath(p.x, p.z, p.y)?;
         (p.y < water.height && p.y > water.bottom).then_some((water.height - p.y, water))
     }
 }
@@ -342,30 +426,29 @@ pub fn float_bodies(
         let mut pushes = Vec::new();
         for part in &parts {
             let at = position + rotation * part.center;
-            let Some(water) = waters.at(at.x, at.z) else {
+            let reach = part.reach();
+            let Some(water) = waters.beneath(at.x, at.z, at.y + reach) else {
                 continue;
             };
-            let reach = part.reach();
-            if at.y + reach < water.bottom {
-                continue;
-            }
             let under = ((water.height - at.y + reach) / (2.0 * reach)).clamp(0.0, 1.0);
             if under <= 0.0 {
                 continue;
             }
             // How much heavier the fluid is, of a profile the scene has
             // (the `fluids` system checks).
-            let Some(fluid) = fluids.get(&water.volume.fluid) else {
+            let Some(fluid) = fluids.get(water.fluid) else {
                 continue;
             };
             let heavier = fluid.density / buoyancy.density;
             // Up out of the slope it's on, so waves carry it along.
-            let lift = water.normal / water.normal.y * (gravity * heavier * under);
+            // Falling water holds nothing up: it falls as fast itself.
+            let holds = 1.0 - falling((1.0 - water.normal.y * water.normal.y).max(0.0).sqrt());
+            let lift = water.normal / water.normal.y.max(0.5) * (gravity * heavier * under * holds);
             // The water there goes up and down with its surface, less the
             // deeper it is.
             let deep = (water.height - at.y).max(0.0);
             let moving = Vec3::Y * (water.rise * (-deep).exp());
-            let through = body.velocity_at_point(at) - moving;
+            let through = body.velocity_at_point(at) - moving - water.flow;
             // Slow things are held by the fluid's thickness, and fast ones
             // by its weight.
             let thick = (fluid.viscosity / 0.001).sqrt().min(30.0);
@@ -569,5 +652,55 @@ mod tests {
         let real = std::f32::consts::PI * 0.04 * 3.0;
         assert!((volume / real - 1.0).abs() < 0.02, "{volume} {real}");
         assert_eq!(hull_parts(&log, &[[0.0; 3], [1.0, 0.0, 0.0]]).len(), 2);
+    }
+
+    #[test]
+    fn a_stream_carries_a_crate_down_over_its_ledge_and_into_the_pool() {
+        let mut sim = pool(0.0);
+        let path = [
+            [0.0, 4.0, -24.0, 4.0],
+            [0.0, 3.9, -16.0, 4.0],
+            [0.0, 3.8, -8.0, 4.0],
+            [0.0, 2.6, -7.0, 4.0],
+            [0.0, 0.0, -6.0, 4.0],
+        ];
+        sim.world
+            .spawn((Transform::default(), Stream::new("water", path.to_vec())));
+        let from = Transform::from_position(Vec3::new(0.4, 4.1, -22.0));
+        let e = drop_in(&mut sim, cube(0.2), 400.0, from);
+        for _ in 0..240 {
+            sim.step().unwrap();
+        }
+        // Four seconds on it rides the stream, at about its speed.
+        let p = at(&sim, e).position;
+        assert!(p.z > -19.5 && p.z < -14.0 && p.y > 3.7, "{p}");
+        for _ in 0..900 {
+            sim.step().unwrap();
+        }
+        // It went over, came up, and the jet took it on.
+        let p = at(&sim, e).position;
+        assert!(p.y.abs() < 0.3 && p.z > -4.5, "{p}");
+        let waters = Waters::of(&sim.world, 0.0);
+        let pool = waters.iter().next().unwrap();
+        assert_eq!(pool.mouths.len(), 1);
+        assert!(pool.flow(0.0, -3.0).y > 0.5);
+        // Behind the fall and under it one is in the pool, not the fall.
+        let under = waters.beneath(0.0, -7.5, -0.5).unwrap();
+        assert_eq!(under.entity, pool.entity);
+    }
+
+    #[test]
+    fn a_current_takes_what_floats_along_at_its_speed() {
+        let mut sim = pool(0.0);
+        for (_, volume) in sim.world.query_mut::<&mut FluidVolume>() {
+            volume.current = [0.8, 0.0];
+        }
+        let e = drop_in(&mut sim, cube(0.25), 500.0, Transform::default());
+        for _ in 0..600 {
+            sim.step().unwrap();
+        }
+        let physics = sim.resources.get::<PhysicsState>().unwrap();
+        let v = physics.velocity_at_point(e, at(&sim, e).position).unwrap();
+        assert!((v.x - 0.8).abs() < 0.05 && v.z.abs() < 0.02, "{v}");
     }
 }

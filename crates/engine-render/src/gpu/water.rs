@@ -5,13 +5,15 @@
 use std::sync::Arc;
 
 use engine_core::{
-    FluidProfile, FluidVolume, Transform, WaterRipples, Wave, CHOP_COUNT, WAVE_COUNT,
+    mouths_in, FluidProfile, FluidVolume, Mouth, Transform, WaterRipples, Wave, CHOP_COUNT,
+    MAX_MOUTHS, WAVE_COUNT,
 };
 use glam::{Mat4, Vec3};
 
 use super::extract::ExtractedScene;
 use super::lighting::Lights;
 use super::pipelines::{build_pipeline, Overrides};
+use super::streams::{ExtractedStream, StreamMesh, StreamVertex, VERTEX_ATTRIBUTES};
 use super::uniforms::GpuDecal;
 use super::{GpuQueue, HDR_FORMAT};
 use crate::batch::{frustum_planes, WorldBounds};
@@ -38,6 +40,9 @@ pub(super) struct WaterUniform {
     more: [f32; 4],
     ripples: [f32; 4],
     sun: [f32; 4],
+    flow: [f32; 4],
+    phases: [f32; 4],
+    mouths: [[f32; 4]; 2 * MAX_MOUTHS],
 }
 
 /// A volume in the frame.
@@ -46,8 +51,36 @@ pub(super) struct ExtractedWater {
     pub(super) center: Vec3,
     pub(super) fluid: FluidProfile,
     pub(super) ripples: Option<WaterRipples>,
+    /// Where streams run into it.
+    pub(super) mouths: Vec<Mouth>,
     /// Seconds into the sim.
     pub(super) time: f64,
+}
+
+/// water_waves.wgsl's `FLOW_TURN`.
+const FLOW_TURN: f64 = 2.4;
+
+/// `Water::phases` at `time`: how far each phase is through its turn, and
+/// which turn of 64 that is.
+fn phases(time: f64) -> [f32; 4] {
+    let [a, b] = [time / FLOW_TURN, time / FLOW_TURN + 0.5];
+    let turn = |t: f64| t.floor().rem_euclid(64.0) as f32;
+    [
+        a.rem_euclid(1.0) as f32,
+        b.rem_euclid(1.0) as f32,
+        turn(a),
+        turn(b),
+    ]
+}
+
+/// `Water::mouths`.
+fn mouth_rows(mouths: &[Mouth]) -> [[f32; 4]; 2 * MAX_MOUTHS] {
+    let mut rows = [[0.0; 4]; 2 * MAX_MOUTHS];
+    for (row, m) in rows.as_chunks_mut::<2>().0.iter_mut().zip(mouths) {
+        row[0] = [m.at.x, m.at.y, m.way.x, m.way.y];
+        row[1] = [m.speed, m.width, m.plunge, 0.0];
+    }
+    rows
 }
 
 impl ExtractedWater {
@@ -161,7 +194,57 @@ impl ExtractedWater {
             more: [self.fluid.wet_roughness, steepest, drift.x, drift.y],
             ripples: [origin[0], origin[1], cell, cells],
             sun,
+            flow: [
+                volume.current[0],
+                volume.current[1],
+                self.mouths.len() as f32,
+                f32::from(u8::from(
+                    volume.current != [0.0; 2] || !self.mouths.is_empty(),
+                )),
+            ],
+            phases: phases(self.time),
+            mouths: mouth_rows(&self.mouths),
         }
+    }
+}
+
+/// Metres a stream's patterns run before they start again.
+const RUN_PERIOD: f64 = 8192.0;
+
+/// What stream.wgsl reads of a stream, for a frame `height` pixels high.
+fn stream_uniform(s: &ExtractedStream, scene: &ExtractedScene, height: u32) -> WaterUniform {
+    let eye = scene.camera_pos;
+    let relative = scene.view_proj.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3());
+    let [r, g, b] = s.fluid.absorption();
+    let stream = &s.stream;
+    WaterUniform {
+        view_proj: scene.view_proj.to_cols_array_2d(),
+        inverse_view_proj: relative.inverse().as_mat4().to_cols_array_2d(),
+        eye: eye
+            .extend(2.0 / (scene.lod_scale * height as f32))
+            .to_array(),
+        // Everything on screen is over it, for what it reflects.
+        center: [s.origin.x, -1e6, s.origin.z, -1e6],
+        extent: [
+            s.length(),
+            stream.speed,
+            (s.time * f64::from(stream.speed)).rem_euclid(RUN_PERIOD) as f32,
+            stream.depth,
+        ],
+        absorb: [r, g, b, s.fluid.ior],
+        scatter: Vec3::from(s.fluid.color)
+            .extend(stream.turbidity)
+            .to_array(),
+        look: [
+            stream.chop,
+            stream.foam * s.fluid.foam,
+            stream.reflections,
+            0.0,
+        ],
+        more: [s.fluid.wet_roughness, s.runs_into.unwrap_or(-1e6), 0.0, 0.0],
+        sun: sun(&scene.lights),
+        phases: phases(s.time),
+        ..bytemuck::Zeroable::zeroed()
     }
 }
 
@@ -189,6 +272,22 @@ struct Kept {
     holds: Option<Arc<[f32]>>,
 }
 
+/// A stream's own on the GPU.
+struct KeptStream {
+    kept: Kept,
+    mesh: StreamMesh,
+}
+
+/// A stream ready to draw.
+#[derive(Clone)]
+pub(super) struct StreamDraw {
+    group: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
 /// A volume ready to draw.
 #[derive(Clone)]
 pub(super) struct WaterDraw {
@@ -207,6 +306,8 @@ pub(super) struct WaterRenderer {
     pipelines: std::collections::HashMap<(u32, bool, bool), [wgpu::RenderPipeline; 2]>,
     indices: wgpu::Buffer,
     kept: Vec<Kept>,
+    stream_pipelines: std::collections::HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
+    streams: Vec<KeptStream>,
 }
 
 /// A wave as the shader has it.
@@ -256,6 +357,7 @@ impl WaterRenderer {
             &include_str!("../see_through.wgsl").replace("@group(LIGHTS_GROUP)", "@group(2)"),
             WAVES_WGSL,
             include_str!("../water.wgsl"),
+            include_str!("../stream.wgsl"),
         ]
         .concat();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -282,7 +384,91 @@ impl WaterRenderer {
             pipelines: Default::default(),
             indices: buffer,
             kept: Vec::new(),
+            stream_pipelines: Default::default(),
+            streams: Vec::new(),
         }
+    }
+
+    fn stream_pipeline(&mut self, device: &wgpu::Device, pass: MainPass) -> wgpu::RenderPipeline {
+        self.stream_pipelines
+            .entry((pass.samples, pass.haze, pass.clustered))
+            .or_insert_with(|| {
+                build_pipeline(
+                    device,
+                    "weft-stream-pipeline",
+                    &self.pipeline_layout,
+                    &self.shader,
+                    "vs_stream",
+                    "fs_stream",
+                    &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<StreamVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &VERTEX_ATTRIBUTES,
+                    })],
+                    HDR_FORMAT,
+                    None,
+                    None,
+                    Some((true, wgpu::CompareFunction::Less)),
+                    pass.samples,
+                    Overrides {
+                        haze: pass.haze,
+                        see_through: true,
+                        clustered: pass.clustered,
+                        ..Overrides::default()
+                    },
+                )
+            })
+            .clone()
+    }
+
+    /// Readies stream `i` of `scene`'s for a frame `height` pixels high.
+    pub(super) fn prepare_stream(
+        &mut self,
+        (device, queue): (&wgpu::Device, &GpuQueue),
+        scene: &ExtractedScene,
+        i: usize,
+        pass: MainPass,
+        height: u32,
+    ) -> StreamDraw {
+        // Those out of view before this one are made too: they're few.
+        for stream in &scene.streams[self.streams.len().min(i)..=i] {
+            if self.streams.len() > i {
+                break;
+            }
+            let new = KeptStream {
+                kept: self.keep(device, 1),
+                mesh: StreamMesh::new(device, stream),
+            };
+            self.streams.push(new);
+        }
+        let stream = &scene.streams[i];
+        if !self.streams[i].mesh.is_of(stream) {
+            self.streams[i].mesh = StreamMesh::new(device, stream);
+        }
+        let uniform = stream_uniform(stream, scene, height);
+        let pipeline = self.stream_pipeline(device, pass);
+        let KeptStream { kept, mesh } = &self.streams[i];
+        queue.write_buffer(&kept.uniform, 0, bytemuck::bytes_of(&uniform));
+        StreamDraw {
+            group: kept.group.clone(),
+            pipeline,
+            vertices: mesh.vertices.clone(),
+            indices: mesh.indices.clone(),
+            count: mesh.count,
+        }
+    }
+
+    pub(super) fn encode_stream(
+        pass: &mut wgpu::RenderPass,
+        draw: &StreamDraw,
+        lights: &wgpu::BindGroup,
+    ) {
+        pass.set_pipeline(&draw.pipeline);
+        pass.set_bind_group(0, &draw.group, &[]);
+        pass.set_bind_group(2, lights, &[]);
+        pass.set_vertex_buffer(0, draw.vertices.slice(..));
+        pass.set_index_buffer(draw.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..draw.count, 0, 0..1);
     }
 
     fn pipelines(&mut self, device: &wgpu::Device, pass: MainPass) -> [wgpu::RenderPipeline; 2] {
@@ -485,6 +671,7 @@ fn ripple_texels(ripples: &WaterRipples) -> Vec<[f32; 4]> {
 pub(super) fn extract(
     world: &hecs::World,
     fluids: &engine_core::Fluids,
+    streams: &[ExtractedStream],
     time: f64,
 ) -> Result<Vec<ExtractedWater>, crate::error::RenderError> {
     use crate::error::RenderError;
@@ -505,7 +692,10 @@ pub(super) fn extract(
                 reason,
             })?;
         if volume.visible {
+            let half = glam::Vec2::new(volume.size[0], volume.size[2]) * 0.5;
+            let courses = streams.iter().map(|s| &s.course);
             waters.push(ExtractedWater {
+                mouths: mouths_in(courses, transform.position, half),
                 center: transform.position,
                 // Loaded from a dump, a summary: nothing to draw.
                 ripples: ripples.filter(|_| volume.ripples.strength > 0.0),
@@ -520,6 +710,7 @@ pub(super) fn extract(
 
 #[cfg(test)]
 mod tests {
+    use super::super::RenderContext;
     use super::*;
     use engine_core::{WaterSurface, Waves};
     use glam::Vec2;
@@ -528,12 +719,31 @@ mod tests {
     /// The GPU's `wave_height` at `points`, of `surface`'s waves, all of
     /// them carried.
     fn on_the_gpu(surface: &WaterSurface, points: &[Vec2]) -> Vec<f32> {
-        let ctx = super::super::RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
-        let (device, queue) = (ctx.device(), ctx.queue());
         let uniform = WaterUniform {
             waves: surface.waves.map(row),
             ..bytemuck::Zeroable::zeroed()
         };
+        let heights = worked_out(&uniform, "vec2<f32>(wave_height(p, 0.0), 0.0)", points);
+        heights.iter().map(|h| h.x).collect()
+    }
+
+    /// The GPU's `expression` of each `p` of `points`, with `uniform` the
+    /// water.
+    fn worked_out(uniform: &WaterUniform, expression: &str, points: &[Vec2]) -> Vec<Vec2> {
+        worked_out_on(&context(), uniform, expression, points)
+    }
+
+    fn context() -> RenderContext {
+        RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap()
+    }
+
+    fn worked_out_on(
+        ctx: &RenderContext,
+        uniform: &WaterUniform,
+        expression: &str,
+        points: &[Vec2],
+    ) -> Vec<Vec2> {
+        let (device, queue) = (ctx.device(), ctx.queue());
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(
@@ -543,7 +753,8 @@ mod tests {
                     @compute @workgroup_size(64)
                     fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
                         if (id.x < arrayLength(&points)) {{
-                            points[id.x] = vec2<f32>(wave_height(points[id.x], 0.0), 0.0);
+                            let p = points[id.x];
+                            points[id.x] = {expression};
                         }}
                     }}"
                 )
@@ -560,7 +771,7 @@ mod tests {
         });
         let water = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
-            contents: bytemuck::bytes_of(&uniform),
+            contents: bytemuck::bytes_of(uniform),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let flat: Vec<[f32; 2]> = points.iter().map(|p| p.to_array()).collect();
@@ -603,7 +814,7 @@ mod tests {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let view = back.slice(..).get_mapped_range().unwrap();
         let rows: &[[f32; 2]] = bytemuck::cast_slice(&view);
-        rows.iter().map(|r| r[0]).collect()
+        rows.iter().copied().map(Vec2::from).collect()
     }
 
     #[test]
@@ -629,6 +840,85 @@ mod tests {
                 highest = highest.max(here);
             }
             assert!(highest > 0.1, "{highest}");
+        }
+    }
+
+    #[test]
+    fn the_current_drawn_is_the_one_things_drift_in() {
+        let mouths = [
+            Mouth {
+                at: Vec2::new(3.0, -8.0),
+                height: 0.0,
+                way: Vec2::new(0.6, 0.8),
+                speed: 2.4,
+                width: 3.0,
+                plunge: 0.9,
+            },
+            Mouth {
+                at: Vec2::new(-6.0, 2.0),
+                height: 0.0,
+                way: Vec2::new(1.0, 0.0),
+                speed: 1.0,
+                width: 1.5,
+                plunge: 0.0,
+            },
+        ];
+        let current = Vec2::new(0.3, -0.1);
+        let uniform = WaterUniform {
+            flow: [current.x, current.y, 2.0, 1.0],
+            mouths: mouth_rows(&mouths),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let points: Vec<Vec2> = (0..600)
+            .map(|i| Vec2::new((i % 30) as f32 - 14.5, (i / 30) as f32 * 1.3 - 12.0))
+            .collect();
+        let mut fastest = 0.0f32;
+        for (p, drawn) in points
+            .iter()
+            .zip(worked_out(&uniform, "water_flow(p)", &points))
+        {
+            let goes = mouths.iter().fold(current, |sum, m| sum + m.flow(*p));
+            assert!((goes - drawn).length() < 1e-4, "at {p}: {goes} {drawn}");
+            fastest = fastest.max(goes.length());
+        }
+        assert!(fastest > 1.5, "{fastest}");
+    }
+
+    /// Two phases, one always showing: each slides at the flow's own speed,
+    /// never by more than half a turn's flow, and starts again only where
+    /// it isn't seen.
+    #[test]
+    fn a_carried_pattern_never_jumps_or_is_drawn_out() {
+        let flow = Vec2::new(1.5, 0.0);
+        let ctx = context();
+        let at = |time: f64| {
+            let uniform = WaterUniform {
+                phases: phases(time),
+                ..bytemuck::Zeroable::zeroed()
+            };
+            // p.x is the phase asked of; answers how far it has slid and
+            // how much of it shows.
+            let expression = "flow_phase(i32(p.x), vec2<f32>(1.5, 0.0)).xw";
+            let rows = worked_out_on(&ctx, &uniform, expression, &[Vec2::ZERO, Vec2::X]);
+            [rows[0], rows[1]]
+        };
+        let step = 1.0 / 20.0;
+        for start in [0.0, 86_400.0] {
+            let mut before = at(start);
+            for tick in 1..=60 {
+                let now = at(start + f64::from(tick) * step);
+                let shown: f32 = now.iter().map(|p| p.y).sum();
+                assert!((shown - 1.0).abs() < 1e-3, "{shown}");
+                for (b, n) in before.iter().zip(now) {
+                    assert!(n.x.abs() <= flow.x * FLOW_TURN as f32 * 0.5 + 1e-3);
+                    let slid = n.x - b.x;
+                    let as_it_flows = (slid - flow.x * step as f32).abs() < 2e-2;
+                    let unseen = b.y.max(n.y) < 0.06;
+                    assert!(as_it_flows || unseen, "{b} {n}");
+                    assert!((n.y - b.y).abs() < 0.06, "{b} {n}");
+                }
+                before = now;
+            }
         }
     }
 }

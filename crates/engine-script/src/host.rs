@@ -549,10 +549,11 @@ impl ScriptHost {
                 };
                 let result = lua_ctx.create_table()?;
                 result.set("id", water.entity.to_bits().get() as f64)?;
-                result.set("fluid", water.volume.fluid.as_str())?;
+                result.set("fluid", water.fluid)?;
                 result.set("height", water.height)?;
                 result.set("bottom", water.bottom)?;
                 result.set("rise", water.rise)?;
+                result.set("flow", lua_ctx.to_value(&water.flow)?)?;
                 result.set("normal", lua_ctx.to_value(&water.normal)?)?;
                 Ok(mlua::Value::Table(result))
             })?;

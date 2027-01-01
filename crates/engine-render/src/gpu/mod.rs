@@ -13,9 +13,11 @@ mod post;
 mod probes;
 mod queue;
 mod resources;
+mod ribbons;
 mod see_through;
 mod shadows;
 mod sky;
+mod streams;
 #[cfg(test)]
 mod test_support;
 mod timing;

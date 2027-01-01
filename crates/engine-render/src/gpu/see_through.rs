@@ -21,9 +21,10 @@ use super::pipelines::{
 };
 use super::post::FrameTargets;
 use super::resources::SharedResources;
+use super::ribbons::{RibbonVertex, VERTEX_ATTRIBUTES as RIBBON_ATTRIBUTES};
 use super::timing::{GpuTimer, Mark};
 use super::uniforms::SeeThroughParticle;
-use super::water::{WaterDraw, WaterRenderer};
+use super::water::{StreamDraw, WaterDraw, WaterRenderer};
 use super::{GpuQueue, HDR_FORMAT};
 use crate::batch::{
     frustum_planes, DrawBuffers, DrawKey, FrameDraws, PassStats, ViewUniform, WindFrame,
@@ -67,6 +68,10 @@ enum What {
     /// One of the scene's waters (ADR-0111), and what's between its
     /// surface and a camera under it.
     Water { index: usize },
+    /// One of its streams (ADR-0113).
+    Stream { index: usize },
+    /// One of its ribbons (ADR-0114).
+    Ribbon { index: usize },
 }
 
 /// What a frame's pass reads of the scene behind it, which its targets
@@ -163,7 +168,11 @@ impl SeeThroughList {
         let waters: Vec<usize> = (0..scene.waters.len())
             .filter(|&i| scene.waters[i].in_view(scene.view_proj))
             .collect();
-        if tables.see_through.is_empty() && !particles_need && waters.is_empty() {
+        let streams: Vec<usize> = (0..scene.streams.len())
+            .filter(|&i| scene.streams[i].in_view(scene.view_proj))
+            .collect();
+        let others = !(waters.is_empty() && streams.is_empty() && scene.ribbons.is_empty());
+        if tables.see_through.is_empty() && !particles_need && !others {
             return None;
         }
         let eye = Eye {
@@ -236,7 +245,7 @@ impl SeeThroughList {
                 };
             }
         }
-        if items.is_empty() && !particles_need && waters.is_empty() {
+        if items.is_empty() && !particles_need && !others {
             return None;
         }
         for (batch, b) in particles.batches.iter().enumerate() {
@@ -256,17 +265,42 @@ impl SeeThroughList {
                 }
             }));
         }
+        for (index, ribbon) in scene.ribbons.iter().enumerate() {
+            reads.depth |= ribbon.soft;
+            let (center, _) = ribbon.sphere;
+            items.push(Item {
+                depth: eye.depth(center),
+                way: center - eye.position,
+                rect: eye.rect(ribbon.sphere),
+                what: What::Ribbon { index },
+            });
+        }
         // Farthest first; what's as far as another stays in entity order.
         items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         // A surface of water lies between what's over it and what's under,
         // however far off either is: what's across it from the camera is
         // drawn before it, and the rest after.
-        if !waters.is_empty() {
+        if !(waters.is_empty() && streams.is_empty()) {
             reads = SceneReads {
                 depth: true,
                 color: true,
             };
         }
+        // Streams go first of all and hide what's behind them: then a lake
+        // mirrors the fall that runs into it, and the spray that stands
+        // before it is drawn over it. They don't show in each other.
+        let mut streams: Vec<(f32, usize)> = streams
+            .into_iter()
+            .map(|i| (eye.depth(scene.streams[i].bounds().center), i))
+            .collect();
+        streams.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let running = streams.into_iter().map(|(depth, index)| Item {
+            depth,
+            way: Vec3::ZERO,
+            rect: WHOLE_FRAME,
+            what: What::Stream { index },
+        });
+        items = running.chain(items).collect();
         let mut waters: Vec<(f32, usize)> = waters
             .into_iter()
             .map(|i| (eye.depth(scene.waters[i].center), i))
@@ -275,9 +309,14 @@ impl SeeThroughList {
         for (depth, index) in waters {
             let water = &scene.waters[index];
             let (mut ordered, beside): (Vec<Item>, Vec<Item>) =
-                items.into_iter().partition(|item| {
-                    matches!(item.what, What::Water { .. })
-                        || !water.beside(eye.position, eye.position + item.way)
+                items.into_iter().partition(|item| match item.what {
+                    What::Water { .. } | What::Stream { .. } => true,
+                    // On the surface: after it from above, and seen through
+                    // it from under.
+                    What::Ribbon { index } if scene.ribbons[index].on_water => {
+                        eye.position.y < water.center.y
+                    }
+                    _ => !water.beside(eye.position, eye.position + item.way),
                 });
             ordered.push(Item {
                 depth,
@@ -329,6 +368,10 @@ fn color_copies(items: &[Item], clear: impl Fn(usize) -> (bool, bool)) -> Vec<us
                 copies.push(k);
                 drawn.clear();
             }
+            // The streams share one: they're all there is yet.
+            if matches!(item.what, What::Stream { .. }) && k == 0 {
+                copies.push(k);
+            }
             if let What::Mesh {
                 drawable, entry, ..
             } = item.what
@@ -358,7 +401,8 @@ fn color_copies(items: &[Item], clear: impl Fn(usize) -> (bool, bool)) -> Vec<us
     let waters = items
         .iter()
         .filter(|i| matches!(i.what, What::Water { .. }));
-    let most = MAX_COLOR_COPIES + waters.count();
+    let running = matches!(items.first(), Some(i) if matches!(i.what, What::Stream { .. }));
+    let most = MAX_COLOR_COPIES + waters.count() + usize::from(running);
     // A copy left out may be wanted by more of what follows, so leave out
     // more until few enough are left.
     let mut skip = 0;
@@ -383,6 +427,9 @@ enum Draw {
         instances: std::ops::Range<u32>,
     },
     Water(WaterDraw),
+    Stream(StreamDraw),
+    /// Vertices of the frame's ribbons.
+    Ribbon(std::ops::Range<u32>),
 }
 
 /// A frame's pass, ready to record: its draws, each after whether the
@@ -395,6 +442,7 @@ pub(super) struct SeeThroughDraws {
     /// The lighting group with the scene behind.
     lights: wgpu::BindGroup,
     particles: Option<(wgpu::Buffer, Vec<wgpu::BindGroup>, wgpu::RenderPipeline)>,
+    ribbons: Option<(wgpu::Buffer, wgpu::BindGroup, wgpu::RenderPipeline)>,
     reads: SceneReads,
 }
 
@@ -433,6 +481,7 @@ struct Built {
     meshes: HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// By sample count and haze.
     particles: HashMap<(u32, bool), wgpu::RenderPipeline>,
+    ribbons: HashMap<(u32, bool), wgpu::RenderPipeline>,
     /// The depth pass's, by whether the depth buffer is multisampled.
     scene_depth: [(wgpu::BindGroupLayout, wgpu::RenderPipeline); 2],
     near_far: wgpu::Buffer,
@@ -446,6 +495,7 @@ pub(super) struct SeeThrough {
     built: Option<Built>,
     buffers: Option<DrawBuffers>,
     instances: Option<wgpu::Buffer>,
+    ribbons: Option<wgpu::Buffer>,
 }
 
 /// Over what's behind, by a color already times its coverage; an additive
@@ -504,6 +554,7 @@ impl Built {
                 include_str!("../pbr_fragment.wgsl"),
                 &see_through.replace("@group(LIGHTS_GROUP)", "@group(2)"),
                 include_str!("../see_through_particles.wgsl"),
+                include_str!("../ribbon.wgsl"),
             ]
             .concat(),
         );
@@ -591,6 +642,7 @@ impl Built {
             lights_layout,
             meshes: HashMap::new(),
             particles: HashMap::new(),
+            ribbons: HashMap::new(),
             scene_depth,
             near_far: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("weft-scene-depth-near-far"),
@@ -680,6 +732,37 @@ impl Built {
             .clone()
     }
 
+    fn ribbon_pipeline(&mut self, device: &wgpu::Device, pass: MainPass) -> wgpu::RenderPipeline {
+        let (shader, layout) = (&self.shader, &self.particle_layout);
+        self.ribbons
+            .entry((pass.samples, pass.haze))
+            .or_insert_with(|| {
+                build_pipeline(
+                    device,
+                    "weft-ribbon-pipeline",
+                    layout,
+                    shader,
+                    "vs_ribbon",
+                    "fs_ribbon",
+                    &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<RibbonVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &RIBBON_ATTRIBUTES,
+                    })],
+                    HDR_FORMAT,
+                    Some(OVER),
+                    None,
+                    DEPTH_TEST,
+                    pass.samples,
+                    Overrides {
+                        haze: pass.haze,
+                        ..Overrides::default()
+                    },
+                )
+            })
+            .clone()
+    }
+
     /// The copies for a frame of `targets`, kept while its size and what's
     /// read fit.
     fn ensure_copies(&mut self, device: &wgpu::Device, targets: &FrameTargets, reads: SceneReads) {
@@ -751,7 +834,11 @@ impl SeeThrough {
         &mut self,
         (device, queue): (&wgpu::Device, &GpuQueue),
         shared: &SharedResources,
-        (particle_layout, particle_groups): (&wgpu::BindGroupLayout, Vec<wgpu::BindGroup>),
+        (particle_layout, particle_groups, ribbon_group): (
+            &wgpu::BindGroupLayout,
+            Vec<wgpu::BindGroup>,
+            Option<wgpu::BindGroup>,
+        ),
         cache: &DrawableCache,
         (scene, main_pass, wind): (&ExtractedScene, MainPass, WindFrame),
         targets: &FrameTargets,
@@ -781,6 +868,7 @@ impl SeeThrough {
         let has_wind = scene.wind.is_some();
         let mut models = Vec::new();
         let mut instances: Vec<SeeThroughParticle> = Vec::new();
+        let mut strips: Vec<RibbonVertex> = Vec::new();
         let mut draws: Vec<(bool, Draw)> = Vec::new();
         let mut copies = list.copies.iter().peekable();
         for (k, item) in list.items.iter().enumerate() {
@@ -864,6 +952,21 @@ impl SeeThrough {
                         )),
                     }
                 }
+                What::Ribbon { index } => {
+                    let from = strips.len() as u32;
+                    strips.extend(&scene.ribbons[index].vertices);
+                    draws.push((false, Draw::Ribbon(from..strips.len() as u32)));
+                }
+                What::Stream { index } => {
+                    let layout = &built.lights_layout;
+                    let water = built
+                        .water
+                        .get_or_insert_with(|| WaterRenderer::new(device, queue, layout));
+                    let height = targets.size().1;
+                    let draw =
+                        water.prepare_stream((device, queue), scene, index, main_pass, height);
+                    draws.push((copy, Draw::Stream(draw)));
+                }
                 What::Water { index } => {
                     let layout = &built.lights_layout;
                     let water = built
@@ -892,24 +995,28 @@ impl SeeThrough {
             )
         });
         let particles = (!instances.is_empty()).then(|| {
-            let bytes: &[u8] = bytemuck::cast_slice(&instances);
-            let needed = bytes.len() as u64;
-            let buffer = match self.instances.take().filter(|b| b.size() >= needed) {
-                Some(buffer) => buffer,
-                None => device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("weft-see-through-particles"),
-                    size: needed.next_power_of_two().max(4096),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-            };
-            queue.write_buffer(&buffer, 0, bytes);
+            let buffer = vertex_buffer(
+                (device, queue),
+                self.instances.take(),
+                "weft-see-through-particles",
+                bytemuck::cast_slice(&instances),
+            );
             self.instances = Some(buffer.clone());
             (
                 buffer,
                 particle_groups,
                 built.particle_pipeline(device, main_pass),
             )
+        });
+        let ribbons = ribbon_group.filter(|_| !strips.is_empty()).map(|group| {
+            let buffer = vertex_buffer(
+                (device, queue),
+                self.ribbons.take(),
+                "weft-ribbons",
+                bytemuck::cast_slice(&strips),
+            );
+            self.ribbons = Some(buffer.clone());
+            (buffer, group, built.ribbon_pipeline(device, main_pass))
         });
         let copies = built.copies.as_ref().expect("ensured above");
         let color = copies
@@ -921,6 +1028,7 @@ impl SeeThrough {
             view,
             lights: lights(&built.lights_layout, [&color, &copies.depth]),
             particles,
+            ribbons,
             reads: list.reads,
         };
         (draws, stats)
@@ -1009,7 +1117,7 @@ impl SeeThrough {
                 view: &targets.depth_view,
                 depth_ops: stretch
                     .iter()
-                    .any(|(_, d)| matches!(d, Draw::Water(_)))
+                    .any(|(_, d)| matches!(d, Draw::Water(_) | Draw::Stream(_)))
                     .then_some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -1040,6 +1148,20 @@ impl SeeThrough {
                     let water = built.water.as_ref().expect("prepared with it");
                     water.encode(&mut pass, draw, &draws.lights);
                 }
+                Draw::Stream(draw) => {
+                    state = PassState::default();
+                    WaterRenderer::encode_stream(&mut pass, draw, &draws.lights);
+                }
+                Draw::Ribbon(vertices) => {
+                    let (buffer, group, pipeline) =
+                        draws.ribbons.as_ref().expect("uploaded for the ribbons");
+                    state = PassState::default();
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.set_bind_group(2, &draws.lights, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(vertices.clone(), 0..1);
+                }
                 Draw::Particles { batch, instances } => {
                     let (buffer, groups, pipeline) = draws
                         .particles
@@ -1059,6 +1181,27 @@ impl SeeThrough {
 }
 
 /// A particle as the pass draws it.
+/// `kept` with `bytes` in it, or a larger one.
+fn vertex_buffer(
+    (device, queue): (&wgpu::Device, &GpuQueue),
+    kept: Option<wgpu::Buffer>,
+    label: &str,
+    bytes: &[u8],
+) -> wgpu::Buffer {
+    let needed = bytes.len() as u64;
+    let buffer = match kept.filter(|b| b.size() >= needed) {
+        Some(buffer) => buffer,
+        None => device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: needed.next_power_of_two().max(4096),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    };
+    queue.write_buffer(&buffer, 0, bytes);
+    buffer
+}
+
 fn particle(particles: &ExtractedParticles, instance: u32, batch: u32) -> SeeThroughParticle {
     let p = particles.instances[instance as usize];
     let mode = particles.batches[batch as usize].mode;

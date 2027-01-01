@@ -3,10 +3,13 @@
 //! pushed by what moves through the surface, and the drops what falls or
 //! wades in throws up.
 
+use crate::sounds::{WaterSound, WaterSounds};
 use engine_core::scheduler::SystemError;
-use engine_core::{entity_label, Camera, Disturber, DropletBurst, Fluids, Transform, WaterRipples};
+use engine_core::{
+    entity_label, Camera, Disturber, DropletBurst, Fluids, StreamBodies, Transform, WaterRipples,
+};
 use engine_physics::{hull_parts, BodyType, Collider, ColliderShape, PhysicsState, RigidBody};
-use engine_physics::{Water, Waters};
+use engine_physics::{RunningWater, Water, Waters};
 use glam::{IVec2, Vec2, Vec3};
 
 /// How much of the water a thing takes the place of shows at the surface.
@@ -25,6 +28,61 @@ const SMOOTHING: f32 = 0.003;
 const ENTRY_SPEED: f32 = 1.0;
 /// Metres waded from one splash to the next.
 const STRIDE: f32 = 0.7;
+
+/// Standing or running water, as what's in it meets it.
+#[derive(Clone, Copy)]
+enum In<'a> {
+    Volume(&'a Water),
+    Stream(&'a RunningWater),
+}
+
+impl In<'_> {
+    fn entity(&self) -> hecs::Entity {
+        match self {
+            In::Volume(w) => w.entity,
+            In::Stream(s) => s.entity,
+        }
+    }
+
+    /// Its surface's height and its floor's at `(x, z)`, if it's there.
+    fn surface(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        match self {
+            In::Volume(w) => w
+                .surface
+                .covers(x, z)
+                .then(|| (w.surface.at(x, z).height, w.surface.bottom)),
+            In::Stream(s) => s.course.at(x, z).map(|p| (p.height, p.bottom)),
+        }
+    }
+
+    /// Its fluid, and whether it throws drops.
+    fn fluid(&self) -> (&str, bool) {
+        match self {
+            In::Volume(w) => (&w.volume.fluid, w.volume.splashes),
+            In::Stream(s) => (&s.stream.fluid, s.stream.splashes),
+        }
+    }
+}
+
+/// A sound something made meeting the water.
+pub(crate) struct Heard {
+    pub water: hecs::Entity,
+    pub what: WaterSound,
+    pub position: Vec3,
+    /// How loud, 0 to 1.
+    pub loud: f32,
+    /// Metres across what made it, about.
+    pub size: f32,
+    /// A number of its own.
+    pub seed: u64,
+}
+
+/// What [`step`] found out.
+#[derive(Default)]
+pub(crate) struct Met {
+    pub splashes: Vec<Splash>,
+    pub heard: Vec<Heard>,
+}
 
 /// A splash to throw, off what made it.
 pub(crate) struct Splash {
@@ -46,7 +104,8 @@ struct InWater {
     height: f32,
 }
 
-/// Steps every volume's ripples, and returns the splashes made.
+/// Steps every volume's ripples, and returns the splashes made in them and
+/// in the streams, and what's to be heard of them.
 pub(crate) fn step(
     world: &mut hecs::World,
     physics: Option<&PhysicsState>,
@@ -54,11 +113,12 @@ pub(crate) fn step(
     fluids: &Fluids,
     tick: u64,
     dt: f32,
-) -> Result<Vec<Splash>, SystemError> {
-    let mut splashes = Vec::new();
+) -> Result<Met, SystemError> {
+    let mut met = Met::default();
+    let sounds = |world: &hecs::World, e| world.get::<&WaterSounds>(e).is_ok();
     for water in waters.iter() {
         let ripples = &water.volume.ripples;
-        if ripples.strength <= 0.0 && !water.volume.splashes {
+        if ripples.strength <= 0.0 && !water.volume.splashes && !sounds(world, water.entity) {
             continue;
         }
         let cell = ripples.size / ripples.cells as f32;
@@ -69,17 +129,26 @@ pub(crate) fn step(
             .map(|r| (*r).clone())
             .filter(|r| r.cells == ripples.cells && r.cell == cell);
         let bodies = match physics {
-            Some(physics) => in_water(world, physics, waters, water),
+            Some(physics) => in_water(world, physics, waters, In::Volume(water)),
             None => Vec::new(),
         };
         let first = before.is_none();
         let before = before.unwrap_or_else(|| WaterRipples::still(origin, ripples.cells, cell));
         let mut bodies: Vec<InWater> = bodies;
         for body in bodies.iter_mut().filter(|b| b.wades) {
-            legs(body, &before);
+            legs(body, &before.disturbers);
         }
         if !first {
-            splash(&mut bodies, &before, water, fluids, tick, dt, &mut splashes);
+            let water = In::Volume(water);
+            splash(
+                &mut bodies,
+                &before.disturbers,
+                water,
+                fluids,
+                tick,
+                dt,
+                &mut met,
+            );
         }
         let disturbers: Vec<Disturber> = bodies.into_iter().map(|b| b.disturber).collect();
         let after = flow(&before, origin, water, disturbers, first, dt);
@@ -88,7 +157,33 @@ pub(crate) fn step(
             .insert_one(water.entity, after)
             .expect("the volume is in the world");
     }
-    Ok(splashes)
+    for stream in waters.streams() {
+        if !stream.stream.splashes && !sounds(world, stream.entity) {
+            continue;
+        }
+        let before = world
+            .get::<&StreamBodies>(stream.entity)
+            .ok()
+            .map(|b| b.0.clone());
+        let mut bodies = match physics {
+            Some(physics) => in_water(world, physics, waters, In::Stream(stream)),
+            None => Vec::new(),
+        };
+        let first = before.is_none();
+        let before = before.unwrap_or_default();
+        for body in bodies.iter_mut().filter(|b| b.wades) {
+            legs(body, &before);
+        }
+        if !first {
+            let water = In::Stream(stream);
+            splash(&mut bodies, &before, water, fluids, tick, dt, &mut met);
+        }
+        let after: Vec<Disturber> = bodies.into_iter().map(|b| b.disturber).collect();
+        world
+            .insert_one(stream.entity, StreamBodies(after.into()))
+            .expect("the stream is in the world");
+    }
+    Ok(met)
 }
 
 /// Where the square goes: round what it follows, and inside the volume as
@@ -145,7 +240,7 @@ fn in_water(
     world: &hecs::World,
     physics: &PhysicsState,
     waters: &Waters,
-    water: &Water,
+    water: In,
 ) -> Vec<InWater> {
     let mut found: Vec<(hecs::Entity, InWater)> = Vec::new();
     for (entity, (body, collider, transform)) in
@@ -156,13 +251,13 @@ fn in_water(
         }
         let center = transform.position + transform.rotation * collider.offset;
         // Cheap first: most bodies are nowhere near it.
-        if !water.surface.covers(center.x, center.z) {
-            continue;
-        }
-        let Some(here) = waters.at(center.x, center.z) else {
+        let Some((_, floor)) = water.surface(center.x, center.z) else {
             continue;
         };
-        if here.entity != water.entity {
+        let Some(here) = waters.beneath(center.x, center.z, center.y) else {
+            continue;
+        };
+        if here.entity != water.entity() {
             continue;
         }
         let wades = body.body_type == BodyType::KinematicPositionBased;
@@ -198,7 +293,7 @@ fn in_water(
         for (at, r, half) in parts {
             (lowest, highest) = (lowest.min(at.y - half), highest.max(at.y + half));
             radius = radius.max(Vec2::new(at.x - center.x, at.z - center.z).length() + r);
-            let surface = water.surface.at(at.x, at.z).height;
+            let surface = water.surface(at.x, at.z).map_or(here.height, |(h, _)| h);
             let under = (surface - (at.y - half)).clamp(0.0, 2.0 * half);
             // Deep down it hardly moves the surface.
             let over = (surface - (at.y + half)).max(0.0);
@@ -207,7 +302,7 @@ fn in_water(
                 discs.push([at.x, at.z, r, moves]);
             }
         }
-        if discs.is_empty() || lowest < water.surface.bottom - 1.0 {
+        if discs.is_empty() || lowest < floor - 1.0 {
             continue;
         }
         found.push((
@@ -236,9 +331,9 @@ fn in_water(
 /// A walking body parts the water with each leg, and comes down on one and
 /// then the other, which is what sends rings out: a third disc, as deep as
 /// it then is. Standing, they're still.
-fn legs(body: &mut InWater, before: &WaterRipples) {
+fn legs(body: &mut InWater, before: &[Disturber]) {
     let d = &mut body.disturber;
-    let was = before.disturbers.iter().find(|o| o.entity == d.entity);
+    let was = before.iter().find(|o| o.entity == d.entity);
     let center = Vec2::new(d.center.x, d.center.z);
     let moved = was.map_or(Vec2::ZERO, |w| center - Vec2::new(w.center.x, w.center.z));
     d.waded = was.map_or(0.0, |w| w.waded) + moved.length();
@@ -267,22 +362,25 @@ fn legs(body: &mut InWater, before: &WaterRipples) {
 /// The drops what's in the water throws up.
 fn splash(
     bodies: &mut [InWater],
-    before: &WaterRipples,
-    water: &Water,
+    before: &[Disturber],
+    water: In,
     fluids: &Fluids,
     tick: u64,
     dt: f32,
-    splashes: &mut Vec<Splash>,
+    met: &mut Met,
 ) {
-    let thick = fluids
-        .get(&water.volume.fluid)
-        .is_some_and(|f| f.viscosity > 0.5);
+    let (fluid, drops) = water.fluid();
+    let thick = fluids.get(fluid).is_some_and(|f| f.viscosity > 0.5);
+    let Met { splashes, heard } = met;
     for body in bodies {
         let d = &mut body.disturber;
         let entity = hecs::Entity::from_bits(d.entity).expect("it was one");
-        let was = before.disturbers.iter().find(|o| o.entity == d.entity);
+        let was = before.iter().find(|o| o.entity == d.entity);
+        // Its own by when and what, so the sim's stream of numbers doesn't
+        // change with who stands in the water.
+        let seed = tick.wrapping_mul(0x9E37_79B9) ^ d.entity;
         let mut throw = |position: Vec3, direction: Vec3, speed: f32, spread, count: f32, drop| {
-            if !water.volume.splashes || thick {
+            if !drops || thick {
                 return;
             }
             let burst = DropletBurst {
@@ -294,11 +392,9 @@ fn splash(
                 radius: body.radius * 0.8,
                 size: [0.004, drop],
                 lifetime: 2.5,
-                // Its own by when and what, so the sim's stream of numbers
-                // doesn't change with who stands in the water.
-                seed: Some(tick.wrapping_mul(0x9E37_79B9) ^ d.entity),
+                seed: Some(seed),
                 despawn: true,
-                ..DropletBurst::new(&water.volume.fluid)
+                ..DropletBurst::new(fluid)
             };
             splashes.push(Splash {
                 position,
@@ -307,6 +403,14 @@ fn splash(
             });
         };
         let at_surface = Vec3::new(d.center.x, body.height + 0.02, d.center.z);
+        let sound = |what, loud: f32| Heard {
+            water: water.entity(),
+            what,
+            position: at_surface,
+            loud: loud.clamp(0.0, 1.0),
+            size: body.radius * 2.0,
+            seed,
+        };
         let Some(was) = was else {
             let falling = -body.velocity.y;
             if falling > ENTRY_SPEED {
@@ -314,6 +418,11 @@ fn splash(
                 let count = 50.0 * falling * size;
                 let up = (0.9 + falling * 0.45).min(6.0);
                 throw(at_surface, Vec3::Y, up, 42.0, count, 0.02 + 0.02 * size);
+                let what = match body.radius > 0.2 {
+                    true => WaterSound::Splash,
+                    false => WaterSound::Plop,
+                };
+                heard.push(sound(what, falling * (0.1 + 0.3 * size)));
             }
             continue;
         };
@@ -329,6 +438,7 @@ fn splash(
             d.waded -= STRIDE;
             let speed = along.length() / dt;
             if wading && speed > 0.3 {
+                heard.push(sound(WaterSound::Wade, 0.25 + 0.15 * speed));
                 let ahead = along.normalize_or_zero();
                 let ahead = Vec3::new(ahead.x, 0.0, ahead.y);
                 // A shin kicks up more than a waist does.

@@ -105,6 +105,9 @@ pub(super) struct ExtractedScene {
     pub(super) decals: Vec<GpuDecal>,
     /// Bodies of water (ADR-0111), set by `fluids::extract` too.
     pub(super) waters: Vec<super::water::ExtractedWater>,
+    /// Running water (ADR-0113), and strips (ADR-0114): from there too.
+    pub(super) streams: Vec<super::streams::ExtractedStream>,
+    pub(super) ribbons: Vec<super::ribbons::ExtractedRibbon>,
     /// The camera its clusters are cut from.
     pub(super) cluster_view: ClusterView,
     /// The camera's near and far planes, metres.
@@ -996,6 +999,8 @@ fn extract_by_id(
         ambient_occlusion,
         decals: Vec::new(),
         waters: Vec::new(),
+        streams: Vec::new(),
+        ribbons: Vec::new(),
         cluster_view: ClusterView {
             view,
             eye: camera_transform.position,

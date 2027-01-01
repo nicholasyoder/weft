@@ -87,6 +87,63 @@ impl ParticleResources {
         }
     }
 
+    /// The frame and a sprite.
+    fn group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weft-particle-bind-group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    fn write_frame(
+        &self,
+        queue: &GpuQueue,
+        particles: &ExtractedParticles,
+        view_proj: Mat4,
+        lighting: &LightingUniforms,
+    ) {
+        let frame = ParticleFrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            right: particles.right,
+            up: particles.up,
+            haze: lighting.haze,
+            haze_origin: lighting.haze_origin,
+        };
+        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+    }
+
+    /// What ribbons draw with (ADR-0114): the frame, and no sprite.
+    pub(super) fn prepare_plain(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GpuQueue,
+        white_view: &wgpu::TextureView,
+        particles: &ExtractedParticles,
+        view_proj: Mat4,
+        lighting: &LightingUniforms,
+    ) -> wgpu::BindGroup {
+        self.write_frame(queue, particles, view_proj, lighting);
+        if !self.bind_groups.contains(&None) {
+            let group = self.group(device, white_view);
+            self.bind_groups.put(None, group);
+        }
+        self.bind_groups.get(&None).expect("put above").clone()
+    }
+
     /// Uploads this frame's particles (ADR-0039) and returns the instance
     /// buffer plus one `(bind group, instance range)` per emitter, or
     /// `None` when nothing is alive, in which case the main pass draws no
@@ -106,6 +163,7 @@ impl ParticleResources {
         if particles.batches.is_empty() {
             return Ok(None);
         }
+        self.write_frame(queue, particles, view_proj, lighting);
         let mut draws = Vec::with_capacity(particles.batches.len());
         for batch in &particles.batches {
             let texture = &batch.texture;
@@ -121,38 +179,13 @@ impl ParticleResources {
                     )?,
                     None => white_view.clone(),
                 };
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("weft-particle-bind-group"),
-                    layout: &self.bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: self.frame_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                });
+                let bind_group = self.group(device, &view);
                 self.bind_groups.put(texture.clone(), bind_group);
             }
             let bind_group = self.bind_groups.get(texture).unwrap().clone();
             draws.push((bind_group, batch.range.clone()));
         }
 
-        let frame = ParticleFrameUniform {
-            view_proj: view_proj.to_cols_array_2d(),
-            right: particles.right,
-            up: particles.up,
-            haze: lighting.haze,
-            haze_origin: lighting.haze_origin,
-        };
-        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         let bytes: &[u8] = bytemuck::cast_slice(&particles.instances);
         let needed = bytes.len() as u64;
         let too_small = self

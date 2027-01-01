@@ -314,6 +314,17 @@ impl RenderContext {
             &asset_store,
         )?;
 
+        let ribbon_group = (!scene.ribbons.is_empty()).then(|| {
+            self.particles.prepare_plain(
+                device,
+                queue,
+                &self.shared.white_view,
+                &scene.particles,
+                scene.view_proj,
+                &uniforms,
+            )
+        });
+
         // A see-through pass draws every particle, in order with its
         // surfaces; otherwise the main pass does.
         let (particle_draws, see_through) = match see_through {
@@ -326,6 +337,7 @@ impl RenderContext {
                     (
                         &self.particles.bind_group_layout,
                         groups.map(|(group, _)| group).collect(),
+                        ribbon_group,
                     ),
                     cache,
                     (scene, main_pass, wind_frame),

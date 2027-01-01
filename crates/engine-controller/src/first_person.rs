@@ -360,7 +360,7 @@ pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             let along = match carried {
                 Some(motion) => Vec2::new(motion.translation.x, motion.translation.z),
                 None => fp.velocity * dt,
-            };
+            } + water.carried * dt;
             let desired = Vec3::new(along.x, fp.vertical * dt, along.y);
             let result = state
                 .move_character(*entity, desired)

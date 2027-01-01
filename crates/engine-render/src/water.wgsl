@@ -105,6 +105,8 @@ struct WaterShape {
     crest: f32,
     // How steep the ripples are.
     stirred: f32,
+    // How white what falls in makes it.
+    churn: f32,
 };
 
 // What a pixel keeps of a wave it's a good part of.
@@ -126,8 +128,64 @@ fn chop_gust(p: vec2<f32>) -> f32 {
     return 1.0 + 0.55 * g;
 }
 
+// The chop at `p`: its slopes, and those a pixel loses, squared. `more`
+// times as high as it is elsewhere.
+fn chops_at(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, more: f32) -> vec3<f32> {
+    let warp = chop_warp(p);
+    let gust = chop_gust(p) * more;
+    var s = vec3<f32>(0.0);
+    for (var i = 0; i < 12; i++) {
+        let w = water.chops[i];
+        let push = select(warp.x, warp.y, (i & 1) == 1) * (0.6 + 0.07 * f32(i));
+        let steep = length(w.xy) * w.z * gust;
+        let keep = pixel_keeps(w.xy, dx, dy);
+        s -= vec3<f32>(w.xy * (w.z * gust * keep * sin(dot(w.xy, p) + w.w + push)), 0.0);
+        s.z += 0.5 * steep * steep * (1.0 - keep * keep);
+    }
+    return s;
+}
+
+// The flow at `p`, where there's any.
+fn flow_at(p: vec2<f32>) -> vec2<f32> {
+    if (water.flow.w > 0.0) {
+        return water_flow(p);
+    }
+    return vec2<f32>(0.0);
+}
+
+// How white the water is where something falls into it, 0 to 1: most along
+// the foot of the fall, and trailing off down its jet.
+fn churn_at(p: vec2<f32>, goes: vec2<f32>) -> f32 {
+    var churn = 0.0;
+    for (var i = 0; i < i32(water.flow.z); i++) {
+        let m = water.mouths[2 * i];
+        let n = water.mouths[2 * i + 1];
+        let off = p - m.xy;
+        let along = dot(off, m.zw);
+        let across = max(abs(dot(off, vec2<f32>(-m.w, m.z))) - 0.4 * n.y, 0.0);
+        let d = length(vec2<f32>(along * select(1.4, 0.75, along > 0.0), across)) / (0.5 * n.y + 0.4);
+        let trail = 0.62 * smoothstep(0.1, 0.9, length(goes) / max(n.x, 1e-3)) * step(0.0, along);
+        churn = max(churn, n.z * max(exp(-d * d), trail));
+    }
+    return churn;
+}
+
+// Foam's lace at `p`, carried by the flow there.
+fn carried_lace(p: vec2<f32>, pixel: f32) -> f32 {
+    let goes = flow_at(p);
+    if (dot(goes, goes) < 1e-4) {
+        return lace(p, pixel);
+    }
+    var sum = 0.0;
+    for (var i = 0; i < 2; i++) {
+        let phase = flow_phase(i, goes);
+        sum += phase.w * lace(p - phase.xy + phase.z * vec2<f32>(1.9, 7.1), pixel);
+    }
+    return sum;
+}
+
 fn water_shape(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> WaterShape {
-    var s = WaterShape(vec2<f32>(0.0), 0.0, 0.0, 0.0);
+    var s = WaterShape(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
     for (var i = 0; i < 8; i++) {
         let w = water.waves[i];
         let theta = dot(w.xy, p) + w.w;
@@ -138,21 +196,27 @@ fn water_shape(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> WaterShape {
         s.lost += 0.5 * steep * steep * (1.0 - keep * keep);
     }
     s.crest /= max(water.more.y, 1e-4);
-    let warp = chop_warp(p);
-    let gust = chop_gust(p);
-    for (var i = 0; i < 12; i++) {
-        let w = water.chops[i];
-        let push = select(warp.x, warp.y, (i & 1) == 1) * (0.6 + 0.07 * f32(i));
-        let steep = length(w.xy) * w.z * gust;
-        let keep = pixel_keeps(w.xy, dx, dy);
-        s.slope -= w.xy * (w.z * gust * keep * sin(dot(w.xy, p) + w.w + push));
-        s.lost += 0.5 * steep * steep * (1.0 - keep * keep);
+    let goes = flow_at(p);
+    let churn = churn_at(p, goes);
+    if (water.flow.w > 0.0 && dot(goes, goes) > 1e-4) {
+        for (var i = 0; i < 2; i++) {
+            let phase = flow_phase(i, goes);
+            let c = chops_at(p - phase.xy + phase.z * vec2<f32>(3.7, 5.3), dx, dy, 1.0 + 2.2 * churn);
+            // Two half shown add up to less than one shown whole.
+            s.slope += c.xy * sqrt(phase.w);
+            s.lost += c.z * phase.w;
+        }
+    } else {
+        let c = chops_at(p, dx, dy, 1.0);
+        s.slope += c.xy;
+        s.lost += c.z;
     }
     let pixel = max(length(dx), length(dy));
     let near = 1.0 - smoothstep(1.0, 4.0, pixel / max(water.ripples.z, 1e-3));
     let r = ripples_at(p).yz * near;
     s.slope += r;
     s.stirred = length(r);
+    s.churn = churn;
     return s;
 }
 
@@ -496,11 +560,11 @@ fn from_above(in: WaterOutput, shape: WaterShape, pixel: f32) -> vec3<f32> {
     let shore = (1.0 - smoothstep(0.0, max(water.look.x * surge, 1e-4), shallow)) * film;
     let breaking = water.look.y * smoothstep(1.0 - 0.75 * water.look.y, 1.15, shape.crest * 1.25);
     let stirred = 0.55 * smoothstep(0.16, 0.5, shape.stirred);
-    let amount = clamp(max(shore * step(1e-5, water.look.x) * 0.8, max(breaking, stirred)), 0.0, 1.0);
+    let amount = clamp(max(shore * step(1e-5, water.look.x) * 0.8, max(max(breaking, stirred), shape.churn)), 0.0, 1.0);
     var foam = 0.0;
     if (amount > 0.0) {
-        let pattern = lace(world.xz, pixel);
-        foam = 0.85 * smoothstep(1.0 - amount, 1.3 - amount, pattern) * smoothstep(0.0, 0.25, amount);
+        let pattern = carried_lace(world.xz, pixel);
+        foam = mix(0.85, 0.97, shape.churn) * smoothstep(1.0 - amount, 1.3 - amount, pattern) * smoothstep(0.0, 0.25, amount);
     }
 
     var lit: VertexOutput;

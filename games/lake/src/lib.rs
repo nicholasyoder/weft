@@ -1,5 +1,5 @@
 //! The fifth vertical slice: a lake under a hillside, to wade into, float
-//! things on and drop things in. See `ROADMAP.md` next to this crate.
+//! things on and drop things in, and a stream that falls into it. See `ROADMAP.md` next to this crate.
 //!
 //! The binary is the engine's shared CLI over [`game`] (ADR-0029): `lake`
 //! plays, and `lake run|test|inspect|replay|render|mix|import|package|mcp`
@@ -8,19 +8,28 @@
 //! (ADR-0111, ADR-0112).
 
 pub mod stones;
+pub mod underwater;
 
 use std::path::Path;
 
 use engine_cli::registry::{dump, load};
 use engine_cli::Game;
 use engine_scene::{ComponentRegistry, SystemRegistry};
-use stones::{Hoisted, StoneThrower};
+use stones::{Adrift, Hoisted, StoneThrower};
+use underwater::HeardUnder;
 
 /// Engine-cli's base components plus this game's.
 pub fn components() -> ComponentRegistry {
     let mut components = engine_cli::registry::components();
     components.register("Hoisted", load::<Hoisted>, dump::<Hoisted>);
     components.register("StoneThrower", load::<StoneThrower>, dump::<StoneThrower>);
+    components.register("Adrift", load::<Adrift>, dump::<Adrift>);
+    components.register("HeardUnder", load::<HeardUnder>, dump::<HeardUnder>);
+    components.require(
+        "Adrift",
+        &["Transform", "RigidBody", "Collider", "Buoyancy", "Ribbon"],
+    );
+    components.require("HeardUnder", &["AudioSource"]);
     components.require("Hoisted", &["Transform", "RigidBody", "Collider"]);
     components.require("StoneThrower", &["Transform", "FirstPerson"]);
     components
@@ -30,6 +39,7 @@ pub fn components() -> ComponentRegistry {
 pub fn systems() -> SystemRegistry {
     let mut systems = engine_cli::registry::systems();
     systems.register("stones", stones::stones_system);
+    systems.register("underwater", underwater::underwater_system);
     systems
 }
 

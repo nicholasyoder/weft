@@ -940,6 +940,7 @@ dependencies = [
  "glam 0.33.6",
  "hecs",
  "rand",
+ "serde",
 ]
 
 [[package]]
@@ -1804,6 +1805,7 @@ name = "lake"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "engine-audio",
  "engine-cli",
  "engine-controller",
  "engine-core",

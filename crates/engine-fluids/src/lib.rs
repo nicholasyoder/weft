@@ -5,14 +5,19 @@
 //! (ADR-0112).
 
 mod burst;
+mod ribbons;
 mod ripples;
+mod sounds;
+
+pub use ribbons::ribbons_step;
+pub use sounds::WaterSounds;
 
 use std::sync::Arc;
 
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{
-    entity_label, Decal, DropletBurst, FluidEvent, FluidEventQueue, FluidVolume, Fluids, Thrown,
-    Transform,
+    entity_label, AudioSettings, Camera, Decal, DropletBurst, FluidEvent, FluidEventQueue,
+    FluidVolume, Fluids, SoundEventQueue, Stream, Thrown, Transform,
 };
 use engine_physics::{float_bodies, water_time, PhysicsState, Waters};
 use rand::Rng;
@@ -69,7 +74,13 @@ pub fn fluids_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         float_bodies(args.world, physics, &waters, &fluids, args.dt)?;
     }
     let physics = args.resources.get::<PhysicsState>();
-    for splash in ripples::step(args.world, physics, &waters, &fluids, args.tick, args.dt)? {
+    let met = ripples::step(args.world, physics, &waters, &fluids, args.tick, args.dt)?;
+    if !met.heard.is_empty() {
+        let queue = args.resources.get_or_insert_with(SoundEventQueue::default);
+        sounds::play(args.world, met.heard, queue);
+    }
+    muffle(args, &waters);
+    for splash in met.splashes {
         let transform = Transform {
             position: splash.position,
             ..Transform::default()
@@ -104,6 +115,30 @@ pub fn fluids_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         let _ = args.world.despawn(entity);
     }
     Ok(())
+}
+
+/// Seconds sound takes to close over as the listener goes under.
+const GOING_UNDER: f32 = 0.12;
+
+/// Muffles what's heard while the camera is under water (ADR-0115). A scene
+/// without any leaves `AudioSettings::muffled` to whoever sets it.
+fn muffle(args: &mut SystemArgs, waters: &Waters) {
+    if waters.is_empty() {
+        return;
+    }
+    let eye = args
+        .world
+        .query::<(&Camera, &Transform)>()
+        .iter()
+        .min_by_key(|(e, _)| e.to_bits())
+        .map(|(_, (_, t))| t.position);
+    let under = eye.is_some_and(|p| p.is_finite() && waters.over(p).is_some());
+    let settings = args.resources.get_or_insert_with(AudioSettings::default);
+    let step = args.dt / GOING_UNDER;
+    settings.muffled = match under {
+        true => (settings.muffled + step).min(1.0),
+        false => (settings.muffled - step).max(0.0),
+    };
 }
 
 /// Every decal and burst is of a fluid there is, and can be drawn: a
@@ -148,6 +183,15 @@ fn check(world: &hecs::World, fluids: &Fluids) -> Result<(), SystemError> {
             .validate()
             .and_then(|()| transform.map_or(Ok(()), FluidVolume::validate_transform));
         see(entity, "FLUID_INVALID_VOLUME", &volume.fluid, valid);
+    }
+    for (entity, (stream, transform)) in world.query::<(&Stream, Option<&Transform>)>().iter() {
+        let valid = stream
+            .validate()
+            .and_then(|()| transform.map_or(Ok(()), FluidVolume::validate_transform));
+        see(entity, "FLUID_INVALID_STREAM", &stream.fluid, valid);
+    }
+    for (entity, sounds) in world.query::<&WaterSounds>().iter() {
+        see(entity, "FLUID_INVALID_SOUNDS", "water", sounds.validate());
     }
     match bad {
         None => Ok(()),

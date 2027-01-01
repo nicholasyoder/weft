@@ -448,6 +448,9 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
         }
     }
 
+    if let Some(backend) = &mut state.backend {
+        backend.muffle(settings.muffling(), args.dt);
+    }
     if let Some(AudioBackend::Mix(mixdown)) = &mut state.backend {
         mixdown.render(args.dt);
     }

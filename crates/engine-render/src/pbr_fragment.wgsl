@@ -864,6 +864,21 @@ fn wet_by(
     let d = decals[i];
     // What stands in a body of water (ADR-0111): soaked up to it and a
     // ragged band over it, which glistens.
+    if (d.shape.w < -2.5) {
+        // What a stream runs by (ADR-0113): its box lies along it, y out of
+        // its surface, and reaches past its edges.
+        let ragged = decal_noise(position.xz * 1.7 + position.y, 43u) * 0.3
+            + decal_noise(position.xz * 6.0 - position.y * 3.0, 44u) * 0.2;
+        let over = p.y * d.look.x / d.look.y;
+        let damp = (1.0 - smoothstep(0.3, 1.0, over + ragged))
+            * (1.0 - smoothstep(0.72, 1.0, abs(p.x) + ragged * 0.25))
+            * (1.0 - smoothstep(0.85, 1.0, abs(p.z)));
+        (*wet).soak = max((*wet).soak, d.surface.y * damp);
+        (*wet).f0 = mix((*wet).f0, d.film.w, damp);
+        (*s).roughness = min((*s).roughness, mix(1.0, max(d.surface.x, 0.2), damp * 0.85));
+        (*s).n = normalize(mix((*s).n, (*s).geometric_normal, d.look.z * 0.35 * damp));
+        return;
+    }
     if (d.shape.w < -1.5) {
         let ragged = decal_noise(position.xz * 1.7, 41u) * 0.35 + decal_noise(position.xz * 6.0, 42u) * 0.2;
         let over = (position.y - d.look.x) / d.look.y;

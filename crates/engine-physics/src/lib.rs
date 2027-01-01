@@ -13,6 +13,6 @@ pub use ground::{ground_at, Ground};
 pub use queries::{CastShape, RaycastHit, ShapeHit};
 pub use system::{physics_step, physics_sync, PhysicsState};
 pub use water::{
-    float_bodies, hull_parts, water_height_at, water_time, Buoyancy, HullPart, Water, WaterAt,
-    Waters,
+    float_bodies, hull_parts, water_height_at, water_time, Buoyancy, HullPart, RunningWater, Water,
+    WaterAt, Waters,
 };

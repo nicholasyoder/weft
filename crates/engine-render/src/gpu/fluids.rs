@@ -198,13 +198,25 @@ pub(super) fn extract(
     time: f64,
     scene: &mut ExtractedScene,
 ) -> Result<(), RenderError> {
-    let waters = super::water::extract(world, fluids, time);
+    let streams = super::streams::extract(world, fluids, time);
+    let mut streams = streams.map_err(|e| e.naming_entities(world))?;
+    let waters = super::water::extract(world, fluids, &streams, time);
+    streams.retain(|s| s.stream.visible);
     scene.waters = waters.map_err(|e| e.naming_entities(world))?;
+    for stream in &mut streams {
+        let mouth = stream.course.mouth();
+        let into = scene.waters.iter().find(|w| w.mouths.contains(&mouth));
+        stream.runs_into = into.map(|w| w.center.y);
+    }
     let decals = extract_decals(world, fluids);
     let decals = decals.map_err(|e| e.naming_entities(world))?;
     // The water's own first: what's spilt on a wet shore lies over it.
     let bands = scene.waters.iter().filter_map(|w| w.wet_band());
+    let bands = bands.chain(streams.iter().flat_map(|s| s.bands()));
     scene.decals = bands.chain(decals).collect();
+    scene.streams = streams;
+    scene.ribbons = super::ribbons::extract(world, scene.camera_pos, time)
+        .map_err(|e| e.naming_entities(world))?;
     extract_drops(world, fluids, &mut scene.particles).map_err(|e| e.naming_entities(world))
 }
 

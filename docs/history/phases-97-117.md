@@ -1,4 +1,4 @@
-# History: phases 97–116 — Hiker M1 to M4
+# History: phases 97–117 — Hiker M1 to M4
 
 Part of the [build log](README.md).
 
@@ -315,3 +315,20 @@ Part of the [build log](README.md).
 - The hiker, the campsite, the alley and 36 engine fixtures give the same PNG from the build before and this one on an RTX 5000, and all but the alley were also compared, and the same, on lavapipe.
 - RTX 5000, 1280×720: the lake 5.7 ms standing or with `--moving`, 4.7 under water, its water 0.9–1.2. The hiker 10.15 and 15.39 with `--moving`, the alley 3.3, as before.
 - Rings from wading didn't show until strides pulsed at a length the grid carries. Mirrored hills were speckled with sky until a ray that left the frame behind distant ground took that ground.
+
+## Phase 117 — A stream and a waterfall (Fluids Wave 4) — **done; to judge in play** (2027-01-01)
+
+**Goal**: water that runs downhill, carries things over a ledge and is heard, and strips that things leave behind them. The last of the four fluids waves. See [ADR-0113](../decisions/0113-streams-run-down-a-path-and-patterns-are-carried-in-two-phases.md), [ADR-0114](../decisions/0114-ribbons-laid-by-the-tick-in-world-space.md) and [ADR-0115](../decisions/0115-water-heard-and-everything-muffled-under-it.md).
+
+- **Streams** (`engine-types` `stream.rs`; `engine-render` `gpu/streams.rs`, `stream.wgsl`): `Stream`, its falls and wet banks, drawn first in the see-through pass. — **done**
+- **Currents** (`engine-physics` `water.rs`, `engine-controller`): `FluidVolume.current`, streams' ends running on into a lake, bodies and waders carried, `flow` in `engine.water_at`. — **done**
+- **Two-phase patterns** (`water_waves.wgsl`): chop and foam carried by a flow, on lakes and streams. — **done**
+- **Ribbons** (`engine-types` `ribbon.rs`, `engine-fluids` `ribbons.rs`, `engine-render` `gpu/ribbons.rs`): `Ribbon` and the `ribbons` system. — **done**
+- **Sound** (`engine-audio`, `engine-fluids` `sounds.rs`): `[audio]` `muffled`, `WaterSounds`. — **done**
+- **The slice** ([`games/lake`](../../games/lake/ROADMAP.md) M2): the stream, its fall, a path up to it, sounds. — **done**
+
+**Definition of done**:
+- Tests: the shader's `water_flow` run on the GPU against `Mouth::flow` at 600 points, and both phases of a carried pattern over three seconds, to a day in, never jumping; `engine-cli/tests/streams.rs` (a crate over the ledge, frames and dumps the same twice, foam, a ribbon's life, a current, Lua, muffling, a splash in the mix, errors); unit tests in `engine-types`, `engine-physics`, `engine-fluids`, `engine-audio`; `games/lake/tests`.
+- The hiker, the campsite, the alley and the 36 engine fixtures before this phase, still water among them, give the same PNG from the build before and this one on an RTX 5000, and all but the alley were also compared, and the same, on lavapipe.
+- RTX 5000, 1280×720: the lake 7.2 ms at the shore (7.0 with `--moving`), 3.9 close to the fall, 6.3 wading, 6.6 under water. The hiker 10.14 and 15.37 with `--moving`, the alley 3.1–3.6 and the campsite 0.64, as before.
+- A drifting log had a wake until `min_speed` was measured against the water it's in. The stream showed as a grey card through the lake at the fall's foot until it ended at the lake's surface.

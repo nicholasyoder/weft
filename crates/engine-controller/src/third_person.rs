@@ -1430,6 +1430,7 @@ pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
                 }
                 None => tp.wish * dt,
             };
+            let along = along + water.carried * dt;
             let desired = Vec3::new(along.x, tp.vertical * dt, along.y);
             let result = state.move_character(entity, desired).map_err(physics)?;
             tp.velocity = Vec2::new(result.translation.x, result.translation.z) / dt;

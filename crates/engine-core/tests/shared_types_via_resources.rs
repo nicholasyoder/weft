@@ -24,6 +24,7 @@ fn audio_settings_round_trips_through_resources() {
         master: 0.5,
         music: 0.8,
         sfx: 1.0,
+        ..AudioSettings::default()
     });
     assert_eq!(
         resources.get::<AudioSettings>(),
@@ -31,6 +32,7 @@ fn audio_settings_round_trips_through_resources() {
             master: 0.5,
             music: 0.8,
             sfx: 1.0,
+            ..AudioSettings::default()
         })
     );
 }

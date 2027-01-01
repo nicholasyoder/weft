@@ -95,6 +95,10 @@ pub enum RenderError {
     InvalidDecal { entity: String, reason: String },
     #[error("entity {entity} has an invalid FluidVolume: {reason}")]
     InvalidWater { entity: String, reason: String },
+    #[error("entity {entity} has an invalid Stream: {reason}")]
+    InvalidStream { entity: String, reason: String },
+    #[error("entity {entity} has an invalid Ribbon: {reason}")]
+    InvalidRibbon { entity: String, reason: String },
     #[error("entity {entity} names unknown fluid '{fluid}' (there are {})", .available.join(", "))]
     UnknownFluid {
         entity: String,
@@ -233,6 +237,8 @@ impl RenderError {
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidDecal { entity, .. }
             | Self::InvalidWater { entity, .. }
+            | Self::InvalidStream { entity, .. }
+            | Self::InvalidRibbon { entity, .. }
             | Self::UnknownFluid { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
             Self::ShadowBudgetExceeded { casters, .. } => {
@@ -270,6 +276,8 @@ impl RenderError {
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",
             Self::InvalidDecal { .. } => "RENDER_INVALID_DECAL",
             Self::InvalidWater { .. } => "RENDER_INVALID_FLUID_VOLUME",
+            Self::InvalidStream { .. } => "RENDER_INVALID_STREAM",
+            Self::InvalidRibbon { .. } => "RENDER_INVALID_RIBBON",
             Self::UnknownFluid { .. } => "RENDER_UNKNOWN_FLUID",
             Self::TooManyDecals(_) => "RENDER_TOO_MANY_DECALS",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",

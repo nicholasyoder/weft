@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+serde.workspace = true
 engine-core = { path = "../engine-core" }
 engine-physics = { path = "../engine-physics" }
 hecs.workspace = true

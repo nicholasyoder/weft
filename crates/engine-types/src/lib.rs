@@ -18,7 +18,9 @@ pub mod ground;
 pub mod input;
 pub mod joint_palette;
 pub mod mouse;
+pub mod ribbon;
 pub mod scatter;
+pub mod stream;
 pub mod sway;
 pub mod terrain;
 pub mod transform;
@@ -26,7 +28,9 @@ pub mod water;
 
 pub use assets_dir::AssetsDir;
 pub use audio_events::{SoundEvent, SoundEventQueue};
-pub use audio_settings::AudioSettings;
+pub use audio_settings::{
+    AudioSettings, DEFAULT_MUFFLED_CUTOFF, DEFAULT_MUFFLED_VOLUME, MUFFLED_CUTOFFS,
+};
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
 pub use environment_settings::{
     AmbientOcclusion, AmbientOcclusionQuality, EnvironmentSettings, Haze, HazeColor, Wind,
@@ -39,13 +43,21 @@ pub use ground::{GroundAnchor, Grounded, MAX_GROUNDED_FEET};
 pub use input::{Input, KeyCode, MouseButton, SCROLL_PIXELS_PER_LINE};
 pub use joint_palette::JointPalette;
 pub use mouse::MouseDelta;
+pub use ribbon::{
+    Ribbon, RibbonBlend, RibbonFacing, RibbonPattern, RibbonPoint, RibbonSummary, RibbonTrail,
+    MAX_RIBBON_POINTS,
+};
 pub use scatter::{
     Scatter, ScatterPlacement, ScatterSummary, DEFAULT_SCATTER_CELL, MAX_SCATTER_PLACEMENTS,
+};
+pub use stream::{
+    across_speed, falling, mouths_in, Mouth, Station, Stream, StreamCourse, StreamPoint,
+    MAX_MOUTHS, MAX_STREAM_POINTS,
 };
 pub use sway::{Sway, SwayPivot, MAX_SWAY_FREQUENCY, MIN_SWAY_FREQUENCY};
 pub use terrain::{Terrain, TerrainLayer, MAX_TERRAIN_LAYERS};
 pub use transform::Transform;
 pub use water::{
-    Disturber, FluidVolume, Ripples, RipplesSummary, WaterPoint, WaterRipples, WaterSurface, Wave,
-    Waves, CHOP_COUNT, WATER_GRAVITY, WAVE_COUNT,
+    Disturber, FluidVolume, Ripples, RipplesSummary, StreamBodies, WaterPoint, WaterRipples,
+    WaterSurface, Wave, Waves, CHOP_COUNT, WATER_GRAVITY, WAVE_COUNT,
 };

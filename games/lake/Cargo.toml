@@ -12,6 +12,7 @@ name = "lake"
 path = "src/main.rs"
 
 [dependencies]
+engine-audio = { path = "../../crates/engine-audio" }
 engine-core = { path = "../../crates/engine-core" }
 engine-scene = { path = "../../crates/engine-scene" }
 engine-physics = { path = "../../crates/engine-physics" }

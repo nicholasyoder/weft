@@ -39,6 +39,33 @@ struct Voice {
     placement: Option<Placement>,
 }
 
+/// A low-pass over everything (ADR-0115): kira's `Filter`, over again, so
+/// `mix` sounds as `play` does. Simper's state-variable filter, 12 dB an
+/// octave.
+#[derive(Clone, Copy)]
+struct Muffler {
+    /// Hertz and a volume, now and at the end of the next rendered tick.
+    from: (f32, f32),
+    to: (f32, f32),
+    low: [Frame; 2],
+}
+
+impl Muffler {
+    fn pass(&mut self, frame: Frame, t: f32, sample_rate: u32) -> Frame {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let cutoff = f64::from(mix(self.from.0, self.to.0));
+        let share = (cutoff / f64::from(sample_rate)).clamp(0.0001, 0.4999);
+        let g = (std::f64::consts::PI * share).tan();
+        let a1 = 1.0 / (1.0 + g * (g + 2.0));
+        let (a2, a3) = (g * a1, g * g * a1);
+        let v3 = frame - self.low[1];
+        let v1 = self.low[0] * (a1 as f32) + v3 * (a2 as f32);
+        let v2 = self.low[1] + self.low[0] * (a2 as f32) + v3 * (a3 as f32);
+        self.low = [v1 * 2.0 - self.low[0], v2 * 2.0 - self.low[1]];
+        v2 * mix(self.from.1, self.to.1)
+    }
+}
+
 /// A deterministic, device-free mixer — the offline half of the
 /// offscreen/live split `engine render`/`engine play` already established
 /// (ADR-0004/0010), applied to audio (ADR-0016). Voices are summed via
@@ -67,6 +94,7 @@ pub struct Mixdown {
     /// doesn't evenly divide the tick rate (true of this crate's own
     /// golden-WAV fixture, 8000Hz @ 60Hz).
     frame_accum: f64,
+    muffler: Option<Muffler>,
 }
 
 impl Mixdown {
@@ -77,6 +105,7 @@ impl Mixdown {
             voices: Vec::new(),
             next_voice_id: 0,
             frame_accum: 0.0,
+            muffler: None,
         }
     }
 
@@ -172,6 +201,28 @@ impl Mixdown {
         }
     }
 
+    /// Muffles everything by the end of the next rendered tick (ADR-0115):
+    /// a low-pass's cutoff in hertz, and a volume. `None` opens it up
+    /// again, and then samples are exactly what the voices add up to.
+    pub fn muffle(&mut self, by: Option<(f32, f32)>) {
+        const OPEN: (f32, f32) = (20_000.0, 1.0);
+        match (&mut self.muffler, by) {
+            (Some(m), by) => m.to = by.unwrap_or(OPEN),
+            (None, None) => {}
+            (None, Some(to)) => {
+                self.muffler = Some(Muffler {
+                    from: OPEN,
+                    to,
+                    low: [Frame::ZERO; 2],
+                });
+            }
+        }
+        // Open since the last tick.
+        if by.is_none() && self.muffler.is_some_and(|m| m.from == OPEN) {
+            self.muffler = None;
+        }
+    }
+
     /// Whether voice `id` is still sounding: `false` once a one-shot has
     /// run out or the voice was stopped.
     pub fn is_playing(&self, id: u64) -> bool {
@@ -234,12 +285,18 @@ impl Mixdown {
                     true
                 }
             });
+            if let Some(muffler) = &mut self.muffler {
+                mixed = muffler.pass(mixed, t, self.sample_rate);
+            }
             self.samples.push(Frame::new(
                 mixed.left.clamp(-1.0, 1.0),
                 mixed.right.clamp(-1.0, 1.0),
             ));
         }
         if frame_count > 0 {
+            if let Some(muffler) = &mut self.muffler {
+                muffler.from = muffler.to;
+            }
             for voice in &mut self.voices {
                 voice.volume_from = voice.volume;
                 if let Some(p) = voice.placement.as_mut() {
@@ -479,5 +536,61 @@ mod tests {
             mix.render(1.0 / 60.0);
         }
         assert_eq!(mix.samples().len(), 80000);
+    }
+
+    /// How loud a tone at `hz` comes out, held muffled by `by`.
+    fn loudness(hz: f32, by: Option<(f32, f32)>) -> f32 {
+        let rate = 44_100;
+        let tone: Vec<Frame> = (0..rate)
+            .map(|i| Frame::from_mono((i as f32 * hz * std::f32::consts::TAU / rate as f32).sin()))
+            .collect();
+        let mut mix = Mixdown::new(rate);
+        mix.play(tone.into(), rate, 0.5, true);
+        for _ in 0..30 {
+            mix.muffle(by);
+            mix.render(1.0 / 60.0);
+        }
+        let late = &mix.samples()[10_000..20_000];
+        (late.iter().map(|f| f.left * f.left).sum::<f32>() / late.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn muffled_it_keeps_the_low_and_loses_the_high() {
+        let by = Some((480.0, 1.0));
+        let (low, high) = (loudness(100.0, by), loudness(4000.0, by));
+        let plain = loudness(4000.0, None);
+        assert!((plain - 0.3535).abs() < 1e-3, "{plain}");
+        assert!(low > 0.3, "{low}");
+        // 12 dB an octave, three octaves up.
+        assert!(high < plain * 0.03, "{high}");
+        assert!((loudness(100.0, Some((480.0, 0.5))) / low - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn opened_up_again_it_is_exactly_what_it_was() {
+        let run = |under: std::ops::Range<u32>| {
+            let mut mix = Mixdown::new(8000);
+            let noise: Vec<Frame> = (0..997)
+                .map(|i| Frame::from_mono(((i * 7919) % 997) as f32 / 997.0 - 0.5))
+                .collect();
+            mix.play(noise.into(), 8000, 0.7, true);
+            for tick in 0..60 {
+                mix.muffle(under.contains(&tick).then_some((500.0, 0.6)));
+                mix.render(1.0 / 60.0);
+            }
+            mix.samples().to_vec()
+        };
+        let (dry, dipped) = (run(0..0), run(20..30));
+        assert_eq!(dry[..2600], dipped[..2600]);
+        assert_ne!(dry[3000..3500], dipped[3000..3500]);
+        // Two ticks after: one comes back up, and then nothing's left of it.
+        assert_eq!(dry[4300..], dipped[4300..]);
+        // No click where it closes and opens.
+        let jump = |s: &[Frame]| {
+            s.windows(2)
+                .map(|w| (w[1].left - w[0].left).abs())
+                .fold(0.0_f32, f32::max)
+        };
+        assert!(jump(&dipped) <= jump(&dry) * 1.05);
     }
 }

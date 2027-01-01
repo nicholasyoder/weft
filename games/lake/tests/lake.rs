@@ -1,7 +1,8 @@
 //! The lake, headless: it loads from what's committed, what should float
 //! does, the hoist's boulder sinks and is hung up again, stones are thrown
-//! and the first ones go, walking in goes under, and a run is the same
-//! twice.
+//! and the first ones go, walking in goes under, the stream carries logs over
+//! its ledge and they're brought back, the path goes up to it, and a run is
+//! the same twice.
 
 use engine_cli::ops::{InspectRequest, Response, TestRequest};
 use serde_json::Value;
@@ -94,4 +95,56 @@ fn a_run_is_the_same_twice() {
         ..Default::default()
     };
     lake::game().test_op(request).unwrap();
+}
+
+#[test]
+fn the_stream_carries_things_over_the_fall_and_they_come_back() {
+    let start = height(&inspect(1, None), "drift_log_0");
+    assert!(start > 8.0, "{start}");
+    let over = inspect(420, None);
+    assert!(height(&over, "drift_log_0") < 0.6, "over the ledge");
+    assert!(height(&over, "drift_barrel") > 10.0, "still on its way");
+    // Its time up (made short here), it's at the spring again.
+    let scene = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/lake.toml");
+    let kit = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/kit.toml");
+    let text = std::fs::read_to_string(scene).unwrap();
+    let text = text
+        .replace("\"kit.toml\"", &format!("{kit:?}"))
+        .replace("every = 80.0", "every = 7.5");
+    let path = std::env::temp_dir().join(format!("lake-back-{}.toml", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    let request = InspectRequest {
+        scene: Some(path),
+        ticks: Some(460),
+        ..Default::default()
+    };
+    let back = lake::game().inspect_op(request).unwrap().into_json();
+    assert!(height(&back, "drift_log_0") > 13.5);
+}
+
+#[test]
+fn the_path_goes_up_to_the_stream() {
+    let request = InspectRequest {
+        recording: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/recordings/climb.toml").into()),
+        ..Default::default()
+    };
+    let dump = lake::game().inspect_op(request).unwrap().into_json();
+    assert!(height(&dump, "player") > 11.0);
+}
+
+#[test]
+fn the_deep_is_heard_only_under_water() {
+    let volume = |ticks: u64| {
+        let request = InspectRequest {
+            recording: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/recordings/wade.toml").into()),
+            ticks: Some(ticks),
+            ..Default::default()
+        };
+        let dump = lake::game().inspect_op(request).unwrap().into_json();
+        named(&dump, "deep_sound").unwrap()["AudioSource"]["volume"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(volume(300), 0.0);
+    assert!(volume(900) > 0.8);
 }

@@ -40,6 +40,37 @@ pub(crate) struct AudioMeta {
     pub music: f32,
     #[serde(default = "default_volume")]
     pub sfx: f32,
+    /// ADR-0115.
+    #[serde(default, deserialize_with = "share")]
+    pub muffled: f32,
+    #[serde(default = "default_muffled_cutoff", deserialize_with = "cutoff")]
+    pub muffled_cutoff: f32,
+    #[serde(default = "default_muffled_volume", deserialize_with = "share")]
+    pub muffled_volume: f32,
+}
+
+fn default_muffled_cutoff() -> f32 {
+    engine_core::DEFAULT_MUFFLED_CUTOFF
+}
+fn default_muffled_volume() -> f32 {
+    engine_core::DEFAULT_MUFFLED_VOLUME
+}
+
+fn within<'de, D: serde::Deserializer<'de>>(d: D, [lo, hi]: [f32; 2]) -> Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    match v.is_finite() && (lo..=hi).contains(&v) {
+        true => Ok(v),
+        false => Err(serde::de::Error::custom(format!(
+            "[audio] muffled and muffled_volume must be from 0 to 1, and muffled_cutoff from 20 \
+             to 20000 (got {v}, for one from {lo} to {hi})"
+        ))),
+    }
+}
+fn share<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    within(d, [0.0, 1.0])
+}
+fn cutoff<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    within(d, engine_core::MUFFLED_CUTOFFS)
 }
 
 impl Default for AudioMeta {
@@ -48,6 +79,9 @@ impl Default for AudioMeta {
             master: default_volume(),
             music: default_volume(),
             sfx: default_volume(),
+            muffled: 0.0,
+            muffled_cutoff: default_muffled_cutoff(),
+            muffled_volume: default_muffled_volume(),
         }
     }
 }

@@ -18,6 +18,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -71,9 +72,15 @@ SIZE = 190.0
 SAMPLES = 609
 LOW, HIGH = -8.0, 40.0
 DEEPEST = 5.5
-# Where the stream will come down the hill (Fluids Wave 4), and the ledge
-# it will fall over.
-LEDGE_Z = -66.0
+# Where the stream comes down the hill, and the ledge it falls over into the
+# lake.
+SPRING_Z, LEDGE_Z = -76.0, -34.0
+# The height of its water at places along it, from the spring to the ledge:
+# pools, and rapids between them.
+REACHES = np.array([
+    (-76.0, 14.6), (-66.0, 14.2), (-63.8, 12.8), (-55.5, 12.4), (-53.0, 10.7),
+    (-45.0, 10.3), (-43.0, 9.1), (-36.0, 8.75), (-34.0, 8.55),
+])
 
 BROAD = tile_noise(256, 1, 1.9, high=20)
 FINE = tile_noise(256, 2, 1.3, low=4, high=60)
@@ -94,6 +101,23 @@ def shore_distance(x, z):
     return np.hypot(x, z) - radius
 
 
+def stream_y(z):
+    """The height of the stream's water."""
+    return np.interp(z, REACHES[:, 0], REACHES[:, 1])
+
+
+def stream_width(z):
+    """Metres across it: narrower down its rapids."""
+    fall = np.abs(stream_y(z + 0.6) - stream_y(z - 0.6)) / 1.2
+    return 4.0 - 1.1 * smoothstep(0.1, 0.5, fall) + 0.5 * np.sin(z * 0.4)
+
+
+def cliff_z(x, z):
+    """The line of the cliff the stream falls off: a horseshoe."""
+    off = np.minimum(np.abs(x - stream_x(LEDGE_Z)), 13.0)
+    return LEDGE_Z + 0.022 * off**2 + 0.5 * sample(FINE, x + 9, x * 0 + 3.0, 40.0) * smoothstep(1.0, 4.0, off)
+
+
 def height(x, z):
     d = shore_distance(x, z) + 0.9 * sample(BROAD, x, z, 60.0)
     south = smoothstep(0.1, 0.9, z / np.maximum(np.hypot(x, z), 1e-3))
@@ -109,14 +133,69 @@ def height(x, z):
     rough = sample(BROAD, x + 31, z + 7, 110.0) * 2.2 * smoothstep(3, 40, far)
     rough = rough + sample(FINE, x, z, 40.0) * (0.05 + 0.3 * smoothstep(4, 40, far))
     h = np.where(d < 0, under + 0.05 * sample(FINE, x, z, 40.0), bank + rise + rough)
-    # The stream's bed, and the ledge across it.
+
+    # The stream's bed and its banks, cut into the hill where that's higher
+    # and built up over the lake where it isn't, out to the cliff.
     off = np.abs(x - stream_x(z))
-    course = smoothstep(-24.0, -30.0, z)
-    near = np.exp(-((off / 3.2) ** 2)) * course
-    wide = np.exp(-((off / 11.0) ** 2)) * course
-    h = h + 5.0 * wide * smoothstep(LEDGE_Z + 1.2, LEDGE_Z - 1.2, z) - 2.2 * wide * course
-    h = np.maximum(h - 1.1 * near, np.minimum(h, 0.12))
-    return h
+    half = stream_width(z) * 0.5
+    past = np.maximum(off - half, 0.0)
+    banks = np.where(
+        off < half, -0.62 * (1 - np.minimum(off / half, 1.0) ** 2) ** 0.7,
+        0.5 * smoothstep(0, 1.3, past) + 0.30 * np.maximum(past - 1.3, 0.0),
+    )
+    stones = 0.10 * sample(FINE, x * 3, z * 3, 40.0)
+    valley = stream_y(z) + banks + stones
+    built = np.exp(-((np.maximum(off - 8.0, 0.0) / 6.0) ** 2))
+    hill = np.where(h > valley, valley + np.maximum(h - valley, 0) * smoothstep(half + 1.0, half + 14.0, off),
+                    h + (valley - h) * built)
+    line = cliff_z(x, z)
+    on_hill = smoothstep(line + 0.45, line - 0.35, z) * smoothstep(SPRING_Z - 5.0, SPRING_Z + 1.0, z)
+    # The pool under the fall, and the way out of it to the lake.
+    px = stream_x(LEDGE_Z)
+    reach = np.hypot((x - px) / 1.3, z + 30.5)
+    bowl = -2.5 + 0.11 * reach**2
+    out_of_it = -1.5 + 0.05 * (x - px) ** 2 + 4.0 * smoothstep(-16.0, -12.0, z)
+    near = smoothstep(-44.0, -36.0, z) * smoothstep(-10.0, -14.0, z)
+    shore = np.where(near > 0, np.minimum(h, np.minimum(bowl, out_of_it) + 9.0 * (1 - near)), h)
+    h = shore + (hill - shore) * on_hill
+    off, along = path_at(x, z)
+    return h + (along - h) * smoothstep(5.5, 1.0, off)
+
+
+# The footpath from the east shore up to the stream: (x, z, height).
+PATH = np.array([
+    (35.0, -20.0, 1.3), (33.5, -27.0, 2.1), (30.0, -35.0, 4.3), (25.5, -42.0, 6.9),
+    (19.5, -46.5, 9.4), (13.0, -46.0, 10.7),
+])
+
+
+def path_at(x, z):
+    """How far the path is, and how high it is there."""
+    near, high = np.full(np.shape(x), 1e3), np.zeros(np.shape(x))
+    for (x0, z0, y0), (x1, z1, y1) in zip(PATH, PATH[1:]):
+        dx, dz = x1 - x0, z1 - z0
+        t = np.clip(((x - x0) * dx + (z - z0) * dz) / (dx * dx + dz * dz), 0, 1)
+        d = np.hypot(x - x0 - t * dx, z - z0 - t * dz)
+        high = np.where(d < near, y0 + t * (y1 - y0), high)
+        near = np.minimum(near, d)
+    return near, high
+
+
+def stream_path():
+    """`[x, y, z, width]` down the stream and off the ledge."""
+    z = np.concatenate([np.arange(SPRING_Z + 0.6, LEDGE_Z - 0.4, 1.1), [LEDGE_Z - 0.25]])
+    points = [(float(stream_x(a)), float(stream_y(a)), float(a), float(stream_width(a)) + 0.5) for a in z]
+    (x0, y0, z0, w0), (x1, y1, z1, _) = points[-1], points[-2]
+    way = np.array([x0 - x1, z0 - z1])
+    way /= np.hypot(*way)
+    # As anything thrown off it at two metres a second falls.
+    t = 0.14
+    while (y := y0 - 0.25 * t - 4.905 * t * t) > -0.5:
+        points.append((x0 + way[0] * 2.1 * t, y, z0 + way[1] * 2.1 * t, w0 - 0.2 * min(t, 0.5)))
+        t += 0.14
+    x, _, z, w = points[-1]
+    points.append((x + way[0] * 0.25, -0.6, z + way[1] * 0.25, w))
+    return points
 
 
 def slope_at(x, z, e=0.5):
@@ -393,6 +472,70 @@ def rock_mesh(seed, squash):
             normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
             uv = np.stack([q[..., a] * -side, q[..., b]], -1) * 0.9 + axis * 0.31
             mesh.grid("rock", q, uv, normal)
+    return mesh
+
+
+CLIFF_REACH = 15.0
+
+
+def broken(u, v, seed, wide, tall):
+    """Rock broken into blocks about `wide` by `tall`: how far each point of
+    its face stands out, -1 to 1, and how near it is to a crack, 0 to 1."""
+    shape = u.shape
+    # Every other course of them set along by half, and none of it straight.
+    bend = sample(BROAD, u * 4 + seed, v * 4, 60.0), sample(BROAD, v * 4, u * 4 + seed, 60.0)
+    u, v = u + 0.55 * wide * bend[0], v + 0.55 * tall * bend[1]
+    u, v = (u / wide).ravel(), (v / tall).ravel()
+    r = rng(seed)
+    offs = r.random((64, 64, 5))
+    i, j = np.floor(u).astype(int), np.floor(v).astype(int)
+    near = np.full(len(u), 9.0)
+    second = near.copy()
+    out = np.zeros(len(u))
+    for a in range(-1, 2):
+        for b in range(-1, 2):
+            o = offs[(j + b) % 64, (i + a) % 64]
+            du, dv = u - (i + a + 1.1 * o[:, 0]), v - (j + b + 1.1 * o[:, 1])
+            d = np.hypot(du, dv)
+            stands = o[:, 2] * 2 - 1 + du * (o[:, 3] - 0.5) * 1.3 + dv * (o[:, 4] - 0.5) * 1.3
+            second = np.where(d < near, near, np.minimum(second, d))
+            out = np.where(d < near, stands, out)
+            near = np.minimum(d, near)
+    return out.reshape(shape), np.exp(-(second - near) / 0.07).reshape(shape)
+
+
+def cliff_mesh():
+    """The cliff's face, standing just out from the ground's own, in the
+    world's space: from over its edge down into the lake."""
+    middle = float(stream_x(LEDGE_Z))
+    x = middle + np.linspace(-CLIFF_REACH, CLIFF_REACH, 169)
+    edge = cliff_z(x, x)
+    along = np.concatenate([[0], np.cumsum(np.hypot(np.diff(x), np.diff(edge)))])
+    top = height(x, edge - 1.1)
+    down = np.linspace(0, 1, 58)[:, None]
+    low = -3.0
+    y = top + (low - top) * down
+    u = np.broadcast_to(along, y.shape)
+    big, crack = broken(u + 0.25 * y, y, 320, 2.3, 1.5)
+    small, chip = broken(u - 0.2 * y, y + 0.15 * u, 321, 0.85, 0.6)
+    ends = smoothstep(CLIFF_REACH, CLIFF_REACH - 4.0, np.abs(x - middle))
+    # Cleared for the water to fall past, and stepped out toward its foot.
+    fall = np.exp(-(((x - middle) / 2.6) ** 4))
+    out = 0.42 + 0.30 * big + 0.10 * small - 0.20 * crack - 0.06 * chip
+    out = out + (top - y) * 0.13 * (1 - 0.5 * fall) - 0.25 * fall * (1 - down)
+    z = edge + 0.35 + out * (0.35 + 0.65 * ends)
+    p = np.stack([np.broadcast_to(x, y.shape), y + 0.10 * big * (1 - down), z], -1)
+    # Over the edge and back into the ground.
+    back = []
+    for far, sink in ((1.7, -0.5), (1.0, 0.0), (0.3, 0.06)):
+        back.append(np.stack([x, height(x, edge - far) * 0 + top + sink + 0.05 * big[0], edge - far + 0.35], -1))
+    p = np.concatenate([np.stack(back), p])
+    dv, du = np.gradient(p, axis=0), np.gradient(p, axis=1)
+    normal = np.cross(dv, du)
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    run = np.concatenate([np.zeros((1, p.shape[1])), np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=-1), axis=0)])
+    mesh = Mesh()
+    mesh.grid("rock", p, np.stack([np.broadcast_to(along, run.shape), run], -1) * 0.42, normal)
     return mesh
 
 
@@ -715,7 +858,7 @@ def write_glb(path, name, mesh, materials):
 # ---------------------------------------------------------------- sky
 
 # Toward the sun; the scene's light comes from there.
-SUN = np.array([-0.70, 0.50, -0.42])
+SUN = np.array([-0.70, 0.50, 0.40])
 
 
 def write_sky(path, w=1024, h=512):
@@ -778,6 +921,121 @@ def write_sky(path, w=1024, h=512):
     path.write_bytes(bytes(out))
 
 
+# ---------------------------------------------------------------- sound
+
+RATE = 24000
+
+
+def hiss(seconds, seed, shape):
+    """Noise that loops without a seam, its spectrum `shape(hertz)`."""
+    n = int(seconds * RATE)
+    spectrum = np.fft.rfft(rng(seed).standard_normal(n))
+    out = np.fft.irfft(spectrum * shape(np.fft.rfftfreq(n, 1 / RATE)), n)
+    return out / out.std()
+
+
+def band(low, high, slope=0.5):
+    """Falling by `slope` in frequency between `low` and `high`."""
+    return lambda f: np.maximum(f, 1.0) ** -slope * smoothstep(low * 0.5, low, f) * smoothstep(high * 1.8, high, f)
+
+
+def bubbles(out, seed, count, pitch, loud, length=0.05, until=None):
+    """Adds drops' rings: each a tone that rises as its bubble closes."""
+    r, n = rng(seed), len(out)
+    for _ in range(count):
+        at = int(r.random() ** (1.0 if until is None else 1.7) * (until or n / RATE) * RATE)
+        f = pitch[0] * (pitch[1] / pitch[0]) ** r.random()
+        long = length * (600 / f) ** 0.5 * (0.6 + r.random())
+        t = np.arange(int(long * 6 * RATE)) / RATE
+        ring = np.sin(2 * math.pi * f * (t + 0.35 * t * t / long)) * np.exp(-t / long)
+        ring *= np.minimum(t / 0.002, 1.0) * loud * (0.3 + 0.7 * r.random())
+        where = (at + np.arange(len(t)))
+        if until is None:
+            np.add.at(out, where % n, ring)
+        else:
+            keep = where < n
+            out[where[keep]] += ring[keep]
+    return out
+
+
+def slow(seconds, seed, cycles):
+    """A slow swell that loops, about 1."""
+    n = int(seconds * RATE)
+    t = np.arange(n) / n * 2 * math.pi
+    r = rng(seed)
+    return 1 + sum(np.sin(t * c + r.random() * 6.28) for c in cycles) / len(cycles) * 0.5
+
+
+def sound_roar():
+    low = hiss(8, 400, band(45, 420, 0.9)) * slow(8, 401, (2, 5, 7))
+    mid = hiss(8, 402, band(300, 2600, 0.7)) * slow(8, 403, (3, 8, 13))
+    high = hiss(8, 404, band(2200, 9000, 0.4)) * slow(8, 405, (4, 11, 17))
+    return low * 0.55 + mid * 0.5 + high * 0.16
+
+
+def sound_babble():
+    out = hiss(9, 410, band(350, 3200, 0.9)) * slow(9, 411, (3, 7, 10)) * 0.30
+    bubbles(out, 412, 420, (330, 1500), 0.55)
+    return bubbles(out, 413, 300, (900, 3200), 0.25, 0.03)
+
+
+def sound_shore():
+    """A breeze over the lake, and it lapping at the stones."""
+    out = hiss(16, 420, band(120, 900, 1.2)) * slow(16, 421, (1, 2, 3)) * 0.35
+    t = np.arange(len(out)) / RATE
+    for k, at in enumerate((0.8, 3.1, 5.0, 7.6, 9.9, 12.4, 14.3)):
+        lap = np.exp(-(((t - at + 8) % 16 - 8) / (0.35 + 0.05 * k)) ** 2)
+        out += hiss(16, 430 + k, band(400, 2600, 0.8)) * lap * 0.45
+    return bubbles(out, 440, 60, (500, 1700), 0.25)
+
+
+def sound_deep():
+    """What's heard with one's head under: a dull hum and passing air."""
+    out = hiss(10, 450, band(30, 190, 1.0)) * slow(10, 451, (1, 3, 4)) * 0.8
+    return bubbles(out, 452, 70, (160, 620), 0.5, 0.09)
+
+
+def tail(seconds, decay, attack=0.004):
+    t = np.arange(int(seconds * RATE)) / RATE
+    return np.minimum(t / attack, 1.0) * np.exp(-t / decay) * smoothstep(seconds, seconds * 0.8, t)
+
+
+def sound_splash(k):
+    """Something heavy: a slap, the hollow closing, and the drops after."""
+    out = hiss(1.6, 460 + k, band(90, 700, 0.9)) * tail(1.6, 0.16) * 0.9
+    out += hiss(1.6, 465 + k, band(600, 7000, 0.45)) * tail(1.6, 0.30, 0.02) * 0.7
+    bubbles(out, 470 + k, 26, (140, 420), 1.1, 0.07, until=0.5)
+    return bubbles(out, 475 + k, 90, (700, 3000), 0.35, 0.03, until=1.3)
+
+
+def sound_plop(k):
+    """A stone: a tick, and the one big bubble it shuts behind it."""
+    t = np.arange(int(0.7 * RATE)) / RATE
+    f = (230, 275, 205)[k]
+    after = np.maximum(t - 0.045, 0)
+    ring = np.sin(2 * math.pi * f * (after + 2.6 * after**2)) * np.exp(-after / 0.075) * (t > 0.045)
+    out = ring * 1.8 + hiss(0.7, 480 + k, band(500, 6000, 0.5)) * tail(0.7, 0.05) * 0.7
+    return bubbles(out, 485 + k, 16, (700, 2400), 0.4, 0.03, until=0.45)
+
+
+def sound_wade(k):
+    """A leg pushed through it."""
+    t = np.arange(int(0.75 * RATE)) / RATE
+    push = np.exp(-(((t - 0.20) / 0.13) ** 2))
+    out = hiss(0.75, 490 + k, band(260, 3000, 0.8)) * push * 0.9
+    out += hiss(0.75, 495 + k, band(1500, 7000, 0.4)) * np.exp(-(((t - 0.27) / 0.16) ** 2)) * 0.25
+    return bubbles(out, 500 + k, 26, (350, 1700), 0.5, 0.035, until=0.6) * smoothstep(0.75, 0.6, t)
+
+
+def write_wav(path, samples, peak):
+    samples = samples / np.abs(samples).max() * peak
+    with wave.open(str(path), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(RATE)
+        f.writeframes(np.round(samples * 32767).astype("<i2").tobytes())
+
+
 # ---------------------------------------------------------------- placing
 
 
@@ -807,6 +1065,66 @@ def pier_start():
     z = np.arange(20.0, 60.0, 0.05)
     land = height(np.full_like(z, PIER_X), z)
     return float(z[np.argmax(land > PIER["deck"] - 0.05)]) + 0.4
+
+
+def gully_rocks():
+    """The `gully` prefab: boulders on the stream's banks and round the
+    pool under its fall, each a fixed body, and the cliff's colliders."""
+    r = rng(310)
+    placed = []
+
+    def put(kind, x, y, z, size, tilt):
+        turn = r.random() * math.pi
+        a, b = math.cos(turn / 2), math.sin(turn / 2)
+        c, s = math.cos(tilt / 2), math.sin(tilt / 2)
+        box = (0.38, 0.32, 0.34) if kind == "boulder" else (0.46, 0.19, 0.36)
+        half = ", ".join(f"{v * size:.3f}" for v in box)
+        placed.append(
+            f'[[prefab.gully.part]]\nname = "rock_{len(placed)}"\nprefab = "{kind}"\n'
+            f"components.Transform = {{ position = [{x:.2f}, {y:.2f}, {z:.2f}], "
+            f"rotation = [{s * a:.4f}, {c * b:.4f}, {-s * b:.4f}, {c * a:.4f}], scale = [{size:.2f}, {size:.2f}, {size:.2f}] }}\n"
+            f'components.RigidBody = {{ body_type = "fixed" }}\n'
+            f'components.Collider = {{ shape = {{ kind = "box", half_extents = [{half}] }} }}\n'
+        )
+
+    ground = lambda x, z: float(height(np.array(x), np.array(z)))  # noqa: E731
+    # Along the banks: more by the rapids.
+    z = SPRING_Z - 1.0
+    while z < LEDGE_Z - 1.5:
+        rapids = float(smoothstep(0.1, 0.5, abs(stream_y(z + 1) - stream_y(z - 1)) / 2))
+        for side in (-1, 1):
+            if r.random() < 0.45 + 0.5 * rapids:
+                size = 0.6 + 1.5 * r.random() ** 2
+                x = float(stream_x(z)) + side * (float(stream_width(z)) / 2 + 0.25 * size + 0.9 * r.random())
+                put("slab" if r.random() < 0.4 else "boulder", x, ground(x, z) + 0.05 * size, z, size, 0.3 * r.random())
+        z += 0.9 + 0.9 * r.random()
+    # Where it comes out of the hill.
+    for k in range(7):
+        a = k / 6 * 2 - 1
+        x = float(stream_x(SPRING_Z)) + a * 3.2
+        z = SPRING_Z - 0.6 + 1.5 * a * a
+        put("boulder", x, float(stream_y(SPRING_Z)) + 0.5 * (1 - a * a), z, 1.8 + 0.9 * r.random(), 0.4 * r.random())
+    # What stands in the way of walking into the cliff's face, which stands
+    # out from the ground's.
+    middle = float(stream_x(LEDGE_Z))
+    for k in range(10):
+        x0, x1 = (middle - CLIFF_REACH + 3.0 * (k + a) for a in (0, 1))
+        z0, z1 = (float(cliff_z(np.array(x), np.array(0.0))) for x in (x0, x1))
+        turn = math.atan2(-(z1 - z0), x1 - x0)
+        lip = float(stream_y(LEDGE_Z)) - 1.0
+        placed.append(
+            f'[[prefab.gully.part]]\nname = "cliff_{k}"\n'
+            f"components.Transform = {{ position = [{(x0 + x1) / 2:.2f}, {lip / 2 - 1.5:.2f}, {(z0 + z1) / 2 + 0.2:.2f}], "
+            f"rotation = [0.0, {math.sin(turn / 2):.4f}, 0.0, {math.cos(turn / 2):.4f}] }}\n"
+            f'components.RigidBody = {{ body_type = "fixed" }}\n'
+            f'components.Collider = {{ shape = {{ kind = "box", half_extents = [1.6, {lip / 2 + 1.5:.2f}, 0.6] }} }}\n'
+        )
+    # Stones round the pool, for the spray to wet.
+    for x, z, size in ((-5.2, -29.6, 2.0), (-3.9, -27.0, 1.5), (4.9, -29.2, 2.3), (4.4, -26.2, 1.3),
+                       (-2.4, -32.2, 1.2), (2.6, -31.9, 1.0), (-6.4, -25.6, 1.7), (6.3, -26.6, 1.6)):
+        x += middle
+        put("boulder", x, max(ground(x, z), -0.6) + 0.12 * size, z, size, 0.3 * r.random())
+    return "\n".join(placed)
 
 
 def rows(points, r, sizes):
@@ -851,10 +1169,11 @@ def main():
         save_png16(tmp / "height.png", np.round((h - LOW) / (HIGH - LOW) * 65535))
         ground = run(tmp / "height.png", "--heightmap")["heightmap_hash"]
         wobble = 0.35 * sample(FINE, x, z, 25.0) + 0.3 * sample(BROAD, x, z, 40.0)
-        shore = smoothstep(1.15, 0.55, h + wobble * 0.5)
+        trodden = smoothstep(1.5, 0.7, path_at(x, z)[0] + wobble * 0.8)
+        shore = np.maximum(smoothstep(1.15, 0.55, h + wobble * 0.5), trodden)
         stone = smoothstep(0.62, 0.95, np.hypot(*np.gradient(h, axis, axis)) + 0.12 * wobble)
-        bed = np.exp(-(((x - stream_x(z)) / 2.4) ** 2)) * smoothstep(-22.0, -30.0, z)
-        stone = np.maximum(stone, smoothstep(0.35, 0.7, bed + 0.15 * wobble))
+        bed = np.exp(-(((x - stream_x(z)) / 2.6) ** 2)) * smoothstep(-20.0, -26.0, z) * smoothstep(-80.0, -76.0, z)
+        stone = np.maximum(stone, smoothstep(0.35, 0.7, bed + 0.15 * wobble)) * (1 - trodden)
 
         def loose(name, a, use=None, jpeg=True):
             data, _ = encode(a, jpeg)
@@ -898,6 +1217,7 @@ def main():
         staves = texture_planks(9, 57, (0.38, 0.25, 0.15))
         staves = [np.rot90(staves[0]), normal_map(np.rot90(staves[0].mean(-1)) * 9, 0.35), np.rot90(staves[2])]
         cut = {"color": (0.52, 0.38, 0.23), "roughness": 0.85}
+        prefab("cliff", cliff_mesh(), {"rock": rock})
         prefab("boulder", rock_mesh(1, (1.0, 0.8, 0.9)), {"rock": rock})
         prefab("slab", rock_mesh(4, (1.25, 0.5, 0.95)), {"rock": rock})
         prefab("log", log_mesh(), {"wood": maps(atlas(texture_bark(), texture_rings()))})
@@ -920,6 +1240,31 @@ def main():
                 "heads": {"color": (0.16, 0.09, 0.045), "roughness": 0.95},
             })
 
+        # The stream, and the rocks along it and round its fall.
+        points = ",\n".join("  [%.3f, %.3f, %.3f, %.2f]" % p for p in stream_path())
+        kit.append(f"[prefab.stream.components.Stream]\nfluid = \"lake\"\npath = [\n{points},\n]\n")
+        kit.append(gully_rocks())
+
+        # Sounds.
+        clips = {}
+        for name, samples, peak in (
+            ("roar", sound_roar(), 0.8), ("babble", sound_babble(), 0.7),
+            ("shore", sound_shore(), 0.6), ("deep", sound_deep(), 0.7),
+            *((f"splash_{k}", sound_splash(k), 0.9) for k in range(3)),
+            *((f"plop_{k}", sound_plop(k), 0.8) for k in range(3)),
+            *((f"wade_{k}", sound_wade(k), 0.7) for k in range(4)),
+        ):
+            write_wav(tmp / f"{name}.wav", samples, peak)
+            clips[name] = run(tmp / f"{name}.wav")["audio_hash"]
+        for name in ("roar", "babble", "shore", "deep"):
+            kit.append(f'[prefab.sound_{name}.components]\nAudioSource = {{ clip = "{clips[name]}" }}\n')
+        kinds = "\n".join(
+            f"{kind} = {json.dumps([clips[c] for c in clips if c.startswith(kind)])}"
+            for kind in ("splash", "plop", "wade")
+        )
+        for water in ("water_sounds", "stream"):
+            kit.append(f"[prefab.{water}.components.WaterSounds]\n{kinds}\n")
+
         write_sky(tmp / "sky.hdr")
         sky = run(tmp / "sky.hdr")["environment_map_hash"]
 
@@ -931,7 +1276,8 @@ def main():
         h = height(x, z)
         d = shore_distance(x, z)
         thick = 0.5 + 0.35 * sample(BROAD, x + 50, z, 70.0)
-        clear = np.abs(x - stream_x(z)) > np.where(z < -20, 4.0, 0.0)
+        by_fall = (np.abs(x - stream_x(LEDGE_Z)) < 17.0) & (z > -37.0) & (z < -20.0)
+        clear = (np.abs(x - stream_x(z)) > np.where(z < -20, 4.6, 0.0)) & ~by_fall & (path_at(x, z)[0] > 2.8)
         return thick * (h > 1.6) * (d > 6) * (slope_at(x, z) < 0.8) * open_ground(x, z) * clear
 
     def grass(x, z):
@@ -939,7 +1285,10 @@ def main():
         near = np.hypot(x, z - 30.0) < 42.0
         thick = 0.45 + 0.4 * sample(FINE, x, z, 30.0)
         on_pier = (np.abs(x - PIER_X) < 1.3) & (z < start + 1.0)
-        return thick * (h > 1.0) * near * (slope_at(x, z) < 0.7) * ~on_pier
+        off = np.abs(x - stream_x(z)) - stream_width(z) / 2
+        # And up the stream's banks.
+        banks = (off > 0.5) & (off < 7.0) & (z > SPRING_Z - 3) & (z < LEDGE_Z - 1.0)
+        return thick * (h > 1.0) * (near | banks) * (slope_at(x, z) < 0.7) * ~on_pier * (path_at(x, z)[0] > 1.3)
 
     def reeds(x, z):
         h = height(x, z)

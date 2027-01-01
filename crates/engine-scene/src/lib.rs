@@ -100,6 +100,9 @@ pub fn load_reaching(
         master: scene.audio.master,
         music: scene.audio.music,
         sfx: scene.audio.sfx,
+        muffled: scene.audio.muffled,
+        muffled_cutoff: scene.audio.muffled_cutoff,
+        muffled_volume: scene.audio.muffled_volume,
     });
     sim.resources.insert(engine_core::EnvironmentSettings {
         sky_color: scene.environment.sky_color,
@@ -194,10 +197,12 @@ pub fn load_reaching(
         let decal = sim.world.get::<&engine_core::Decal>(spawned).ok();
         let burst = sim.world.get::<&engine_core::DropletBurst>(spawned).ok();
         let volume = sim.world.get::<&engine_core::FluidVolume>(spawned).ok();
+        let stream = sim.world.get::<&engine_core::Stream>(spawned).ok();
         let named = [
             decal.map(|d| d.fluid.clone()),
             burst.map(|b| b.fluid.clone()),
             volume.map(|v| v.fluid.clone()),
+            stream.map(|s| s.fluid.clone()),
         ];
         if let Some(fluid) = named
             .into_iter()

@@ -1,0 +1,162 @@
+# From the shore round the east side of the lake and up beside the fall to
+# the stream: `lake render --recording games/lake/recordings/climb.toml
+# --to stream.png`.
+version = 1
+scene = "../scenes/lake.toml"
+seed = 1
+ticks = 2133
+
+[[inputs]]
+at = 5
+for = 10
+mouse = [130.2, 0.0]
+
+[[inputs]]
+at = 5
+for = 120
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 125
+for = 10
+mouse = [-13.7, 0.0]
+
+[[inputs]]
+at = 125
+for = 139
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 264
+for = 10
+mouse = [-24.7, 0.0]
+
+[[inputs]]
+at = 264
+for = 139
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 403
+for = 10
+mouse = [-13.5, 0.0]
+
+[[inputs]]
+at = 403
+for = 153
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 556
+for = 10
+mouse = [-24.5, 0.0]
+
+[[inputs]]
+at = 556
+for = 148
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 704
+for = 10
+mouse = [0.8, 0.0]
+
+[[inputs]]
+at = 704
+for = 149
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 853
+for = 10
+mouse = [-8.1, 0.0]
+
+[[inputs]]
+at = 853
+for = 138
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 991
+for = 10
+mouse = [-33.4, 0.0]
+
+[[inputs]]
+at = 991
+for = 121
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1112
+for = 10
+mouse = [-18.6, 0.0]
+
+[[inputs]]
+at = 1112
+for = 127
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1239
+for = 10
+mouse = [-37.1, 0.0]
+
+[[inputs]]
+at = 1239
+for = 159
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1398
+for = 10
+mouse = [23.5, 0.0]
+
+[[inputs]]
+at = 1398
+for = 131
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1529
+for = 10
+mouse = [-15.7, 0.0]
+
+[[inputs]]
+at = 1529
+for = 153
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1682
+for = 10
+mouse = [-14.3, 0.0]
+
+[[inputs]]
+at = 1682
+for = 153
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1835
+for = 10
+mouse = [-28.4, 0.0]
+
+[[inputs]]
+at = 1835
+for = 143
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 1978
+for = 10
+mouse = [-58.0, 0.0]
+
+[[inputs]]
+at = 1978
+for = 125
+hold = ["W", "LeftShift"]
+
+[[inputs]]
+at = 2113
+for = 10
+mouse = [123.6, 2.6]

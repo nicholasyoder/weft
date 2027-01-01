@@ -1,9 +1,9 @@
 //! Things to drop in the water: stones the player throws, and a boulder the
-//! pier's hoist lets go of again and again.
+//! pier's hoist lets go of again and again, and what the stream carries.
 
 use engine_controller::FirstPerson;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{entity_label, Input, MouseButton, SceneName, Transform};
+use engine_core::{entity_label, Input, MouseButton, Ribbon, SceneName, Transform};
 use engine_physics::{BodyType, Buoyancy, Collider, ColliderShape, PhysicsState, RigidBody};
 use engine_render::{Material, MeshRef};
 use glam::{Quat, Vec3};
@@ -53,22 +53,30 @@ pub struct Hoisted {
     pub from: Option<Transform>,
 }
 
-/// Throws stones and works the hoist. Before "fluids" and "physics".
+/// Floats down the stream from wherever the scene has it, and is put in at
+/// `from` again once `every` seconds are up and the player is over `unseen`
+/// metres from it and from there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adrift {
+    pub from: [f32; 3],
+    pub every: f32,
+    pub unseen: f32,
+    /// Ticks since it was last put in: the system's.
+    #[serde(default)]
+    pub ticks: u32,
+}
+
+/// Throws stones, works the hoist and carries what the stream took down back
+/// up. Before "fluids" and "physics".
 pub fn stones_system(args: &mut SystemArgs) -> Result<(), SystemError> {
     hoist(args);
+    bring_back(args);
     throw(args)
 }
 
-/// What a hoisted thing is made of.
-type Boulder = (
-    SceneName,
-    Transform,
-    MeshRef,
-    Material,
-    RigidBody,
-    Collider,
-    Hoisted,
-);
+/// What anything put back where it started is made of.
+type Body = (SceneName, Transform, MeshRef, Material, RigidBody, Collider);
 
 fn hoist(args: &mut SystemArgs) {
     let (mut dropped, mut back) = (Vec::new(), Vec::new());
@@ -93,19 +101,62 @@ fn hoist(args: &mut SystemArgs) {
         };
         let _ = args.world.insert_one(entity, buoyancy);
     }
-    // Hung up again it's a new body: one that fell isn't put back where it
-    // started, and physics is right to refuse it.
     back.sort_by_key(|e| e.to_bits());
     for entity in back {
-        let Ok(mut whole) = args.world.remove::<Boulder>(entity) else {
-            continue;
-        };
-        let _ = args.world.despawn(entity);
-        let (_, at, .., body, _, hoisted) = &mut whole;
-        *at = hoisted.from.unwrap_or(*at);
-        body.body_type = BodyType::Fixed;
-        hoisted.ticks = 0;
-        args.world.spawn(whole);
+        put_back::<(Hoisted,)>(args, entity, |at, body, (hoisted,)| {
+            *at = hoisted.from.unwrap_or(*at);
+            body.body_type = BodyType::Fixed;
+            hoisted.ticks = 0;
+        });
+    }
+}
+
+/// Spawns `entity` again as `change` leaves it, with `Extra` of what else it
+/// had. It's a new body: one that moved isn't put back where it started, and
+/// physics is right to refuse it.
+fn put_back<Extra: hecs::Bundle + hecs::DynamicBundle + 'static>(
+    args: &mut SystemArgs,
+    entity: hecs::Entity,
+    change: impl FnOnce(&mut Transform, &mut RigidBody, &mut Extra),
+) {
+    let (Ok(mut body), Ok(mut extra)) = (
+        args.world.remove::<Body>(entity),
+        args.world.remove::<Extra>(entity),
+    ) else {
+        return;
+    };
+    let _ = args.world.despawn(entity);
+    change(&mut body.1, &mut body.4, &mut extra);
+    let again = args.world.spawn(body);
+    let _ = args.world.insert(again, extra);
+}
+
+/// Carries back to the spring what the stream has taken down, once it's had
+/// its time and the player is near neither end.
+fn bring_back(args: &mut SystemArgs) {
+    let player = args
+        .world
+        .query::<(&Transform, &FirstPerson)>()
+        .iter()
+        .map(|(e, (t, _))| (e.to_bits(), t.position))
+        .min_by_key(|(bits, _)| *bits)
+        .map(|(_, at)| at);
+    let mut back = Vec::new();
+    for (entity, (transform, adrift)) in args.world.query_mut::<(&Transform, &mut Adrift)>() {
+        adrift.ticks += 1;
+        let from = Vec3::from(adrift.from);
+        let unseen = player
+            .is_none_or(|p| p.distance(from).min(p.distance(transform.position)) > adrift.unseen);
+        if adrift.ticks as f32 * args.dt > adrift.every && unseen {
+            back.push(entity);
+        }
+    }
+    back.sort_by_key(|e| e.to_bits());
+    for entity in back {
+        put_back::<(Buoyancy, Ribbon, Adrift)>(args, entity, |at, _, (.., adrift)| {
+            at.position = adrift.from.into();
+            adrift.ticks = 0;
+        });
     }
 }
 
@@ -208,4 +259,8 @@ impl engine_cli::registry::Named for StoneThrower {
 
 impl engine_cli::registry::Named for Hoisted {
     const NAME: &'static str = "Hoisted";
+}
+
+impl engine_cli::registry::Named for Adrift {
+    const NAME: &str = "Adrift";
 }

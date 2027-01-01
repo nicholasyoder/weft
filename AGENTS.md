@@ -174,7 +174,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 **A bug still answers in the envelope** ([ADR-0072](docs/decisions/0072-backstops-for-panics-gpu-faults-and-runaway-scripts.md)): a panic is `INTERNAL_PANIC` (`context.location`; set `RUST_BACKTRACE=1` for the trace), exit code 1 on the CLI, and an MCP tool call answers with it and the server carries on. `run --watch` reports it and keeps watching.
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume` or `AudioSpatial` without a `Transform`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -452,7 +452,7 @@ components.Scatter = { cell = 64.0, placements = [
 - With `Grounded` on the same entity, each placement is settled on the terrain at load ([above](#things-on-the-ground)): its feet are in the placement's space, and its height and (with `align`) tilt become the settled ones. The entity's own `Transform` isn't settled.
 - In a prefab, `Scatter` is a placement, like `Transform` and `Grounded`: on an instance or on a part that places a prefab, it reaches every entity the placement spawns, so a multi-part module is scattered whole (one scatter per part). A part override can't set it.
 - `inspect` and every world dump show a summary, not the rows: `{placements, cell, bounds: {min, max}, digest}`, `bounds` around the positions and `digest` a 64-bit FNV-1a (16 hex digits) of every placement's bits and the cell, so `engine test` diffs every placement. A script sees the summary; it can replace a scatter by returning one with `placements`, not edit it.
-- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
+- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
 
 ## Distance haze
 
@@ -633,6 +633,7 @@ ripples = { strength = 1.0,          # 0 for none
 turbidity = 0.12                     # how much a metre scatters of the fluid's `color`: how cloudy it is
 shore_foam = 0.12                    # foam where it's shallower than this, metres; times the fluid's `foam`
 crest_foam = 0.3                     # 0-1
+current = [0.0, 0.0]                 # m/s along x and z that it all goes, at most 10 each
 reflections = 1.0                    # 0-1: what's on screen, over the sky and light probes
 caustics = 0.8                       # 0-1: the moving light on the bed
 wet_shore = 0.15                     # metres over the surface that what stands in it is wet
@@ -652,11 +653,77 @@ visible = true
 
 **Ripples**: what moves in the surface inside the square rings it: waders, hulls, things dropped in. The dump's `WaterRipples` is the system's: `{center, cells, highest, disturbers, digest}`, `digest` covering every cell.
 
-- **Lua**: `engine.water_at(x, z)` is `{id, fluid, height, bottom, rise, normal}` or nil (`height`, `bottom` in world metres, `rise` m/s up), and `engine.water_height(x, z)` the height or nil. Ripples aren't in them.
+- **Lua**: `engine.water_at(x, z)` is `{id, fluid, height, bottom, rise, normal, flow}` or nil (`height`, `bottom` in world metres, `rise` m/s up, `flow` the current, m/s), and `engine.water_height(x, z)` the height or nil. Ripples aren't in them.
 - **Rust**: `engine_physics::water_height_at(world, water_time(tick, dt), x, z)`; `Waters::of(world, time)` for many points; `PhysicsState::apply_force_at_point`, `velocity_at_point` and `mass`.
 - Failures: `SCENE_COMPONENT_ERROR` at load for a value out of range or an unknown key, `SCENE_UNKNOWN_FLUID` (`context.entity`), `SCENE_MISSING_COMPONENT` without a `Transform` (or, for `Buoyancy`, a `RigidBody` and `Collider`); while running, `FLUID_INVALID_VOLUME` (also a turned or scaled `Transform`), `FLUID_UNKNOWN_PROFILE`, `FLUID_UNKNOWN_FOLLOW` (`ripples.follow` names no entity, or a name two share) and `PHYSICS_INVALID_BUOYANCY` (also on a body that isn't `dynamic`); at render `RENDER_INVALID_FLUID_VOLUME` and `RENDER_UNKNOWN_FLUID`. All name `context.entity`.
 
 `games/lake` is a whole one. `crates/engine-cli/tests/fixtures/scenes/water.toml` is small.
+
+### Streams, waterfalls and currents
+
+A `Stream` is water running down a path: a brook, rapids, a waterfall ([ADR-0113](docs/decisions/0113-streams-run-down-a-path-and-patterns-are-carried-in-two-phases.md)):
+
+```toml
+[[entity]]
+name = "brook"
+components.Transform = {}            # its position moves the path; no rotation or scale
+[entity.components.Stream]
+path = [                             # [x, y, z, width] of its surface's middle, downstream; 2-1,024
+  [0.0, 2.8, -14.0, 2.9], [0.0, 2.7, -6.2, 2.9],
+  [0.0, 1.5, -5.3, 2.9], [0.0, -0.1, -4.9, 3.0],   # steep: it falls
+]
+fluid = "water"                      # the default, like all below
+speed = 1.2                          # m/s where it's level; it gains going down, and a fall gains what falling does
+depth = 0.4                          # metres in the middle at that speed
+chop = 0.5                           # 0-1, only drawn
+foam = 0.7                           # 0-1: how readily it whitens where it's fast and steep
+turbidity = 0.12
+reflections = 1.0
+wet_shore = 0.35                     # metres past its edges that are wet
+wading = 0.55
+splashes = true
+visible = true
+```
+
+- A smooth curve goes through the points. None can be straight above the one before: lead a fall outward, as `games/lake` does. Shape the ground under it yourself.
+- **Currents.** What has a `Buoyancy` is carried down it, over the edge and on. Waders are pushed along too. End the path within 1.5 m of a `FluidVolume`'s surface, a little under it, and it churns there and runs on as a current that widens and dies down, for the nearest 4 ends. `FluidVolume.current` moves a whole volume.
+- Ripples and foam go with the water without stretching or jumping, by the sim's time.
+- It's drawn before other see-through things: they show in front of it, and not through it. It has no ripples and no view from under.
+- **Rust**: `Stream::course(origin)` is a `StreamCourse`, whose `at(x, z)` is the surface's height, normal, flow and bed there. `Waters` has volumes and streams, and `WaterAt.flow`.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a path of fewer than 2 points, a width that isn't positive, a range, an unknown key), `SCENE_UNKNOWN_FLUID` (`context.entity`), `SCENE_MISSING_COMPONENT` without a `Transform`; while running `FLUID_INVALID_STREAM` (also a turned or scaled `Transform`) and `FLUID_UNKNOWN_PROFILE`; at render `RENDER_INVALID_STREAM`. All name `context.entity`.
+
+`crates/engine-cli/tests/fixtures/scenes/stream.toml` has a brook, a fall, a pool, a crate riding them, a wake and a flare's trail.
+
+### What water sounds like
+
+`components.WaterSounds = { splash = ["<hash>"], plop = ["<hash>"], wade = ["<hash>", "<hash>"], volume = 1.0, vary = 0.12 }` beside a `FluidVolume` or a `Stream` plays one where something falls in (`splash` over about 0.4 m across, `plop` under) and at each stride of a wader ([ADR-0115](docs/decisions/0115-water-heard-and-everything-muffled-under-it.md)). `volume` is 0–4, and `vary` (0–0.5) how far the pitch strays. It needs the systems `fluids` and `audio`. With the camera under water everything heard is [muffled](#spatial-audio). Failures: `SCENE_COMPONENT_ERROR` (no clips, a range), `FLUID_INVALID_SOUNDS` for one built in Rust.
+
+## Ribbons
+
+A `Ribbon` leaves a strip behind its entity as it moves: a wake, a flare's or a shot's trail ([ADR-0114](docs/decisions/0114-ribbons-laid-by-the-tick-in-world-space.md)). The system `ribbons` lays it; list it after what moves the entity (`physics`).
+
+```toml
+components.Ribbon = { lifetime = 1.0,      # seconds a point of it lasts
+  width_start = 0.1, width_end = 0.0,      # metres, where it's laid and at the end of its life
+  spacing = 0.1,                           # metres between its points
+  offset = [0.0, 0.0, 0.0],                # where on the entity, in its Transform's space
+  facing = "camera",                       # or "flat": along the entity's up, or the water's
+  color_start = [1.0, 1.0, 1.0], color_end = [1.0, 1.0, 1.0],   # linear; over 1 glows
+  opacity_start = 1.0, opacity_end = 0.0,
+  blend = "alpha",                         # or "additive"
+  lit = false,                             # true: the colors are what it reflects
+  pattern = "smooth",                      # "streaks", "foam", or "wake": foam along both edges
+  tile = 1.0, scroll = 0.0,                # metres the pattern repeats over, and m/s it runs back along it
+  soft_distance = 0.0,                     # metres it fades over toward what's behind it
+  min_speed = 0.0,                         # lays none slower than this, m/s
+  on_water = false,                        # true: lies on the water the entity is in, and drifts with it
+  emitting = true }
+```
+
+- All have the defaults shown. With `on_water`, `min_speed` is against the water, so what drifts with a current leaves none. Put `offset` near the waterline.
+- The dump's `RibbonTrail` is the system's: `{points, length, digest}`, `digest` covering every point. At most 1,024 points: longer trails need more `spacing`.
+- It's sorted with see-through things, by its middle. An entity put somewhere else starts a new strip.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a range, an unknown key or value), `SCENE_MISSING_COMPONENT` without a `Transform`, `RIBBON_INVALID` from the system and `RENDER_INVALID_RIBBON` at render for one built in Rust, all with `context.entity`.
 
 ## Wind sway
 
@@ -717,6 +784,7 @@ components.AudioSpatial = { min_distance = 1.0, max_distance = 15.0, rolloff = "
 - Its looping `AudioSource` follows the `Transform`; its one-shots (`engine.play_sound`) play where it is when they fire and stay there. A system can place a one-shot anywhere with `SoundEvent.position`.
 - Full volume within `min_distance`, silent at `max_distance`; panned by the source's side relative to the camera (no front/back). Placed clips play in mono.
 - `inspect` shows `AudioHeard { gain, pan, distance }` on each playing placed source, every command, no device needed. `mix` renders it deterministically, `play` live; both use the same per-tick gain and pan.
+- **Muffled** ([ADR-0115](docs/decisions/0115-water-heard-and-everything-muffled-under-it.md)): `[audio]` `muffled` (0–1, 0 by default) is a low-pass over everything in `mix` and `play`. At 1 it takes what's over `muffled_cutoff` (480 Hz; 20–20,000) and multiplies the volume by `muffled_volume` (0.6; 0–1). The three are in the dump only when not at their defaults. In a scene with water the `fluids` system writes `muffled` from whether the camera is under. Elsewhere a system can (`AudioSettings.muffled`).
 - Failures: `AUDIO_NO_LISTENER` / `AUDIO_MULTIPLE_LISTENERS` (a placed sound needs exactly one `Camera`), `SCENE_MISSING_COMPONENT` for an `AudioSpatial` without a `Transform` (`AUDIO_SPATIAL_WITHOUT_TRANSFORM` for one built in Rust), and `SCENE_COMPONENT_ERROR` for a bad distance range.
 
 ## Recordings: input by tick

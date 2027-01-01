@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use kira::backend::cpal::CpalBackend;
+use kira::effect::filter::{FilterBuilder, FilterHandle, FilterMode};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::sound::PlaybackState;
-use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, Panning, PlaybackRate, Tween};
+use kira::track::{MainTrackBuilder, TrackBuilder, TrackHandle};
+use kira::{AudioManager, AudioManagerSettings, Decibels, Mix, Panning, PlaybackRate, Tween};
 
 use crate::components::AudioHeard;
 use crate::mixdown::Mixdown;
@@ -31,13 +32,15 @@ pub(crate) fn linear_to_decibels(volume: f32) -> Decibels {
 /// has to do (it has no track/sub-track concept at all) — one shared
 /// volume formula for both backends rather than two.
 pub struct LiveAudioBackend {
-    // Never read after construction, but must stay alive: dropping the
-    // `AudioManager` tears down its `cpal` output stream, stopping
-    // playback entirely.
-    #[allow(dead_code)]
+    // Must stay alive: dropping the `AudioManager` tears down its `cpal`
+    // output stream, stopping playback entirely.
     manager: AudioManager<CpalBackend>,
     music_track: TrackHandle,
     sfx_track: TrackHandle,
+    /// What everything goes through: dry, until something muffles it
+    /// (ADR-0115).
+    muffler: FilterHandle,
+    muffled: Option<(f32, f32)>,
 }
 
 impl LiveAudioBackend {
@@ -47,7 +50,17 @@ impl LiveAudioBackend {
     /// error; callers (`live::play`) should log and continue with no
     /// backend at all rather than treat this as fatal.
     pub fn new() -> Result<Self, kira::backend::cpal::Error> {
-        let mut manager = AudioManager::<CpalBackend>::new(AudioManagerSettings::default())?;
+        let mut main = MainTrackBuilder::new();
+        let muffler = main.add_effect(
+            FilterBuilder::new()
+                .mode(FilterMode::LowPass)
+                .cutoff(20_000.0)
+                .mix(Mix::DRY),
+        );
+        let mut manager = AudioManager::<CpalBackend>::new(AudioManagerSettings {
+            main_track_builder: main,
+            ..Default::default()
+        })?;
         let music_track = manager
             .add_sub_track(TrackBuilder::new())
             .expect("default sub-track capacity comfortably covers one music + one sfx track");
@@ -58,6 +71,8 @@ impl LiveAudioBackend {
             manager,
             music_track,
             sfx_track,
+            muffler,
+            muffled: None,
         })
     }
 }
@@ -160,6 +175,33 @@ impl AudioBackend {
                 mixdown.place(*id, heard.gain, heard.pan);
             }
             _ => {}
+        }
+    }
+
+    /// Muffles everything from now on (ADR-0115): a low-pass at a cutoff in
+    /// hertz, and a volume, both reached over the tick's `dt`; `None` for
+    /// neither. Live and offline it's the same filter.
+    pub(crate) fn muffle(&mut self, by: Option<(f32, f32)>, dt: f32) {
+        match self {
+            AudioBackend::Live(live) => {
+                if live.muffled == by {
+                    return;
+                }
+                live.muffled = by;
+                let tween = Tween {
+                    duration: Duration::from_secs_f32(dt.max(0.0)),
+                    ..Tween::default()
+                };
+                let (cutoff, volume) = by.unwrap_or((20_000.0, 1.0));
+                live.muffler.set_cutoff(f64::from(cutoff), tween);
+                let mix = if by.is_some() { Mix::WET } else { Mix::DRY };
+                live.muffler.set_mix(mix, tween);
+                let volume = linear_to_decibels(volume);
+                live.manager.main_track().set_volume(volume, tween);
+            }
+            AudioBackend::Mix(mixdown) => mixdown.muffle(by),
+            #[cfg(test)]
+            AudioBackend::Full => {}
         }
     }
 

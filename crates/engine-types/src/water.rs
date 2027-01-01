@@ -113,6 +113,10 @@ pub struct FluidVolume {
     pub fluid: String,
     /// Metres along x, down from the surface, and along z.
     pub size: [f32; 3],
+    /// `[x, z]` m/s all of it goes (ADR-0113), over what the `Stream`s
+    /// that run into it make.
+    #[serde(skip_serializing_if = "still")]
+    pub current: [f32; 2],
     pub waves: Waves,
     pub ripples: Ripples,
     /// How much of the light a metre of it scatters, 0 clear: how cloudy
@@ -143,6 +147,8 @@ struct FluidVolumeFields {
     fluid: String,
     size: [f32; 3],
     #[serde(default)]
+    current: [f32; 2],
+    #[serde(default)]
     waves: Waves,
     #[serde(default)]
     ripples: Ripples,
@@ -164,6 +170,10 @@ struct FluidVolumeFields {
     splashes: bool,
     #[serde(default = "yes")]
     visible: bool,
+}
+
+fn still(current: &[f32; 2]) -> bool {
+    *current == [0.0; 2]
 }
 
 fn water() -> String {
@@ -201,6 +211,7 @@ impl TryFrom<FluidVolumeFields> for FluidVolume {
         let volume = FluidVolume {
             fluid: f.fluid,
             size: f.size,
+            current: f.current,
             waves: f.waves,
             ripples: f.ripples,
             turbidity: f.turbidity,
@@ -224,6 +235,7 @@ impl FluidVolume {
         Self {
             fluid: fluid.into(),
             size,
+            current: [0.0; 2],
             waves: Waves::default(),
             ripples: Ripples::default(),
             turbidity: default_turbidity(),
@@ -268,6 +280,9 @@ impl FluidVolume {
             ("ripples.damping", self.ripples.damping, 100.0),
         ] {
             within(name, v, 0.0, hi)?;
+        }
+        for v in self.current {
+            within("current", v, -10.0, 10.0)?;
         }
         let waves = &self.waves;
         within("waves.length", waves.length, 0.1, 1000.0)?;
@@ -499,6 +514,25 @@ pub struct Disturber {
     pub waded: f32,
     /// Ticks since it last fell in.
     pub since: u32,
+}
+
+/// What's in a `Stream`, as it was on the last tick: the `fluids` system's.
+/// The dump shows how many.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(from = "usize")]
+pub struct StreamBodies(pub Arc<[Disturber]>);
+
+impl Serialize for StreamBodies {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.len().serialize(serializer)
+    }
+}
+
+/// How many can't be read back into which: none are known yet.
+impl From<usize> for StreamBodies {
+    fn from(_: usize) -> Self {
+        Self::default()
+    }
 }
 
 /// What a world dump shows of a [`WaterRipples`].

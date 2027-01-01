@@ -1,0 +1,97 @@
+# A brook down a stepped channel, over a ledge and into a pool (ADR-0113),
+# with a crate riding it, wakes behind what floats (ADR-0114), and a flare
+# circling over the pool with a strip behind it.
+
+[environment]
+sky_color = [0.45, 0.6, 0.85]
+ground_color = [0.2, 0.18, 0.14]
+intensity = 0.8
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [0.5, -0.8, -0.35], color = [1.0, 0.94, 0.84], intensity = 3.2, casts_shadow = true }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [6.5, 4.2, 9.5] }
+components.Camera = { target = [0.0, 1.4, -1.0], fov_y_degrees = 50.0 }
+
+[[entity]]
+name = "pool"
+components.Transform = { position = [0.0, 0.0, -0.1] }
+[entity.components.FluidVolume]
+size = [14.0, 2.0, 12.0]
+waves = { height = 0.03, length = 2.0 }
+ripples = { size = 12.0 }
+
+[[entity]]
+name = "pool_bed"
+components.Transform = { position = [0.0, -2.1, 0.0], scale = [16.0, 0.2, 14.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.35, 0.31, 0.24], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [8.0, 0.1, 7.0] } }
+
+[[entity]]
+name = "ledge"
+components.Transform = { position = [0.0, 0.1, -10.0], scale = [16.0, 4.6, 8.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.34, 0.33, 0.31], roughness = 0.85 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [8.0, 2.3, 4.0] } }
+
+[[entity]]
+name = "bank_left"
+components.Transform = { position = [-3.6, 2.5, -10.0], scale = [4.4, 0.9, 8.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.25, 0.31, 0.16], roughness = 0.95 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [2.2, 0.45, 4.0] } }
+
+[[entity]]
+name = "bank_right"
+components.Transform = { position = [3.6, 2.5, -10.0], scale = [4.4, 0.9, 8.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.25, 0.31, 0.16], roughness = 0.95 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [2.2, 0.45, 4.0] } }
+
+[[entity]]
+name = "brook"
+components.Transform = {}
+[entity.components.Stream]
+path = [
+  [0.0, 2.82, -14.0, 2.9],
+  [0.0, 2.78, -10.0, 2.9],
+  [0.0, 2.7, -6.2, 2.9],
+  [0.0, 2.5, -5.75, 2.9],
+  [0.0, 1.5, -5.3, 2.9],
+  [0.0, -0.1, -4.9, 3.0],
+]
+depth = 0.38
+
+[[entity]]
+name = "crate"
+components.Transform = { position = [0.3, 2.85, -12.8], scale = [0.6, 0.6, 0.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.55, 0.36, 0.18], roughness = 0.8 }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [0.3, 0.3, 0.3] } }
+components.Buoyancy = { density = 220.0 }
+components.Ribbon = { on_water = true, pattern = "wake", lifetime = 2.5, width_start = 0.5, width_end = 1.6, opacity_start = 0.8, lit = true, min_speed = 0.3, spacing = 0.15 }
+
+[[entity]]
+name = "flare"
+components.Transform = { position = [2.0, 1.2, 1.0], scale = [0.12, 0.12, 0.12] }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+components.Material = { color = [0.0, 0.0, 0.0], emissive = [6.0, 2.2, 0.5] }
+components.Script = { path = "tests/fixtures/scripts/circle.lua", function = "on_tick" }
+components.Ribbon = { lifetime = 1.2, width_start = 0.14, width_end = 0.02, color_start = [6.0, 2.2, 0.5], color_end = [1.5, 0.2, 0.05], blend = "additive", spacing = 0.06 }
+
+[[system]]
+name = "fluids"
+[[system]]
+name = "physics"
+[[system]]
+name = "ribbons"

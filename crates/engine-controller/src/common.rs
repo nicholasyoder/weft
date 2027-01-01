@@ -138,6 +138,9 @@ pub(crate) struct Wading {
     /// The fastest it falls, m/s: a body up to its neck sinks, and doesn't
     /// drop.
     pub fall: f32,
+    /// How far the current carries it, m/s over the ground: a stream up
+    /// to the knees only tugs, and one to the waist takes the feet.
+    pub carried: Vec2,
 }
 
 /// How deep a body stands before water slows it all it can, as a share of
@@ -148,6 +151,7 @@ pub(crate) fn wading(world: &hecs::World, waters: &Waters, body: hecs::Entity) -
     let dry = Wading {
         speed: 1.0,
         fall: f32::INFINITY,
+        carried: Vec2::ZERO,
     };
     if waters.is_empty() {
         return dry;
@@ -162,17 +166,18 @@ pub(crate) fn wading(world: &hecs::World, waters: &Waters, body: hecs::Entity) -
             radius,
         } => half_height + radius,
     };
-    let Some(water) = waters.at(centre.x, centre.z) else {
+    let Some(water) = waters.beneath(centre.x, centre.z, centre.y + half) else {
         return dry;
     };
     let depth = water.height - (centre.y - half);
-    if depth <= 0.0 || centre.y + half < water.bottom {
+    if depth <= 0.0 {
         return dry;
     }
     let t = (depth / (2.0 * half * CHEST)).min(1.0);
     let smooth = t * t * (3.0 - 2.0 * t);
     Wading {
-        speed: 1.0 - water.volume.wading * smooth,
+        speed: 1.0 - water.wading * smooth,
         fall: if t < 1.0 { f32::INFINITY } else { 1.5 },
+        carried: Vec2::new(water.flow.x, water.flow.z) * (smooth * 0.6),
     }
 }

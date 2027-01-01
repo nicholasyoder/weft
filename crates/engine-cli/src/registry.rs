@@ -15,9 +15,10 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{
-    Decal, DropletBurst, FluidVolume, Grounded, Scatter, Sway, Terrain, Transform, WaterRipples,
+    Decal, DropletBurst, FluidVolume, Grounded, Ribbon, RibbonTrail, Scatter, Stream, StreamBodies,
+    Sway, Terrain, Transform, WaterRipples,
 };
-use engine_fluids::fluids_step;
+use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
     physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, RigidBody,
 };
@@ -221,6 +222,27 @@ impl Named for Buoyancy {
     const NAME: &'static str = "Buoyancy";
 }
 
+/// Running water (ADR-0113).
+impl Named for Stream {
+    const NAME: &'static str = "Stream";
+}
+/// What's in it, the `fluids` system's.
+impl Named for StreamBodies {
+    const NAME: &'static str = "StreamBodies";
+}
+/// What meeting the water sounds like (ADR-0115).
+impl Named for WaterSounds {
+    const NAME: &'static str = "WaterSounds";
+}
+/// A strip where an entity has been (ADR-0114).
+impl Named for Ribbon {
+    const NAME: &'static str = "Ribbon";
+}
+/// Its points, the `ribbons` system's.
+impl Named for RibbonTrail {
+    const NAME: &'static str = "RibbonTrail";
+}
+
 pub fn components() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
     registry.register("Transform", load::<Transform>, dump::<Transform>);
@@ -283,6 +305,11 @@ pub fn components() -> ComponentRegistry {
     registry.register("FluidVolume", load::<FluidVolume>, dump::<FluidVolume>);
     registry.register("WaterRipples", load::<WaterRipples>, dump::<WaterRipples>);
     registry.register("Buoyancy", load::<Buoyancy>, dump::<Buoyancy>);
+    registry.register("Stream", load::<Stream>, dump::<Stream>);
+    registry.register("StreamBodies", load::<StreamBodies>, dump::<StreamBodies>);
+    registry.register("WaterSounds", load::<WaterSounds>, dump::<WaterSounds>);
+    registry.register("Ribbon", load::<Ribbon>, dump::<Ribbon>);
+    registry.register("RibbonTrail", load::<RibbonTrail>, dump::<RibbonTrail>);
 
     // What each built-in does nothing without (ADR-0064): the systems
     // that read these query for the whole set and skip an entity missing
@@ -296,6 +323,8 @@ pub fn components() -> ComponentRegistry {
     registry.written_whole("DropletBurst");
     // The same, of a grid of ripples (ADR-0112).
     registry.written_whole("WaterRipples");
+    // And of a strip's points (ADR-0114).
+    registry.written_whole("RibbonTrail");
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
@@ -310,6 +339,11 @@ pub fn components() -> ComponentRegistry {
     registry.require("DropletBurst", &["Transform"]);
     registry.require("FluidVolume", &["Transform"]);
     registry.require("WaterRipples", &["FluidVolume"]);
+    registry.require("Stream", &["Transform"]);
+    registry.require("StreamBodies", &["Stream"]);
+    registry.require("WaterSounds", &["FluidVolume|Stream"]);
+    registry.require("Ribbon", &["Transform"]);
+    registry.require("RibbonTrail", &["Ribbon"]);
     registry.require("Buoyancy", &["Transform", "RigidBody", "Collider"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
@@ -388,6 +422,8 @@ pub fn components() -> ComponentRegistry {
             "Decal",
             "DropletBurst",
             "FluidVolume",
+            "Stream",
+            "Ribbon",
             "Buoyancy",
             "AudioSource",
             "AudioSpatial",
@@ -412,6 +448,7 @@ pub fn systems() -> SystemRegistry {
     registry.register("audio", audio_step);
     registry.register("particles", particles_step);
     registry.register("fluids", fluids_step);
+    registry.register("ribbons", ribbons_step);
     registry.register("first_person", first_person_system);
     registry.register("first_person_camera", first_person_camera_system);
     registry.register("third_person", third_person_system);
