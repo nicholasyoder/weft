@@ -139,7 +139,7 @@ Culling runs on the GPU where the device has `INDIRECT_FIRST_INSTANCE` ([ADR-008
 ```
 
 - `cpu_ms` is per step on the rendering thread: `extract` syncs the world's components into the kept drawables, `prepare` readies pipelines, targets and new drawables' GPU state, `cull` lays out every view's culling (on the CPU path, culls and batches them), `shadow`/`main`/`post`/`ui` record those passes, and offscreen `readback` runs from submission until the pixels are on the CPU (the GPU's frame plus a copy, ~7 ms at 1280×720 that a window doesn't pay). `probes` is a light-probe capture, GPU wait included, and isn't timed on the GPU.
-- `gpu_ms` comes from timestamp queries around each pass. `cull` is the compute pass that culls every view, chooses levels and compacts the draws ([ADR-0085](docs/decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md)), `null` on a frame culled on the CPU; `clusters` the one that sorts lights and [decals](#decals-and-wet-surfaces) ([ADR-0109](docs/decisions/0109-lights-and-decals-in-one-set-of-clusters.md)), `null` in a frame with no spot light, point light or decal. `shadow_views` is per view in `stats.shadow`'s order (the sun's cascades nearest first, then local lights), `null` for one not redrawn; `ambient_occlusion` is its own passes together, `null` with it [off](#ambient-occlusion); `see_through` is the [see-through pass](#see-through-surfaces) with its copies of the scene and any [water](#water), `null` in a frame without one (its CPU time is in `main`); `bloom` is `null` with bloom off, `ui` with no text. `main_sections` splits the main pass by its draws (approximate: draws overlap) and is `null` without `TIMESTAMP_QUERY_INSIDE_PASSES`; `meshes` includes the depth prepass of cutouts and crossfades. `frame` runs from the first pass's start to the last one's end.
+- `gpu_ms` comes from timestamp queries around each pass. `cull` is the compute pass that culls every view, chooses levels and compacts the draws ([ADR-0085](docs/decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md)), `null` on a frame culled on the CPU; `clusters` the one that sorts lights and [decals](#decals-and-wet-surfaces) ([ADR-0109](docs/decisions/0109-lights-and-decals-in-one-set-of-clusters.md)), `null` in a frame with no spot light, point light or decal. `shadow_views` is per view in `stats.shadow`'s order (the sun's cascades nearest first, then local lights), `null` for one not redrawn; `ambient_occlusion` is its own passes together, `null` with it [off](#ambient-occlusion); `see_through` is the [see-through pass](#see-through-surfaces) with its copies of the scene and any [water](#water), `null` in a frame without one (its CPU time is in `main`); `bloom` is `null` with bloom off, `ui` with no text. A frame with [live water](#live-water) also has `water_sim` and `water_surface`, and one with [liquid in three dimensions](#boxes-of-liquid) `liquid_sim`, `liquid_sort` (every fourth tick) and `liquid_surface`; other frames don't have the keys. `water_surface` is part of `see_through`. `main_sections` splits the main pass by its draws (approximate: draws overlap) and is `null` without `TIMESTAMP_QUERY_INSIDE_PASSES`; `meshes` includes the depth prepass of cutouts and crossfades. `frame` runs from the first pass's start to the last one's end.
 - Without timestamp queries, or with `--no-gpu-times` (`gpu_times: false`), `gpu_timestamps` and every GPU value are `null`; nothing fails.
 
 A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot) always has the same five keys ([ADR-0041](docs/decisions/0041-scene-settings-in-the-world-dump.md)), and a sixth, `fluids`, when the scene defines any ([below](#fluids)):
@@ -174,7 +174,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 **A bug still answers in the envelope** ([ADR-0072](docs/decisions/0072-backstops-for-panics-gpu-faults-and-runaway-scripts.md)): a panic is `INTERNAL_PANIC` (`context.location`; set `RUST_BACKTRACE=1` for the trace), exit code 1 on the CLI, and an MCP tool call answers with it and the server carries on. `run --watch` reports it and keeps watching.
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `LiveWater` without a `FluidVolume`, a `LiquidBox` without a `Transform`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -452,7 +452,7 @@ components.Scatter = { cell = 64.0, placements = [
 - With `Grounded` on the same entity, each placement is settled on the terrain at load ([above](#things-on-the-ground)): its feet are in the placement's space, and its height and (with `align`) tilt become the settled ones. The entity's own `Transform` isn't settled.
 - In a prefab, `Scatter` is a placement, like `Transform` and `Grounded`: on an instance or on a part that places a prefab, it reaches every entity the placement spawns, so a multi-part module is scattered whole (one scatter per part). A part override can't set it.
 - `inspect` and every world dump show a summary, not the rows: `{placements, cell, bounds: {min, max}, digest}`, `bounds` around the positions and `digest` a 64-bit FNV-1a (16 hex digits) of every placement's bits and the cell, so `engine test` diffs every placement. A script sees the summary; it can replace a scatter by returning one with `placements`, not edit it.
-- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
+- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiveWater`, `LiquidBox`, `Stream`, `Ribbon`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
 
 ## Distance haze
 
@@ -559,7 +559,7 @@ dry_time = 20.0
 | `viscosity`, `density`, `surface_tension`, `drag`, `decal_scale` | Pa·s, kg/m³, N/m, 1/s, and a factor on its marks' size |
 
 - Colors are linear, 0–1; shares are 0–1. The dump's `fluids` has every profile the scene defined, whole, and isn't there when it defines none.
-- Failures: `SCENE_INVALID_FLUID` (`context.fluid`; the message names the field) for a value out of range, an unknown key or a `like` that isn't built in, and `SCENE_UNKNOWN_FLUID` (`context.entity`, `fluid`, `available`) for a `Decal` or `DropletBurst` naming none.
+- Failures: `SCENE_INVALID_FLUID` (`context.fluid`; the message names the field) for a value out of range, an unknown key or a `like` that isn't built in, and `SCENE_UNKNOWN_FLUID` (`context.entity`, `fluid`, `available`) for a `Decal`, `DropletBurst`, `FluidVolume`, `Stream` or `LiquidBox` naming none.
 
 ### Decals and wet surfaces
 
@@ -693,6 +693,58 @@ visible = true
 - Failures: `SCENE_COMPONENT_ERROR` at load (a path of fewer than 2 points, a width that isn't positive, a range, an unknown key), `SCENE_UNKNOWN_FLUID` (`context.entity`), `SCENE_MISSING_COMPONENT` without a `Transform`; while running `FLUID_INVALID_STREAM` (also a turned or scaled `Transform`) and `FLUID_UNKNOWN_PROFILE`; at render `RENDER_INVALID_STREAM`. All name `context.entity`.
 
 `crates/engine-cli/tests/fixtures/scenes/stream.toml` has a brook, a fall, a pool, a crate riding them, a wake and a flare's trail.
+
+### Live water
+
+A `LiveWater` beside a `FluidVolume` has its water, and the stream that runs into it, move by themselves on the GPU: round stones, over a ledge and into the pool under it ([ADR-0116](docs/decisions/0116-live-water-shallow-water-round-the-camera-and-its-fall-in-three-dimensions.md)):
+
+```toml
+[entity.components.LiveWater]        # on the FluidVolume's entity
+springs = [{ at = [12.5, -74.5],     # [x, z] in the world; at most 4, none by default
+  radius = 0.9, flow = 0.8 }]        # metres, 0.1-20, and m³/s, 0-50
+solids = ["cliff", "rock_"]          # what the names of entities that stand in it start with; none by default
+roughness = 0.06                     # Manning's n of the bed, 0.005-0.3
+stirring = 1.0                       # 0-2: how turbulent it is between the grid's cells
+cell = 0.0625                        # metres of its finest grid's: 0.0625, 0.125, 0.25 or 0.5
+levels = 4                           # grids nested round the camera, each twice as coarse as the last, at most to 0.5 m
+falls = "volume"                     # how the stream's last fall comes down, below
+```
+
+- All have the defaults shown but `springs` and `solids`. Coarser cells and fewer levels cost less.
+- **It's only drawn.** What floats, wades, sounds or asks for `engine.water_at` uses the `FluidVolume` and the `Stream`s, so keep both, the stream along the bed it runs down. Nothing of it is in a dump, and bodies don't push it. Where it's live the `Stream`'s own surface isn't drawn.
+- It runs over the scene's `Terrain` (the first by entity, if there are more) and the `MeshRef`s `solids` names, within 96 m of the volume's middle along x and z. It reads the heightmap and the meshes from the store.
+- **`falls`**, where the stream drops 3 m or more into the lake: `"volume"` has water leave the lip as parcels that fall into a box of liquid at the foot (while the camera is within 40 m), `"parcels"` has them land on the lake, and `"sheet"` draws the `Stream`'s sheet. Ground counts as a cliff where it drops over 2 m within about a quarter of a metre: give the terrain samples that fine there, or name a cliff's mesh in `solids`.
+- **The same every run**: a headless frame is a function of the scene, the camera and the tick. It settles the water first (about 1.5 s on an RTX 5000, on a context's first frame) and runs 240 ticks up to the one drawn. A window runs on from its last frame, so it isn't the same as a `render` at that tick. An adapter that's a CPU settles far less, and its water has hardly got going.
+- `render --frames N` takes a tick again for each frame only with `--moving`: measure with that.
+- **Rust**: `RenderContext::measure_live_water()` is the last frame's coarsest grid (`at(x, z)` gives depth, speeds and bed; `volume()`, `fastest()`), and `measure_liquids()` what the fall's foot and each `LiquidBox` held. Both wait for the GPU: for tests and tools.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a range, an unknown key or `falls`, an empty name in `solids`; the message names the field), `SCENE_MISSING_COMPONENT` without a `FluidVolume`, and at render `RENDER_INVALID_LIVE_WATER` (`context.entity`): no `Terrain`, a second `LiveWater` in the scene, a `FluidVolume` over 180 m along x or z, a spring out of reach, a name in `solids` that starts no name of an entity with a `MeshRef` or starts a `Scatter`'s, or a bad value from Rust.
+
+`games/lake/scenes/lake.toml` has one.
+
+### Boxes of liquid
+
+A `LiquidBox` is a small box of any [fluid](#fluids) in three dimensions, poured and running over what's in it ([ADR-0117](docs/decisions/0117-liquids-in-three-dimensions-one-solver-for-any-fluid.md)):
+
+```toml
+components.Transform = { position = [-0.3, 0.0, -0.2] }    # its low corner; no rotation or scale
+[entity.components.LiquidBox]
+fluid = "blood"
+size = [0.6, 0.4, 0.4]               # metres along x, y and z: 4-120 cells each
+cell = 0.01                          # metres, 0.001-1
+pour = { at = [0.09, 0.33, 0.20],    # metres from its low corner, in the box
+  radius = 0.03, velocity = [0.55, -0.45, 0.0],   # m/s, at most 20
+  until = 3.5 }                      # seconds into the sim
+blocks = [{ low = [0.0, 0.0, 0.0], high = [0.22, 0.20, 0.40] }]   # what's solid in it, from the same corner; at most 64, none by default
+stiff = 0.0                          # 0-0.4: how far it's strained before it yields. 0 (the default) flows, 0.2 piles like mud
+particles = 65536                    # the most it holds, 1-262,144; what's poured past that isn't there. 8 fill a cell
+```
+
+- It's only drawn, and not in a dump beyond its fields: nothing floats in it or is hit by it. Draw its tray and blocks yourself.
+- The fluid's `viscosity` and `density` say how it moves; `absorption_*`, `color`, `opacity`, `foam`, `ior` and `wet_roughness` how it looks. Real viscosities look thin at this size: `liquids.toml` thickens its blood.
+- `render --ticks N` steps all N ticks. Every run moves the same; a few pixels may round differently.
+- Failures: `SCENE_COMPONENT_ERROR` at load (the message names the field), `SCENE_UNKNOWN_FLUID` and `SCENE_MISSING_COMPONENT` (`context.entity`), and at render `RENDER_INVALID_LIQUID_BOX` (`context.entity`: a turned or scaled `Transform`, a 17th box, or a bad value from Rust) and `RENDER_UNKNOWN_FLUID`.
+
+`games/lake/scenes/liquids.toml` pours water, blood and mud over the same step: `cargo run --release -p lake -- play games/lake/scenes/liquids.toml`.
 
 ### What water sounds like
 

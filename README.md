@@ -16,7 +16,7 @@ Phases 0–19 are done:
 - **Assets:** content-addressed glTF/image/font/audio import (`engine-assets`).
 - **Simulation:** Lua scripting with hot-reload (`engine-script`), `rapier3d` physics with raycasts, sensors and a character controller (`engine-physics`), skeletal animation (`engine-anim`), splashes traced to where they land (`engine-fluids`), and audio with deterministic offline mixdown (`engine-audio`).
 - **Interfaces:** all of it is exposed through a CLI and an MCP server (`engine-cli`, `engine-mcp`).
-- **Games:** `games/sandbox` is a small physics playground built on all of the above. `games/campsite`, the first vertical slice (a sunlit clearing), is finished; `games/alley`, the second (a back alley at dusk), is finished too; `games/trail`, the third (a hillside trail through a fir wood), is under way; `games/lake` is a lake to wade into and float things on, and needs no assets fetched (`cargo run --release -p lake`). See [`games/README.md`](games/README.md).
+- **Games:** `games/sandbox` is a small physics playground built on all of the above. `games/campsite`, the first vertical slice (a sunlit clearing), is finished; `games/alley`, the second (a back alley at dusk), is finished too; `games/trail`, the third (a hillside trail through a fir wood), is under way; `games/lake` is a lake to wade into and float things on, with a live stream and waterfall, and needs no assets fetched (`cargo run --release -p lake`). See [`games/README.md`](games/README.md).
 
 **What's next:** open terrain and foliage at scale (mesh LOD and impostors, heightmap terrain with blended ground materials, distance haze), driven by the trail vertical slice built from real scanned assets. See [ROADMAP.md](ROADMAP.md).
 

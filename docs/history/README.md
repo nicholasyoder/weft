@@ -153,3 +153,9 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 115 — Spatter and wetness (Fluids Wave 2) — done; to judge in play (2027-01-01)](phases-97-117.md#phase-115--spatter-and-wetness-fluids-wave-2--done-to-judge-in-play-2027-01-01)
 - [Phase 116 — A lake (Fluids Wave 3) — done; to judge in play (2027-01-01)](phases-97-117.md#phase-116--a-lake-fluids-wave-3--done-to-judge-in-play-2027-01-01)
 - [Phase 117 — A stream and a waterfall (Fluids Wave 4) — done; to judge in play (2027-01-01)](phases-97-117.md#phase-117--a-stream-and-a-waterfall-fluids-wave-4--done-to-judge-in-play-2027-01-01)
+
+### [Phase 118: Live water and liquids](phases-118-118.md)
+
+Water and other fluids simulated on the GPU, and the first Water & Fluids milestone complete (2027-01-01).
+
+- [Phase 118 — Live water and liquids — done (2027-01-01)](phases-118-118.md#phase-118--live-water-and-liquids--done-2027-01-01)

@@ -1,12 +1,13 @@
 # Lake — vertical slice roadmap
 
-A lake under a hillside, in first person: the fifth vertical slice, and the one the engine's [fluids](../../ROADMAP.md#fluids) are built for. Wave 3 made the lake, and Wave 4 the stream that falls into it.
+A lake under a hillside, in first person: the fifth vertical slice, and the one the engine's [fluids](../../ROADMAP.md#fluids) are built for. Wave 3 made the lake, Wave 4 the stream that falls into it, and phase 118 had its water move by itself.
 
 ```
 cargo run --release -p lake                            # play: mouse looks, WASD walks, click throws a stone, Esc quits
 cargo run --release -p lake -- render --to shot.png    # one headless frame, 1280x720
 cargo run --release -p lake -- render --recording games/lake/recordings/wade.toml --ticks 900 --to under.png
 cargo run --release -p lake -- render --recording games/lake/recordings/climb.toml --to stream.png
+cargo run --release -p lake -- play games/lake/scenes/liquids.toml    # water, blood and mud poured side by side
 cargo run -p lake -- inspect --format json             # any `engine` subcommand, over the game's registry
 python3 games/lake/assets-src/lake.py                  # make the assets again (needs numpy, Pillow and target/release/engine)
 ```
@@ -17,7 +18,7 @@ The loop is the other slices' ([`games/README.md`](../README.md)): this file hol
 
 ## Milestones
 
-**Now:** M1 and M2 built on 2027-01-01, to judge in play.
+**Now:** M1 to M3 built on 2027-01-01. M3's water was approved that day from renders and film; the whole is to judge in play. Later work on fluids is listed in [`/ROADMAP.md`](../../ROADMAP.md#fluids).
 
 ### M1 — The lake
 
@@ -39,6 +40,14 @@ The loop is the other slices' ([`games/README.md`](../README.md)): this file hol
 - **Measured** (RTX 5000, 1280×720): 7.2 ms of GPU a frame at the shore, 7.0 with `--moving`, 3.9 close to the fall, 6.3 wading, 6.6 under water, 3.8 by the stream.
 - **Screenshots**: [`panorama`](screenshots/2027-01-01-m2-panorama.jpg), [`waterfall`](screenshots/2027-01-01-m2-waterfall.jpg), [`stream`](screenshots/2027-01-01-m2-stream.jpg), [`over the ledge`](screenshots/2027-01-01-m2-over-the-ledge.jpg).
 
+### M3 — Live water
+
+- **The stream and the lake** are simulated on the GPU (`LiveWater` in `lake.toml`, [ADR-0116](../../docs/decisions/0116-live-water-shallow-water-round-the-camera-and-its-fall-in-three-dimensions.md)): water parts round the boulders, whitens in the rapids, leaves the ledge in lumps, and churns in a plunge pool that rings the lake. The `Stream` stays, for what it carries, its sounds and waders.
+- **`scenes/liquids.toml`**: water, blood and mud poured over the same step in three trays ([ADR-0117](../../docs/decisions/0117-liquids-in-three-dimensions-one-solver-for-any-fluid.md)).
+- **Measured** (RTX 5000, 1280×720, `--frames 30 --moving`): 8.8 to 9.3 ms of GPU a frame with the fall in view, 9.4 from the shore, 2.1 for `liquids.toml` (without its steps, which `--moving` doesn't take again). The first frame waits about 1.5 s while the water settles.
+- **Film**: `cargo run --release -p lake --example film` renders frames on one context, its water running on between them.
+- **Screenshots**: [`waterfall`](screenshots/2027-01-01-m3-waterfall.jpg), [`plunge pool`](screenshots/2027-01-01-m3-plunge-pool.jpg), [`boulder`](screenshots/2027-01-01-m3-boulder.jpg), [`three fluids`](screenshots/2027-01-01-m3-three-fluids.jpg).
+
 ## Pain points
 
 | | What | Triage |
@@ -48,3 +57,5 @@ The loop is the other slices' ([`games/README.md`](../README.md)): this file hol
 | P3 | No sounds: footsteps, splashes, lapping | **done** but for footsteps: synthesised, since nothing committed was a water sound |
 | P4 | Pines and hillside are plain close up | **accepted** for now: everything is generated, so that it needs no download |
 | P5 | Mist behind the fall can't be seen through it | **accepted**: [ADR-0113](../../docs/decisions/0113-streams-run-down-a-path-and-patterns-are-carried-in-two-phases.md) |
+| P6 | Logs and crates in the stream don't push the live water, and ride the `Stream`'s surface | **engine**, later: [`/ROADMAP.md`](../../ROADMAP.md#fluids) |
+| P7 | No bubbles under the fall, seen from under water | **engine**, later: [`/ROADMAP.md`](../../ROADMAP.md#fluids) |
