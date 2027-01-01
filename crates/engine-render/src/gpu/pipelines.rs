@@ -102,7 +102,8 @@ impl PipelineNeeds {
     }
 
     fn add(&mut self, drawable: &Drawable, wind: bool) {
-        if drawable.is_see_through() {
+        // Drawn by passes of their own.
+        if drawable.is_see_through() || drawable.view_model {
             return;
         }
         let sway = drawable.sways(wind);
@@ -636,6 +637,8 @@ pub(super) struct PipelineCache {
     capture_pipeline_layout: wgpu::PipelineLayout,
     skinned_capture_pipeline_layout: wgpu::PipelineLayout,
     capture: HashMap<(AlphaMode, bool, bool), wgpu::RenderPipeline>,
+    /// View models' (`view_model_pipeline`).
+    view_models: HashMap<(MainPass, MeshPipelineKey), wgpu::RenderPipeline>,
 }
 
 /// The shadow passes' shaders and layouts that build the swaying shadow
@@ -898,6 +901,7 @@ impl PipelineCache {
             capture_pipeline_layout,
             skinned_capture_pipeline_layout,
             capture: HashMap::new(),
+            view_models: HashMap::new(),
         }
     }
 
@@ -1071,6 +1075,41 @@ impl PipelineCache {
             overrides,
         );
         pipelines.depth_first.insert(main.clone(), (depth, equal));
+    }
+
+    /// A view model's pipeline (ADR-0122), built on first use and kept:
+    /// the main pass's own for its material, in a pass without ambient
+    /// occlusion, decals or clusters.
+    pub(super) fn view_model_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        main_pass: MainPass,
+        drawable: &Drawable,
+        skinned: bool,
+    ) -> wgpu::RenderPipeline {
+        let pass = MainPass {
+            samples: main_pass.samples,
+            haze: main_pass.haze,
+            // They're drawn after it, and it's of the world's depth.
+            ambient_occlusion: false,
+            // A cluster is found by where a fragment is on screen, which
+            // with another field of view isn't where it is in the world.
+            clustered: false,
+            decals: false,
+        };
+        let key = MeshPipelineKey {
+            alpha_mode: drawable.alpha_mode,
+            skinned,
+            two_sided: drawable.double_sided,
+            faded: false,
+            sway: false,
+        };
+        if let Some(pipeline) = self.view_models.get(&(pass, key)) {
+            return pipeline.clone();
+        }
+        let pipeline = self.mesh_pipeline(device, key, pass);
+        self.view_models.insert((pass, key), pipeline.clone());
+        pipeline
     }
 
     /// The main pass's pipelines for `main_pass`, with

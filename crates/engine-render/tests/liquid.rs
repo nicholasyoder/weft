@@ -46,6 +46,7 @@ fn world() -> hecs::World {
             msaa: 1,
             bloom: 0.0,
             shadow_distance: 5.0,
+            view_model_fov_y_degrees: None,
         },
     ));
     world.spawn((

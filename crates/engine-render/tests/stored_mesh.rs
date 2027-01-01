@@ -75,6 +75,7 @@ fn scene(mesh: &str, tangent: &str, normal_map: &str) -> hecs::World {
             msaa: 4,
             bloom: 0.0,
             shadow_distance: 10.0,
+            view_model_fov_y_degrees: None,
         },
     ));
     world.spawn((

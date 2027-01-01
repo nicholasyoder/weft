@@ -34,6 +34,7 @@ fn world(msaa: u32) -> hecs::World {
             msaa,
             bloom: 0.0,
             shadow_distance: 50.0,
+            view_model_fov_y_degrees: None,
         },
     ));
     // A scene without a light gets one of the engine's own.

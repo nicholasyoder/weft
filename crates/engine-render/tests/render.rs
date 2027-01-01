@@ -30,6 +30,7 @@ fn camera_at(position: Vec3) -> (Transform, Camera) {
             msaa: 4,
             bloom: 0.0,
             shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
+            view_model_fov_y_degrees: None,
         },
     )
 }

@@ -116,7 +116,24 @@ pub(super) struct ExtractedScene {
     pub(super) cluster_view: ClusterView,
     /// The camera's near and far planes, metres.
     pub(super) near_far: [f32; 2],
+    /// How view models are seen (ADR-0122); `None` from a viewpoint that
+    /// isn't a camera of the scene, whose they aren't.
+    pub(super) view_models: Option<ViewModelView>,
 }
+
+/// The view view models are drawn in (ADR-0122).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ViewModelView {
+    /// The camera's space, which they're placed in, to the world.
+    pub(super) to_world: Mat4,
+    /// The world to clip space, with their field of view and near plane.
+    pub(super) view_proj: Mat4,
+}
+
+/// View models' near plane, metres, when the camera's isn't nearer: a
+/// stock against the cheek isn't cut. Their depth is their own, so it costs
+/// the world's no precision.
+const VIEW_MODEL_NEAR: f32 = 0.01;
 
 /// Packs a `Material`'s UV transform for the shader, rejecting values that
 /// can't tile sensibly (ADR-0028). A scene file can't spell NaN or infinity
@@ -384,6 +401,11 @@ fn validate_camera(
             "fov_y_degrees = {} — it must be above 0 and below 180",
             camera.fov_y_degrees
         )
+    } else if let Some(fov) = camera
+        .view_model_fov_y_degrees
+        .filter(|fov| !(*fov > 0.0 && *fov < 180.0))
+    {
+        format!("view_model_fov_y_degrees = {fov} — it must be above 0 and below 180")
     } else {
         return Ok(());
     };
@@ -391,20 +413,6 @@ fn validate_camera(
         .map(|e| format!("{e:?}"))
         .unwrap_or_else(|| CAMERA_OVERRIDE_LABEL.to_string());
     Err(RenderError::InvalidCamera { entity, reason })
-}
-
-/// The camera's view matrix, looking from `position` at `target`. Its up is
-/// `Y`, or `X` when the view is exactly parallel to `Y` (a top-down
-/// camera), where `Y` gives no right vector — the fallback the shadow
-/// views use (`cascades_for`).
-fn camera_view(position: Vec3, target: Vec3) -> Mat4 {
-    let forward = (target - position).normalize();
-    let up = if forward.cross(Vec3::Y).try_normalize().is_some() {
-        Vec3::Y
-    } else {
-        Vec3::X
-    };
-    glam::camera::rh::view::look_at_mat4(position, target, up)
 }
 
 /// `terrains` and `assets_dir` are where a `Terrain`'s heights are loaded
@@ -546,6 +554,7 @@ fn resolve_camera(
                 msaa: crate::components::DEFAULT_MSAA,
                 bloom: 0.0,
                 shadow_distance: crate::components::DEFAULT_SHADOW_DISTANCE,
+                view_model_fov_y_degrees: None,
             });
             camera.target = origin + *target;
             if let Some(fov) = fov_y_degrees {
@@ -605,8 +614,10 @@ fn extract_by_id(
     // changed ones are built and validated, in entity order.
     let store = assets_dir.map(engine_assets::AssetStore::new);
     cache.sync(world, &mut |e, t, item| {
-        let (m, mat, palette, scatter, sway) = match item {
-            Item::Mesh(m, mat, palette, scatter, sway) => (m, mat, palette, scatter, sway),
+        let (m, mat, palette, scatter, sway, view_model) = match item {
+            Item::Mesh(m, mat, palette, scatter, sway, view_model) => {
+                (m, mat, palette, scatter, sway, view_model)
+            }
             Item::Terrain(terrain) => {
                 // A terrain (ADR-0070): a drawable per chunk and level.
                 validate_terrain(e, t, terrain)?;
@@ -632,6 +643,24 @@ fn extract_by_id(
                 return Err(invalid("a skinned mesh can't sway".to_string()));
             }
         }
+        // A view model (ADR-0122): what it can't be drawn as in its pass.
+        if view_model {
+            let reason = if mat.alpha_mode == AlphaMode::Blend {
+                "alpha_mode = \"blend\" can't be drawn on a view model: use \"opaque\" or \"mask\""
+            } else if scatter.is_some() {
+                "a view model can't be scattered"
+            } else if sway.is_some() {
+                "a view model can't sway in the wind"
+            } else {
+                ""
+            };
+            if !reason.is_empty() {
+                return Err(RenderError::InvalidViewModel {
+                    entity: format!("{e:?}"),
+                    reason: reason.to_string(),
+                });
+            }
+        }
         let base = Drawable {
             entity: e,
             transform: *t,
@@ -653,12 +682,13 @@ fn extract_by_id(
             double_sided: mat.double_sided,
             // A hidden mesh (ADR-0060) is drawn by no pass.
             visible: m.visible,
-            casts_shadow: m.visible && m.casts_shadow,
+            casts_shadow: m.visible && m.casts_shadow && !view_model,
             two_sided_shadow: m.two_sided_shadow,
             // What lets the scene through isn't captured (ADR-0107): over
             // black, as a capture draws it, it would hide what's behind.
             in_light_probes: m.visible
                 && m.in_light_probes
+                && !view_model
                 && !(mat.alpha_mode == AlphaMode::Blend && mat.transmission > 0.0),
             alpha_mode: mat.alpha_mode,
             alpha: validate_alpha(e, "alpha", mat.alpha)?,
@@ -673,6 +703,7 @@ fn extract_by_id(
             terrain: None,
             cluster: None,
             sway: sway.map(SwayParams::of),
+            view_model,
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
         m.validate_lod()
@@ -680,7 +711,8 @@ fn extract_by_id(
                 entity: format!("{e:?}"),
                 reason,
             })?;
-        let levels = expand_levels(base, m.lod.as_ref());
+        // A view model is always near: its own mesh is the one drawn.
+        let levels = expand_levels(base, m.lod.as_ref().filter(|_| !view_model));
         let Some(scatter) = scatter else {
             return Ok(levels);
         };
@@ -932,7 +964,7 @@ fn extract_by_id(
         camera.near,
         camera.far,
     );
-    let view = camera_view(camera_transform.position, camera.target);
+    let view = camera.view_matrix(camera_transform.position);
     let view_proj = projection * view;
 
     let sky = match &environment.map {
@@ -1017,6 +1049,15 @@ fn extract_by_id(
             ],
         },
         near_far: [camera.near, camera.far],
+        view_models: camera_entity.map(|_| ViewModelView {
+            to_world: view.inverse(),
+            view_proj: glam::camera::rh::proj::directx::perspective(
+                camera.view_model_fov().to_radians(),
+                aspect,
+                camera.near.min(VIEW_MODEL_NEAR),
+                camera.far,
+            ) * view,
+        }),
     })
 }
 

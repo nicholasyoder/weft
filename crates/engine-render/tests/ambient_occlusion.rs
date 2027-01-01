@@ -32,6 +32,7 @@ fn camera(msaa: u32) -> (Transform, Camera) {
             msaa,
             bloom: 0.0,
             shadow_distance: 50.0,
+            view_model_fov_y_degrees: None,
         },
     )
 }

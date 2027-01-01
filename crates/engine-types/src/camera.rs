@@ -4,7 +4,7 @@
 //! without depending on the renderer; `engine-render` re-exports it, so
 //! `engine_render::Camera` is unchanged.
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// A camera looks from its entity's `Transform.position` toward `target`.
@@ -61,6 +61,44 @@ pub struct Camera {
     /// with `RenderError::InvalidShadowDistance`. Re-read every frame.
     #[serde(default = "default_shadow_distance")]
     pub shadow_distance: f32,
+    /// The vertical field of view view models (`engine_render::ViewModel`)
+    /// are drawn with (ADR-0122), in degrees: `None`, the default, is the
+    /// camera's own. A weapon keeps its shape on screen while
+    /// `fov_y_degrees` is the player's to choose, or zooms. Above 0 and
+    /// below 180. In the world dump only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_model_fov_y_degrees: Option<f32>,
+}
+
+impl Camera {
+    /// The world into this camera's space, looking from `position`: +x
+    /// right, +y up, -z ahead. Its up is `Y`, or `X` when it looks exactly
+    /// along `Y`, where `Y` gives no right.
+    pub fn view_matrix(&self, position: Vec3) -> Mat4 {
+        let forward = (self.target - position).normalize();
+        let up = if forward.cross(Vec3::Y).try_normalize().is_some() {
+            Vec3::Y
+        } else {
+            Vec3::X
+        };
+        glam::camera::rh::view::look_at_mat4(position, self.target, up)
+    }
+
+    /// The field of view view models are drawn with, in degrees.
+    pub fn view_model_fov(&self) -> f32 {
+        self.view_model_fov_y_degrees.unwrap_or(self.fov_y_degrees)
+    }
+
+    /// Where in the world a view model's `point`, in the camera's space
+    /// (ADR-0122), is seen: as far ahead, and at the same place on screen
+    /// though the two fields of view differ. Where a muzzle's flash, light
+    /// and tracer start, for a camera at `position`.
+    pub fn view_model_point(&self, position: Vec3, point: Vec3) -> Vec3 {
+        let tan = |degrees: f32| (degrees.to_radians() * 0.5).tan();
+        let widen = tan(self.fov_y_degrees) / tan(self.view_model_fov());
+        let seen = Vec3::new(point.x * widen, point.y * widen, point.z);
+        self.view_matrix(position).inverse().transform_point3(seen)
+    }
 }
 
 /// `Camera.shadow_distance`'s default, in meters (ADR-0052): the default
@@ -108,4 +146,43 @@ fn default_near() -> f32 {
 
 fn default_far() -> f32 {
     100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera(json: serde_json::Value) -> Camera {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_view_models_point_is_seen_where_the_view_model_is() {
+        let position = Vec3::new(3.0, 1.7, -2.0);
+        let camera = camera(serde_json::json!({
+            "target": [8.0, 0.4, 5.0], "fov_y_degrees": 90.0, "view_model_fov_y_degrees": 50.0
+        }));
+        let point = Vec3::new(0.2, -0.15, -0.9);
+        let world = camera.view_model_point(position, point);
+        let seen = camera.view_matrix(position).transform_point3(world);
+        assert!((seen.z - point.z).abs() < 1e-5, "as far ahead: {seen}");
+        let on_screen = |p: Vec3, fov: f32| p.y / (-p.z * (fov.to_radians() * 0.5).tan());
+        assert!((on_screen(seen, 90.0) - on_screen(point, 50.0)).abs() < 1e-5);
+
+        // With one field of view, it's the point itself.
+        let same = Camera {
+            view_model_fov_y_degrees: None,
+            ..camera
+        };
+        let world = same.view_model_point(position, point);
+        let back = same.view_matrix(position).transform_point3(world);
+        assert!((back - point).length() < 1e-5, "{back}");
+    }
+
+    #[test]
+    fn the_view_models_fov_is_dumped_only_when_set() {
+        let plain = camera(serde_json::json!({ "target": [0.0, 0.0, 0.0] }));
+        let json = serde_json::to_value(plain).unwrap();
+        assert!(json.get("view_model_fov_y_degrees").is_none(), "{json}");
+    }
 }

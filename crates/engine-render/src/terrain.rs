@@ -413,6 +413,7 @@ pub(crate) fn terrain_drawables(
                 }),
                 cluster: None,
                 sway: None,
+                view_model: false,
             });
         }
     }

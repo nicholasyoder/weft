@@ -137,6 +137,9 @@ impl FrameTimeLog {
             if let Some(see_through) = g.see_through {
                 line += &format!(", see-through {see_through:.2}");
             }
+            if let Some(view_models) = g.view_models {
+                line += &format!(", view models {view_models:.2}");
+            }
             if let Some(sim) = g.water_sim {
                 line += &format!(", water sim {sim:.2}");
             }

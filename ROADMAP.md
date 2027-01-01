@@ -67,6 +67,7 @@ The next game, a first-person one of fighting robots on a small map, lives outsi
 - [x] **Queries and pushes for combat** (phase 120): rays and sweeps filtered by collision group, sensors and any number of entities; what's within a shape, for a blast; impulses, and a velocity to start with. → [ADR-0119](docs/decisions/0119-queries-that-choose-what-they-see-and-bodies-that-start-moving.md)
 - [x] **Prefabs spawned at runtime** (phase 121), by name and place, with their parts found by name and the same checks as at load. The scene lists which (`spawnable`), and a package has everything they use. → [ADR-0120](docs/decisions/0120-prefabs-spawned-while-the-sim-runs-from-a-list-the-scene-gives.md)
 - [x] **Triangle-mesh colliders** (phase 122) for a map's fixed geometry, from the store, scaled as they're drawn. → [ADR-0121](docs/decisions/0121-triangle-mesh-colliders-from-the-store-for-fixed-geometry.md)
+- [x] **View models** (phase 123): a weapon in the camera's space with its own field of view, lit by the scene, that no wall cuts into. → [ADR-0122](docs/decisions/0122-view-models-in-the-cameras-space-over-the-finished-world.md)
 
 ### Fluids
 
@@ -168,6 +169,7 @@ Later, each when a game asks for it:
 - [ ] Audio (spatial audio done, [ADR-0062](docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md); next: occlusion and reverb if a slice asks, a listener other than the camera, placing a one-shot from Lua, a loop's start offset or a seeded random one so copies of a loop don't play in step (*alley P55*), a listener override for `mix` (and a camera for `render`) to audition a spot or a walk without a scratch scene (*alley P56*)): named mixer groups per source rather than loops→music and one-shots→sfx (*campsite P26*), pause/resume, real-time fades, music layering, streaming large files (*campsite P28*: a 135 s bed is ~52 MB decoded) ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
 - [ ] UI beyond screen-space text: panels, buttons, world-space text; text alignment/anchoring (centred and right-aligned, relative to the window) and glyphs beyond printable ASCII (*campsite P30*) ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md)).
+- [ ] See-through view models (a scope's glass), and one `Transform` that moves a view model of several meshes ([ADR-0122](docs/decisions/0122-view-models-in-the-cameras-space-over-the-finished-world.md)).
 - [ ] Gamepad input.
 
 ## Code health backlog

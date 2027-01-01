@@ -43,6 +43,7 @@ pub(super) fn camera_at(position: Vec3) -> (Transform, Camera) {
             msaa: crate::components::DEFAULT_MSAA,
             bloom: 0.0,
             shadow_distance: crate::components::DEFAULT_SHADOW_DISTANCE,
+            view_model_fov_y_degrees: None,
         },
     )
 }

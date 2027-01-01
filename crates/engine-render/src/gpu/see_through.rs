@@ -1155,12 +1155,14 @@ impl SeeThrough {
     /// Records the pass over `targets`' finished opaque scene: its depth
     /// in metres if it's read, then the draws in order into the
     /// multisampled color, resolved again at the end of every stretch
-    /// between two copies of it.
+    /// between two copies of it. Its samples are kept when something is
+    /// `drawn_over` them after.
     pub(super) fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         targets: &FrameTargets,
         draws: &SeeThroughDraws,
+        drawn_over: bool,
         timer: &GpuTimer,
     ) {
         let built = self.built.as_ref().expect("prepared");
@@ -1207,7 +1209,8 @@ impl SeeThrough {
                 .position(|(copy, _)| *copy)
                 .map_or(rest.len(), |k| k + 1);
             let (stretch, after) = rest.split_at(n);
-            self.encode_stretch(encoder, targets, draws, stretch, after.is_empty(), timer);
+            let last = after.is_empty() && !drawn_over;
+            self.encode_stretch(encoder, targets, draws, stretch, last, timer);
             rest = after;
         }
     }

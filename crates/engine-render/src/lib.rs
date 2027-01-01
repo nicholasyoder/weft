@@ -24,7 +24,7 @@ pub use batch::{PassStats, RenderStats};
 pub use camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
 pub use components::{
     AlphaMode, Camera, Impostor, Light, LightKind, LightProbe, LodLevel, Material, MeshKind,
-    MeshLod, MeshRef, Text, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE,
+    MeshLod, MeshRef, Text, Tonemap, ViewModel, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE, LOD_FADE,
     LOD_MIN_RATIO, MAX_IMPOSTOR_VIEWS, MAX_LOD_LEVELS,
 };
 pub use detail::Detail;

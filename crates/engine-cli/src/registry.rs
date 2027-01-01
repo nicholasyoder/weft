@@ -23,7 +23,7 @@ use engine_physics::{
     physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, InitialVelocity, RigidBody,
 };
 use engine_render::{
-    particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
+    particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text, ViewModel,
 };
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::Script;
@@ -72,6 +72,10 @@ impl Named for MeshRef {
 impl Named for Material {
     const NAME: &'static str = "Material";
 }
+impl Named for ViewModel {
+    const NAME: &'static str = "ViewModel";
+}
+
 impl Named for Text {
     const NAME: &'static str = "Text";
 }
@@ -317,6 +321,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("Grounded", load::<Grounded>, dump::<Grounded>);
     registry.register("Scatter", load::<Scatter>, dump::<Scatter>);
     registry.register("Sway", load::<Sway>, dump::<Sway>);
+    registry.register("ViewModel", load::<ViewModel>, dump::<ViewModel>);
     registry.register("Decal", load::<Decal>, dump::<Decal>);
     registry.register("DropletBurst", load::<DropletBurst>, dump::<DropletBurst>);
     registry.register("FluidVolume", load::<FluidVolume>, dump::<FluidVolume>);
@@ -350,6 +355,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("InitialVelocity", &["Transform", "RigidBody", "Collider"]);
     registry.require("CharacterSettings", &["Transform", "RigidBody", "Collider"]);
     registry.require("MeshRef", &["Transform", "Material"]);
+    registry.require("ViewModel", &["Transform", "MeshRef"]);
     registry.require("Camera", &["Transform"]);
     registry.require("Light", &["Transform"]);
     registry.require("LightProbe", &["Transform"]);
@@ -457,6 +463,36 @@ pub fn components() -> ComponentRegistry {
             "FirstPersonCamera",
             "ThirdPerson",
             "ThirdPersonCamera",
+        ],
+    );
+    // A view model's `Transform` is in the camera's space (ADR-0122); these
+    // would read it as a place in the world.
+    registry.exclude(
+        "ViewModel",
+        &[
+            "RigidBody",
+            "Collider",
+            "CharacterSettings",
+            "Buoyancy",
+            "FirstPerson",
+            "ThirdPerson",
+            "FootIk",
+            "Footsteps",
+            "Camera",
+            "Light",
+            "LightProbe",
+            "ParticleEmitter",
+            "Decal",
+            "DropletBurst",
+            "FluidVolume",
+            "LiquidBox",
+            "Stream",
+            "Ribbon",
+            "AudioSpatial",
+            "Terrain",
+            "Grounded",
+            "Scatter",
+            "Sway",
         ],
     );
     registry

@@ -116,6 +116,7 @@ fn stage() -> hecs::World {
             msaa: 1,
             bloom: 0.0,
             shadow_distance: engine_render::DEFAULT_SHADOW_DISTANCE,
+            view_model_fov_y_degrees: None,
         },
     ));
     world.spawn((

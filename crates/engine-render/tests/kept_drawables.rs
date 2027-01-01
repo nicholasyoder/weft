@@ -6,8 +6,8 @@ use std::path::Path;
 
 use engine_core::Transform;
 use engine_render::{
-    render_scene, render_scene_with_context, Camera, EnvironmentSettings, Light, LightKind,
-    Material, MeshKind, MeshRef, RenderContext,
+    render_scene, render_scene_with_context, AlphaMode, Camera, EnvironmentSettings, Light,
+    LightKind, Material, MeshKind, MeshRef, RenderContext,
 };
 use glam::{Quat, Vec3};
 
@@ -26,6 +26,7 @@ fn camera() -> (Transform, Camera) {
             msaa: 4,
             bloom: 0.0,
             shadow_distance: 30.0,
+            view_model_fov_y_degrees: None,
         },
     )
 }
@@ -389,4 +390,34 @@ fn a_hidden_mesh_draws_what_the_scene_without_it_draws() {
     assert_eq!(hidden_stats.drawables, shown_stats.drawables);
     assert_eq!(hidden_stats.main, despawned_stats.main);
     assert_eq!(hidden_stats.shadow, despawned_stats.shadow);
+}
+
+/// A pane that casts no shadow is in no class, seen or hidden, so only the
+/// list of see-through things changes when it's shown.
+#[test]
+fn a_see_through_mesh_is_drawn_once_its_shown() {
+    let (mut world, _) = scene();
+    let pane = world.spawn((
+        Transform::from_position(Vec3::new(1.0, 1.5, 4.0)),
+        MeshRef {
+            casts_shadow: false,
+            visible: false,
+            ..mesh(MeshKind::Cube)
+        },
+        Material {
+            alpha_mode: AlphaMode::Blend,
+            alpha: 0.5,
+            ..material([0.1, 0.8, 0.1])
+        },
+    ));
+    let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();
+    for visible in [false, true, false] {
+        world.get::<&mut MeshRef>(pane).unwrap().visible = visible;
+        let environment = EnvironmentSettings::default();
+        let dir = Path::new("unused");
+        let kept =
+            render_scene_with_context(&mut ctx, &world, SIZE, SIZE, dir, environment.clone());
+        let fresh = render_scene(&world, SIZE, SIZE, dir, environment);
+        assert!(kept.unwrap() == fresh.unwrap(), "visible: {visible}");
+    }
 }

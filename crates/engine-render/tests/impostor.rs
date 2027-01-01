@@ -143,6 +143,7 @@ fn scene(store: &Store, d: f32, lod: bool) -> hecs::World {
             msaa: 4,
             bloom: 0.0,
             shadow_distance: 40.0,
+            view_model_fov_y_degrees: None,
         },
     ));
     let plain = |mesh: MeshKind| MeshRef {

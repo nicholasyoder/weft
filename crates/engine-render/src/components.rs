@@ -823,6 +823,19 @@ fn default_box_projection() -> bool {
     true
 }
 
+/// Makes a mesh a view model (ADR-0122): the weapon and hands of whoever
+/// the camera is. Its `Transform` is in the camera's space, +x right, +y
+/// up and -z ahead, in metres, so it stays where it is on screen with
+/// nothing moving it. It's drawn over the finished world, with a depth of
+/// its own and `Camera.view_model_fov_y_degrees`, so no wall cuts into it.
+///
+/// It's lit as what stands there in the world: sun and its shadows, lights,
+/// light probes, sky. It casts no shadow, and neither ambient occlusion,
+/// light probes nor decals see it. `"blend"` materials are refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewModel {}
+
 /// Screen-space HUD text — no `Transform`, since this is 2D UI, not a 3D
 /// billboard (world-space text is a possible future addition, not this
 /// one). `(x, y)` is the text block's top-left origin in pixels, `size` its

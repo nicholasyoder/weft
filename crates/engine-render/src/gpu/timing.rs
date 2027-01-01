@@ -48,6 +48,8 @@ pub(super) enum Mark {
     /// What's drawn over the opaque scene, and its depth in metres
     /// (ADR-0107).
     SeeThrough,
+    /// View models (ADR-0122).
+    ViewModels,
     /// Live water's steps, a compute pass.
     WaterSim,
     /// Liquids' steps, and putting their particles in order.
@@ -416,6 +418,7 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
             }
             Mark::AmbientOcclusion => *times.ambient_occlusion.get_or_insert(0.0) += t,
             Mark::SeeThrough => *times.see_through.get_or_insert(0.0) += t,
+            Mark::ViewModels => *times.view_models.get_or_insert(0.0) += t,
             Mark::WaterSim => *times.water_sim.get_or_insert(0.0) += t,
             Mark::Liquid => *times.liquid_sim.get_or_insert(0.0) += t,
             Mark::LiquidSort => *times.liquid_sort.get_or_insert(0.0) += t,

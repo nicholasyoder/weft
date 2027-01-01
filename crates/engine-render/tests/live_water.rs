@@ -94,6 +94,7 @@ fn scene(height: impl Fn(Vec2) -> f32, lake: [f32; 2], size: [f32; 3], live: Liv
             msaa: 1,
             bloom: 0.0,
             shadow_distance: 50.0,
+            view_model_fov_y_degrees: None,
         },
     ));
     let mut ctx = RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap();

@@ -78,6 +78,10 @@ pub enum RenderError {
     /// have failed to load, built in Rust, or on a skinned mesh.
     #[error("entity {entity} has an invalid Sway: {reason}")]
     InvalidSway { entity: String, reason: String },
+    /// A `ViewModel` that can't be drawn (ADR-0122): see-through, or, built
+    /// in Rust, with a component a scene file refuses beside it.
+    #[error("entity {entity} has an invalid ViewModel: {reason}")]
+    InvalidViewModel { entity: String, reason: String },
     /// More instances in one frame than a visible-list entry can index
     /// (ADR-0078): every drawable and every scatter placement at each of
     /// its levels of detail.
@@ -238,6 +242,7 @@ impl RenderError {
             | Self::InvalidTerrain { entity, .. }
             | Self::InvalidScatter { entity, .. }
             | Self::InvalidSway { entity, .. }
+            | Self::InvalidViewModel { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidDecal { entity, .. }
             | Self::InvalidWater { entity, .. }
@@ -277,6 +282,7 @@ impl RenderError {
             Self::InvalidTerrain { .. } => "RENDER_INVALID_TERRAIN",
             Self::InvalidScatter { .. } => "RENDER_INVALID_SCATTER",
             Self::InvalidSway { .. } => "RENDER_INVALID_SWAY",
+            Self::InvalidViewModel { .. } => "RENDER_INVALID_VIEW_MODEL",
             Self::TooManyInstances { .. } => "RENDER_TOO_MANY_INSTANCES",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",

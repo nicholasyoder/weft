@@ -14,14 +14,15 @@ use super::shadows::{
 };
 use super::shadows::{ShadowLayer, ShadowTarget, ShadowViewDraws};
 use super::timing::{lap, GpuTimer, Mark, Section};
+use super::view_models::ViewModelDraws;
 use super::RenderContext;
 use crate::batch::{
     frustum_planes, Batch, DrawBuffers, DrawKey, FrameDraws, RenderStats, ViewUniform, WindFrame,
 };
 use crate::drawables::MainPass;
 use crate::drawables::{
-    count_view, fresh_generation, ClusterView, CullInput, DrawIds, DrawableCache, FrameTables,
-    LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod, NO_MATERIAL, WIND_TIME_PERIOD,
+    count_view, fresh_generation, ClusterView, CullInput, DrawIds, Drawable, DrawableCache,
+    FrameTables, LodEye, ViewKey, ViewMemo, ViewSlot, WorldLod, NO_MATERIAL, WIND_TIME_PERIOD,
 };
 use crate::error::RenderError;
 use crate::timing::CpuTimes;
@@ -108,7 +109,7 @@ impl RenderContext {
         // prepares drawables too, and an eviction it causes must reach
         // `prepare_cached`.
         self.assets.evicted = false;
-        self.see_through_stats = Default::default();
+        self.apart_stats = Default::default();
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
         // below then rewrites.
@@ -370,11 +371,24 @@ impl RenderContext {
                     ),
                     list,
                 );
-                self.see_through_stats = stats;
+                self.apart_stats.add(&stats);
                 self.stats.main.add(&stats);
                 (None, Some(draws))
             }
         };
+
+        let view_models = ViewModelDraws::prepare(
+            (device, queue),
+            &self.shared,
+            &mut self.pipelines,
+            &mut self.view_model_draws,
+            cache,
+            (scene, main_pass),
+        );
+        if let Some(draws) = &view_models {
+            self.apart_stats.add(&draws.stats());
+            self.stats.main.add(&draws.stats());
+        }
 
         let lights_bind_group =
             self.lighting
@@ -418,7 +432,7 @@ impl RenderContext {
             &main_pipelines,
             sky_bind_group.as_ref(),
             particle_draws.as_ref(),
-            see_through.is_some(),
+            see_through.is_some() || view_models.is_some(),
             &self.timer,
         );
         cpu.main = lap(since);
@@ -430,7 +444,7 @@ impl RenderContext {
                 queue,
                 encoder,
                 settings,
-                see_through.is_some(),
+                see_through.is_some() || view_models.is_some(),
                 &self.timer,
             );
         }
@@ -439,8 +453,14 @@ impl RenderContext {
         // See-through surfaces and particles over what's now the finished
         // opaque scene (ADR-0107).
         if let Some(draws) = &see_through {
+            let drawn_over = view_models.is_some();
             self.see_through
-                .encode(encoder, self.post.targets(), draws, &self.timer);
+                .encode(encoder, self.post.targets(), draws, drawn_over, &self.timer);
+        }
+        // View models over the whole world, with a depth of their own
+        // (ADR-0122).
+        if let Some(draws) = &view_models {
+            draws.encode(encoder, self.post.targets(), lights_bind_group, &self.timer);
         }
         cpu.main += lap(since);
 
@@ -1123,6 +1143,12 @@ fn patch_tables(
                 pipeline_cache,
             );
             same &= old.is_some_and(|old| old == ids);
+            // Neither is in a class, so hiding or showing one changes only
+            // whether it's listed.
+            let d = &cache.drawables[i as usize];
+            let tables = cache.tables.as_ref().expect("patchable");
+            same &= tables.see_through.binary_search(&i).is_ok() == d.is_see_through()
+                && tables.view_models.binary_search(&i).is_ok() == d.is_shown_view_model();
         }
     }
     cache.changed.rebuilt = Some(rebuilt);
@@ -1176,8 +1202,9 @@ fn intern(
     // A swaying mesh's pieces (ADR-0083), bound with its swaying
     // pipelines only.
     let sway = p.sway.as_ref().filter(|_| d.sways(wind)).cloned();
-    // A see-through one is drawn by its own pass (ADR-0107).
-    let opaque = d.visible && !d.is_see_through();
+    // A see-through one is drawn by its own pass (ADR-0107), and so is a
+    // view model (ADR-0122).
+    let opaque = d.visible && !d.is_see_through() && !d.view_model;
     let main = opaque.then(|| {
         interned.main.id(DrawKey {
             pipeline: main_pipeline(main_pipelines, d, p.joints.is_some(), wind).clone(),
@@ -1304,11 +1331,15 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (MainPass, bool)), draw_st
             shadow_sway[*class as usize] |= d.sways(key.1 .1);
         }
     }
-    let see_through = (0u32..)
-        .zip(&cache.drawables)
-        .filter(|(_, d)| d.is_see_through())
-        .map(|(i, _)| i)
-        .collect();
+    let listed = |is: fn(&Drawable) -> bool| -> Vec<u32> {
+        (0u32..)
+            .zip(&cache.drawables)
+            .filter(|(_, d)| is(d))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let see_through = listed(Drawable::is_see_through);
+    let view_models = listed(Drawable::is_shown_view_model);
     let bounds = cache.prepared().map(|p| p.bounds).collect();
     // Levels of detail (ADR-0068): each level's band in the world. A
     // scatter cell's are its placements' (`ClusterView`).
@@ -1356,6 +1387,7 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (MainPass, bool)), draw_st
         main_keys,
         main_class,
         see_through,
+        view_models,
         fade_class,
         shadow_keys,
         shadow_class,

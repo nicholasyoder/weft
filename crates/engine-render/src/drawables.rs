@@ -27,7 +27,7 @@ use crate::batch::{
     Batch, DrawKey, FrameDraws, MaterialUniform, ViewCount, WorldBounds, MATERIAL_WORDS,
 };
 use crate::components::{
-    AlphaMode, Material, MeshKind, MeshLod, MeshRef, LOD_FADE, MAX_LOD_LEVELS,
+    AlphaMode, Material, MeshKind, MeshLod, MeshRef, ViewModel, LOD_FADE, MAX_LOD_LEVELS,
 };
 use crate::error::RenderError;
 use crate::terrain::TerrainChunk;
@@ -136,6 +136,9 @@ pub(crate) struct Drawable {
     /// Its entity's `Sway` (ADR-0082), in this drawable's mesh's space:
     /// bent by the scene's wind.
     pub sway: Option<SwayParams>,
+    /// A `ViewModel` (ADR-0122): `transform` is in the camera's space, and
+    /// only the view models' pass draws it.
+    pub view_model: bool,
 }
 
 /// A drawable's `Sway` (ADR-0083): a mesh's as it is, or an impostor's
@@ -537,6 +540,11 @@ impl Drawable {
             && self.terrain.is_none()
     }
 
+    /// Whether it's drawn in the view models' pass (ADR-0122).
+    pub fn is_shown_view_model(&self) -> bool {
+        self.visible && self.view_model
+    }
+
     /// The share of its body that shows what's behind it.
     pub fn transmission(&self) -> f32 {
         self.see_through[0][0]
@@ -597,6 +605,7 @@ enum SourceKind {
         palette: Option<JointPalette>,
         scatter: Option<Scatter>,
         sway: Option<Sway>,
+        view_model: bool,
     },
     Terrain(Terrain),
 }
@@ -610,6 +619,9 @@ type MeshQuery<'a> = (
     Option<&'a JointPalette>,
     Option<&'a Scatter>,
     Option<&'a Sway>,
+    // No column to stamp: it has no fields, and gaining or losing it
+    // moves the entity to another archetype.
+    Option<&'a ViewModel>,
 );
 type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
 
@@ -738,6 +750,8 @@ pub(crate) enum Item<'a> {
         Option<&'a JointPalette>,
         Option<&'a Scatter>,
         Option<&'a Sway>,
+        /// Whether it's a `ViewModel`.
+        bool,
     ),
     Terrain(&'a Terrain),
 }
@@ -761,12 +775,13 @@ impl Source {
         Self {
             transform: *t,
             kind: match item {
-                Item::Mesh(m, mat, palette, scatter, sway) => SourceKind::Mesh {
+                Item::Mesh(m, mat, palette, scatter, sway, view_model) => SourceKind::Mesh {
                     mesh: m.clone(),
                     material: mat.clone(),
                     palette: palette.cloned(),
                     scatter: scatter.cloned(),
                     sway: sway.copied(),
+                    view_model,
                 },
                 Item::Terrain(terrain) => SourceKind::Terrain(terrain.clone()),
             },
@@ -785,10 +800,12 @@ impl Source {
                     palette: kept,
                     scatter: kept_scatter,
                     sway: kept_sway,
+                    view_model: kept_view_model,
                 },
-                Item::Mesh(m, mat, palette, scatter, sway),
+                Item::Mesh(m, mat, palette, scatter, sway, view_model),
             ) => {
-                same_mesh_ref(mesh, m)
+                *kept_view_model == view_model
+                    && same_mesh_ref(mesh, m)
                     && same_material(material, mat)
                     && same_scatter(kept_scatter.as_ref(), scatter)
                     && same_sway(kept_sway.as_ref(), sway)
@@ -1199,8 +1216,9 @@ impl DrawableCache {
         let mut terrains = world.query::<TerrainQuery<'_>>();
         let items: Vec<(hecs::Entity, &Transform, Item<'_>)> = meshes
             .iter()
-            .map(|(e, (t, m, mat, palette, scatter, sway))| {
-                (e, t, Item::Mesh(m, mat, palette, scatter, sway))
+            .map(|(e, (t, m, mat, palette, scatter, sway, view_model))| {
+                let view_model = view_model.is_some();
+                (e, t, Item::Mesh(m, mat, palette, scatter, sway, view_model))
             })
             .chain(
                 terrains
@@ -1562,6 +1580,8 @@ pub(crate) struct FrameTables {
     pub main_class: Vec<Option<u32>>,
     /// The see-through pass's drawables (ADR-0107), in order.
     pub see_through: Vec<u32>,
+    /// The view models shown (ADR-0122), in drawable order.
+    pub view_models: Vec<u32>,
     /// A level of detail's class while it crossfades (ADR-0068): the same
     /// draw through its pipeline's dithered variant. `None` for a drawable
     /// without levels, or a hidden one.
