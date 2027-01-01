@@ -127,6 +127,15 @@ pub(crate) fn build(
     Ok(builder)
 }
 
+/// Puts every `ChildOf` entity on its parent (ADR-0125), as the scheduler
+/// does in a tick.
+pub(crate) fn place_children(world: &mut hecs::World, path_str: &str) -> Result<(), SceneError> {
+    engine_core::place_children(world).map_err(|source| SceneError::Hierarchy {
+        path: path_str.to_string(),
+        source,
+    })
+}
+
 const DEFAULT_DT: f32 = 1.0 / 60.0;
 
 /// Parses the scene file at `path`, spawns its entities (in file order,
@@ -234,6 +243,7 @@ pub fn load_reaching(
         let mut builder = build(&path_str, components, &fluids, entity)?;
         sim.world.spawn(builder.build());
     }
+    place_children(&mut sim.world, &path_str)?;
     let prefabs = Prefabs::new(
         path_str.clone(),
         library,

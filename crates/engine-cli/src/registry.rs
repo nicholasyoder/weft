@@ -15,8 +15,8 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{
-    Decal, DropletBurst, FluidVolume, Grounded, HudQuad, LiquidBox, LiveWater, Ribbon, RibbonTrail,
-    Scatter, Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
+    ChildOf, Decal, DropletBurst, FluidVolume, Grounded, HudQuad, LiquidBox, LiveWater, Ribbon,
+    RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
 };
 use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
@@ -193,6 +193,10 @@ impl Named for ThirdPersonCamera {
 impl Named for Locomotion {
     const NAME: &'static str = "Locomotion";
 }
+/// An entity that goes where another goes (ADR-0125).
+impl Named for ChildOf {
+    const NAME: &'static str = "ChildOf";
+}
 /// Heightmap terrain (ADR-0070), drawn by the renderer and, with a
 /// `kind = "terrain"` collider, collided with by physics.
 impl Named for Terrain {
@@ -296,6 +300,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("RootMotion", load::<RootMotion>, dump::<RootMotion>);
     registry.register("MovedBy", load::<MovedBy>, dump::<MovedBy>);
     registry.register("AttachedTo", load::<AttachedTo>, dump::<AttachedTo>);
+    registry.register("ChildOf", load::<ChildOf>, dump::<ChildOf>);
     registry.register("FootIk", load::<FootIk>, dump::<FootIk>);
     registry.register("StateMachine", load::<StateMachine>, dump::<StateMachine>);
     registry.register(
@@ -381,6 +386,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("FootIk", &["Animator", "Transform"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
     registry.require("AttachedTo", &["Transform"]);
+    registry.require("ChildOf", &["Transform"]);
     // A controller moves a body by clips (ADR-0088, ADR-0090).
     registry.require("MovedBy", &["FirstPerson|ThirdPerson"]);
     registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
@@ -431,6 +437,25 @@ pub fn components() -> ComponentRegistry {
             "ThirdPersonCamera",
             "Terrain",
             "Grounded",
+        ],
+    );
+    // A child is placed on its parent after every system (ADR-0125): what
+    // places an entity too would be undone. A body has to be kinematic (or
+    // fixed, on what stays), which physics checks.
+    registry.exclude(
+        "ChildOf",
+        &[
+            "AttachedTo",
+            "PosedBy",
+            "CharacterSettings",
+            "FirstPerson",
+            "ThirdPerson",
+            "FirstPersonCamera",
+            "ThirdPersonCamera",
+            "Buoyancy",
+            "InitialVelocity",
+            "Terrain",
+            "Scatter",
         ],
     );
     // A scatter draws its mesh at every placement (ADR-0078); these would

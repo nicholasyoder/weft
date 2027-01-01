@@ -166,3 +166,4 @@ Water and other fluids simulated on the GPU, and the first Water & Fluids milest
 - [Phase 123 — View models — done (2027-01-01)](phases-118-130.md#phase-123--view-models--done-2027-01-01)
 - [Phase 124 — A HUD for any window — done (2027-01-01)](phases-118-130.md#phase-124--a-hud-for-any-window--done-2027-01-01)
 - [Phase 125 — Leaving physics and coming back — done (2027-01-01)](phases-118-130.md#phase-125--leaving-physics-and-coming-back--done-2027-01-01)
+- [Phase 126 — Children on their parents — done (2027-01-01)](phases-118-130.md#phase-126--children-on-their-parents--done-2027-01-01)

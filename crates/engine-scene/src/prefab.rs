@@ -54,6 +54,12 @@ const POSED_BY: &str = "PosedBy";
 /// entity it gave the placement's `Animator`.
 const ATTACHED_TO: &str = "AttachedTo";
 
+/// Keeps an entity on another (ADR-0125). It belongs to a placement: on a
+/// part that places a prefab, it holds what that prefab leaves free. In a
+/// prefab it names one of its parts, which the expansion makes the whole
+/// name.
+const CHILD_OF: &str = "ChildOf";
+
 /// The components that belong to a placement rather than to one entity.
 fn placement(component: &str) -> bool {
     component == TRANSFORM
@@ -61,6 +67,7 @@ fn placement(component: &str) -> bool {
         || component == SCATTER
         || component == SWAY
         || component == ANIMATOR
+        || component == CHILD_OF
 }
 
 type Components = BTreeMap<String, toml::Value>;
@@ -566,7 +573,7 @@ impl Library {
         let mut animated = Vec::new();
         for leaf in self.instantiate(prefab_name, &entity.components, &entity.parts) {
             let name = join(&entity.name, &leaf.path);
-            let layered = layer(&leaf.layers, &leaf.frames).map_err(|reason| match reason {
+            let mut layered = layer(&leaf.layers, &leaf.frames).map_err(|reason| match reason {
                 LayerError::Transform(source) => SceneError::ComponentDeserializeFailed {
                     path: path_str.to_string(),
                     entity: name.clone(),
@@ -585,6 +592,12 @@ impl Library {
                     ),
                 ),
             })?;
+            if let Some(link) = self
+                .child_of(&entity.name, &leaf)
+                .map_err(|reason| instance_error(Some(&leaf.path), reason))?
+            {
+                layered.components.insert(CHILD_OF.to_string(), link);
+            }
             animated.push(
                 layered
                     .animator_frame
@@ -599,6 +612,55 @@ impl Library {
         }
         one_animator_per_placement(&mut expanded, &animated);
         Ok(expanded)
+    }
+
+    /// `leaf`'s `ChildOf` (ADR-0125), in an instance named `instance`: the
+    /// innermost frame's that gives it one, so a module's own parts stay on
+    /// each other and what it leaves free goes on what the module is put
+    /// on. Its `parent` is a part of the prefab whose file the frame is in,
+    /// or a whole name in the scene's own. A prefab's shared `ChildOf`
+    /// doesn't put the part it names on itself.
+    fn child_of(&self, instance: &str, leaf: &Leaf) -> Result<Option<Value>, String> {
+        for (i, frame) in leaf.frames.iter().enumerate().rev() {
+            let Some(link) = frame.get(CHILD_OF) else {
+                continue;
+            };
+            let mut link = to_json(link);
+            // The instance's own is the scene's; the rest come two to a
+            // level (see `frame_placement`): a prefab's shared components,
+            // then its part's.
+            let Some(level) = i.checked_sub(1).map(|i| i / 2) else {
+                return Ok(Some(link));
+            };
+            // One that isn't a string is the loader's to refuse.
+            let Some(parent) = link.get("parent").and_then(Value::as_str) else {
+                return Ok(Some(link));
+            };
+            let prefab = leaf.chain[level];
+            let parts = &self.leaves[prefab];
+            if !parts.iter().any(|p| p == parent && !p.is_empty()) {
+                return Err(match parts.as_slice() {
+                    [only] if only.is_empty() => format!(
+                        "is a ChildOf '{parent}', but prefab '{prefab}' has no parts: put the \
+                         ChildOf on the instance, or on the part that places it"
+                    ),
+                    _ => format!(
+                        "is a ChildOf '{parent}', which isn't a part of prefab '{prefab}' \
+                         (parts: {})",
+                        parts.join(", ")
+                    ),
+                });
+            }
+            let scope: Vec<&str> = leaf.path.split('/').take(level).collect();
+            let path = join(&scope.join("/"), parent);
+            let path = path.trim_start_matches('/');
+            if path == leaf.path {
+                continue;
+            }
+            link["parent"] = join(instance, path).into();
+            return Ok(Some(link));
+        }
+        Ok(None)
     }
 }
 

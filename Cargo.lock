@@ -924,6 +924,7 @@ name = "engine-core"
 version = "0.1.0"
 dependencies = [
  "engine-types",
+ "glam 0.33.6",
  "hecs",
  "rand",
  "rand_chacha",

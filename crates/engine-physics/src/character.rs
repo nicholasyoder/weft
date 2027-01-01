@@ -548,9 +548,15 @@ impl PhysicsState {
             // separate, purely-informational query (`overlapping`, via
             // rapier's intersection-pair tracking in `queries.rs`), never
             // meant to obstruct movement.
+            let not_carried = |handle, _: &rp::Collider| {
+                let other = self.entity_by_collider.get(&handle);
+                !other.is_some_and(|&e| self.is_on(e, entity))
+            };
             let filter = rp::QueryFilter::default()
                 .exclude_rigid_body(body_handle)
-                .exclude_sensors();
+                .exclude_sensors()
+                // What it carries goes with it (ADR-0125).
+                .predicate(&not_carried);
             let query_pipeline = self.world.query_pipeline_with_filter(filter);
 
             let controller = settings.controller();

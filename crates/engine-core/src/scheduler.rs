@@ -87,7 +87,9 @@ impl Scheduler {
     }
 
     /// Runs every tick-start hook, then every registered system, in
-    /// registration order, stopping at the
+    /// registration order, putting every `ChildOf` entity on its parent
+    /// first and after each of them (ADR-0125; a failure there is the
+    /// "hierarchy" system's), and stopping at the
     /// first one that fails — the same "fail loud, no partial application"
     /// posture `engine-script`'s dispatch error handling already
     /// established, rather than silently continuing with some systems
@@ -101,6 +103,10 @@ impl Scheduler {
         tick: u64,
         dt: f32,
     ) -> Result<(), (String, SystemError)> {
+        let place = |world: &mut hecs::World| {
+            crate::place_children(world).map_err(|e| ("hierarchy".to_string(), e))
+        };
+        place(world)?;
         for (name, sys) in self.tick_start.iter().chain(&self.systems) {
             let mut args = SystemArgs {
                 world,
@@ -110,6 +116,7 @@ impl Scheduler {
                 dt,
             };
             sys(&mut args).map_err(|e| (name.clone(), e))?;
+            place(world)?;
         }
         Ok(())
     }

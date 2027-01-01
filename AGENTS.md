@@ -204,7 +204,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 **A bug still answers in the envelope** ([ADR-0072](docs/decisions/0072-backstops-for-panics-gpu-faults-and-runaway-scripts.md)): a panic is `INTERNAL_PANIC` (`context.location`; set `RUST_BACKTRACE=1` for the trace), exit code 1 on the CLI, and an MCP tool call answers with it and the server carries on. `run --watch` reports it and keeps watching.
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `ViewModel` without a `Transform` and a `MeshRef`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `LiveWater` without a `FluidVolume`, a `LiquidBox` without a `Transform`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `InitialVelocity`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `ViewModel` without a `Transform` and a `MeshRef`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `LiveWater` without a `FluidVolume`, a `LiquidBox` without a `Transform`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` or `ChildOf` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `InitialVelocity`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -260,11 +260,54 @@ hound.despawn(args.world);
 
 - It's the same as an `[[entity]]` with that `prefab` and `Transform`: nested parts, names (`rex/left/foot`), checks, `Grounded` settling. On an error nothing is spawned. `?` passes it on as the system's.
 - Spawned before `physics` in a tick, its bodies move in that tick. Until physics has run, or the next tick has begun, `PhysicsState` calls naming them are `PHYSICS_UNKNOWN_BODY`.
-- Parts don't follow each other: what moves one moves only it, as in a scene.
+- What moves one part moves only it and its children: give the others a [`ChildOf`](#parents-and-children) it. A `ChildOf` put on a part after spawning carries those on it along.
 - A name given must be free. One written inside a prefab (`MovedBy.animator`, `ThirdPerson.model`) is a whole name, so set it after spawning. `AttachedTo` without an `animator` finds its own.
 - `engine_core::entity_named(world, "rex/core")` finds any entity by name.
 - Each listed prefab is checked when the scene loads, its scripts are loaded then, and a [package](#packaging-a-game-cli-only) has its assets and scripts.
 - Failures: `SCENE_PREFAB_NOT_SPAWNABLE` (not in `spawnable`; the message lists what is), `SCENE_UNKNOWN_PREFAB` (also for a name in `spawnable`), `SCENE_PREFAB_INSTANCE_ERROR` (a name that's taken or empty, a `Transform` that isn't finite), and the loader's own.
+
+## Parents and children
+
+A `ChildOf` keeps an entity where it is on another ([ADR-0125](docs/decisions/0125-children-placed-on-their-parents-after-every-system.md)). In a prefab, write each part where it stands, as ever, and say what it's on:
+
+```toml
+[prefab.drone.components]
+ChildOf = { parent = "chassis", inherit_scale = false }   # every part that says nothing else, but the chassis
+[[prefab.drone.part]]
+name = "chassis"
+components.Transform = { scale = [0.5, 0.12, 0.5] }
+# ... its mesh, kinematic body
+[[prefab.drone.part]]
+name = "left"
+prefab = "rotor"                             # a module: what it leaves free goes on the chassis,
+components.Transform = { position = [-0.4, 0.05, 0.0] }   # and its blades stay on its own duct
+[[prefab.drone.part]]
+name = "eye"
+components.Transform = { position = [0.0, 0.0, 0.3] }
+components.Light = { type = "point", range = 4.0 }
+
+[[entity]]                                   # outside a prefab, by whole name
+name = "tag"
+components.Transform = {}
+components.ChildOf = { parent = "scout/chassis", offset = { position = [0.0, 0.5, 0.0] }, inherit_scale = false }
+```
+
+| Field | |
+|---|---|
+| `parent` | in a prefab, one of its parts (`"left/duct"` through a nested one); in an `[[entity]]`, a script or Rust, a whole name as `inspect` shows it |
+| `offset` | its `Transform` in the parent's space. Left out, it's where it stands relative to the parent when first placed, and is filled in then |
+| `inherit_scale` | `true` by default: the parent's `scale` scales it and its offset. `false` for what's on a scaled cube |
+| `orphan` | when the parent is despawned: `"despawn"` (the default) goes too, with its own children; `"detach"` stays where it was, free |
+
+- The engine writes the child's `Transform`, in the world like any other, at the start of every tick, after every system and after scripts. No system needs listing, and every one sees children in place. **Move a child by its `offset`**, blades say: `world.get::<&mut ChildOf>(blades)?.offset.as_mut().unwrap().rotation = ...`. What's written to its `Transform` is replaced.
+- **Detach** it with `world.remove_one::<ChildOf>(entity)`: it stays where it is. For a part that then falls, set its `RigidBody.body_type` to `dynamic` in the same tick, or insert a `RigidBody` and `Collider`.
+- **Attach** in Rust: `ChildOf::new("scout/chassis")` or `ChildOf::of(world, entity)`, then `.at(offset)`, `.without_scale()`, `.detached_by_despawn()`. Without `.at` it keeps its place. To change parents and keep its place, insert a new one.
+- **Bodies**: a kinematic child's collider goes with its parent, in the same step if the parent is kinematic, a tick behind if it's dynamic. A character isn't stopped by what it carries, and a query that leaves an entity out (`exclude`, `engine.raycast`'s caller) leaves out its children too. On a dynamic parent give them `filter = 0`, or they push it.
+- View models can be each other's children. A child `Camera` keeps its `target`.
+- In Rust, after moving a parent outside a tick, `engine_core::place_children(world)`.
+- Failures, all with `context.entity`, the child: `HIERARCHY_UNKNOWN_PARENT` (no entity has the name, or two do), `HIERARCHY_CYCLE`, `HIERARCHY_NO_TRANSFORM` (either of them), `HIERARCHY_INVALID_OFFSET` (not finite, or turned on a parent whose scale is uneven: set `inherit_scale = false`), at load, on spawning or in a tick (system `hierarchy`); `SCENE_PREFAB_INSTANCE_ERROR` for a `parent` that isn't a part of the prefab; `PHYSICS_BODY_NOT_KINEMATIC` for a dynamic body, or a fixed one whose parent moves; `SCENE_COMPONENT_CONFLICT` with what else places an entity (`AttachedTo`, `PosedBy`, `CharacterSettings`, the controllers and their cameras, `Buoyancy`, `InitialVelocity`, `Terrain`, `Scatter`).
+
+`crates/engine-cli/tests/fixtures/scenes/drone.toml` is a whole one.
 
 ## Scripts
 
@@ -596,7 +639,7 @@ components.ViewModel = {}
 
 - It goes with the camera by itself. Move its `Transform` for sway, recoil and aiming, and `MeshRef.visible` to put it away.
 - It's drawn over the whole world, see-through things too, with the scene's lights, shadows, environment and probes on it where it is. It casts no shadow, and ambient occlusion, light probes and decals don't see it. Keep it at least 1 cm away.
-- Skinned meshes work, with an `Animator` and `PosedBy`. Otherwise each mesh is moved by itself. Levels of detail aren't used.
+- Skinned meshes work, with an `Animator` and `PosedBy`. Otherwise make the others [`ChildOf`](#parents-and-children) one, and move that. Levels of detail aren't used.
 - **A muzzle flash or tracer** goes where the muzzle is seen, which with two fields of view isn't where it is: `camera.view_model_point(camera_position, muzzle)` in Rust gives the world point, `muzzle` in the camera's space.
 - `render --camera` from a position leaves it out; the scene's own camera, or one by name, has it. In `stats` it counts in `main`.
 - Failures: `SCENE_COMPONENT_ERROR` for a key in it (it has none), `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT` with what acts at a place in the world (`RigidBody`, `Collider`, `CharacterSettings`, `Buoyancy`, `FirstPerson`, `ThirdPerson`, `FootIk`, `Footsteps`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiquidBox`, `Stream`, `Ribbon`, `AudioSpatial`, `Terrain`, `Grounded`, `Scatter`, `Sway`); at render `RENDER_INVALID_VIEW_MODEL` (`context.entity`) for an `alpha_mode = "blend"` material, or a `Scatter` or `Sway` added in Rust, and `RENDER_INVALID_CAMERA` for a `view_model_fov_y_degrees` outside (0, 180).
@@ -940,7 +983,7 @@ components.Collider = { shape = { kind = "mesh", mesh = "<hash>" } }   # no Mesh
 let own = [player, gun];
 let shot = QueryFilter::new()            // every solid collider, no sensors
     .mask(WORLD | HITBOXES)              // only colliders whose `membership` has one of these bits
-    .exclude(&own);                      // any number of entities; one without a body is fine
+    .exclude(&own);                      // any number of entities, and their children; one without a body is fine
 physics.cast_ray_filtered(origin, direction, 200.0, &shot)?;                          // Option<RaycastHit>, metres
 physics.cast_shape_filtered(shape, origin, rotation, direction, 200.0, &shot)?;       // Option<ShapeHit>
 physics.overlap_shape(CastShape::Sphere { radius: 4.0 }, center, Quat::IDENTITY, &shot)?;  // Vec<Overlap { entity, distance, point }>

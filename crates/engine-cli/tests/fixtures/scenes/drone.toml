@@ -1,0 +1,72 @@
+# Entities that go where another goes (ADR-0125): a drone whose ducts,
+# blades, eye and weak point are children of its chassis. Each part is
+# written where it stands in the prefab, and `ChildOf` keeps it there.
+
+spawnable = ["drone"]
+
+# A module: its blades turn on its own duct.
+[[prefab.rotor.part]]
+name = "duct"
+components.Transform = { scale = [0.3, 0.06, 0.3] }
+components.MeshRef = { mesh = "sphere" }
+components.Material = { color = [0.1, 0.1, 0.1] }
+[[prefab.rotor.part]]
+name = "blades"
+components.Transform = { position = [0.0, 0.05, 0.0], scale = [0.26, 0.01, 0.03] }
+components.ChildOf = { parent = "duct", inherit_scale = false }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.7, 0.7, 0.7] }
+
+# Every part that says nothing else is on the chassis.
+[prefab.drone.components]
+ChildOf = { parent = "chassis", inherit_scale = false }
+[[prefab.drone.part]]
+name = "chassis"
+components.Transform = { scale = [0.5, 0.12, 0.5] }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "box", half_extents = [0.25, 0.06, 0.25] } }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.5, 0.5, 0.55] }
+[[prefab.drone.part]]
+name = "left"
+prefab = "rotor"
+components.Transform = { position = [-0.4, 0.05, 0.0], rotation = [0.0, 0.0, 0.0998334, 0.9950042] }
+[[prefab.drone.part]]
+name = "right"
+prefab = "rotor"
+components.Transform = { position = [0.4, 0.05, 0.0] }
+[[prefab.drone.part]]
+name = "eye"
+components.Transform = { position = [0.0, 0.0, 0.3] }
+components.Light = { type = "point", range = 4.0, color = [1.0, 0.1, 0.1], intensity = 5.0 }
+[[prefab.drone.part]]
+name = "core"
+components.Transform = { position = [0.0, -0.15, 0.0] }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "sphere", radius = 0.08 }, membership = 4, filter = 0 }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 2.5, 4.0] }
+components.Camera = { target = [0.0, 1.5, 0.0] }
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.4, -1.0, -0.3], color = [1.0, 1.0, 1.0], intensity = 2.0 }
+
+[[entity]]
+name = "placed"
+prefab = "drone"
+components.Transform = { position = [0.0, 1.5, 0.0] }
+
+# A whole name, and an offset given: its own Transform says nothing.
+[[entity]]
+name = "tag"
+components.Transform = {}
+components.ChildOf = { parent = "placed/chassis", offset = { position = [0.0, 0.5, 0.0], scale = [0.1, 0.1, 0.1] }, inherit_scale = false }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.1, 0.9, 0.1] }
+
+[[system]]
+name = "physics"

@@ -30,8 +30,9 @@ pub struct Prefabs {
 }
 
 /// What [`spawn_prefab`] spawned: an entity for each of the prefab's parts
-/// (a nested prefab's too), or one for a prefab without parts. They don't
-/// follow each other about: each has its own `Transform`, as a scene's do.
+/// (a nested prefab's too), or one for a prefab without parts. Each
+/// has its own `Transform`, as a scene's do: what moves one moves only it and
+/// its children, the parts with a `ChildOf` naming it (ADR-0125).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrefabInstance {
     /// The instance's name: the entities' `SceneName`s are this, or
@@ -105,6 +106,7 @@ impl Prefabs {
                 samples.spawn(entity.build());
             }
         }
+        crate::place_children(&mut samples, &prefabs.path)?;
         prefabs.samples = samples;
         Ok(prefabs)
     }
@@ -266,6 +268,10 @@ pub fn spawn_prefab(
         entities: built.iter_mut().map(|b| world.spawn(b.build())).collect(),
         parts,
     };
+    if let Err(error) = crate::place_children(world, &prefabs.path) {
+        instance.despawn(world);
+        return Err(error);
+    }
     let grounded = |&&e: &&hecs::Entity| world.satisfies::<&Grounded>(e).unwrap_or(false);
     let grounded: Vec<hecs::Entity> = instance.entities.iter().filter(grounded).copied().collect();
     if !grounded.is_empty() {

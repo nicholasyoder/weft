@@ -1,3 +1,4 @@
+pub mod hierarchy;
 pub mod inspect;
 pub mod name;
 pub mod resources;
@@ -22,6 +23,7 @@ pub use engine_types::{
     SCROLL_PIXELS_PER_LINE, WATER_GRAVITY, WAVE_COUNT,
 };
 pub use hecs;
+pub use hierarchy::{place_children, ChildOf, Orphan};
 pub use name::{entity_label, entity_named, SceneName};
 pub use resources::Resources;
 pub use scheduler::SystemError;

@@ -236,7 +236,8 @@ pub(crate) fn settle(
         let _ = world.remove_one::<GroundAnchor>(e);
         let _ = world.remove_one::<Grounded>(e);
     }
-    Ok(())
+    // What stands on what has settled goes with it (ADR-0125).
+    crate::place_children(world, path_str)
 }
 
 /// What settling one `Grounded` entity changes: its `Transform`, or a

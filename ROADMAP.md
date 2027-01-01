@@ -73,6 +73,7 @@ The next game, a first-person one of fighting robots on a small map, lives outsi
 What playing its first slice (Apex Lost) asked for:
 
 - [x] **Leaving physics and coming back** (phase 125): `RigidBody` and `Collider` taken off a living entity and put back, and a kinematic part let go of to fall. → [ADR-0124](docs/decisions/0124-a-living-entity-can-leave-physics-and-come-back.md)
+- [x] **Children on their parents** (phase 126): `ChildOf`, by name or by prefab part, placed after every system, that go with a despawned parent or are let go. → [ADR-0125](docs/decisions/0125-children-placed-on-their-parents-after-every-system.md)
 
 ### Fluids
 
@@ -174,7 +175,7 @@ Later, each when a game asks for it:
 - [ ] Audio (spatial audio done, [ADR-0062](docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md); next: occlusion and reverb if a slice asks, a listener other than the camera, placing a one-shot from Lua, a loop's start offset or a seeded random one so copies of a loop don't play in step (*alley P55*), a listener override for `mix` (and a camera for `render`) to audition a spot or a walk without a scratch scene (*alley P56*)): named mixer groups per source rather than loops→music and one-shots→sfx (*campsite P26*), pause/resume, real-time fades, music layering, streaming large files (*campsite P28*: a 135 s bed is ~52 MB decoded) ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
 - [ ] UI beyond anchored text and flat quads: images, rotated quads, see-through text, buttons, world-space text, and glyphs beyond printable ASCII (*campsite P30*) ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md), [ADR-0123](docs/decisions/0123-hud-anchors-flat-quads-and-the-viewports-size.md)).
-- [ ] See-through view models (a scope's glass), and one `Transform` that moves a view model of several meshes ([ADR-0122](docs/decisions/0122-view-models-in-the-cameras-space-over-the-finished-world.md)).
+- [ ] See-through view models (a scope's glass) ([ADR-0122](docs/decisions/0122-view-models-in-the-cameras-space-over-the-finished-world.md)).
 - [ ] Gamepad input.
 
 ## Code health backlog

@@ -115,7 +115,8 @@ pub struct QueryFilter<'a> {
     /// Whether it sees sensors. Not by default: a trigger zone stops
     /// nothing.
     pub sensors: bool,
-    /// Entities whose bodies it passes through. One without a body is
+    /// Entities whose bodies, and whose children's (ADR-0125), it passes
+    /// through. One without a body is
     /// fine, as there's nothing of it to hit.
     pub exclude: &'a [hecs::Entity],
 }
@@ -156,20 +157,29 @@ impl<'a> QueryFilter<'a> {
         self
     }
 
-    /// Nothing of these entities ([`Self::exclude`]).
+    /// Nothing of these entities, or of their children ([`Self::exclude`]).
     pub fn exclude(mut self, entities: &'a [hecs::Entity]) -> Self {
         self.exclude = entities;
         self
     }
 
-    fn sees(&self, entity: Option<&hecs::Entity>, collider: &rp::Collider) -> bool {
+    fn sees(
+        &self,
+        state: &PhysicsState,
+        handle: rp::ColliderHandle,
+        collider: &rp::Collider,
+    ) -> bool {
         let groups = collider.collision_groups();
         (self.sensors || !collider.is_sensor())
             && groups.memberships.bits() & self.mask != 0
             && self
                 .membership
                 .is_none_or(|m| groups.filter.bits() & m != 0)
-            && !entity.is_some_and(|e| self.exclude.contains(e))
+            && (self.exclude.is_empty()
+                || !state
+                    .entity_by_collider
+                    .get(&handle)
+                    .is_some_and(|&e| self.exclude.iter().any(|&not| state.is_on(e, not))))
     }
 }
 
@@ -276,9 +286,7 @@ impl PhysicsState {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let sees = |handle, collider: &rp::Collider| {
-            filter.sees(self.entity_by_collider.get(&handle), collider)
-        };
+        let sees = |handle, collider: &rp::Collider| filter.sees(self, handle, collider);
         let filter = rp::QueryFilter::default().predicate(&sees);
         let Some((collider, hit)) =
             self.world
@@ -312,9 +320,7 @@ impl PhysicsState {
     ) -> Result<Vec<Overlap>, PhysicsError> {
         shape.check().map_err(invalid)?;
         let pose = check_query_pose("an overlap", center, rotation)?;
-        let sees = |handle, collider: &rp::Collider| {
-            filter.sees(self.entity_by_collider.get(&handle), collider)
-        };
+        let sees = |handle, collider: &rp::Collider| filter.sees(self, handle, collider);
         let filter = rp::QueryFilter::default().predicate(&sees);
         let mut found: Vec<Overlap> = self
             .world
@@ -382,7 +388,8 @@ impl PhysicsState {
     /// `distance` on a hit is rapier's raw `time_of_impact` along it, so a
     /// non-unit `direction` makes `distance` a parameter, not a physical
     /// distance) up to `max_toi`, optionally excluding one entity's body
-    /// (typically the caller's own, so a raycast doesn't hit its origin).
+    /// and its children's (typically the caller's own, so a raycast doesn't
+    /// hit its origin).
     ///
     /// `solid: true` is passed to rapier unconditionally — an origin that
     /// starts inside a shape reports an immediate `toi=0` hit rather than
@@ -403,11 +410,14 @@ impl PhysicsState {
         exclude: Option<hecs::Entity>,
     ) -> Result<Option<RaycastHit>, PhysicsError> {
         let ray = rp::Ray::new(origin, direction);
-        let mut filter = rp::QueryFilter::default();
         if let Some(entity) = exclude {
-            let (handle, _) = self.body(entity)?;
-            filter = filter.exclude_rigid_body(handle);
+            self.body(entity)?;
         }
+        let sees = |handle, _: &rp::Collider| match exclude {
+            Some(not) => !self.is_on(self.entity_by_collider[&handle], not),
+            None => true,
+        };
+        let filter = rp::QueryFilter::default().predicate(&sees);
         let Some((collider_handle, hit)) = self
             .world
             .cast_ray_and_get_normal(&ray, max_toi, true, filter)
@@ -445,9 +455,7 @@ impl PhysicsState {
         }
         let unit = check_query_way("a ray", direction, max_distance)?;
         let ray = rp::Ray::new(origin, unit);
-        let sees = |handle, collider: &rp::Collider| {
-            filter.sees(self.entity_by_collider.get(&handle), collider)
-        };
+        let sees = |handle, collider: &rp::Collider| filter.sees(self, handle, collider);
         let filter = rp::QueryFilter::default().predicate(&sees);
         Ok(self
             .world

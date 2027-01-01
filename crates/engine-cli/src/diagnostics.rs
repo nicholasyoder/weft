@@ -542,6 +542,11 @@ impl CliError {
                     context["part"] = part.as_str().into();
                 }
             }
+            SceneError::Hierarchy { source, .. } => {
+                if let Some(entity) = &source.entity {
+                    context["entity"] = entity.as_str().into();
+                }
+            }
             SceneError::GroundNoTerrain { entity, .. } => {
                 context["entity"] = entity.as_str().into();
             }

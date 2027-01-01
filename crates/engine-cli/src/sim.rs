@@ -251,6 +251,10 @@ pub(crate) fn step_and_dispatch_with_input(
         if !errors.is_empty() {
             return Err(CliError::from_script_errors(&sim.world, tick, &errors));
         }
+        // What a script moved takes its children along before it's drawn
+        // (ADR-0125).
+        engine_core::place_children(&mut sim.world)
+            .map_err(|e| CliError::from_system_error("hierarchy", tick, &e))?;
     }
     Ok(())
 }

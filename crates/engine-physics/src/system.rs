@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::Transform;
+use engine_core::{ChildOf, Transform};
 use rapier3d::prelude as rp;
 
 use crate::character::CharacterSettings;
@@ -51,6 +51,8 @@ pub struct PhysicsState {
     /// entity that never was a body, they're a mistake
     /// (`PHYSICS_BODY_INCOMPLETE`).
     released: HashSet<hecs::Entity>,
+    /// Each `ChildOf` entity's parent (ADR-0125), as of the last sync.
+    parents: HashMap<hecs::Entity, hecs::Entity>,
 }
 
 /// Which parts of a kinematic body's next pose were set this tick.
@@ -139,6 +141,21 @@ impl PhysicsState {
                 entity: format!("{entity:?}"),
             }),
         }
+    }
+
+    /// Whether `entity` is `other`, or a child of it, or of a child of it.
+    pub(crate) fn is_on(&self, mut entity: hecs::Entity, other: hecs::Entity) -> bool {
+        // No longer than the chains `place_children` has followed.
+        for _ in 0..=self.parents.len() {
+            if entity == other {
+                return true;
+            }
+            match self.parents.get(&entity) {
+                Some(&parent) => entity = parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Whether `entity` has a registered body (see [`Self::body`]).
@@ -343,6 +360,13 @@ impl PhysicsState {
         assets_dir: Option<&std::path::Path>,
     ) -> Result<Vec<hecs::Entity>, PhysicsError> {
         evict_despawned(self, world);
+        self.parents.clear();
+        let mut children = world.query::<&ChildOf>();
+        self.parents.extend(
+            children
+                .iter()
+                .filter_map(|(e, link)| Some((e, link.parent_entity()?))),
+        );
 
         // One pass over every complete body: the registered ones whose
         // components changed, and the new ones, in the world's order (as
@@ -468,6 +492,7 @@ impl PhysicsState {
             }
         }
 
+        check_children(world)?;
         let launched = launches(world)?;
 
         for (entity, now) in changed {
@@ -638,6 +663,25 @@ fn launches(world: &hecs::World) -> Result<Vec<(hecs::Entity, InitialVelocity)>,
             })?;
     }
     Ok(launches)
+}
+
+/// A dynamic body goes where physics takes it, so it can't be a `ChildOf`
+/// anything too (ADR-0125).
+fn check_children(world: &hecs::World) -> Result<(), PhysicsError> {
+    let held = world
+        .query::<(&ChildOf, &RigidBody)>()
+        .iter()
+        .filter(|(_, (_, rb))| rb.body_type == BodyType::Dynamic)
+        .map(|(e, _)| e)
+        .min_by_key(|e| e.to_bits());
+    match held {
+        None => Ok(()),
+        Some(entity) => Err(PhysicsError::BodyNotKinematic {
+            entity: entity_label(world, entity),
+            body_type: "dynamic".to_string(),
+            action: "its ChildOf places it on its parent".to_string(),
+        }),
+    }
 }
 
 fn check_impulse(entity: hecs::Entity, what: &str, value: glam::Vec3) -> Result<(), PhysicsError> {
@@ -1171,6 +1215,46 @@ fn follow_written_transforms(
     Ok(())
 }
 
+/// Sends every kinematic `ChildOf` body to where it will be on its parent
+/// after this step (ADR-0125), so a hitbox on a walking robot arrives with
+/// it rather than a tick behind: a kinematic parent's next pose is known
+/// before the step. A dynamic parent's isn't, and its children follow on
+/// the next one.
+fn lead_children(state: &mut PhysicsState, world: &mut hecs::World) -> Result<(), SystemError> {
+    if world.query::<&ChildOf>().iter().next().is_none() {
+        return Ok(());
+    }
+    let mut staged: Vec<hecs::Entity> = state.staged.keys().copied().collect();
+    staged.sort_by_key(|e| e.to_bits());
+    for entity in staged {
+        let Some(body) = state.bodies.get(&entity).map(|&h| &state.world.bodies[h]) else {
+            continue;
+        };
+        if let Ok(mut transform) = world.get::<&mut Transform>(entity) {
+            // As the step will write it back.
+            let next = body.next_position();
+            transform.position = next.translation;
+            transform.rotation = next.rotation;
+        }
+    }
+    engine_core::place_children(world)?;
+    let mut children: Vec<(hecs::Entity, Transform)> = world
+        .query::<(&ChildOf, &RigidBody, &Transform)>()
+        .iter()
+        .filter(|(_, (_, rb, _))| rb.body_type == BodyType::KinematicPositionBased)
+        .map(|(e, (_, _, t))| (e, *t))
+        .collect();
+    children.sort_by_key(|(e, _)| e.to_bits());
+    for (entity, transform) in children {
+        let Some(&handle) = state.bodies.get(&entity) else {
+            continue;
+        };
+        let pose = rp::Pose::from_parts(transform.position, transform.rotation);
+        state.world.bodies[handle].set_next_kinematic_position(pose);
+    }
+    Ok(())
+}
+
 /// Where a written `Transform` puts a body: a new body starts there, a
 /// kinematic one moves there over the step.
 enum Target {
@@ -1217,6 +1301,7 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     state.sync(args.world, assets_dir.as_deref())?;
 
     follow_written_transforms(state, args.world)?;
+    lead_children(state, args.world)?;
     state.staged.clear();
     state.unstepped.clear();
 

@@ -252,6 +252,13 @@ pub enum SceneError {
         "scene '{path}': entity '{entity}' is Grounded, but the scene has no Terrain to settle it on"
     )]
     GroundNoTerrain { path: String, entity: String },
+    /// A `ChildOf` that can't be placed (ADR-0125), found as the scene
+    /// loads or a prefab is spawned: the same codes as in a tick.
+    #[error("scene '{path}': {source}")]
+    Hierarchy {
+        path: String,
+        source: engine_core::SystemError,
+    },
     /// A `Grounded` placement with a foot (or, without feet, its origin)
     /// past every terrain's edge. `point` is the foot's world x and z;
     /// `placement` the scatter placement's index (ADR-0078), for one.
@@ -307,6 +314,7 @@ impl SceneError {
             Self::PrefabIncludeCycle { .. } => "SCENE_PREFAB_INCLUDE_CYCLE",
             Self::InvalidFluid { .. } => "SCENE_INVALID_FLUID",
             Self::UnknownFluid { .. } => "SCENE_UNKNOWN_FLUID",
+            Self::Hierarchy { source, .. } => source.code,
             Self::GroundNoTerrain { .. } => "SCENE_GROUND_NO_TERRAIN",
             Self::GroundOffTerrain { .. } => "SCENE_GROUND_OFF_TERRAIN",
             Self::GroundHeightmap { .. } => "SCENE_GROUND_HEIGHTMAP_ERROR",
@@ -330,6 +338,7 @@ impl SceneError {
                 ..
             } => Some(entity),
             Self::GroundHeightmap { terrain, .. } => Some(terrain),
+            Self::Hierarchy { source, .. } => source.entity.as_deref(),
             _ => None,
         }
     }
