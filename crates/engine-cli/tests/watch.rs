@@ -21,6 +21,17 @@ fn scratch_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Saves a file the watcher is watching, in one step: written beside it and
+/// renamed over it. `fs::write` truncates and then writes, and on a loaded
+/// machine the watcher can rerun in between, on an empty file: a run of no
+/// edit the test made (`SCENE_UNKNOWN_PREFAB` for an emptied library).
+fn save(path: &std::path::Path, text: impl AsRef<[u8]>) {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".saving");
+    std::fs::write(&beside, text).unwrap();
+    std::fs::rename(&beside, path).unwrap();
+}
+
 const INCREMENT_X: &str = "function on_tick(components, tick, dt)\n  return { Position = { x = components.Position.x + 1.0, y = components.Position.y, z = components.Position.z } }\nend\n";
 
 fn scripted_scene(script_path: &std::path::Path) -> String {
@@ -34,14 +45,14 @@ fn scripted_scene(script_path: &std::path::Path) -> String {
 fn scene_edit_takes_effect_without_restarting() {
     let dir = scratch_dir("scene-reload");
     let scene_path = dir.join("scene.toml");
-    std::fs::write(&scene_path, BASIC).unwrap();
+    save(&scene_path, BASIC);
 
     let mut proc = WatchProcess::spawn(&scene_path);
     let first = proc.next_event(TIMEOUT);
     assert_eq!(first["status"], "ok");
     assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
 
-    std::fs::write(&scene_path, BASIC_MODIFIED).unwrap();
+    save(&scene_path, BASIC_MODIFIED);
     let second = proc.next_event(TIMEOUT);
     assert_eq!(second["status"], "ok");
     assert_ne!(
@@ -60,9 +71,9 @@ fn scene_edit_takes_effect_without_restarting() {
 fn lua_edit_takes_effect_without_restarting() {
     let dir = scratch_dir("lua-reload");
     let script_path = dir.join("script.lua");
-    std::fs::write(&script_path, INCREMENT_X).unwrap();
+    save(&script_path, INCREMENT_X);
     let scene_path = dir.join("scene.toml");
-    std::fs::write(&scene_path, scripted_scene(&script_path)).unwrap();
+    save(&scene_path, scripted_scene(&script_path));
 
     let mut proc = WatchProcess::spawn(&scene_path);
     let first = proc.next_event(TIMEOUT);
@@ -70,7 +81,7 @@ fn lua_edit_takes_effect_without_restarting() {
     assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
 
     let increment_by_100 = INCREMENT_X.replace("+ 1.0", "+ 100.0");
-    std::fs::write(&script_path, increment_by_100).unwrap();
+    save(&script_path, increment_by_100);
     let second = proc.next_event(TIMEOUT);
     assert_eq!(second["status"], "ok");
     assert_ne!(
@@ -97,7 +108,7 @@ fn an_edit_landing_mid_rerun_is_not_lost() {
     const SLOW_TICKS: u64 = 300_000; // ~1s/rerun in a debug build, well under the 10s event timeout
     let dir = scratch_dir("mid-rerun-edit");
     let scene_path = dir.join("scene.toml");
-    std::fs::write(&scene_path, BASIC).unwrap();
+    save(&scene_path, BASIC);
 
     let mut proc = WatchProcess::spawn_with_ticks(&scene_path, SLOW_TICKS);
     let first = proc.next_event(TIMEOUT);
@@ -109,9 +120,9 @@ fn an_edit_landing_mid_rerun_is_not_lost() {
     // dropped for that entire rerun, so this edit would be silently missed
     // with no future trigger to ever pick it up.
     let second_velocity = "1.7"; // distinct from both BASIC's 0.5 and BASIC_MODIFIED's 0.9
-    std::fs::write(&scene_path, BASIC_MODIFIED).unwrap();
+    save(&scene_path, BASIC_MODIFIED);
     std::thread::sleep(Duration::from_millis(300));
-    std::fs::write(&scene_path, BASIC_MODIFIED.replace("0.9", second_velocity)).unwrap();
+    save(&scene_path, BASIC_MODIFIED.replace("0.9", second_velocity));
 
     // However many "ok" events the two edits produce (one coalesced or two
     // separate reload cycles — either is fine, and each reload cycle also
@@ -153,20 +164,19 @@ fn an_edit_landing_mid_rerun_is_not_lost() {
 fn broken_lua_edit_reports_a_structured_error_and_keeps_running() {
     let dir = scratch_dir("lua-error");
     let script_path = dir.join("script.lua");
-    std::fs::write(&script_path, INCREMENT_X).unwrap();
+    save(&script_path, INCREMENT_X);
     let scene_path = dir.join("scene.toml");
-    std::fs::write(&scene_path, scripted_scene(&script_path)).unwrap();
+    save(&scene_path, scripted_scene(&script_path));
 
     let mut proc = WatchProcess::spawn(&scene_path);
     let first = proc.next_event(TIMEOUT);
     assert_eq!(first["status"], "ok");
     assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
 
-    std::fs::write(
+    save(
         &script_path,
         "function on_tick(components, tick, dt\n  this is not valid lua\n",
-    )
-    .unwrap();
+    );
     let broken = proc.next_event(TIMEOUT);
     assert_eq!(broken["status"], "error");
     assert_eq!(broken["code"], "SCRIPT_LOAD_ERROR");
@@ -176,7 +186,7 @@ fn broken_lua_edit_reports_a_structured_error_and_keeps_running() {
     );
     assert_eq!(proc.next_event(TIMEOUT)["event"], "watching");
 
-    std::fs::write(&script_path, INCREMENT_X).unwrap();
+    save(&script_path, INCREMENT_X);
     let recovered = proc.next_event(TIMEOUT);
     assert_eq!(
         recovered["status"], "ok",
@@ -193,13 +203,12 @@ fn prefab_file_edit_takes_effect_without_restarting() {
     let dir = scratch_dir("prefab-reload");
     let library = "[prefab.mover.components.Position]\nx = 0.0\ny = 0.0\nz = 0.0\n[prefab.mover.components.Velocity]\nx = 1.0\ny = 0.0\nz = 0.0\n";
     let library_path = dir.join("props.toml");
-    std::fs::write(&library_path, library).unwrap();
+    save(&library_path, library);
     let scene_path = dir.join("scene.toml");
-    std::fs::write(
+    save(
         &scene_path,
         "prefab_files = [\"props.toml\"]\n\n[[entity]]\nname = \"mover\"\nprefab = \"mover\"\n\n[[system]]\nname = \"movement\"\n",
-    )
-    .unwrap();
+    );
 
     let mut proc = WatchProcess::spawn(&scene_path);
     let first = proc.next_event(TIMEOUT);
@@ -216,25 +225,23 @@ fn prefab_file_edit_takes_effect_without_restarting() {
         "the prefab file should be in the watch set: {watching}"
     );
 
-    // `fs::write` truncates and then writes, which the watcher can see as
-    // two changes and rerun twice, so each step below reads reruns until
-    // the expected one arrives, skipping `watching` lines and any rerun of
-    // the edit that came before (the half-written file). Any other result
-    // still fails the test.
-    std::fs::write(&library_path, library.replace("x = 1.0", "x = 7.0")).unwrap();
+    // A rerun of the content before an edit can still come between two
+    // edits, so each step reads reruns until one shows its edit, skipping
+    // `watching` lines. Any other result still fails the test.
+    save(&library_path, library.replace("x = 1.0", "x = 7.0"));
     let second = next_run_until(&mut proc, |run| {
         run["status"] == "ok" && run["world"] != first["world"]
     });
     assert_eq!(second["status"], "ok", "{second}");
 
     // A broken library is reported and the process keeps watching it.
-    std::fs::write(&library_path, "[prefab.mover\n").unwrap();
+    save(&library_path, "[prefab.mover\n");
     let broken = next_run_until(&mut proc, |run| {
         run["status"] != "ok" || run["world"] != second["world"]
     });
     assert_eq!(broken["code"], "SCENE_PREFAB_PARSE_ERROR", "{broken}");
     assert!(proc.is_alive());
-    std::fs::write(&library_path, library).unwrap();
+    save(&library_path, library);
     let restored = next_run_until(&mut proc, |run| run["code"] != "SCENE_PREFAB_PARSE_ERROR");
     assert_eq!(restored["world"], first["world"], "{restored}");
 
@@ -249,18 +256,16 @@ fn transitively_included_prefab_file_edit_takes_effect() {
     std::fs::create_dir_all(dir.join("kit")).unwrap();
     let modules = "[prefab.mover.components.Position]\nx = 0.0\ny = 0.0\nz = 0.0\n[prefab.mover.components.Velocity]\nx = 1.0\ny = 0.0\nz = 0.0\n";
     let modules_path = dir.join("kit/modules.toml");
-    std::fs::write(&modules_path, modules).unwrap();
-    std::fs::write(
-        dir.join("kit/walls.toml"),
+    save(&modules_path, modules);
+    save(
+        &dir.join("kit/walls.toml"),
         "prefab_files = [\"modules.toml\"]\n[[prefab.pair.part]]\nname = \"a\"\nprefab = \"mover\"\n",
-    )
-    .unwrap();
+    );
     let scene_path = dir.join("scene.toml");
-    std::fs::write(
+    save(
         &scene_path,
         "prefab_files = [\"kit/walls.toml\"]\n\n[[entity]]\nname = \"p\"\nprefab = \"pair\"\n\n[[system]]\nname = \"movement\"\n",
-    )
-    .unwrap();
+    );
 
     let mut proc = WatchProcess::spawn(&scene_path);
     let first = proc.next_event(TIMEOUT);
@@ -281,7 +286,7 @@ fn transitively_included_prefab_file_edit_takes_effect() {
         "the included library should be in the watch set: {watching}"
     );
 
-    std::fs::write(&modules_path, modules.replace("x = 1.0", "x = 7.0")).unwrap();
+    save(&modules_path, modules.replace("x = 1.0", "x = 7.0"));
     let second = next_run_until(&mut proc, |run| {
         run["status"] == "ok" && run["world"] != first["world"]
     });
@@ -289,11 +294,10 @@ fn transitively_included_prefab_file_edit_takes_effect() {
 
     // An include cycle introduced by an edit is reported, and the process
     // keeps watching.
-    std::fs::write(
+    save(
         &modules_path,
         format!("prefab_files = [\"walls.toml\"]\n{modules}"),
-    )
-    .unwrap();
+    );
     let broken = next_run_until(&mut proc, |run| run["status"] != "ok");
     assert_eq!(broken["code"], "SCENE_PREFAB_INCLUDE_CYCLE", "{broken}");
     assert!(proc.is_alive());
@@ -325,13 +329,13 @@ fn a_panicking_rerun_is_reported_and_watching_continues() {
     let dir = std::env::temp_dir().join(format!("weft-watch-panic-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let scene = dir.join("scene.toml");
-    std::fs::write(&scene, "").unwrap();
+    save(&scene, "");
     let mut watch = support::WatchProcess::spawn(&scene);
     let timeout = std::time::Duration::from_secs(20);
     assert_eq!(watch.next_event(timeout)["status"], "ok");
     assert_eq!(watch.next_event(timeout)["event"], "watching");
 
-    std::fs::write(&scene, "[[system]]\nname = \"panic\"\n").unwrap();
+    save(&scene, "[[system]]\nname = \"panic\"\n");
     let event = watch.next_event(timeout);
     assert_eq!(event["code"], "INTERNAL_PANIC", "{event}");
     assert!(watch.is_alive());
@@ -344,11 +348,10 @@ fn a_panicking_rerun_is_reported_and_watching_continues() {
 fn a_scene_broken_at_startup_watches_what_it_reached_until_fixed() {
     let dir = scratch_dir("broken-at-startup");
     let scene_path = dir.join("scene.toml");
-    std::fs::write(
+    save(
         &scene_path,
         "prefab_files = [\"props.toml\"]\n\n[[entity]]\nname = \"mover\"\nprefab = \"mover\"\n\n[[system]]\nname = \"movement\"\n",
-    )
-    .unwrap();
+    );
 
     let mut proc = WatchProcess::spawn(&scene_path);
     let first = proc.next_event(TIMEOUT);
@@ -367,11 +370,10 @@ fn a_scene_broken_at_startup_watches_what_it_reached_until_fixed() {
     );
     assert!(proc.is_alive());
 
-    std::fs::write(
-        dir.join("props.toml"),
+    save(
+        &dir.join("props.toml"),
         "[prefab.mover.components.Position]\nx = 0.0\ny = 0.0\nz = 0.0\n[prefab.mover.components.Velocity]\nx = 1.0\ny = 0.0\nz = 0.0\n",
-    )
-    .unwrap();
+    );
     let fixed = next_run_until(&mut proc, |run| run["status"] == "ok");
     assert_eq!(fixed["event"], "reload", "{fixed}");
 
