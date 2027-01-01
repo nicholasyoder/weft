@@ -29,12 +29,15 @@
 # lamps, above the sill band and clear of the tall windows (P19); column
 # 4 of its ground floor is the door opening the roller shutter covers.
 #
-# A lit window's glass glows warm (tungsten, ~2700 K) at
-# [7.6, 4.8, 2.1], times the glass's alpha (~0.5-0.6; the blend
-# stand-in scales emission too, ADR-0048), and has the scan's own color
-# back instead of the kit's darkened unlit glass.
+# Behind the windows are rooms (rooms.toml), dark ones behind all of
+# them. A "_room" bay has a lit one, behind clear glass: it has the scan's
+# own color back instead of the kit's darkened unlit glass, and lets
+# through nine tenths of what its dusty film (its alpha) covers. A "_lit"
+# bay, where a room would run into the next building's, glows instead:
+# warm (tungsten, ~2700 K) at [7.6, 4.8, 2.1], times the glass's alpha
+# (~0.5-0.6).
 
-prefab_files = ["kit/apartments.toml", "kit/factory.toml", "solids.toml"]
+prefab_files = ["kit/apartments.toml", "kit/factory.toml", "solids.toml", "rooms.toml"]
 
 # --- Bays: the apartments (modular_urban_apartments_facade) -------------
 
@@ -77,6 +80,17 @@ part = [
   { name = "dado_solid", prefab = "apartments_dado_door_large_solid" },
 ]
 
+[prefab.apartments_bay_window_large_ground_room]
+part = [
+  { name = "wall", prefab = "apartments_wall_window_centered_large_01" },
+  { name = "window", prefab = "apartments_window_centered_large_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
+  { name = "dado", prefab = "apartments_dado_door_centered_large_01" },
+  { name = "wall_solid", prefab = "apartments_wall_solid" },
+  { name = "window_solid", prefab = "apartments_window_large_solid" },
+  { name = "dado_solid", prefab = "apartments_dado_door_large_solid" },
+  { name = "room", prefab = "sitting_room" },
+]
+
 [prefab.apartments_bay_door_large_ground]
 part = [
   { name = "wall", prefab = "apartments_wall_door_centered_large_01" },
@@ -105,7 +119,7 @@ part = [
   { name = "dado_solid", prefab = "apartments_dado_door_offset_solid" },
 ]
 
-# The upper storeys. "_lit" windows glow.
+# The upper storeys.
 
 [prefab.apartments_bay_window_small]
 part = [
@@ -119,10 +133,11 @@ part = [
   { name = "window", prefab = "apartments_window_centered_large_01" },
 ]
 
-[prefab.apartments_bay_window_large_lit]
+[prefab.apartments_bay_window_large_room]
 part = [
   { name = "wall", prefab = "apartments_wall_window_centered_large_01" },
-  { name = "window", prefab = "apartments_window_centered_large_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "window", prefab = "apartments_window_centered_large_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
+  { name = "room", prefab = "sitting_room" },
 ]
 
 [prefab.apartments_bay_window_double]
@@ -137,6 +152,13 @@ part = [
   { name = "window", prefab = "apartments_window_centered_small_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
 ]
 
+[prefab.apartments_bay_window_small_room]
+part = [
+  { name = "wall", prefab = "apartments_wall_window_centered_small_01" },
+  { name = "window", prefab = "apartments_window_centered_small_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
+  { name = "room", prefab = "sitting_room" },
+]
+
 [prefab.apartments_bay_plain]
 part = [
   { name = "wall", prefab = "apartments_wall_standard_standard_01" },
@@ -148,16 +170,18 @@ part = [
   { name = "window", prefab = "apartments_window_offset_small_01" },
 ]
 
-[prefab.apartments_bay_window_double_lit]
+[prefab.apartments_bay_window_double_room]
 part = [
   { name = "wall", prefab = "apartments_wall_window_centered_double_01" },
-  { name = "window", prefab = "apartments_window_centered_double_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "window", prefab = "apartments_window_centered_double_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
+  { name = "room", prefab = "sitting_room" },
 ]
 
-[prefab.apartments_bay_window_offset_lit]
+[prefab.apartments_bay_window_offset_room]
 part = [
   { name = "wall", prefab = "apartments_wall_window_offset_small_01" },
-  { name = "window", prefab = "apartments_window_offset_small_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "window", prefab = "apartments_window_offset_small_01", parts.glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
+  { name = "room", prefab = "sitting_room" },
 ]
 
 # --- Bays: the factory (modular_factory_facade) --------------------------
@@ -242,18 +266,20 @@ part = [
   { name = "band", prefab = "factory_cornice03_standard_standard_01" },
 ]
 
-[prefab.factory_bay_window_tall_lit]
+[prefab.factory_bay_window_tall_room]
 part = [
   { name = "wall", prefab = "factory_wall_window_tall_large_01" },
-  { name = "window", prefab = "factory_window_tall_large_01", parts.windows_glass.components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "window", prefab = "factory_window_tall_large_01", parts.windows_glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
   { name = "band", prefab = "factory_cornice03_standard_standard_01" },
+  { name = "room", prefab = "workshop" },
 ]
 
-[prefab.factory_bay_window_double_lit]
+[prefab.factory_bay_window_double_room]
 part = [
   { name = "wall", prefab = "factory_wall_window_centered_double_01" },
-  { name = "window", prefab = "factory_window_centered_double_01", parts.windows_glass.components.Material = { color = [1.0, 1.0, 1.0], emissive = [7.6, 4.8, 2.1] } },
+  { name = "window", prefab = "factory_window_centered_double_01", parts.windows_glass.components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.25, transmission = 0.9, thickness = 0.004 } },
   { name = "band", prefab = "factory_cornice03_standard_standard_01" },
+  { name = "room", prefab = "workshop" },
 ]
 
 # --- The roofline: a cornice, and the crown on it ------------------------
@@ -276,12 +302,13 @@ part = [
 # roofline). Seen from the alley, column 0 is at the mouth.
 [prefab.west_facade]
 part = [
+  { name = "rooms", prefab = "dark_rooms3", components.Transform = { scale = [42.0, 1.0, 1.0] } },
   # storey 0, y = 0
   { name = "f0c00", prefab = "apartments_bay_window_small_ground", components.Transform = { position = [3.0, 0.0, 0.0] } },
   { name = "f0c01", prefab = "apartments_bay_plain_ground", components.Transform = { position = [6.0, 0.0, 0.0] } },
   { name = "f0c02", prefab = "apartments_bay_door_small_ground", components.Transform = { position = [9.0, 0.0, 0.0] } },
   { name = "f0c03", prefab = "apartments_bay_window_large_ground", components.Transform = { position = [12.0, 0.0, 0.0] } },
-  { name = "f0c04", prefab = "apartments_bay_window_large_ground", components.Transform = { position = [15.0, 0.0, 0.0] } },
+  { name = "f0c04", prefab = "apartments_bay_window_large_ground_room", components.Transform = { position = [15.0, 0.0, 0.0] } },
   { name = "f0c05", prefab = "apartments_bay_plain_ground", components.Transform = { position = [18.0, 0.0, 0.0] } },
   { name = "f0c06", prefab = "apartments_bay_door_large_ground", components.Transform = { position = [21.0, 0.0, 0.0] } },
   { name = "f0c07", prefab = "apartments_bay_window_small_ground", components.Transform = { position = [24.0, 0.0, 0.0] } },
@@ -295,29 +322,29 @@ part = [
   { name = "f1c00", prefab = "apartments_bay_window_small", components.Transform = { position = [3.0, 3.0, 0.0] } },
   { name = "f1c01", prefab = "apartments_bay_window_large", components.Transform = { position = [6.0, 3.0, 0.0] } },
   { name = "f1c02", prefab = "apartments_bay_window_small", components.Transform = { position = [9.0, 3.0, 0.0] } },
-  { name = "f1c03", prefab = "apartments_bay_window_large_lit", components.Transform = { position = [12.0, 3.0, 0.0] } },
+  { name = "f1c03", prefab = "apartments_bay_window_large_room", components.Transform = { position = [12.0, 3.0, 0.0] } },
   { name = "f1c04", prefab = "apartments_bay_window_large", components.Transform = { position = [15.0, 3.0, 0.0] } },
   { name = "f1c05", prefab = "apartments_bay_window_small", components.Transform = { position = [18.0, 3.0, 0.0] } },
   { name = "f1c06", prefab = "apartments_bay_window_double", components.Transform = { position = [21.0, 3.0, 0.0] } },
-  { name = "f1c07", prefab = "apartments_bay_window_small_lit", components.Transform = { position = [24.0, 3.0, 0.0] } },
+  { name = "f1c07", prefab = "apartments_bay_window_small_room", components.Transform = { position = [24.0, 3.0, 0.0] } },
   { name = "f1c08", prefab = "apartments_bay_plain", components.Transform = { position = [27.0, 3.0, 0.0] } },
   { name = "f1c09", prefab = "apartments_bay_window_double", components.Transform = { position = [30.0, 3.0, 0.0] } },
   { name = "f1c10", prefab = "apartments_bay_window_offset", components.Transform = { position = [33.0, 3.0, 0.0] } },
   { name = "f1c11", prefab = "apartments_bay_window_small", components.Transform = { position = [36.0, 3.0, 0.0] } },
-  { name = "f1c12", prefab = "apartments_bay_window_small_lit", components.Transform = { position = [39.0, 3.0, 0.0] } },
+  { name = "f1c12", prefab = "apartments_bay_window_small_room", components.Transform = { position = [39.0, 3.0, 0.0] } },
   { name = "f1c13", prefab = "apartments_bay_window_large", components.Transform = { position = [42.0, 3.0, 0.0] } },
   # storey 2, y = 6
   { name = "f2c00", prefab = "apartments_bay_window_small_lit", components.Transform = { position = [3.0, 6.0, 0.0] } },
   { name = "f2c01", prefab = "apartments_bay_window_large", components.Transform = { position = [6.0, 6.0, 0.0] } },
   { name = "f2c02", prefab = "apartments_bay_window_small", components.Transform = { position = [9.0, 6.0, 0.0] } },
   { name = "f2c03", prefab = "apartments_bay_window_large", components.Transform = { position = [12.0, 6.0, 0.0] } },
-  { name = "f2c04", prefab = "apartments_bay_window_large_lit", components.Transform = { position = [15.0, 6.0, 0.0] } },
+  { name = "f2c04", prefab = "apartments_bay_window_large_room", components.Transform = { position = [15.0, 6.0, 0.0] } },
   { name = "f2c05", prefab = "apartments_bay_window_small", components.Transform = { position = [18.0, 6.0, 0.0] } },
-  { name = "f2c06", prefab = "apartments_bay_window_double_lit", components.Transform = { position = [21.0, 6.0, 0.0] } },
+  { name = "f2c06", prefab = "apartments_bay_window_double_room", components.Transform = { position = [21.0, 6.0, 0.0] } },
   { name = "f2c07", prefab = "apartments_bay_window_small", components.Transform = { position = [24.0, 6.0, 0.0] } },
   { name = "f2c08", prefab = "apartments_bay_plain", components.Transform = { position = [27.0, 6.0, 0.0] } },
   { name = "f2c09", prefab = "apartments_bay_window_double", components.Transform = { position = [30.0, 6.0, 0.0] } },
-  { name = "f2c10", prefab = "apartments_bay_window_offset_lit", components.Transform = { position = [33.0, 6.0, 0.0] } },
+  { name = "f2c10", prefab = "apartments_bay_window_offset_room", components.Transform = { position = [33.0, 6.0, 0.0] } },
   { name = "f2c11", prefab = "apartments_bay_window_small", components.Transform = { position = [36.0, 6.0, 0.0] } },
   { name = "f2c12", prefab = "apartments_bay_window_small", components.Transform = { position = [39.0, 6.0, 0.0] } },
   { name = "f2c13", prefab = "apartments_bay_window_large", components.Transform = { position = [42.0, 6.0, 0.0] } },
@@ -363,6 +390,7 @@ part = [
 # at the gate. The garage doors are two columns wide.
 [prefab.east_facade]
 part = [
+  { name = "rooms", prefab = "dark_rooms4", components.Transform = { scale = [42.0, 1.0, 1.0] } },
   # storey 0, y = 0
   { name = "f0c00", prefab = "factory_bay_plain_ground", components.Transform = { position = [3.0, 0.0, 0.0] } },
   { name = "f0c01", prefab = "factory_bay_garage_ground", components.Transform = { position = [9.0, 0.0, 0.0] } },
@@ -396,11 +424,11 @@ part = [
   { name = "f2c01", prefab = "factory_bay_window_tall", components.Transform = { position = [6.0, 6.0, 0.0] } },
   { name = "f2c02", prefab = "factory_bay_window_double", components.Transform = { position = [9.0, 6.0, 0.0] } },
   { name = "f2c03", prefab = "factory_bay_window_tall", components.Transform = { position = [12.0, 6.0, 0.0] } },
-  { name = "f2c04", prefab = "factory_bay_window_tall_lit", components.Transform = { position = [15.0, 6.0, 0.0] } },
+  { name = "f2c04", prefab = "factory_bay_window_tall_room", components.Transform = { position = [15.0, 6.0, 0.0] } },
   { name = "f2c05", prefab = "factory_bay_window_double", components.Transform = { position = [18.0, 6.0, 0.0] } },
   { name = "f2c06", prefab = "factory_bay_window_tall", components.Transform = { position = [21.0, 6.0, 0.0] } },
   { name = "f2c07", prefab = "factory_bay_window_tall", components.Transform = { position = [24.0, 6.0, 0.0] } },
-  { name = "f2c08", prefab = "factory_bay_window_double_lit", components.Transform = { position = [27.0, 6.0, 0.0] } },
+  { name = "f2c08", prefab = "factory_bay_window_double_room", components.Transform = { position = [27.0, 6.0, 0.0] } },
   { name = "f2c09", prefab = "factory_bay_window_tall", components.Transform = { position = [30.0, 6.0, 0.0] } },
   { name = "f2c10", prefab = "factory_bay_window_tall", components.Transform = { position = [33.0, 6.0, 0.0] } },
   { name = "f2c11", prefab = "factory_bay_window_double", components.Transform = { position = [36.0, 6.0, 0.0] } },
@@ -417,7 +445,7 @@ part = [
   { name = "f3c07", prefab = "factory_bay_window_tall", components.Transform = { position = [24.0, 9.0, 0.0] } },
   { name = "f3c08", prefab = "factory_bay_window_double", components.Transform = { position = [27.0, 9.0, 0.0] } },
   { name = "f3c09", prefab = "factory_bay_window_tall", components.Transform = { position = [30.0, 9.0, 0.0] } },
-  { name = "f3c10", prefab = "factory_bay_window_tall_lit", components.Transform = { position = [33.0, 9.0, 0.0] } },
+  { name = "f3c10", prefab = "factory_bay_window_tall_room", components.Transform = { position = [33.0, 9.0, 0.0] } },
   { name = "f3c11", prefab = "factory_bay_window_double", components.Transform = { position = [36.0, 9.0, 0.0] } },
   { name = "f3c12", prefab = "factory_bay_window_tall", components.Transform = { position = [39.0, 9.0, 0.0] } },
   { name = "f3c13", prefab = "factory_bay_window_tall_small", components.Transform = { position = [42.0, 9.0, 0.0] } },

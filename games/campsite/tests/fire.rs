@@ -149,7 +149,7 @@ fn the_fire_starts_out_with_every_part_off() {
     assert_eq!(f.noise, None);
     assert_eq!(light(&sim).intensity, 0.0);
     let emitters = emitters(&sim);
-    assert_eq!(emitters.len(), 2, "flames and sparks");
+    assert_eq!(emitters.len(), 3, "flames, sparks and smoke");
     assert!(emitters.iter().all(|e| !e.emitting && e.age == 0.0));
     assert!(!crackle(&sim).playing);
     let logs = ember_logs(&sim);

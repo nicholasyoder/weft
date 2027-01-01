@@ -296,6 +296,36 @@ size_end = 0.015
 emitting = false
 [entity.components.FireParticles]
 
+# Smoke (ADR-0108): blended over what is behind it, lit by the sun, the
+# sky and the fire under it, and soft where it meets the logs. It thins
+# as it spreads and leans the way the wind would take it.
+[[entity]]
+name = "smoke"
+[entity.components.Transform]
+position = [0.0, 1.0, 0.0]
+[entity.components.ParticleEmitter]
+rate = 9.0
+lifetime = 5.0
+lifetime_jitter = 0.3
+seed = 3
+shape = "disc"
+radius = 0.12
+velocity = [0.06, 0.75, 0.03]
+velocity_spread = [0.09, 0.12, 0.09]
+acceleration = [0.05, 0.0, 0.02]
+color_start = [0.3, 0.29, 0.28]
+color_end = [0.55, 0.55, 0.56]
+size_start = 0.35
+size_end = 1.7
+blend = "alpha"
+opacity_start = 0.3
+opacity_end = 0.0
+fade_in = 0.15
+soft_distance = 0.4
+lit = true
+emitting = false
+[entity.components.FireParticles]
+
 # The HUD, in pixels for the default 1280x720 window: the prompt sits just
 # below the centre of the view (the font is monospaced, 0.5 em a glyph, so
 # 20 glyphs at 28 px are 280 px wide), the counter in the top-left corner.

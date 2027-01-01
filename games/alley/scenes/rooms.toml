@@ -1,0 +1,188 @@
+# What's behind the windows, now that glass is see-through (ADR-0107,
+# alley P23). The facades are shells, so without this the sky shows
+# through them.
+#
+# A building's rooms, seen dark: storeys of floor slabs and one back wall,
+# matt black but for a breath of the street's light, 2.6 m deep. They're
+# made a metre long and placed stretched to the building's length, in its
+# wall's frame (walls.toml), a "rooms" part in each wall and building.
+# They cast shadows, so the moon doesn't shine in from behind. The light
+# probes needn't see them: to them the glass in front is black (ADR-0107).
+#
+# A lit room fills one 3 m bay of one storey, just inside them, in the
+# bay's own frame (x from -3 to 0, its floor at y = 0). Its lamp is a
+# point light without a shadow, whose reach ends a step outside the
+# window; the facade faces away from it.
+
+[prefab.dark_rooms2]
+components.Material = { color = [0.02, 0.02, 0.022], roughness = 1.0, metallic = 1.0 }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+part = [
+  { name = "back", components.Transform = { position = [0.5, 3.0, -2.7], scale = [1.0, 6.1, 0.1] } },
+  { name = "slab0", components.Transform = { position = [0.5, 0.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab1", components.Transform = { position = [0.5, 3.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab2", components.Transform = { position = [0.5, 6.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "start", components.Transform = { position = [0.004, 3.0, -1.45], scale = [0.004, 6.1, 2.5] } },
+  { name = "end", components.Transform = { position = [0.996, 3.0, -1.45], scale = [0.004, 6.1, 2.5] } },
+]
+
+[prefab.dark_rooms3]
+components.Material = { color = [0.02, 0.02, 0.022], roughness = 1.0, metallic = 1.0 }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+part = [
+  { name = "back", components.Transform = { position = [0.5, 4.5, -2.7], scale = [1.0, 9.1, 0.1] } },
+  { name = "slab0", components.Transform = { position = [0.5, 0.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab1", components.Transform = { position = [0.5, 3.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab2", components.Transform = { position = [0.5, 6.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab3", components.Transform = { position = [0.5, 9.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "start", components.Transform = { position = [0.004, 4.5, -1.45], scale = [0.004, 9.1, 2.5] } },
+  { name = "end", components.Transform = { position = [0.996, 4.5, -1.45], scale = [0.004, 9.1, 2.5] } },
+]
+
+[prefab.dark_rooms4]
+components.Material = { color = [0.02, 0.02, 0.022], roughness = 1.0, metallic = 1.0 }
+components.MeshRef = { mesh = "cube", in_light_probes = false }
+part = [
+  { name = "back", components.Transform = { position = [0.5, 6.0, -2.7], scale = [1.0, 12.1, 0.1] } },
+  { name = "slab0", components.Transform = { position = [0.5, 0.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab1", components.Transform = { position = [0.5, 3.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab2", components.Transform = { position = [0.5, 6.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab3", components.Transform = { position = [0.5, 9.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "slab4", components.Transform = { position = [0.5, 12.0, -1.45], scale = [1.0, 0.08, 2.5] } },
+  { name = "start", components.Transform = { position = [0.004, 6.0, -1.45], scale = [0.004, 12.1, 2.5] } },
+  { name = "end", components.Transform = { position = [0.996, 6.0, -1.45], scale = [0.004, 12.1, 2.5] } },
+]
+
+# A lit room's box: painted walls over a dark wainscot, a plaster ceiling,
+# a board floor. Nothing in it casts a shadow (its lamp doesn't either).
+[prefab.lit_room]
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+part = [
+  { name = "back", components.Transform = { position = [-1.5, 1.5, -2.42], scale = [2.9, 2.86, 0.04] }, components.Material = { color = [0.55, 0.43, 0.27], roughness = 0.9 } },
+  { name = "left", components.Transform = { position = [-2.94, 1.5, -1.31], scale = [0.04, 2.86, 2.2] }, components.Material = { color = [0.55, 0.43, 0.27], roughness = 0.9 } },
+  { name = "right", components.Transform = { position = [-0.06, 1.5, -1.31], scale = [0.04, 2.86, 2.2] }, components.Material = { color = [0.55, 0.43, 0.27], roughness = 0.9 } },
+  # Seen from the dark room next door, it's as dark.
+  { name = "left_outside", components.Transform = { position = [-2.97, 1.5, -1.31], scale = [0.02, 2.9, 2.3] }, components.Material = { color = [0.02, 0.02, 0.022], metallic = 1.0 } },
+  { name = "right_outside", components.Transform = { position = [-0.03, 1.5, -1.31], scale = [0.02, 2.9, 2.3] }, components.Material = { color = [0.02, 0.02, 0.022], metallic = 1.0 } },
+  { name = "wainscot", components.Transform = { position = [-1.5, 0.5, -2.39], scale = [2.84, 0.9, 0.04] }, components.Material = { color = [0.13, 0.07, 0.04], roughness = 0.5 } },
+  { name = "rail", components.Transform = { position = [-1.5, 2.62, -2.385], scale = [2.84, 0.06, 0.05] }, components.Material = { color = [0.13, 0.07, 0.04], roughness = 0.5 } },
+  { name = "ceiling", components.Transform = { position = [-1.5, 2.91, -1.31], scale = [2.9, 0.04, 2.2] }, components.Material = { color = [0.6, 0.56, 0.48], roughness = 0.95 } },
+  { name = "floor", components.Transform = { position = [-1.5, 0.08, -1.31], scale = [2.9, 0.04, 2.2] }, components.Material = { color = [0.2, 0.11, 0.06], roughness = 0.5 } },
+]
+
+# A sitting room: a pendant lamp, curtains drawn back, pictures, a tall
+# bookcase and a sofa.
+[prefab.sitting_room]
+[[prefab.sitting_room.part]]
+name = "room"
+prefab = "lit_room"
+[[prefab.sitting_room.part]]
+name = "light"
+components.Transform = { position = [-1.5, 2.2, -1.25] }
+components.Light = { type = "point", range = 3.6, color = [1.0, 0.68, 0.36], intensity = 26.0 }
+[[prefab.sitting_room.part]]
+name = "cord"
+components.Transform = { position = [-1.5, 2.65, -1.25], scale = [0.015, 0.5, 0.015] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.02, 0.02, 0.02] }
+[[prefab.sitting_room.part]]
+name = "shade"
+components.Transform = { position = [-1.5, 2.32, -1.25], scale = [0.34, 0.24, 0.34] }
+components.MeshRef = { mesh = "sphere", casts_shadow = false }
+components.Material = { color = [0.9, 0.8, 0.6], emissive = [16.0, 10.0, 4.6] }
+[[prefab.sitting_room.part]]
+name = "curtain_left"
+components.Transform = { position = [-2.62, 1.45, -0.36], scale = [0.42, 2.6, 0.05] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.3, 0.05, 0.05], roughness = 1.0 }
+[[prefab.sitting_room.part]]
+name = "curtain_right"
+components.Transform = { position = [-0.38, 1.45, -0.36], scale = [0.42, 2.6, 0.05] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.3, 0.05, 0.05], roughness = 1.0 }
+[[prefab.sitting_room.part]]
+name = "picture"
+components.Transform = { position = [-1.9, 1.85, -2.375], scale = [0.75, 0.55, 0.03] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.1, 0.18, 0.2], roughness = 0.3 }
+[[prefab.sitting_room.part]]
+name = "picture_frame"
+components.Transform = { position = [-1.9, 1.85, -2.38], scale = [0.85, 0.65, 0.03] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.35, 0.22, 0.08], roughness = 0.4 }
+[[prefab.sitting_room.part]]
+name = "bookcase"
+components.Transform = { position = [-0.62, 1.2, -2.2], scale = [0.9, 2.2, 0.36] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.1, 0.05, 0.03], roughness = 0.5 }
+[[prefab.sitting_room.part]]
+name = "books_high"
+components.Transform = { position = [-0.62, 2.0, -2.03], scale = [0.78, 0.26, 0.06] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.34, 0.09, 0.06], roughness = 0.8 }
+[[prefab.sitting_room.part]]
+name = "books_mid"
+components.Transform = { position = [-0.7, 1.58, -2.03], scale = [0.6, 0.28, 0.06] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.08, 0.16, 0.12], roughness = 0.8 }
+[[prefab.sitting_room.part]]
+name = "books_low"
+components.Transform = { position = [-0.6, 1.16, -2.03], scale = [0.74, 0.25, 0.06] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.3, 0.22, 0.1], roughness = 0.8 }
+[[prefab.sitting_room.part]]
+name = "sofa_back"
+components.Transform = { position = [-2.0, 0.6, -2.2], scale = [1.5, 0.95, 0.24] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.1, 0.16, 0.13], roughness = 1.0 }
+[[prefab.sitting_room.part]]
+name = "sofa_seat"
+components.Transform = { position = [-2.0, 0.33, -1.85], scale = [1.5, 0.45, 0.7] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.1, 0.16, 0.13], roughness = 1.0 }
+
+# A workshop on the factory's upper floors: two fluorescent tubes, a shelf
+# of crates and a pipe along the ceiling.
+[prefab.workshop]
+[[prefab.workshop.part]]
+name = "room"
+prefab = "lit_room"
+parts.back.components.Material = { color = [0.3, 0.33, 0.3] }
+parts.left.components.Material = { color = [0.3, 0.33, 0.3] }
+parts.right.components.Material = { color = [0.3, 0.33, 0.3] }
+parts.ceiling.components.Material = { color = [0.4, 0.4, 0.37] }
+parts.floor.components.Material = { color = [0.14, 0.13, 0.12] }
+[[prefab.workshop.part]]
+name = "light"
+components.Transform = { position = [-1.5, 2.5, -1.2] }
+components.Light = { type = "point", range = 3.6, color = [1.0, 0.85, 0.6], intensity = 24.0 }
+[[prefab.workshop.part]]
+name = "tube_near"
+components.Transform = { position = [-1.5, 2.72, -0.85], scale = [1.5, 0.05, 0.05] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.9, 0.9, 0.9], emissive = [24.0, 21.0, 15.0] }
+[[prefab.workshop.part]]
+name = "tube_far"
+components.Transform = { position = [-1.5, 2.72, -1.6], scale = [1.5, 0.05, 0.05] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.9, 0.9, 0.9], emissive = [24.0, 21.0, 15.0] }
+[[prefab.workshop.part]]
+name = "pipe"
+components.Transform = { position = [-1.5, 2.6, -2.25], scale = [2.84, 0.14, 0.14] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.35, 0.1, 0.05], roughness = 0.5 }
+[[prefab.workshop.part]]
+name = "shelf"
+components.Transform = { position = [-1.5, 1.75, -2.2], scale = [2.4, 0.05, 0.36] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.2, 0.2, 0.21], roughness = 0.5, metallic = 1.0 }
+[[prefab.workshop.part]]
+name = "crate_left"
+components.Transform = { position = [-2.2, 1.98, -2.2], scale = [0.55, 0.4, 0.34] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.32, 0.2, 0.1], roughness = 0.9 }
+[[prefab.workshop.part]]
+name = "crate_right"
+components.Transform = { position = [-0.95, 1.93, -2.2], scale = [0.7, 0.3, 0.34] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.08, 0.14, 0.2], roughness = 0.7 }

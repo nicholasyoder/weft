@@ -161,15 +161,20 @@ fn the_walls_are_built_from_the_kits_modules() {
     for written_out in ["MeshRef", "asset =", "texture"] {
         assert!(!walls.contains(written_out), "walls.toml has {written_out}");
     }
-    // Its only material settings light a window.
+    // Its only material settings light a window, or clear it (P23).
     for line in walls.lines().filter(|l| l.contains("Material")) {
-        assert!(line.contains("emissive"), "{line}");
+        let lit = line.contains("emissive") || line.contains("transmission");
+        assert!(lit, "{line}");
     }
     let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
     let mut pieces = 0;
     for e in entities(&world) {
         let c = &e["components"];
         let name = c["SceneName"].as_str().unwrap_or_default();
+        // What's behind the windows isn't wall (rooms.toml, P23).
+        if name.contains("/rooms/") || name.contains("/room/") {
+            continue;
+        }
         let kit = match name.split('/').next() {
             Some("west_wall") => "apartments_",
             Some("east_wall" | "end_wall") => "factory_",
@@ -226,6 +231,11 @@ fn every_lamp_has_its_light_and_the_alleys_cast_shadows() {
             Some((c["SceneName"].as_str()?, c.get("Light")?))
         })
         .collect();
+    // The lit rooms' lamps are apart (`unshadowed_lights_stop_short_of_the_alley`).
+    let (rooms, lights): (Vec<_>, Vec<_>) = lights
+        .into_iter()
+        .partition(|(name, _)| name.ends_with("/room/light"));
+    assert_eq!(rooms.len(), 10);
     let names: Vec<&str> = lights.iter().map(|(n, _)| *n).collect();
     assert_eq!(
         names,
@@ -351,6 +361,13 @@ fn the_walls_cast_shadows_from_both_sides() {
             continue;
         };
         let name = c["SceneName"].as_str().unwrap_or_default();
+        // The rooms behind them (P23) are solid boxes: a dark one's shade
+        // the moon from any side, and a lit one's cast nothing.
+        if name.contains("/rooms/") || name.contains("/room/") {
+            assert_eq!(mesh["two_sided_shadow"], false, "{name}");
+            assert_eq!(mesh["casts_shadow"], name.contains("/rooms/"), "{name}");
+            continue;
+        }
         let wall = ["west_wall/", "east_wall/", "end_wall/", "end_wall_back/"]
             .iter()
             .chain(STREET_BUILDINGS)
@@ -801,11 +818,11 @@ fn wall_fixtures_hang_on_plain_wall() {
     }
 }
 
-/// Alley P5 (ADR-0048): the kits' window glass is translucent, drawn as
-/// dark glass rather than an opaque pale sheet, and unlit panes are
-/// darkened further while lit ones glow; the aircon grilles are cutouts,
-/// so the fan shows through. Fails on the M0 scene, whose glass was opaque
-/// and whose grille was solid.
+/// Alley P5 and P23 (ADR-0048, ADR-0107): the kits' window glass is
+/// see-through. Dark windows have darkened glass, lit rooms clear glass
+/// with a lamp behind it, and one window glows instead; the aircon grilles
+/// are cutouts, so the fan shows through. Fails on the M0 scene, whose
+/// glass was opaque and whose grille was solid.
 #[test]
 fn window_glass_is_translucent_and_grilles_are_cutouts() {
     let world = stdout_json(&["inspect", "--format", "json"]);
@@ -818,17 +835,33 @@ fn window_glass_is_translucent_and_grilles_are_cutouts() {
     };
     let glass = materials(&|name| name.contains("_wall/") && name.ends_with("glass"));
     assert!(glass.len() > 50, "{} facade panes", glass.len());
-    let (mut lit, mut unlit) = (0, 0);
+    let (mut lit, mut clear, mut unlit) = (0, 0, 0);
     for material in &glass {
         assert_eq!(material["alpha_mode"], "blend", "{material}");
-        if material["emissive"] == json!([0.0, 0.0, 0.0]) {
+        if material["transmission"].is_number() {
+            clear += 1;
+        } else if material["emissive"] == json!([0.0, 0.0, 0.0]) {
             unlit += 1;
             assert!(material["color"][0].as_f64().unwrap() < 0.5, "{material}");
         } else {
             lit += 1;
         }
     }
-    assert!(lit >= 8 && unlit > lit, "{lit} lit, {unlit} unlit");
+    assert_eq!((clear, lit), (10, 1), "rooms, and the window that glows");
+    assert!(unlit > 40, "{unlit} unlit");
+    // Each clear pane has a lamp in the room behind it, and behind every
+    // building's windows there are walls.
+    let named = |end: &str| {
+        let names = entities(&world).iter();
+        names
+            .filter(|e| {
+                let name = e["components"]["SceneName"].as_str();
+                name.is_some_and(|n| n.ends_with(end))
+            })
+            .count()
+    };
+    assert_eq!(named("/room/light"), clear);
+    assert_eq!(named("/rooms/back"), 14);
     let grilles = materials(&|name| name.ends_with("/grille"));
     assert_eq!(grilles.len(), 3);
     for material in grilles {
@@ -1320,7 +1353,9 @@ fn past_both_ends_the_horizon_is_buildings_not_sky() {
 /// shadow views. So none may light the alley, which only walls they don't
 /// shadow stand between: every point of the alley's volume (x -3..3, the
 /// street to over the factory's roof, z -21..21) is out of each such
-/// light's range or outside its cone.
+/// light's range or outside its cone. A lit room's lamp (P23) is the
+/// exception: it's behind its wall, which faces away from it, and spills
+/// out of its window over the alley's near side at most.
 #[test]
 fn unshadowed_lights_stop_short_of_the_alley() {
     let world = stdout_json(&["inspect", "--ticks", "1", "--format", "json"]);
@@ -1330,8 +1365,16 @@ fn unshadowed_lights_stop_short_of_the_alley() {
         let Some(light) = c.get("Light").filter(|l| l["casts_shadow"] == false) else {
             continue;
         };
-        unshadowed += 1;
         let name = c["SceneName"].as_str().unwrap();
+        if name.ends_with("/room/light") {
+            let (at, _, _) = transform(c);
+            let range = light["range"].as_f64().unwrap() as f32;
+            let behind = at.x.abs() - 3.0;
+            assert!((1.0..2.0).contains(&behind), "{name} at {at}");
+            assert!(range - behind < 3.0, "{name} reaches the far side");
+            continue;
+        }
+        unshadowed += 1;
         assert_eq!(light["type"], "spot", "{name}");
         let (at, turn, _) = transform(c);
         let f = |k: &str, i: usize| light[k][i].as_f64().unwrap() as f32;
