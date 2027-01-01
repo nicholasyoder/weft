@@ -1,7 +1,7 @@
 # A game in its own repository, as small as one can be (ADR-0118). It's excluded
 # from weft's workspace, so Cargo gives it what it would give any other
 # repository: none of the root manifest's `[patch]`, profiles or lockfile.
-# `tools/check-external-game.sh` builds and tests it.
+# `tools/check-external-game.sh` builds and tests it, and so does CI.
 [package]
 name = "external-game"
 version = "0.1.0"

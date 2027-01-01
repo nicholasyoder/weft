@@ -101,7 +101,7 @@ In Rust (tests, tools), the same operations are methods on the `Game`. The seven
 
 ## A game in its own repository
 
-A game needn't be in `games/`. In another repository it depends on weft's crates by git, all at one commit ([ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)). `tests/external-game` is a whole one, as small as it gets, and `tools/check-external-game.sh` checks it still builds. CI doesn't run that yet, so run it before pushing.
+A game needn't be in `games/`. In another repository it depends on weft's crates by git, all at one commit ([ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)). `tests/external-game` is a whole one, as small as it gets, and `tools/check-external-game.sh` checks it still builds, in CI too.
 
 ```toml
 [dependencies]

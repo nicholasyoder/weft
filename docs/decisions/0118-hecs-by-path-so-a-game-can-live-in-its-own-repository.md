@@ -16,7 +16,7 @@ That didn't work. ADR-0077 put its hecs in with `[patch.crates-io]` in the root 
 
 **A game uses `engine_core::hecs`**, not a hecs of its own: crates.io's is another crate to Cargo, and its `World` another type.
 
-**`tests/external-game` stands for such a game.** It's the smallest `engine_cli::Game` with a component and a system of its own, excluded from the workspace, so Cargo gives it none of the root's `[patch]`, profiles or lockfile. `tools/check-external-game.sh` formats, tests and lints it, and is to be a CI step. One test calls a function only the vendored hecs has, and one renders a frame.
+**`tests/external-game` stands for such a game.** It's the smallest `engine_cli::Game` with a component and a system of its own, excluded from the workspace, so Cargo gives it none of the root's `[patch]`, profiles or lockfile. `tools/check-external-game.sh` formats, tests and lints it, in CI too. One test calls a function only the vendored hecs has, and one renders a frame.
 
 It starts from a copy of weft's `Cargo.lock`, which a game is told to do as well, so it fails for what weft did and not for what a dependency released that day.
 
@@ -31,7 +31,7 @@ It starts from a copy of weft's `Cargo.lock`, which a game is told to do as well
 
 - A game's repository needs only git dependencies on weft's crates at one commit. `AGENTS.md` says how.
 - A `[patch]` added to the root manifest later would break such games the same way. The external game catches it if the engine doesn't compile or run without it.
-- The check builds weft's own crates a second time. The third-party ones are shared.
+- CI builds weft's own crates a second time for it. The third-party ones are shared.
 - `cargo fmt --all` formats the vendored hecs too, since it follows path dependencies.
 
 ## Revisit when

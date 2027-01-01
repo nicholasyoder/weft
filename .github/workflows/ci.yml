@@ -37,6 +37,8 @@ jobs:
       - run: cargo test --doc --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
+      - name: A game in its own repository builds against weft
+        run: tools/check-external-game.sh
 
       - uses: actions/setup-python@v5
         with:

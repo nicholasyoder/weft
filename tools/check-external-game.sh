@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds and tests tests/external-game, which uses weft as a game in its own
-# repository does (ADR-0118).
+# repository does (ADR-0118). CI runs this too.
 set -euo pipefail
 cd "$(dirname "$0")/../tests/external-game"
 

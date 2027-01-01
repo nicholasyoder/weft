@@ -63,8 +63,7 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 The next game, a first-person one of fighting robots on a small map, lives outside this repository. What it needs of the engine before its first slice:
 
-- [x] **Weft as a dependency** (phase 119): hecs by path instead of a patch only this workspace saw, and a game outside the workspace to check it with. → [ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)
-- [ ] **The external game in CI**: a step of `.github/workflows/ci.yml` that runs `tools/check-external-game.sh`.
+- [x] **Weft as a dependency** (phase 119): hecs by path instead of a patch only this workspace saw, and a game outside the workspace that CI builds. → [ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)
 - [ ] **Queries and pushes for combat.** Rays and sweeps filtered by collision group, past sensors and past more than one entity; what's within a radius, for a blast; an impulse, and a velocity to start with.
 - [ ] **Prefabs spawned at runtime**, by name and place, with their parts found by name and the same checks as at load, and everything they use in the package (`package` reads only the scene's first tick today).
 - [ ] **Triangle-mesh colliders** for a map's fixed geometry, from the store.
