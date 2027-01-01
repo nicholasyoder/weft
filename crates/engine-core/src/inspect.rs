@@ -3,6 +3,31 @@ use crate::{AudioSettings, EnvironmentSettings, Fluids};
 
 pub type ComponentDumper = fn(&hecs::EntityRef) -> Option<(&'static str, serde_json::Value)>;
 
+/// Every entity of `world`, as [`sim_to_json`] dumps them.
+pub fn entities_to_json(
+    world: &hecs::World,
+    dumpers: &[ComponentDumper],
+) -> Vec<serde_json::Value> {
+    let mut entities: Vec<_> = world.iter().collect();
+    entities.sort_by_key(|e| e.entity().to_bits());
+
+    entities
+        .iter()
+        .map(|e| {
+            let mut components = serde_json::Map::new();
+            for dumper in dumpers {
+                if let Some((name, value)) = dumper(e) {
+                    components.insert(name.to_string(), value);
+                }
+            }
+            serde_json::json!({
+                "entity": format!("{:?}", e.entity()),
+                "components": components,
+            })
+        })
+        .collect()
+}
+
 /// The world dump every `inspect`/`run`/`test`/`replay` (and their MCP
 /// tools) prints: `tick`, `seed`, every entity with the components
 /// `dumpers` know about, and the scene-wide settings resources
@@ -17,24 +42,7 @@ pub type ComponentDumper = fn(&hecs::EntityRef) -> Option<(&'static str, serde_j
 /// holds the profiles the scene's `[fluid.<name>]` tables define, whole,
 /// and is there only when it has any.
 pub fn sim_to_json(sim: &Sim, seed: u64, dumpers: &[ComponentDumper]) -> serde_json::Value {
-    let mut entities: Vec<_> = sim.world.iter().collect();
-    entities.sort_by_key(|e| e.entity().to_bits());
-
-    let dumped: Vec<_> = entities
-        .iter()
-        .map(|e| {
-            let mut components = serde_json::Map::new();
-            for dumper in dumpers {
-                if let Some((name, value)) = dumper(e) {
-                    components.insert(name.to_string(), value);
-                }
-            }
-            serde_json::json!({
-                "entity": format!("{:?}", e.entity()),
-                "components": components,
-            })
-        })
-        .collect();
+    let dumped = entities_to_json(&sim.world, dumpers);
 
     let environment = sim.resources.required::<EnvironmentSettings>();
     let audio = sim.resources.required::<AudioSettings>();

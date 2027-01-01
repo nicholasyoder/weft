@@ -142,7 +142,7 @@ dist/campsite/campsite render --to shot.png               # every headless subco
 - The package holds the binary, `weft-package.toml`, `scenes/` (the scene and its prefab files), the scene's scripts at their relative paths, `assets/` with **only** the store files the scene references, a generated `README.md`, and the game's `NOTES.md` (`Game::with_notes` or `--notes`).
 - At startup a binary with `weft-package.toml` beside it uses the package's scene, assets and notes, and resolves relative script paths against the package directory. Without one (`cargo run`), nothing changes.
 - `--format json` reports `{status, game, out, binary, profile, scene, prefab_files, scripts, assets, notes, files, bytes}`, with paths relative to `out`.
-- Referenced assets are every asset hash in the loaded scene's tick-0 world dump (game components included) and in its scripts' source. Failures: `PACKAGE_ASSET_MISSING` (`context.missing` lists every `{hash, referenced_by}`), `PACKAGE_UNPORTABLE_PATH` (a prefab file outside the scene's directory, or an absolute or `..` script path), `PACKAGE_PATH_CONFLICT`, `PACKAGE_OUT_UNUSABLE` (`--out` is a file, or a non-empty directory that isn't an earlier package), `PACKAGE_NOTES_NOT_FOUND`, `PACKAGE_IO_ERROR`, `PACKAGE_VERIFY_FAILED` (the staged package didn't load; `context.cause`), and, from a packaged binary at startup, `PACKAGE_MANIFEST_INVALID`.
+- Referenced assets are every asset hash in the loaded scene's tick-0 world dump (game components included), in its [spawnable prefabs](#spawning-prefabs-while-the-game-runs) and in their scripts' source. An asset that only game code names isn't found. Failures: `PACKAGE_ASSET_MISSING` (`context.missing` lists every `{hash, referenced_by}`), `PACKAGE_UNPORTABLE_PATH` (a prefab file outside the scene's directory, or an absolute or `..` script path), `PACKAGE_PATH_CONFLICT`, `PACKAGE_OUT_UNUSABLE` (`--out` is a file, or a non-empty directory that isn't an earlier package), `PACKAGE_NOTES_NOT_FOUND`, `PACKAGE_IO_ERROR`, `PACKAGE_VERIFY_FAILED` (the staged package didn't load; `context.cause`), and, from a packaged binary at startup, `PACKAGE_MANIFEST_INVALID`.
 - There's no MCP tool: the artifact is the running executable, and an MCP server's executable is the server. Only Linux is verified.
 
 ## Output shape
@@ -238,6 +238,32 @@ components.Material = { roughness = 0.6 }      # optional per-field override
 - Failures: `SCENE_UNKNOWN_PREFAB` (`context.available` lists the defined prefabs; `context.entity`, or `in_prefab`/`part` for a nested part), `SCENE_DUPLICATE_PREFAB`, `SCENE_PREFAB_READ_ERROR`/`SCENE_PREFAB_PARSE_ERROR` (`context.prefab_file`, plus `included_from` for a library reached through others), `SCENE_PREFAB_ERROR` (a bad definition, checked even when unused; `context.part` for a nested part's override path), `SCENE_PREFAB_INSTANCE_ERROR` (a bad instance or override; `context.entity`/`part`), `SCENE_PREFAB_CYCLE` (prefabs placing each other; `context.chain`), and `SCENE_PREFAB_INCLUDE_CYCLE` (libraries including each other; `context.chain` of files). An expanded entity missing what its components need (a collider-only part of an instance placed without a `Transform`) is `SCENE_MISSING_COMPONENT` (see [Errors](#errors--the-one-contract-that-matters-most)). Unknown keys in `[[entity]]` and prefab tables are `SCENE_PARSE_ERROR`.
 
 `games/campsite/scenes/props.toml` is a working library. `crates/engine-cli/tests/fixtures/scenes/kit_alley.toml` (with `kit/`) is a small kit: module prefabs, a wall library including them, and overrides at depth.
+
+### Spawning prefabs while the game runs
+
+A scene lists the prefabs its game may spawn, and a system in Rust spawns them by name ([ADR-0120](docs/decisions/0120-prefabs-spawned-while-the-sim-runs-from-a-list-the-scene-gives.md)):
+
+```toml
+prefab_files = ["robots.toml"]
+spawnable = ["hound", "grenade"]                 # top level, before the first table; names from any library
+```
+
+```rust
+let hound = engine_scene::spawn_prefab(args.world, args.resources, "hound", at, Some("rex"))?;  // at: Transform
+let core = hound.part("core").unwrap();          // by part path: "left/foot" through a nested prefab
+hound.entities();                                // all of them, in part order: to exclude from a ray, say
+let grenade = engine_scene::spawn_prefab(args.world, args.resources, "grenade", at, None)?;     // named "grenade_1"
+args.world.insert_one(grenade.first(), InitialVelocity::linear(throw))?;
+hound.despawn(args.world);
+```
+
+- It's the same as an `[[entity]]` with that `prefab` and `Transform`: nested parts, names (`rex/left/foot`), checks, `Grounded` settling. On an error nothing is spawned. `?` passes it on as the system's.
+- Spawned before `physics` in a tick, its bodies move in that tick. Until physics has run, or the next tick has begun, `PhysicsState` calls naming them are `PHYSICS_UNKNOWN_BODY`.
+- Parts don't follow each other: what moves one moves only it, as in a scene.
+- A name given must be free. One written inside a prefab (`MovedBy.animator`, `ThirdPerson.model`) is a whole name, so set it after spawning. `AttachedTo` without an `animator` finds its own.
+- `engine_core::entity_named(world, "rex/core")` finds any entity by name.
+- Each listed prefab is checked when the scene loads, its scripts are loaded then, and a [package](#packaging-a-game-cli-only) has its assets and scripts.
+- Failures: `SCENE_PREFAB_NOT_SPAWNABLE` (not in `spawnable`; the message lists what is), `SCENE_UNKNOWN_PREFAB` (also for a name in `spawnable`), `SCENE_PREFAB_INSTANCE_ERROR` (a name that's taken or empty, a `Transform` that isn't finite), and the loader's own.
 
 ## Scripts
 

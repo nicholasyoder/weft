@@ -245,6 +245,10 @@ impl Library {
         Ok(library)
     }
 
+    pub(crate) fn contains(&self, prefab: &str) -> bool {
+        self.prefabs.contains_key(prefab)
+    }
+
     fn insert(
         &mut self,
         path_str: &str,

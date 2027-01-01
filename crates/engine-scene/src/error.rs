@@ -39,6 +39,10 @@ pub enum PrefabUser {
     Entity(String),
     /// A part of another prefab, with `prefab`.
     Part { prefab: String, part: String },
+    /// The scene's `spawnable` list (ADR-0120).
+    Spawnable,
+    /// A call to `spawn_prefab` (ADR-0120).
+    Spawn,
 }
 
 impl std::fmt::Display for PrefabUser {
@@ -46,6 +50,8 @@ impl std::fmt::Display for PrefabUser {
         match self {
             Self::Entity(entity) => write!(f, "entity '{entity}' uses"),
             Self::Part { prefab, part } => write!(f, "prefab '{prefab}' part '{part}' places"),
+            Self::Spawnable => write!(f, "`spawnable` lists"),
+            Self::Spawn => write!(f, "the game spawned"),
         }
     }
 }
@@ -195,6 +201,17 @@ pub enum SceneError {
         /// Every prefab the scene can see, sorted.
         available: Vec<String>,
     },
+    /// A prefab spawned while the sim runs that the scene's `spawnable`
+    /// doesn't list (ADR-0120): a package wouldn't have its assets.
+    #[error(
+        "scene '{path}': the game spawned prefab '{prefab}', which the scene doesn't list in `spawnable` (listed: {})",
+        if .spawnable.is_empty() { "none".to_string() } else { .spawnable.join(", ") }
+    )]
+    NotSpawnable {
+        path: String,
+        prefab: String,
+        spawnable: Vec<String>,
+    },
     /// A prefab definition that can't be expanded: it defines nothing, its
     /// parts' names are empty, duplicated, or contain `/`, or a part that
     /// places another prefab overrides it in a way an instance couldn't
@@ -283,6 +300,7 @@ impl SceneError {
             Self::PrefabParseFailed { .. } => "SCENE_PREFAB_PARSE_ERROR",
             Self::DuplicatePrefab { .. } => "SCENE_DUPLICATE_PREFAB",
             Self::UnknownPrefab { .. } => "SCENE_UNKNOWN_PREFAB",
+            Self::NotSpawnable { .. } => "SCENE_PREFAB_NOT_SPAWNABLE",
             Self::InvalidPrefab { .. } => "SCENE_PREFAB_ERROR",
             Self::InvalidInstance { .. } => "SCENE_PREFAB_INSTANCE_ERROR",
             Self::PrefabCycle { .. } => "SCENE_PREFAB_CYCLE",
@@ -293,6 +311,37 @@ impl SceneError {
             Self::GroundOffTerrain { .. } => "SCENE_GROUND_OFF_TERRAIN",
             Self::GroundHeightmap { .. } => "SCENE_GROUND_HEIGHTMAP_ERROR",
             Self::GroundNoAssetStore { .. } => "SCENE_GROUND_NO_ASSET_STORE",
+        }
+    }
+
+    /// The entity at fault, by name, when there is one.
+    pub fn entity(&self) -> Option<&str> {
+        match self {
+            Self::UnknownComponent { entity, .. }
+            | Self::ComponentDeserializeFailed { entity, .. }
+            | Self::UnknownFluid { entity, .. }
+            | Self::MissingComponent { entity, .. }
+            | Self::ComponentConflict { entity, .. }
+            | Self::InvalidInstance { entity, .. }
+            | Self::GroundNoTerrain { entity, .. }
+            | Self::GroundOffTerrain { entity, .. }
+            | Self::UnknownPrefab {
+                used_by: PrefabUser::Entity(entity),
+                ..
+            } => Some(entity),
+            Self::GroundHeightmap { terrain, .. } => Some(terrain),
+            _ => None,
+        }
+    }
+}
+
+/// So a system that spawns prefabs (ADR-0120) can pass a failure on.
+impl From<SceneError> for engine_core::scheduler::SystemError {
+    fn from(e: SceneError) -> Self {
+        let error = Self::new(e.code(), e.to_string());
+        match e.entity() {
+            Some(entity) => error.with_entity(entity),
+            None => error,
         }
     }
 }

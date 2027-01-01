@@ -1,0 +1,68 @@
+# Prefabs a game spawns while it runs (ADR-0120): none is placed at the
+# start. `hound` nests a prefab twice, and has a weak point that only a
+# shot with its group can hit.
+
+spawnable = ["hound", "grenade", "beacon"]
+
+[prefab.leg]
+[[prefab.leg.part]]
+name = "upper"
+components.Transform = { position = [0.0, -0.2, 0.0], scale = [0.1, 0.4, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.3, 0.3] }
+[[prefab.leg.part]]
+name = "foot"
+components.Transform = { position = [0.0, -0.45, 0.0], scale = [0.15, 0.1, 0.15] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.1, 0.1, 0.1] }
+
+[[prefab.hound.part]]
+name = "body"
+components.Transform = { position = [0.0, 0.7, 0.0] }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "capsule", half_height = 0.2, radius = 0.5 }, membership = 2 }
+components.MeshRef = { mesh = "sphere" }
+components.Material = { color = [0.6, 0.6, 0.6] }
+[[prefab.hound.part]]
+name = "core"
+components.Transform = { position = [0.0, 0.7, 0.3] }
+components.RigidBody = { body_type = "kinematic_position_based" }
+components.Collider = { shape = { kind = "sphere", radius = 0.1 }, membership = 4, filter = 0 }
+[[prefab.hound.part]]
+name = "left"
+prefab = "leg"
+components.Transform = { position = [-0.3, 0.5, 0.0] }
+[[prefab.hound.part]]
+name = "right"
+prefab = "leg"
+components.Transform = { position = [0.3, 0.5, 0.0] }
+parts.foot.components.Material = { color = [1.0, 0.0, 0.0] }
+
+[prefab.grenade.components]
+RigidBody = { body_type = "dynamic" }
+Collider = { shape = { kind = "sphere", radius = 0.05 } }
+MeshRef = { mesh = "sphere" }
+Material = { color = [0.1, 0.3, 0.1] }
+
+[prefab.beacon.components]
+Script = { path = "tests/fixtures/scripts/rise.lua", function = "on_tick" }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.5, 6.0] }
+components.Camera = { target = [0.0, 0.5, 0.0] }
+
+[[entity]]
+name = "floor"
+components.Transform = {}
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "half_space" } }
+
+# The same hound placed by the scene, to compare a spawned one with.
+[[entity]]
+name = "placed"
+prefab = "hound"
+components.Transform = { position = [3.0, 0.0, -2.0], rotation = [0.0, 0.6, 0.0, 0.8] }
+
+[[system]]
+name = "physics"

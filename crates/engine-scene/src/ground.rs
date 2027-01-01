@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use engine_assets::{AssetStore, TerrainGrid};
 use engine_core::sim::Sim;
 use engine_core::{
-    AssetsDir, GroundAnchor, Grounded, Scatter, ScatterPlacement, SceneName, Terrain, Transform,
+    entity_label, AssetsDir, GroundAnchor, Grounded, Resources, Scatter, ScatterPlacement, Terrain,
+    Transform,
 };
 use glam::{Quat, Vec2, Vec3};
 
@@ -17,7 +19,7 @@ use crate::error::SceneError;
 /// One terrain as ground: its placement and its grid.
 struct Ground {
     transform: Transform,
-    grid: TerrainGrid,
+    grid: Arc<TerrainGrid>,
 }
 
 impl Ground {
@@ -70,12 +72,29 @@ fn ground_under(grounds: &[Ground], at: Vec2) -> Option<(f32, Vec3)> {
 /// `path` is the scene's, for errors.
 pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
     let path_str = path.display().to_string();
-    let name = |e: hecs::Entity, sim: &Sim| {
-        sim.world
-            .get::<&SceneName>(e)
-            .map(|n| n.0.clone())
-            .unwrap_or_else(|_| format!("{e:?}"))
-    };
+    settle(
+        &mut sim.world,
+        &sim.resources,
+        &path_str,
+        None,
+        &mut Grids::new(),
+    )
+}
+
+/// The heights of the terrains read so far, by heightmap, size and height
+/// range.
+pub(crate) type Grids = BTreeMap<(String, [u32; 4]), Arc<TerrainGrid>>;
+
+/// [`settle_on_ground`] for every `Grounded` entity, or those of `among`,
+/// reading the heights it needs that aren't in `grids` yet.
+pub(crate) fn settle(
+    world: &mut hecs::World,
+    resources: &Resources,
+    path_str: &str,
+    among: Option<&[hecs::Entity]>,
+    grids: &mut Grids,
+) -> Result<(), SceneError> {
+    let name = |e: hecs::Entity, world: &hecs::World| entity_label(world, e);
 
     let mut placed: Vec<(
         hecs::Entity,
@@ -83,8 +102,7 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
         Transform,
         Transform,
         Option<Scatter>,
-    )> = sim
-        .world
+    )> = world
         .query::<(
             &Grounded,
             &Transform,
@@ -94,14 +112,16 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
         .iter()
         .map(|(e, (g, t, a, scatter))| (e, g.clone(), *t, a.map_or(*t, |a| a.0), scatter.cloned()))
         .collect();
+    if let Some(among) = among {
+        placed.retain(|(e, ..)| among.contains(e));
+    }
     if placed.is_empty() {
         return Ok(());
     }
     // Spawn order, so the first error is the first entity in the file.
     placed.sort_by_key(|(e, ..)| e.id());
 
-    let mut terrains: Vec<(hecs::Entity, Terrain, Transform)> = sim
-        .world
+    let mut terrains: Vec<(hecs::Entity, Terrain, Transform)> = world
         .query::<(&Terrain, &Transform)>()
         .iter()
         .map(|(e, (terrain, t))| (e, terrain.clone(), *t))
@@ -109,18 +129,16 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
     terrains.sort_by_key(|(e, ..)| e.id());
     if terrains.is_empty() {
         return Err(SceneError::GroundNoTerrain {
-            path: path_str,
-            entity: name(placed[0].0, sim),
+            path: path_str.to_string(),
+            entity: name(placed[0].0, world),
         });
     }
-    let store = sim
-        .resources
+    let store = resources
         .get::<AssetsDir>()
         .map(|a| AssetStore::new(&a.0))
         .ok_or_else(|| SceneError::GroundNoAssetStore {
-            path: path_str.clone(),
+            path: path_str.to_string(),
         })?;
-    let mut grids: BTreeMap<(String, [u32; 4]), TerrainGrid> = BTreeMap::new();
     let mut grounds = Vec::with_capacity(terrains.len());
     for (e, terrain, transform) in &terrains {
         let key = (
@@ -135,14 +153,14 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
         if !grids.contains_key(&key) {
             let map = engine_assets::heightmap::load_heightmap(&store, &terrain.heightmap)
                 .map_err(|source| SceneError::GroundHeightmap {
-                    path: path_str.clone(),
-                    terrain: name(*e, sim),
+                    path: path_str.to_string(),
+                    terrain: name(*e, world),
                     hash: terrain.heightmap.clone(),
                     source: Box::new(source),
                 })?;
             grids.insert(
                 key.clone(),
-                TerrainGrid::new(&map, terrain.size, terrain.height_range),
+                Arc::new(TerrainGrid::new(&map, terrain.size, terrain.height_range)),
             );
         }
         grounds.push(Ground {
@@ -154,8 +172,8 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
     let mut settled = Vec::with_capacity(placed.len());
     for (e, grounded, transform, anchor, scatter) in placed {
         let off = |placement: Option<usize>, at: Vec2| SceneError::GroundOffTerrain {
-            path: path_str.clone(),
-            entity: name(e, sim),
+            path: path_str.to_string(),
+            entity: name(e, world),
             placement,
             point: at.to_array(),
         };
@@ -168,7 +186,7 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let (rotation, y) = settle(&grounds, &grounded, &p.transform())
+                    let (rotation, y) = settle_one(&grounds, &grounded, &p.transform())
                         .map_err(|at| off(Some(i), at))?;
                     Ok(ScatterPlacement {
                         position: Vec3::new(p.position.x, y, p.position.z),
@@ -186,7 +204,7 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
             ));
             continue;
         }
-        let (rotation, y) = settle(&grounds, &grounded, &anchor).map_err(|at| off(None, at))?;
+        let (rotation, y) = settle_one(&grounds, &grounded, &anchor).map_err(|at| off(None, at))?;
         let moved = if rotation == anchor.rotation {
             Transform {
                 position: transform.position + Vec3::Y * (y - anchor.position.y),
@@ -205,18 +223,18 @@ pub fn settle_on_ground(sim: &mut Sim, path: &Path) -> Result<(), SceneError> {
     for (e, settled) in settled {
         match settled {
             Settled::Transform(moved) => {
-                *sim.world
+                *world
                     .get::<&mut Transform>(e)
                     .expect("queried with a Transform") = moved;
             }
             Settled::Scatter(scatter) => {
-                *sim.world
+                *world
                     .get::<&mut Scatter>(e)
                     .expect("queried with a Scatter") = scatter;
             }
         }
-        let _ = sim.world.remove_one::<GroundAnchor>(e);
-        let _ = sim.world.remove_one::<Grounded>(e);
+        let _ = world.remove_one::<GroundAnchor>(e);
+        let _ = world.remove_one::<Grounded>(e);
     }
     Ok(())
 }
@@ -233,7 +251,7 @@ enum Settled {
 /// at which every foot is at or below the ground and the one that would
 /// float most is `sink` below it. Fails with the world x and z of a foot
 /// off every terrain.
-fn settle(
+fn settle_one(
     grounds: &[Ground],
     grounded: &Grounded,
     anchor: &Transform,

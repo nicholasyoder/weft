@@ -507,9 +507,16 @@ impl CliError {
                         context["in_prefab"] = in_prefab.as_str().into();
                         context["part"] = part.as_str().into();
                     }
+                    engine_scene::PrefabUser::Spawnable | engine_scene::PrefabUser::Spawn => {}
                 }
                 context["prefab"] = prefab.as_str().into();
                 context["available"] = serde_json::json!(available);
+            }
+            SceneError::NotSpawnable {
+                prefab, spawnable, ..
+            } => {
+                context["prefab"] = prefab.as_str().into();
+                context["spawnable"] = serde_json::json!(spawnable);
             }
             SceneError::InvalidPrefab { prefab, part, .. } => {
                 context["prefab"] = prefab.as_str().into();

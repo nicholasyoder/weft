@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use engine_script::Script;
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::CliError;
@@ -228,15 +227,7 @@ impl Game {
 
         // Scripts, at their own relative paths: a packaged binary resolves
         // them against the package directory (`Game::script_root`).
-        let mut scripts: Vec<String> = built
-            .sim
-            .world
-            .query::<&Script>()
-            .iter()
-            .map(|(_, s)| s.path.clone())
-            .collect();
-        scripts.sort();
-        scripts.dedup();
+        let scripts = crate::sim::script_paths(&built.sim);
         let mut hashes: BTreeMap<String, String> = BTreeMap::new();
         for script in &scripts {
             let path = Path::new(script);
@@ -263,9 +254,14 @@ impl Game {
             add(&mut entries, &mut reserved, source, path.to_path_buf())?;
         }
 
-        // Every asset hash the loaded world or its settings name.
+        // Every asset hash the loaded world or its settings name, and what
+        // the prefabs the game may spawn do (ADR-0120).
         let dump = engine_core::inspect::sim_to_json(&built.sim, 1, &built.dumpers);
         collect_dump_hashes(&dump, &mut hashes);
+        if let Some(prefabs) = built.sim.resources.get::<engine_scene::Prefabs>() {
+            let samples = engine_core::inspect::entities_to_json(prefabs.samples(), &built.dumpers);
+            collect_entity_hashes(&samples, "spawnable prefab", &mut hashes);
+        }
         let store = engine_assets::AssetStore::new(assets_dir);
         let mut missing: Vec<(String, String)> = Vec::new();
         for (hash, by) in &hashes {
@@ -443,21 +439,30 @@ fn slash(path: &Path) -> String {
 /// calls, a mesh kept aside) is found without the engine knowing its shape.
 fn collect_dump_hashes(dump: &serde_json::Value, hashes: &mut BTreeMap<String, String>) {
     if let Some(entities) = dump["entities"].as_array() {
-        for entity in entities {
-            let name = entity["components"]["SceneName"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| entity["entity"].as_str().unwrap_or("?").to_string());
-            if let Some(components) = entity["components"].as_object() {
-                for (component, value) in components {
-                    walk(value, &format!("entity '{name}' {component}"), hashes);
-                }
-            }
-        }
+        collect_entity_hashes(entities, "entity", hashes);
     }
     if let Some(environment) = dump["environment"].as_object() {
         for (key, value) in environment {
             walk(value, &format!("[environment] {key}"), hashes);
+        }
+    }
+}
+
+/// The same of dumped `entities`, each called a `kind`.
+fn collect_entity_hashes(
+    entities: &[serde_json::Value],
+    kind: &str,
+    hashes: &mut BTreeMap<String, String>,
+) {
+    for entity in entities {
+        let name = entity["components"]["SceneName"]
+            .as_str()
+            .or(entity["entity"].as_str())
+            .unwrap_or("?");
+        if let Some(components) = entity["components"].as_object() {
+            for (component, value) in components {
+                walk(value, &format!("{kind} '{name}' {component}"), hashes);
+            }
         }
     }
 }

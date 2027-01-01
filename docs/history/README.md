@@ -161,3 +161,4 @@ Water and other fluids simulated on the GPU, and the first Water & Fluids milest
 - [Phase 118 — Live water and liquids — done (2027-01-01)](phases-118-122.md#phase-118--live-water-and-liquids--done-2027-01-01)
 - [Phase 119 — A game in its own repository — done (2027-01-01)](phases-118-122.md#phase-119--a-game-in-its-own-repository--done-2027-01-01)
 - [Phase 120 — Queries and pushes for combat — done (2027-01-01)](phases-118-122.md#phase-120--queries-and-pushes-for-combat--done-2027-01-01)
+- [Phase 121 — Prefabs spawned at runtime — done (2027-01-01)](phases-118-122.md#phase-121--prefabs-spawned-at-runtime--done-2027-01-01)

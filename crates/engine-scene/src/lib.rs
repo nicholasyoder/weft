@@ -3,6 +3,7 @@ mod format;
 mod ground;
 mod prefab;
 pub mod registry;
+mod spawn;
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,7 @@ pub use error::{PrefabUser, SceneError};
 pub use ground::settle_on_ground;
 pub use prefab::normalize as normalize_path;
 pub use registry::{ComponentLoader, ComponentRegistry, SystemRegistry};
+pub use spawn::{spawn_prefab, PrefabInstance, Prefabs};
 
 fn dump_scene_name(e: &hecs::EntityRef) -> Option<(&'static str, serde_json::Value)> {
     e.get::<&SceneName>()
@@ -31,6 +33,98 @@ struct ScenePrefab(String);
 fn dump_scene_prefab(e: &hecs::EntityRef) -> Option<(&'static str, serde_json::Value)> {
     e.get::<&ScenePrefab>()
         .map(|p| ("ScenePrefab", serde_json::Value::String(p.0.clone())))
+}
+
+/// One expanded entity as its components, all of them loaded and checked:
+/// what loading a scene and spawning a prefab (ADR-0120) share.
+pub(crate) fn build(
+    path_str: &str,
+    components: &ComponentRegistry,
+    fluids: &engine_core::Fluids,
+    entity: prefab::Expanded,
+) -> Result<hecs::EntityBuilder, SceneError> {
+    let mut builder = hecs::EntityBuilder::new();
+    builder.add(SceneName(entity.name.clone()));
+    if let Some(prefab) = &entity.prefab {
+        builder.add(ScenePrefab(prefab.clone()));
+    }
+    if let Some(anchor) = entity.anchor {
+        builder.add(engine_core::GroundAnchor(anchor));
+    }
+    let names: Vec<String> = entity.components.keys().cloned().collect();
+    for (component_name, json) in entity.components {
+        let loader =
+            components
+                .loader(&component_name)
+                .ok_or_else(|| SceneError::UnknownComponent {
+                    path: path_str.to_string(),
+                    entity: entity.name.clone(),
+                    prefab: entity.prefab.clone(),
+                    component: component_name.clone(),
+                })?;
+        loader(json, &mut builder).map_err(|e| SceneError::ComponentDeserializeFailed {
+            path: path_str.to_string(),
+            entity: entity.name.clone(),
+            prefab: entity.prefab.clone(),
+            component: component_name.clone(),
+            source: e,
+        })?;
+    }
+    // By name, after every component has loaded (so a bad value is
+    // reported first): an entity missing a companion its components
+    // need fails the load (ADR-0064), rather than being skipped by the
+    // system that needed both.
+    if let Some((component, missing)) =
+        components.first_missing(|name| names.iter().any(|n| n == name))
+    {
+        return Err(SceneError::MissingComponent {
+            path: path_str.to_string(),
+            entity: entity.name.clone(),
+            prefab: entity.prefab.clone(),
+            component: component.to_string(),
+            missing: missing.into_iter().map(String::from).collect(),
+        });
+    }
+    // A component with one it can't be combined with (ADR-0078), after
+    // what's missing, by name.
+    if let Some((component, conflicts)) =
+        components.first_conflict(|name| names.iter().any(|n| n == name))
+    {
+        return Err(SceneError::ComponentConflict {
+            path: path_str.to_string(),
+            entity: entity.name.clone(),
+            prefab: entity.prefab.clone(),
+            component: component.to_string(),
+            conflicts: conflicts.into_iter().map(String::from).collect(),
+        });
+    }
+    // A fluid no profile describes (ADR-0110).
+    let decal = builder.get::<&engine_core::Decal>();
+    let burst = builder.get::<&engine_core::DropletBurst>();
+    let volume = builder.get::<&engine_core::FluidVolume>();
+    let stream = builder.get::<&engine_core::Stream>();
+    let liquid = builder.get::<&engine_core::LiquidBox>();
+    let named = [
+        decal.map(|d| d.fluid.clone()),
+        burst.map(|b| b.fluid.clone()),
+        volume.map(|v| v.fluid.clone()),
+        stream.map(|s| s.fluid.clone()),
+        liquid.map(|l| l.fluid.clone()),
+    ];
+    if let Some(fluid) = named
+        .into_iter()
+        .flatten()
+        .find(|name| fluids.get(name).is_none())
+    {
+        return Err(SceneError::UnknownFluid {
+            path: path_str.to_string(),
+            entity: entity.name.clone(),
+            prefab: entity.prefab.clone(),
+            available: fluids.names(),
+            fluid,
+        });
+    }
+    Ok(builder)
 }
 
 const DEFAULT_DT: f32 = 1.0 / 60.0;
@@ -137,89 +231,17 @@ pub fn load_reaching(
     }
 
     for entity in entities {
-        let mut builder = hecs::EntityBuilder::new();
-        builder.add(SceneName(entity.name.clone()));
-        if let Some(prefab) = &entity.prefab {
-            builder.add(ScenePrefab(prefab.clone()));
-        }
-        if let Some(anchor) = entity.anchor {
-            builder.add(engine_core::GroundAnchor(anchor));
-        }
-        let names: Vec<String> = entity.components.keys().cloned().collect();
-        for (component_name, json) in entity.components {
-            let loader =
-                components
-                    .loader(&component_name)
-                    .ok_or_else(|| SceneError::UnknownComponent {
-                        path: path_str.clone(),
-                        entity: entity.name.clone(),
-                        prefab: entity.prefab.clone(),
-                        component: component_name.clone(),
-                    })?;
-            loader(json, &mut builder).map_err(|e| SceneError::ComponentDeserializeFailed {
-                path: path_str.clone(),
-                entity: entity.name.clone(),
-                prefab: entity.prefab.clone(),
-                component: component_name.clone(),
-                source: e,
-            })?;
-        }
-        // By name, after every component has loaded (so a bad value is
-        // reported first): an entity missing a companion its components
-        // need fails the load (ADR-0064), rather than being skipped by the
-        // system that needed both.
-        if let Some((component, missing)) =
-            components.first_missing(|name| names.iter().any(|n| n == name))
-        {
-            return Err(SceneError::MissingComponent {
-                path: path_str.clone(),
-                entity: entity.name.clone(),
-                prefab: entity.prefab.clone(),
-                component: component.to_string(),
-                missing: missing.into_iter().map(String::from).collect(),
-            });
-        }
-        // A component with one it can't be combined with (ADR-0078), after
-        // what's missing, by name.
-        if let Some((component, conflicts)) =
-            components.first_conflict(|name| names.iter().any(|n| n == name))
-        {
-            return Err(SceneError::ComponentConflict {
-                path: path_str.clone(),
-                entity: entity.name.clone(),
-                prefab: entity.prefab.clone(),
-                component: component.to_string(),
-                conflicts: conflicts.into_iter().map(String::from).collect(),
-            });
-        }
-        let spawned = sim.world.spawn(builder.build());
-        // A fluid no profile describes (ADR-0110).
-        let decal = sim.world.get::<&engine_core::Decal>(spawned).ok();
-        let burst = sim.world.get::<&engine_core::DropletBurst>(spawned).ok();
-        let volume = sim.world.get::<&engine_core::FluidVolume>(spawned).ok();
-        let stream = sim.world.get::<&engine_core::Stream>(spawned).ok();
-        let liquid = sim.world.get::<&engine_core::LiquidBox>(spawned).ok();
-        let named = [
-            decal.map(|d| d.fluid.clone()),
-            burst.map(|b| b.fluid.clone()),
-            volume.map(|v| v.fluid.clone()),
-            stream.map(|s| s.fluid.clone()),
-            liquid.map(|l| l.fluid.clone()),
-        ];
-        if let Some(fluid) = named
-            .into_iter()
-            .flatten()
-            .find(|name| fluids.get(name).is_none())
-        {
-            return Err(SceneError::UnknownFluid {
-                path: path_str.clone(),
-                entity: entity.name.clone(),
-                prefab: entity.prefab.clone(),
-                available: fluids.names(),
-                fluid,
-            });
-        }
+        let mut builder = build(&path_str, components, &fluids, entity)?;
+        sim.world.spawn(builder.build());
     }
+    let prefabs = Prefabs::new(
+        path_str.clone(),
+        library,
+        components,
+        &fluids,
+        scene.spawnable,
+    )?;
+    sim.resources.insert(prefabs);
     sim.resources.insert(fluids);
 
     for system in &scene.systems {

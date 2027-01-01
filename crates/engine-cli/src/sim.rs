@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
 use engine_core::Input;
-use engine_scene::ComponentRegistry;
+use engine_scene::{ComponentRegistry, Prefabs};
 use engine_script::{DispatchCtx, Script, ScriptHost};
 
 use crate::diagnostics::CliError;
@@ -149,14 +149,14 @@ pub(crate) struct Built {
     pub(crate) prefab_files: Vec<PathBuf>,
 }
 
-/// Every distinct `Script.path` in `sim`'s world (per ADR-0006), sorted.
-fn script_paths(sim: &Sim) -> Vec<String> {
-    let mut paths: Vec<String> = sim
-        .world
-        .query::<&Script>()
-        .iter()
-        .map(|(_, s)| s.path.clone())
-        .collect();
+/// Every distinct `Script.path` in `sim`'s world (per ADR-0006) and in the
+/// prefabs it may spawn (ADR-0120), sorted.
+pub(crate) fn script_paths(sim: &Sim) -> Vec<String> {
+    let spawnable = sim.resources.get::<Prefabs>().map(Prefabs::samples);
+    let mut paths: Vec<String> = Vec::new();
+    for world in [Some(&sim.world), spawnable].into_iter().flatten() {
+        paths.extend(world.query::<&Script>().iter().map(|(_, s)| s.path.clone()));
+    }
     paths.sort();
     paths.dedup();
     paths

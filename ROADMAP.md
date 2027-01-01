@@ -65,7 +65,7 @@ The next game, a first-person one of fighting robots on a small map, lives outsi
 
 - [x] **Weft as a dependency** (phase 119): hecs by path instead of a patch only this workspace saw, and a game outside the workspace that CI builds. → [ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)
 - [x] **Queries and pushes for combat** (phase 120): rays and sweeps filtered by collision group, sensors and any number of entities; what's within a shape, for a blast; impulses, and a velocity to start with. → [ADR-0119](docs/decisions/0119-queries-that-choose-what-they-see-and-bodies-that-start-moving.md)
-- [ ] **Prefabs spawned at runtime**, by name and place, with their parts found by name and the same checks as at load, and everything they use in the package (`package` reads only the scene's first tick today).
+- [x] **Prefabs spawned at runtime** (phase 121), by name and place, with their parts found by name and the same checks as at load. The scene lists which (`spawnable`), and a package has everything they use. → [ADR-0120](docs/decisions/0120-prefabs-spawned-while-the-sim-runs-from-a-list-the-scene-gives.md)
 - [ ] **Triangle-mesh colliders** for a map's fixed geometry, from the store.
 
 ### Fluids
@@ -154,7 +154,6 @@ Later, each when a game asks for it:
 ## Scene format backlog
 
 - [ ] Runtime checks for what a component needs, beyond physics: the renderer, audio and controller skip a Rust-built entity missing part of its set (a `MeshRef` without a `Material`) without a word; scene files fail at load ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). The registry's `require` table, checked once per tick, would cover them all, once a game builds such entities at runtime.
-- [ ] An entity found by its scene name in one call from Rust: `engine_core::SceneName` is public, but game code and tests each write the query, and decide what two of one name mean, themselves. *campsite P8.*
 - [ ] Removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)), or a nested prefab's part from one placement.
 - [ ] Overriding a component on every leaf of a multi-part prefab instance at once (an instance's `components` are rejected on a prefab with parts, so turning off `casts_shadow` for a whole building means one override per leaf). *alley P47.*
 - [ ] A repeat/array construct for kits (a row of windows, a gutter run), so a wall isn't one part per module placement, if a converted kit shows it's needed ([ADR-0056](docs/decisions/0056-nested-prefabs-and-library-includes.md)). The alley's converted walls didn't: with bay prefabs they're one line per bay, 134 in all (phase 54).

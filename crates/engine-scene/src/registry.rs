@@ -7,7 +7,7 @@ use engine_core::scheduler::System;
 pub type ComponentLoader =
     fn(serde_json::Value, &mut hecs::EntityBuilder) -> Result<(), serde_json::Error>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ComponentRegistry {
     entries: Vec<(&'static str, ComponentLoader, ComponentDumper)>,
     /// Component -> the components an entity with it must also have
@@ -152,7 +152,8 @@ impl ComponentRegistry {
         None
     }
 
-    pub(crate) fn dumpers(&self) -> Vec<ComponentDumper> {
+    /// Every component's dumper, in registration order.
+    pub fn dumpers(&self) -> Vec<ComponentDumper> {
         self.entries.iter().map(|(_, _, d)| *d).collect()
     }
 }

@@ -381,6 +381,9 @@ pub(crate) struct SceneDef {
     /// Prefab library files, relative to the scene file's directory.
     #[serde(default)]
     pub prefab_files: Vec<String>,
+    /// The prefabs the game may spawn while it runs (ADR-0120).
+    #[serde(default)]
+    pub spawnable: Vec<String>,
     #[serde(default)]
     pub meta: Meta,
     #[serde(default)]

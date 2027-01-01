@@ -22,6 +22,6 @@ pub use engine_types::{
     SCROLL_PIXELS_PER_LINE, WATER_GRAVITY, WAVE_COUNT,
 };
 pub use hecs;
-pub use name::{entity_label, SceneName};
+pub use name::{entity_label, entity_named, SceneName};
 pub use resources::Resources;
 pub use scheduler::SystemError;

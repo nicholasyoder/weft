@@ -385,6 +385,51 @@ fn transitively_included_libraries_are_carried() {
     assert_eq!(names, ["w/left", "w/right"]);
 }
 
+/// What the game may spawn later (ADR-0120) is carried though nothing of
+/// it is placed: its assets, a nested prefab's too, and its scripts. A
+/// prefab neither placed nor listed isn't.
+#[test]
+fn what_spawnable_prefabs_use_is_carried() {
+    let dir = scratch_dir();
+    let missing = "b".repeat(64);
+    let scene = |listed: &str| {
+        let text = format!(
+            "spawnable = [{listed}]\n\
+             [prefab.siren.components]\nAudioSource = {{ clip = \"{CLIP}\" }}\n\
+             [[prefab.robot.part]]\nname = \"horn\"\nprefab = \"siren\"\n\
+             [[prefab.robot.part]]\nname = \"brain\"\n\
+             components.Script = {{ path = \"tests/fixtures/scripts/rise.lua\", function = \"on_tick\" }}\n\
+             [prefab.ghost.components]\nAudioSource = {{ clip = \"{missing}\" }}\n"
+        );
+        std::fs::write(dir.join("scene.toml"), text).unwrap();
+        package(&[
+            dir.join("scene.toml").to_str().unwrap(),
+            "--out",
+            dir.join("pkg").to_str().unwrap(),
+            "--assets-dir",
+            "tests/fixtures/assets",
+            "--allow-debug",
+        ])
+    };
+    let report = scene("\"robot\"").unwrap();
+    assert_eq!(report["assets"], serde_json::json!([CLIP]));
+    assert_eq!(
+        report["scripts"],
+        serde_json::json!(["tests/fixtures/scripts/rise.lua"])
+    );
+    let nothing = scene("").unwrap();
+    assert_eq!(nothing["assets"], serde_json::json!([]));
+    assert_eq!(nothing["scripts"], serde_json::json!([]));
+    let err = scene("\"robot\", \"ghost\"").unwrap_err();
+    assert_eq!(err["code"], "PACKAGE_ASSET_MISSING");
+    assert_eq!(
+        err["context"]["missing"],
+        serde_json::json!([
+            {"hash": missing, "referenced_by": "spawnable prefab 'ghost' AudioSource"},
+        ])
+    );
+}
+
 /// A library included from another one is held to the same rule as one the
 /// scene lists: it must sit in the scene's directory or below.
 #[test]
