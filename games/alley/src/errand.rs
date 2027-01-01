@@ -325,7 +325,7 @@ impl engine_cli::registry::Named for ErrandPrompt {
     const NAME: &'static str = "ErrandPrompt";
 }
 
-/// The prompt for picking up a key. The HUD font is ASCII-only.
+/// The prompt for picking up a key.
 pub fn take_prompt(label: &str) -> String {
     format!("[Click] Take the {label}")
 }

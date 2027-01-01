@@ -106,6 +106,12 @@ impl CliError {
         .with_context(serde_json::json!({ "frames": frames, "max": MAX_RENDER_FRAMES }))
     }
 
+    /// `render`'s `from` and `every` (ADR-0129) that don't make a sequence,
+    /// or what doesn't go with one. `field` is the one to change.
+    pub fn invalid_sequence(field: &str, reason: String) -> Self {
+        Self::new("INVALID_SEQUENCE", reason).with_context(serde_json::json!({ "field": field }))
+    }
+
     /// `run_and_dump_snapshots` asked to dump every 0 ticks.
     pub fn invalid_dump_every() -> Self {
         Self::new(

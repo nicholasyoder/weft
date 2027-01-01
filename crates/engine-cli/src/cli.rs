@@ -74,7 +74,8 @@ enum Command {
         format: OutputFormat,
     },
     /// Load a scene file, run it for N ticks, and render the final world
-    /// state to a PNG. No window or display server required.
+    /// state to a PNG, or the run itself to numbered PNGs (--every) or a
+    /// video (--to x.mp4). No window or display server required.
     Render {
         /// The scene file (required without a default scene or --recording).
         scene: Option<PathBuf>,
@@ -83,8 +84,19 @@ enum Command {
         /// --seed and --ticks replace its own.
         #[arg(long, conflicts_with = "scene")]
         recording: Option<PathBuf>,
+        /// A .png. With --from or --every each frame is numbered
+        /// (walk_00000.png and on), and an .mp4 is a video of them, at the
+        /// sim's speed, made with ffmpeg.
         #[arg(long)]
         to: PathBuf,
+        /// Draw a frame after this many ticks and every --every from there
+        /// to --ticks, in one run. Defaults to --every.
+        #[arg(long)]
+        from: Option<u64>,
+        /// How many ticks each frame is after the last: 2 is 30 a second.
+        /// Defaults to 1 with --from or an .mp4.
+        #[arg(long)]
+        every: Option<u64>,
         #[arg(long, default_value = "assets")]
         assets_dir: PathBuf,
         #[arg(long, default_value_t = DEFAULT_SEED)]
@@ -539,6 +551,8 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
             scene,
             recording,
             to,
+            from,
+            every,
             assets_dir,
             seed,
             ticks,
@@ -556,6 +570,8 @@ fn dispatch(game: &Game, command: Command, given: &Given) -> ExitCode {
                 scene: given.of("scene", scene).flatten(),
                 recording,
                 to,
+                from,
+                every,
                 assets_dir: Some(assets_dir),
                 seed: given.of("seed", seed),
                 ticks: given.of("ticks", ticks),

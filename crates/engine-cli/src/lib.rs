@@ -29,8 +29,8 @@ pub use ops::{
     run_and_dump_with_assets_dir, verify_scenario_determinism,
     verify_scenario_determinism_with_assets_dir, CameraParam, CameraViewSpec, DetailParam,
     DeterminismFailure, DeterminismResult, ImportRequest, ImportResponse, InspectRequest,
-    InspectResponse, MixRequest, MixResponse, RenderRequest, RenderResponse, ReplayRequest,
-    ReplayResponse, Response, RunRequest, RunResponse, TestRequest, TestResponse,
+    InspectResponse, MixRequest, MixResponse, RenderRequest, RenderResponse, RenderedSequence,
+    ReplayRequest, ReplayResponse, Response, RunRequest, RunResponse, TestRequest, TestResponse,
 };
 pub(crate) use sim::step_and_dispatch_with_input;
 pub use sim::{script_file, SimSource};

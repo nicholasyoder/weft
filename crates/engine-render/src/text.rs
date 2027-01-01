@@ -5,7 +5,8 @@
 //! this crate's existing style. See ADR-0014.
 
 use crate::gpu::GpuQueue;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use engine_core::{Anchor, HudQuad, ViewportSize};
 use fontdue::{Font, FontSettings};
@@ -20,8 +21,15 @@ use crate::error::RenderError;
 /// upgrade, not built here).
 const BASE_PX: f32 = 48.0;
 const FIRST_CHAR: u32 = 0x20; // ' '
-const LAST_CHAR: u32 = 0x7E; // '~' — printable ASCII only in v1.
+const LAST_CHAR: u32 = 0x7E; // '~': what every atlas has from the start.
+/// An atlas's width with up to [`FEW`] characters besides those, and with
+/// more.
 const ATLAS_WIDTH: u32 = 512;
+const WIDE_ATLAS: u32 = 4096;
+const FEW: usize = 400;
+/// The most characters besides those an atlas keeps: 4,096² has room for
+/// them at `BASE_PX`. Past it, it's made again with what's on screen.
+const MOST: usize = 4000;
 const ATLAS_PADDING: u32 = 1;
 
 /// The engine's embedded fallback font, used whenever a `Text` entity
@@ -72,13 +80,50 @@ struct GlyphInfo {
     advance: f32,
 }
 
-/// A font rasterized once into a single-channel coverage-bitmap atlas
-/// covering printable ASCII, cached by content hash in
+/// Parses a font file's bytes.
+pub(crate) fn parse(font_bytes: &[u8]) -> Result<Arc<Font>, RenderError> {
+    Font::from_bytes(font_bytes, FontSettings::default())
+        .map(Arc::new)
+        .map_err(|e| RenderError::FontParseFailed(e.to_string()))
+}
+
+/// Whether `ch` has a place on screen: not a control character, nor one
+/// that only tells a shaper how to treat its neighbours.
+fn shows(ch: char) -> bool {
+    !ch.is_control()
+        && !matches!(ch, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
+
+/// What's drawn for a character no font has: a box, so it's seen to be
+/// missing. Many fonts' own sign for it, the embedded one's too, is blank.
+fn missing() -> (fontdue::Metrics, Vec<u8>) {
+    let (width, height, line) = (18, 30, 3);
+    let edge = |x, y| x < line || y < line || x >= width - line || y >= height - line;
+    let pixels = (0..width * height).map(|i| edge(i % width, i / width));
+    let metrics = fontdue::Metrics {
+        xmin: 3,
+        width,
+        height,
+        advance_width: BASE_PX / 2.0,
+        ..fontdue::Metrics::default()
+    };
+    (metrics, pixels.map(|on| if on { 255 } else { 0 }).collect())
+}
+
+/// A font rasterized into a single-channel coverage-bitmap atlas covering
+/// printable ASCII, and whatever else has been asked of it (ADR-0129): a
+/// text with a new character makes the atlas again. Cached by content hash in
 /// `UiResources::font_cache` exactly like `AssetCaches::texture_cache` caches
 /// imported images — built lazily on first use of a `Text.font` hash, not
 /// eagerly for every font a scene might ever reference.
 pub(crate) struct GlyphAtlas {
     pub bind_group: wgpu::BindGroup,
+    font: Arc<Font>,
+    /// Asked for what `font` lacks.
+    fallback: Arc<Font>,
+    /// What it has besides printable ASCII.
+    extra: BTreeSet<char>,
     glyphs: HashMap<char, GlyphInfo>,
     ascent: f32,
     line_height: f32,
@@ -90,10 +135,13 @@ impl GlyphAtlas {
         queue: &GpuQueue,
         texture_bind_group_layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
-        font_bytes: &[u8],
-    ) -> Result<Self, RenderError> {
-        let font = Font::from_bytes(font_bytes, FontSettings::default())
-            .map_err(|e| RenderError::FontParseFailed(e.to_string()))?;
+        (font, fallback): (Arc<Font>, Arc<Font>),
+        extra: BTreeSet<char>,
+    ) -> Self {
+        let atlas_width = match extra.len() > FEW {
+            true => WIDE_ATLAS,
+            false => ATLAS_WIDTH,
+        };
 
         struct Raster {
             ch: char,
@@ -102,8 +150,14 @@ impl GlyphAtlas {
         }
         let rasters: Vec<Raster> = (FIRST_CHAR..=LAST_CHAR)
             .filter_map(char::from_u32)
+            .chain(extra.iter().copied())
             .map(|ch| {
-                let (metrics, bitmap) = font.rasterize(ch, BASE_PX);
+                let has = |f: &Font| f.lookup_glyph_index(ch) != 0;
+                let (metrics, bitmap) = match (has(&font), has(&fallback)) {
+                    (true, _) => font.rasterize(ch, BASE_PX),
+                    (false, true) => fallback.rasterize(ch, BASE_PX),
+                    (false, false) => missing(),
+                };
                 Raster {
                     ch,
                     metrics,
@@ -112,8 +166,9 @@ impl GlyphAtlas {
             })
             .collect();
 
-        // Simple shelf packing — printable ASCII at one size is ~95 small
-        // bitmaps, nowhere near enough to justify a real bin-packer.
+        // Simple shelf packing: a HUD's characters at one size are a
+        // hundred small bitmaps or so, nowhere near enough to justify a
+        // real bin-packer.
         let mut cursor_x = ATLAS_PADDING;
         let mut cursor_y = ATLAS_PADDING;
         let mut row_height = 0u32;
@@ -121,7 +176,7 @@ impl GlyphAtlas {
         for r in &rasters {
             let w = r.metrics.width as u32;
             let h = r.metrics.height as u32;
-            if cursor_x + w + ATLAS_PADDING > ATLAS_WIDTH {
+            if cursor_x + w + ATLAS_PADDING > atlas_width {
                 cursor_x = ATLAS_PADDING;
                 cursor_y += row_height + ATLAS_PADDING;
                 row_height = 0;
@@ -132,14 +187,14 @@ impl GlyphAtlas {
         }
         let atlas_height = (cursor_y + row_height + ATLAS_PADDING).max(1);
 
-        let mut pixels = vec![0u8; (ATLAS_WIDTH * atlas_height) as usize];
+        let mut pixels = vec![0u8; (atlas_width * atlas_height) as usize];
         let mut glyphs = HashMap::with_capacity(rasters.len());
         for (r, &(x, y)) in rasters.iter().zip(placements.iter()) {
             let w = r.metrics.width as u32;
             let h = r.metrics.height as u32;
             for row in 0..h {
                 let src_start = (row * w) as usize;
-                let dst_start = ((y + row) * ATLAS_WIDTH + x) as usize;
+                let dst_start = ((y + row) * atlas_width + x) as usize;
                 pixels[dst_start..dst_start + w as usize]
                     .copy_from_slice(&r.bitmap[src_start..src_start + w as usize]);
             }
@@ -147,11 +202,11 @@ impl GlyphAtlas {
                 r.ch,
                 GlyphInfo {
                     uv_min: [
-                        x as f32 / ATLAS_WIDTH as f32,
+                        x as f32 / atlas_width as f32,
                         y as f32 / atlas_height as f32,
                     ],
                     uv_max: [
-                        (x + w) as f32 / ATLAS_WIDTH as f32,
+                        (x + w) as f32 / atlas_width as f32,
                         (y + h) as f32 / atlas_height as f32,
                     ],
                     width: w as f32,
@@ -166,7 +221,7 @@ impl GlyphAtlas {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("weft-glyph-atlas"),
             size: wgpu::Extent3d {
-                width: ATLAS_WIDTH,
+                width: atlas_width,
                 height: atlas_height,
                 depth_or_array_layers: 1,
             },
@@ -187,11 +242,11 @@ impl GlyphAtlas {
             &pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(ATLAS_WIDTH),
+                bytes_per_row: Some(atlas_width),
                 rows_per_image: Some(atlas_height),
             },
             wgpu::Extent3d {
-                width: ATLAS_WIDTH,
+                width: atlas_width,
                 height: atlas_height,
                 depth_or_array_layers: 1,
             },
@@ -247,12 +302,47 @@ impl GlyphAtlas {
                 new_line_size: BASE_PX,
             });
 
-        Ok(Self {
+        Self {
             bind_group,
+            font,
+            fallback,
+            extra,
             glyphs,
             ascent: line_metrics.ascent,
             line_height: line_metrics.new_line_size,
-        })
+        }
+    }
+
+    /// Makes the atlas again if `texts` have a character it doesn't.
+    pub fn cover<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GpuQueue,
+        texture_bind_group_layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        texts: impl Iterator<Item = &'a str>,
+    ) {
+        let asked: BTreeSet<char> = texts
+            .flat_map(str::chars)
+            .filter(|ch| !(FIRST_CHAR..=LAST_CHAR).contains(&u32::from(*ch)) && shows(*ch))
+            .collect();
+        if asked.is_subset(&self.extra) {
+            return;
+        }
+        let mut extra = asked.clone();
+        extra.extend(&self.extra);
+        if extra.len() > MOST {
+            extra = asked.into_iter().take(MOST).collect();
+        }
+        let fonts = (self.font.clone(), self.fallback.clone());
+        *self = Self::build(
+            device,
+            queue,
+            texture_bind_group_layout,
+            sampler,
+            fonts,
+            extra,
+        );
     }
 }
 

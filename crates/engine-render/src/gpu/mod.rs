@@ -317,6 +317,11 @@ impl RenderContext {
         self.forget_views();
     }
 
+    /// [`check_size`] of this device.
+    pub(crate) fn check_size(&self, width: u32, height: u32) -> Result<(), RenderError> {
+        check_size(&self.core.device, width, height)
+    }
+
     /// The profiles the worlds' decals and drops name (ADR-0110): a sim's
     /// `Fluids`. The built-in ones until set.
     pub fn set_fluids(&mut self, fluids: engine_core::Fluids) {

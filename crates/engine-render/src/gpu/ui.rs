@@ -1,5 +1,6 @@
 use crate::gpu::GpuQueue;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use engine_core::{Anchor, HudQuad, ViewportSize};
 use glam::Vec2;
@@ -37,6 +38,7 @@ pub(super) struct UiResources {
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    default_font: Arc<fontdue::Font>,
     default_atlas: GlyphAtlas,
     /// Imported fonts' atlases, by content hash.
     font_cache: LruCache<String, GlyphAtlas>,
@@ -81,19 +83,22 @@ impl UiResources {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let default_font = text::parse(text::DEFAULT_FONT_BYTES)?;
         let default_atlas = GlyphAtlas::build(
             device,
             queue,
             texture_layout,
             &sampler,
-            text::DEFAULT_FONT_BYTES,
-        )?;
+            (default_font.clone(), default_font.clone()),
+            BTreeSet::new(),
+        );
         Ok(Self {
             sampler,
             shader,
             bind_group_layout,
             pipeline_layout,
             pipelines: HashMap::new(),
+            default_font,
             default_atlas,
             font_cache: LruCache::new(CACHE_CAPACITY),
         })
@@ -206,15 +211,25 @@ impl UiResources {
             if let Some(hash) = font_key {
                 if !self.font_cache.contains(*hash) {
                     let bytes = asset_store.get(hash)?;
-                    let atlas =
-                        GlyphAtlas::build(device, queue, texture_layout, &self.sampler, &bytes)?;
+                    let fonts = (text::parse(&bytes)?, self.default_font.clone());
+                    let atlas = GlyphAtlas::build(
+                        device,
+                        queue,
+                        texture_layout,
+                        &self.sampler,
+                        fonts,
+                        BTreeSet::new(),
+                    );
                     self.font_cache.put((*hash).to_string(), atlas);
                 }
             }
             let atlas = match font_key {
-                None => &self.default_atlas,
-                Some(hash) => self.font_cache.get(*hash).unwrap(),
+                None => &mut self.default_atlas,
+                Some(hash) => self.font_cache.get_mut(*hash).unwrap(),
             };
+            let contents = group.iter().map(|t| t.content.as_str());
+            atlas.cover(device, queue, texture_layout, &self.sampler, contents);
+            let atlas = &*atlas;
 
             let mut vertices = Vec::new();
             let mut indices = Vec::new();

@@ -303,3 +303,108 @@ fn a_bad_quad_is_an_error() {
     }
     assert_eq!(ViewportSize::default(), ViewportSize::new(256, 256));
 }
+
+fn context() -> RenderContext {
+    RenderContext::new_headless(wgpu::Backends::VULKAN).unwrap()
+}
+
+/// The picture of `content` alone on the screen, and the box around it.
+fn ink(
+    ctx: &mut RenderContext,
+    content: &str,
+    font: Option<&str>,
+    store: &Path,
+) -> (RgbaImage, (Vec2, Vec2)) {
+    let mut world = world();
+    world.spawn((Text {
+        font: font.map(str::to_string),
+        ..text(content, Anchor::TopLeft, 10.0, 10.0)
+    },));
+    let environment = EnvironmentSettings::default();
+    let image = render_scene_with_context(ctx, &world, 640, 80, store, environment).unwrap();
+    let around = drawn(&image);
+    (image, around)
+}
+
+/// What a game writes that isn't ASCII (ADR-0129), in the engine's own
+/// font: each its own sign, not the box for one that's missing.
+#[test]
+fn text_beyond_ascii_is_drawn() {
+    let ctx = &mut context();
+    let nowhere = Path::new("unused");
+    let signs = "—–…•×°“”‘’·«»¡¿£€©±½²µéèêëñüöäåçßøæÉÑÜ";
+    // All of them first: from here on the atlas stays as it is.
+    ink(ctx, &format!("{signs}\u{E123}"), None, nowhere);
+    let missing = ink(ctx, "\u{E123}", None, nowhere).0;
+    let mut seen: Vec<(char, RgbaImage)> = Vec::new();
+    for ch in signs.chars() {
+        let (image, _) = ink(ctx, &ch.to_string(), None, nowhere);
+        assert!(image != missing, "{ch} isn't in the font");
+        for (other, theirs) in &seen {
+            assert!(image != *theirs, "{ch} is drawn as {other}");
+        }
+        seen.push((ch, image));
+    }
+    // Every character of a line has its place: 18 of them, 16 pixels each.
+    let (_, (low, high)) = ink(ctx, "DOWN — RESPAWNING…", None, nowhere);
+    assert!(low.x >= 10.0 && low.x < 14.0, "{low}");
+    assert!((high.x - (10.0 + 18.0 * 16.0)).abs() <= 3.0, "{high}");
+    // The dash is between the words, at half the letters' height.
+    let (_, (top, bottom)) = ink(ctx, "N", None, nowhere);
+    let (_, (dash_top, dash_bottom)) = ink(ctx, "—", None, nowhere);
+    assert!(dash_top.y > top.y + 4.0 && dash_bottom.y < bottom.y - 4.0);
+    // What only says how to shape text has no place and no box.
+    assert_eq!(
+        ink(ctx, "A\u{FE0F}\u{200D}\tB", None, nowhere).0,
+        ink(ctx, "AB", None, nowhere).0
+    );
+}
+
+/// An atlas made again for a new character draws what it had as before.
+#[test]
+fn a_new_character_leaves_the_others_as_they_were() {
+    let mut ctx = context();
+    let mut frame = |content: &str| {
+        let mut world = world();
+        world.spawn((text(content, Anchor::TopLeft, 10.0, 10.0),));
+        let environment = EnvironmentSettings::default();
+        render_scene_with_context(&mut ctx, &world, 320, 60, Path::new("unused"), environment)
+            .unwrap()
+    };
+    let before = frame("Ammo 24/90");
+    let dashed = frame("Ammo — 24/90");
+    assert!(dashed != before);
+    let after = frame("Ammo 24/90");
+    for (a, b) in before.pixels().zip(after.pixels()) {
+        for c in 0..3 {
+            assert!(a.0[c].abs_diff(b.0[c]) <= 2, "{a:?} {b:?}");
+        }
+    }
+    // A great many at once, in a wider atlas, don't crowd one out.
+    let many: String = (0xA1..0x900).filter_map(char::from_u32).collect();
+    frame(&many);
+    assert_eq!(frame("Ammo — 24/90").dimensions(), dashed.dimensions());
+    for (a, b) in dashed.pixels().zip(frame("Ammo — 24/90").pixels()) {
+        for c in 0..3 {
+            assert!(a.0[c].abs_diff(b.0[c]) <= 2, "{a:?} {b:?}");
+        }
+    }
+}
+
+/// A font without a character borrows the engine's own.
+#[test]
+fn an_imported_font_borrows_what_it_lacks() {
+    let dir = std::env::temp_dir().join(format!("engine-render-hud-{}", std::process::id()));
+    let store = engine_assets::AssetStore::new(&dir);
+    let bytes = std::fs::read("../../games/sandbox/assets-src/PressStart2P-Regular.ttf").unwrap();
+    let hash = store.put(&bytes).unwrap();
+    let ctx = &mut context();
+    let pixel = Some(hash.as_str());
+    let (own, _) = ink(ctx, "N", pixel, &dir);
+    assert!(own != ink(ctx, "N", None, &dir).0, "its own N");
+    // U+2551, two bars, is in one and not the other.
+    ink(ctx, "║\u{E123}", pixel, &dir);
+    let borrowed = ink(ctx, "║", pixel, &dir).0;
+    assert!(borrowed != ink(ctx, "\u{E123}", pixel, &dir).0);
+    std::fs::remove_dir_all(&dir).ok();
+}

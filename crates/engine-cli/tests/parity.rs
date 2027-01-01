@@ -158,6 +158,20 @@ fn cases() -> Vec<(&'static str, Value)> {
             "weft_render",
             json!({ "scene": RENDER, "to": png, "ticks": 0 }),
         ),
+        // A run's frames (ADR-0129).
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "width": 16, "height": 16, "ticks": 6,
+                    "from": 2, "every": 2, "gpu_times": false }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "ticks": 6, "every": 0 }),
+        ),
+        (
+            "weft_render",
+            json!({ "scene": RENDER, "to": png, "ticks": 6, "from": 7 }),
+        ),
         (
             "weft_render",
             json!({ "scene": BASIC, "to": png, "ticks": 1 }),

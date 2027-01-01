@@ -132,7 +132,8 @@ pub struct ReplayRequest {
     pub assets_dir: Option<PathBuf>,
 }
 
-/// `render`: a scene file run, then its final world drawn to a PNG.
+/// `render`: a scene file run, then its final world drawn to a PNG; or its
+/// frames as it runs, to numbered PNGs or a video (ADR-0129).
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct RenderRequest {
     /// Path to the scene file to load, run, and render. Optional when the
@@ -143,8 +144,16 @@ pub struct RenderRequest {
     /// scroll. Conflicts with `scene`; `seed` and `ticks`, when given,
     /// replace the recording's (ticks past its last hold nothing).
     pub recording: Option<PathBuf>,
-    /// Path to write the rendered PNG to.
+    /// Path to write the rendered PNG to. With `from` or `every`, each frame
+    /// is numbered: `walk.png` gives `walk_00000.png` and on. An `.mp4` is a
+    /// video of them, at the sim's speed, made with `ffmpeg`.
     pub to: PathBuf,
+    /// Draw a frame after this many ticks and every `every` from there to
+    /// `ticks`, all in one run (ADR-0129). Defaults to `every`.
+    pub from: Option<u64>,
+    /// How many ticks each frame is after the last. Defaults to 1 with
+    /// `from` or an `.mp4`; 2 is 30 frames a second.
+    pub every: Option<u64>,
     /// Content-addressed asset store directory. Defaults to the game's
     /// ("assets" for the engine).
     pub assets_dir: Option<PathBuf>,
@@ -526,8 +535,8 @@ impl Response for ReplayResponse {
 
 /// What `render` answers: `{status: "ok", scene, to, width, height,
 /// detail, stats}`, `stats` being what the frame drew and how long it took,
-/// plus `recording` when it ran one and `camera` when an alternate viewpoint
-/// was used (ADR-0093).
+/// plus `recording` when it ran one, `camera` when an alternate viewpoint
+/// was used (ADR-0093) and `sequence` when it drew one (ADR-0129).
 #[derive(Debug, Clone)]
 pub struct RenderResponse {
     pub scene: PathBuf,
@@ -537,7 +546,22 @@ pub struct RenderResponse {
     pub height: u32,
     pub detail: engine_render::Detail,
     pub camera: Option<engine_render::RenderCamera>,
+    pub sequence: Option<RenderedSequence>,
     pub report: engine_render::RenderReport,
+}
+
+/// The frames `render` drew of a run (ADR-0129).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RenderedSequence {
+    /// Ticks run at the first frame, and between each and the next.
+    pub from: u64,
+    pub every: u64,
+    pub frames: u64,
+    /// At which they go by as fast as the sim does.
+    pub fps: f64,
+    /// Numbered PNGs' names, `walk_%05d.png`, from 0: `ffmpeg -i` takes it.
+    /// `null` for a video.
+    pub files: Option<String>,
 }
 
 impl Response for RenderResponse {
@@ -556,6 +580,9 @@ impl Response for RenderResponse {
         );
         if let Some(camera) = self.camera {
             json["camera"] = serde_json::to_value(camera).expect("RenderCamera serializes");
+        }
+        if let Some(sequence) = self.sequence {
+            json["sequence"] = serde_json::to_value(sequence).expect("it's plain");
         }
         json
     }
@@ -977,16 +1004,33 @@ impl Game {
             camera: camera.clone(),
         };
         let detail = repeat.detail;
-        let report = self.render_with_inputs(
-            &scene,
-            plan.seed,
-            plan.ticks,
-            &plan.inputs,
-            (width, height),
-            &assets_dir,
-            &request.to,
-            repeat,
-        )?;
+        let wanted = request.from.is_some()
+            || request.every.is_some()
+            || engine_render::is_video(&request.to);
+        let (report, sequence) = if wanted {
+            let (report, sequence) = self.render_sequence(
+                &scene,
+                &plan,
+                (request.from, request.every),
+                (width, height),
+                &assets_dir,
+                &request.to,
+                &repeat,
+            )?;
+            (report, Some(sequence))
+        } else {
+            let report = self.render_with_inputs(
+                &scene,
+                plan.seed,
+                plan.ticks,
+                &plan.inputs,
+                (width, height),
+                &assets_dir,
+                &request.to,
+                repeat,
+            )?;
+            (report, None)
+        };
         Ok(RenderResponse {
             scene,
             recording: plan.recording,
@@ -995,8 +1039,94 @@ impl Game {
             height,
             detail,
             camera,
+            sequence,
             report,
         })
+    }
+
+    /// Runs `plan` once and draws a frame after `from` ticks and every
+    /// `every` after that, on one context (ADR-0129). Each is what
+    /// `render_with_inputs` draws of that many ticks.
+    #[allow(clippy::too_many_arguments)]
+    fn render_sequence(
+        &self,
+        scene: &Path,
+        plan: &Planned,
+        (from, every): (Option<u64>, Option<u64>),
+        (width, height): (u32, u32),
+        assets_dir: &Path,
+        to: &Path,
+        look: &engine_render::FrameRepeat,
+    ) -> Result<(engine_render::RenderReport, RenderedSequence), CliError> {
+        let every = every.unwrap_or(1);
+        let named = if from.is_some() { "from" } else { "every" };
+        let from = from.unwrap_or(every);
+        let refused = |field, reason: String| Err(CliError::invalid_sequence(field, reason));
+        if every == 0 {
+            return refused("every", "every must be at least 1 tick, got 0".into());
+        }
+        if !(1..=plan.ticks).contains(&from) {
+            let ticks = plan.ticks;
+            return refused(
+                named,
+                format!("the first frame must be from tick 1 to the last, {ticks}, got {from}"),
+            );
+        }
+        if look.frames != DEFAULT_FRAMES || look.moving {
+            let field = if look.moving { "moving" } else { "frames" };
+            return refused(
+                field,
+                format!(
+                    "{field} times one world drawn again and again, and a sequence draws \
+                     each world once: use one or the other"
+                ),
+            );
+        }
+        let Built {
+            mut sim,
+            dumpers,
+            mut host,
+            ..
+        } = SimSource::Scene(scene.to_path_buf())
+            .build_with_scripts(self, plan.seed, assets_dir)?;
+        sim.resources
+            .insert(engine_core::ViewportSize::new(width, height));
+        let components = (self.components)();
+        // Its 1/60 is an f32's: 60 a second, and not 59.999998.
+        let per_second = (1000.0 / f64::from(sim.dt)).round();
+        let fps = (per_second as u64, 1000 * every);
+        let failed = |e: engine_render::RenderError| CliError::from_render_error(&e);
+        let mut sequence = engine_render::Sequence::new((width, height), assets_dir, to, fps, look)
+            .map_err(failed)?;
+        let mut frames = 0;
+        for ran in 1..=plan.ticks {
+            step_recorded(&mut sim, &dumpers, host.as_mut(), &components, &plan.inputs)?;
+            if ran < from || (ran - from) % every != 0 {
+                continue;
+            }
+            let resources = &sim.resources;
+            let environment = resources.required::<engine_core::EnvironmentSettings>();
+            sequence
+                .frame(
+                    &sim.world,
+                    environment.clone(),
+                    sim.tick as f64 * f64::from(sim.dt),
+                    resources.required::<engine_core::Fluids>().clone(),
+                )
+                .map_err(failed)?;
+            frames += 1;
+        }
+        let report = sequence.finish().map_err(failed)?;
+        let files = (!engine_render::is_video(to))
+            .then(|| engine_render::numbered_pattern(to).display().to_string());
+        let sequence = RenderedSequence {
+            from,
+            every,
+            frames,
+            fps: fps.0 as f64 / fps.1 as f64,
+            files,
+        };
+        Ok((report, sequence))
     }
 
     /// `mix` / `weft_mix`.

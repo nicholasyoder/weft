@@ -10,6 +10,7 @@ mod ibl;
 pub mod mesh;
 mod mipmap;
 mod particles;
+mod sequence;
 mod sun;
 mod sway;
 mod terrain;
@@ -44,6 +45,7 @@ pub use particles::{
     particles_step, EmitterShape, EmitterTrack, EmitterTrackSummary, ParticleBlend,
     ParticleEmitter, SimulationSpace, MAX_PARTICLES,
 };
+pub use sequence::{is_video, numbered_pattern, Sequence};
 pub use timing::{
     median, round_ms, CpuTimes, FrameTiming, FrameTotal, GpuTimes, MainSections, RenderTiming,
 };

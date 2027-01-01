@@ -153,6 +153,11 @@ pub enum RenderError {
         #[source]
         source: image::ImageError,
     },
+    /// A video asked for (ADR-0129) where no `ffmpeg` is on the `PATH`.
+    #[error("there's no ffmpeg on the PATH to make a video with: install it, or name a .png for numbered frames")]
+    NoFfmpeg,
+    #[error("failed to write the video '{path}': {reason}")]
+    VideoFailed { path: String, reason: String },
     /// An image too big for one of this device's textures: a decoded
     /// texture, or a heightmap (one normal texel per sample).
     #[error(
@@ -316,6 +321,8 @@ impl RenderError {
             Self::SurfaceCreateFailed(_) => "RENDER_SURFACE_CREATE_ERROR",
             Self::SurfaceAcquireFailed(_) => "RENDER_SURFACE_ACQUIRE_ERROR",
             Self::EncodeFailed { .. } => "RENDER_ENCODE_ERROR",
+            Self::NoFfmpeg => "RENDER_NO_FFMPEG",
+            Self::VideoFailed { .. } => "RENDER_VIDEO_ERROR",
             Self::AssetLoadFailed(_) | Self::TextureTooLarge { .. } => "RENDER_ASSET_ERROR",
             Self::TextureUseMismatch { .. } => "RENDER_TEXTURE_USE_MISMATCH",
             Self::FontParseFailed(_) => "RENDER_FONT_PARSE_ERROR",

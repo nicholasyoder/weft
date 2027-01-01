@@ -94,7 +94,7 @@ impl engine_cli::registry::Named for FirewoodPrompt {
     const NAME: &'static str = "FirewoodPrompt";
 }
 
-/// The prompt's text. The HUD font is ASCII-only (P30), hence no dash.
+/// The prompt's text.
 pub const PROMPT: &str = "[E] Pick up firewood";
 
 /// Marks the `Text` showing the `Gatherer`'s count.

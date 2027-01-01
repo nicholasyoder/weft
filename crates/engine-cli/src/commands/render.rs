@@ -9,12 +9,22 @@ pub fn run(game: &crate::Game, request: RenderRequest, format: OutputFormat) -> 
         format,
         Print::JsonOr(|r: &RenderResponse| {
             let stats = &r.report.stats;
+            let sequence = r.sequence.as_ref().map(|s| {
+                let (frames, fps) = (s.frames, s.fps);
+                let files = s
+                    .files
+                    .iter()
+                    .map(|f| format!(" as '{f}'"))
+                    .collect::<String>();
+                format!("{frames} frames{files}, {fps:.3} a second; the last: ")
+            });
             format!(
-                "rendered '{}' ({}x{}) to '{}': {} drawables in {} draws ({} culled), {} shadow draws over {} views\n{}",
+                "rendered '{}' ({}x{}) to '{}': {}{} drawables in {} draws ({} culled), {} shadow draws over {} views\n{}",
                 r.scene.display(),
                 r.width,
                 r.height,
                 r.to.display(),
+                sequence.unwrap_or_default(),
                 stats.drawables,
                 stats.main.draws,
                 stats.main.culled,

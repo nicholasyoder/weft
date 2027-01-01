@@ -77,6 +77,7 @@ What playing its first slice (Apex Lost) asked for:
 - [x] **Particles that stay, and bursts** (phase 127): `space = "world"` leaves each where it was born; `burst` and `despawn` make a one-shot. → [ADR-0126](docs/decisions/0126-particles-that-stay-where-theyre-born-and-bursts.md)
 - [x] **Beams** (phase 128): `Beam`, a strip of light between two points, that fades and despawns by itself or is the game's to hold. → [ADR-0127](docs/decisions/0127-beams-from-one-point-to-another.md)
 - [x] **A respawn in one tick** (phase 129): `teleport`, or a `Teleport` on the body, puts a player somewhere at rest and looking its way, camera and all; `PhysicsState::teleport` any body. → [ADR-0128](docs/decisions/0128-a-body-put-somewhere-else-within-a-tick.md)
+- [x] **A run's frames, and text beyond ASCII** (phase 130): `render --every` draws a run to numbered PNGs or an `.mp4` in one go, and HUD text has any character its font, or the engine's, has. → [ADR-0129](docs/decisions/0129-a-runs-frames-in-one-render-and-text-beyond-ascii.md)
 
 ### Fluids
 
@@ -177,7 +178,7 @@ Later, each when a game asks for it:
 - [ ] A proper capsule render mesh. The sandbox player is a scaled sphere.
 - [ ] Audio (spatial audio done, [ADR-0062](docs/decisions/0062-spatial-audio-one-placement-function-for-mix-and-play.md); next: occlusion and reverb if a slice asks, a listener other than the camera, placing a one-shot from Lua, a loop's start offset or a seeded random one so copies of a loop don't play in step (*alley P55*), a listener override for `mix` (and a camera for `render`) to audition a spot or a walk without a scratch scene (*alley P56*)): named mixer groups per source rather than loops→music and one-shots→sfx (*campsite P26*), pause/resume, real-time fades, music layering, streaming large files (*campsite P28*: a 135 s bed is ~52 MB decoded) ([ADR-0016](docs/decisions/0016-audio-playback-baseline.md)).
 - [ ] Save-game system. Also finish or retire the placeholder `Recording` wiring for `engine play` ([ADR-0010](docs/decisions/0010-live-input-and-windowed-run-loop.md)).
-- [ ] UI beyond anchored text and flat quads: images, rotated quads, see-through text, buttons, world-space text, and glyphs beyond printable ASCII (*campsite P30*) ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md), [ADR-0123](docs/decisions/0123-hud-anchors-flat-quads-and-the-viewports-size.md)).
+- [ ] UI beyond anchored text and flat quads: images, rotated quads, see-through text, buttons, world-space text, and shaped text (right-to-left, joined accents) ([ADR-0014](docs/decisions/0014-text-rendering-and-minimal-ui.md), [ADR-0123](docs/decisions/0123-hud-anchors-flat-quads-and-the-viewports-size.md)).
 - [ ] See-through view models (a scope's glass) ([ADR-0122](docs/decisions/0122-view-models-in-the-cameras-space-over-the-finished-world.md)).
 - [ ] Gamepad input.
 
