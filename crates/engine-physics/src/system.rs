@@ -332,6 +332,83 @@ impl PhysicsState {
         Ok(())
     }
 
+    /// Puts `entity`'s body at `position`, and turned by `rotation` if
+    /// there's one, at once and at rest: nothing between there and here is
+    /// pushed or hit (ADR-0128). Its `Transform` is written too, and what's
+    /// `ChildOf` it comes along, bodies and all. At any point in a tick,
+    /// before or after "physics": a move already given to it this tick is
+    /// dropped, one given after starts from here, and every query finds it
+    /// here.
+    ///
+    /// Fails, with nothing moved, with `PHYSICS_UNKNOWN_BODY` for an entity
+    /// without a body, `PHYSICS_BODY_NOT_KINEMATIC` for a fixed one, and
+    /// `PHYSICS_INVALID_POSE`.
+    pub fn teleport(
+        &mut self,
+        world: &mut hecs::World,
+        entity: hecs::Entity,
+        position: glam::Vec3,
+        rotation: Option<glam::Quat>,
+    ) -> Result<(), SystemError> {
+        let (handle, _) = self.body(entity).map_err(|e| e.named(world, entity))?;
+        let body = &self.world.bodies[handle];
+        if body.is_fixed() {
+            return Err(PhysicsError::BodyNotKinematic {
+                entity: entity_label(world, entity),
+                body_type: body_type_name(body).to_string(),
+                action: "it was teleported".to_string(),
+            }
+            .into());
+        }
+        let mut to = Transform {
+            position,
+            rotation: rotation.unwrap_or(*body.rotation()),
+            ..Transform::default()
+        };
+        let length = check_pose(world, entity, &to)?;
+        if rotation.is_some() {
+            to.rotation /= length;
+        }
+        self.put(world, entity, to);
+        if world.query::<&ChildOf>().iter().next().is_none() {
+            return Ok(());
+        }
+        engine_core::place_children(world)?;
+        let mut children: Vec<(hecs::Entity, Transform)> = world
+            .query::<(&ChildOf, &Transform)>()
+            .iter()
+            .filter(|&(e, _)| e != entity && self.bodies.contains_key(&e) && self.is_on(e, entity))
+            .map(|(e, (_, t))| (e, *t))
+            .collect();
+        children.sort_by_key(|(e, _)| e.to_bits());
+        for (child, at) in children {
+            self.put(world, child, at);
+        }
+        Ok(())
+    }
+
+    /// `entity`'s body and `Transform` at `to`'s place, at rest.
+    fn put(&mut self, world: &hecs::World, entity: hecs::Entity, to: Transform) {
+        let (handle, collider) = (self.bodies[&entity], self.colliders[&entity]);
+        let body = &mut self.world.bodies[handle];
+        // Where it goes next too, for a kinematic one.
+        body.set_position(rp::Pose::from_parts(to.position, to.rotation), true);
+        if body.is_dynamic() {
+            body.set_linvel(glam::Vec3::ZERO, true);
+            body.set_angvel(glam::Vec3::ZERO, true);
+        }
+        let (position, rotation) = (body.translation(), *body.rotation());
+        self.staged.remove(&entity);
+        self.world
+            .bodies
+            .propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
+        self.index_for_queries(collider);
+        if let Ok(mut transform) = world.get::<&mut Transform>(entity) {
+            transform.position = position;
+            transform.rotation = rotation;
+        }
+    }
+
     /// Registers, rebuilds and evicts bodies to match the world (ADR-0080):
     /// evicts the bodies of entities that were despawned or lost their
     /// `RigidBody` or `Collider` (ADR-0124), fails on an incomplete body,

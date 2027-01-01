@@ -76,6 +76,7 @@ What playing its first slice (Apex Lost) asked for:
 - [x] **Children on their parents** (phase 126): `ChildOf`, by name or by prefab part, placed after every system, that go with a despawned parent or are let go. → [ADR-0125](docs/decisions/0125-children-placed-on-their-parents-after-every-system.md)
 - [x] **Particles that stay, and bursts** (phase 127): `space = "world"` leaves each where it was born; `burst` and `despawn` make a one-shot. → [ADR-0126](docs/decisions/0126-particles-that-stay-where-theyre-born-and-bursts.md)
 - [x] **Beams** (phase 128): `Beam`, a strip of light between two points, that fades and despawns by itself or is the game's to hold. → [ADR-0127](docs/decisions/0127-beams-from-one-point-to-another.md)
+- [x] **A respawn in one tick** (phase 129): `teleport`, or a `Teleport` on the body, puts a player somewhere at rest and looking its way, camera and all; `PhysicsState::teleport` any body. → [ADR-0128](docs/decisions/0128-a-body-put-somewhere-else-within-a-tick.md)
 
 ### Fluids
 

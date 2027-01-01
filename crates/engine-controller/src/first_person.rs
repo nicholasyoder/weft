@@ -312,6 +312,7 @@ impl FirstPerson {
 /// Look + move. Must run before "physics", which consumes the kinematic
 /// targets `move_character` stages.
 pub fn first_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
+    crate::teleport::teleport_asked::<FirstPerson>(args)?;
     let dt = args.dt;
     let controls = Controls::read(args.resources.get::<Input>());
     let waters = Waters::of(args.world, water_time(args.tick, dt));
@@ -399,26 +400,28 @@ pub struct FirstPersonCamera {}
 /// Places every `FirstPersonCamera` at the body's eye. Must run after
 /// "physics" so it sees this tick's position.
 pub fn first_person_camera_system(args: &mut SystemArgs) -> Result<(), SystemError> {
-    let mut bodies: Vec<_> = args
-        .world
+    place_cameras(args.world);
+    Ok(())
+}
+
+pub(crate) fn place_cameras(world: &hecs::World) {
+    let mut bodies: Vec<_> = world
         .query::<(&FirstPerson, &Transform)>()
         .iter()
         .map(|(e, (fp, t))| (e, *fp, t.position))
         .collect();
     bodies.sort_by_key(|(e, ..)| e.to_bits());
     let Some((_, fp, position)) = bodies.into_iter().next() else {
-        return Ok(());
+        return;
     };
     let eye = position + Vec3::Y * fp.eye_offset;
-    for (_, (_, transform, camera)) in args
-        .world
+    for (_, (_, transform, camera)) in world
         .query::<(&FirstPersonCamera, &mut Transform, &mut Camera)>()
         .iter()
     {
         transform.position = eye;
         camera.target = eye + fp.forward();
     }
-    Ok(())
 }
 
 #[cfg(test)]

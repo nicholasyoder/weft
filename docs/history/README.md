@@ -169,3 +169,4 @@ Water and other fluids simulated on the GPU, and the first Water & Fluids milest
 - [Phase 126 — Children on their parents — done (2027-01-01)](phases-118-130.md#phase-126--children-on-their-parents--done-2027-01-01)
 - [Phase 127 — Particles that stay, and bursts — done (2027-01-01)](phases-118-130.md#phase-127--particles-that-stay-and-bursts--done-2027-01-01)
 - [Phase 128 — Beams — done (2027-01-01)](phases-118-130.md#phase-128--beams--done-2027-01-01)
+- [Phase 129 — A respawn in one tick — done (2027-01-01)](phases-118-130.md#phase-129--a-respawn-in-one-tick--done-2027-01-01)

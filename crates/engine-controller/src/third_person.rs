@@ -1237,6 +1237,7 @@ fn turn_scale(way: f32, off: f32, turn: f32, left: f32) -> f32 {
 /// which consumes the kinematic targets it stages, and before
 /// "animation", which plays the clip it chooses.
 pub fn third_person_system(args: &mut SystemArgs) -> Result<(), SystemError> {
+    crate::teleport::teleport_asked::<ThirdPerson>(args)?;
     let dt = args.dt;
     let controls = Controls::read(args.resources.get::<Input>());
     let waters = Waters::of(args.world, water_time(args.tick, args.dt));
@@ -1670,9 +1671,16 @@ fn check_turn(
 /// sphere of `radius` swept from the pivot hits. Must run after
 /// "physics" (this tick's position).
 pub fn third_person_camera_system(args: &mut SystemArgs) -> Result<(), SystemError> {
-    let dt = args.dt;
-    let mut bodies: Vec<(hecs::Entity, Vec3)> = args
-        .world
+    place_cameras(args.world, args.resources.get::<PhysicsState>(), args.dt)
+}
+
+/// Places the cameras, `dt` on from the last time.
+pub(crate) fn place_cameras(
+    world: &mut hecs::World,
+    physics: Option<&PhysicsState>,
+    dt: f32,
+) -> Result<(), SystemError> {
+    let mut bodies: Vec<(hecs::Entity, Vec3)> = world
         .query::<(&ThirdPerson, &Transform)>()
         .iter()
         .map(|(e, (_, t))| (e, t.position))
@@ -1681,14 +1689,12 @@ pub fn third_person_camera_system(args: &mut SystemArgs) -> Result<(), SystemErr
     let Some(&(body, centre)) = bodies.first() else {
         return Ok(());
     };
-    let mut cameras: Vec<(hecs::Entity, ThirdPersonCamera)> = args
-        .world
+    let mut cameras: Vec<(hecs::Entity, ThirdPersonCamera)> = world
         .query::<(&ThirdPersonCamera, &Camera)>()
         .iter()
         .map(|(e, (c, _))| (e, *c))
         .collect();
     cameras.sort_by_key(|(e, _)| e.to_bits());
-    let physics = args.resources.get::<PhysicsState>();
     let mut placed = Vec::with_capacity(cameras.len());
     for (entity, mut rig) in cameras {
         let zoomed = ease(
@@ -1714,7 +1720,7 @@ pub fn third_person_camera_system(args: &mut SystemArgs) -> Result<(), SystemErr
                     length,
                     Some(body),
                 )
-                .map_err(|e| SystemError::from(e.named(args.world, body)))?
+                .map_err(|e| SystemError::from(e.named(world, body)))?
                 .map_or(length, |hit| hit.distance),
             None => length,
         };
@@ -1730,9 +1736,8 @@ pub fn third_person_camera_system(args: &mut SystemArgs) -> Result<(), SystemErr
         placed.push((entity, rig, eye, target));
     }
     for (entity, rig, eye, target) in placed {
-        if let Ok((c, t, camera)) = args
-            .world
-            .query_one_mut::<(&mut ThirdPersonCamera, &mut Transform, &mut Camera)>(entity)
+        if let Ok((c, t, camera)) =
+            world.query_one_mut::<(&mut ThirdPersonCamera, &mut Transform, &mut Camera)>(entity)
         {
             *c = rig;
             if t.position != eye {

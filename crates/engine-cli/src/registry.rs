@@ -11,7 +11,7 @@ use engine_anim::{
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
     first_person_camera_system, first_person_system, third_person_camera_system,
-    third_person_system, FirstPerson, FirstPersonCamera, Locomotion, ThirdPerson,
+    third_person_system, FirstPerson, FirstPersonCamera, Locomotion, Teleport, ThirdPerson,
     ThirdPersonCamera,
 };
 use engine_core::{
@@ -94,6 +94,9 @@ impl Named for ParticleEmitter {
 }
 impl Named for Beam {
     const NAME: &'static str = "Beam";
+}
+impl Named for Teleport {
+    const NAME: &'static str = "Teleport";
 }
 impl Named for EmitterTrack {
     const NAME: &'static str = "EmitterTrack";
@@ -349,6 +352,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("StreamBodies", load::<StreamBodies>, dump::<StreamBodies>);
     registry.register("WaterSounds", load::<WaterSounds>, dump::<WaterSounds>);
     registry.register("Ribbon", load::<Ribbon>, dump::<Ribbon>);
+    registry.register("Teleport", load::<Teleport>, dump::<Teleport>);
     registry.register("Beam", load::<Beam>, dump::<Beam>);
     registry.register("EmitterTrack", load::<EmitterTrack>, dump::<EmitterTrack>);
     registry.register("RibbonTrail", load::<RibbonTrail>, dump::<RibbonTrail>);
@@ -400,6 +404,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("ChildOf", &["Transform"]);
     // A controller moves a body by clips (ADR-0088, ADR-0090).
     registry.require("MovedBy", &["FirstPerson|ThirdPerson"]);
+    registry.require("Teleport", &["FirstPerson|ThirdPerson"]);
     registry.require("FirstPerson", &["Transform", "RigidBody", "Collider"]);
     registry.require("FirstPersonCamera", &["Transform", "Camera"]);
     registry.require("ThirdPerson", &["Transform", "RigidBody", "Collider"]);

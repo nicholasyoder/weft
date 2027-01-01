@@ -22,16 +22,21 @@
 //!   mouse and arrows and zoomed by the wheel, kept out of geometry by a
 //!   sphere cast, eased back out and in.
 //!
+//! - [`Teleport`], on either body or through [`teleport`]: put somewhere
+//!   else within a tick, a respawn or a portal (ADR-0128).
+//!
 //! A game adds its own behaviour around them (the campsite's gathering
 //! reads the camera's ray) rather than copying them.
 
 mod common;
 pub mod first_person;
+pub mod teleport;
 pub mod third_person;
 
 pub use first_person::{
     first_person_camera_system, first_person_system, FirstPerson, FirstPersonCamera, PITCH_LIMIT,
 };
+pub use teleport::{teleport, Teleport};
 pub use third_person::{
     third_person_camera_system, third_person_system, Gait, Locomotion, ModelForward, ThirdPerson,
     ThirdPersonCamera,
