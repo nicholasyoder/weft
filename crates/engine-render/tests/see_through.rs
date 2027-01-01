@@ -690,3 +690,50 @@ fn values_that_cant_be_drawn_are_errors_naming_the_field() {
         assert!(err.to_string().contains(field), "{field}: {err}");
     }
 }
+
+/// How bright the picture's column `x` gets.
+fn column(image: &image::RgbaImage, x: u32) -> u8 {
+    (0..SIZE).map(|y| image.get_pixel(x, y).0[0]).max().unwrap()
+}
+
+/// An emitter 5 m ahead going right at 4 m/s for a second, from 2 m left of
+/// the middle to 2 m right of it.
+fn flown(space: engine_render::SimulationSpace) -> image::RgbaImage {
+    let mut sim = engine_core::sim::Sim::new(1, 1.0 / 60.0);
+    sim.world = world(1);
+    sim.scheduler_mut()
+        .add_system("particles", engine_render::particles_step);
+    sim.world.spawn(sheet(20.0, glow([0.0; 3])));
+    let emitter = sim.world.spawn((
+        Transform::from_position(Vec3::new(-2.0, 0.0, -5.0)),
+        ParticleEmitter {
+            space,
+            color_end: [1.0; 3],
+            size_start: 0.4,
+            size_end: 0.4,
+            ..ParticleEmitter::new(60.0, 0.75)
+        },
+    ));
+    for _ in 0..60 {
+        sim.world.get::<&mut Transform>(emitter).unwrap().position.x += 4.0 / 60.0;
+        sim.step().unwrap();
+    }
+    render(&sim.world, dark())
+}
+
+#[test]
+fn a_moving_emitter_leaves_a_trail_in_world_space_and_none_in_its_own() {
+    use engine_render::SimulationSpace::{Local, World};
+    // 10 m across at 5 m: column 48 is x = 0, 67 where it is now, 29 where it
+    // began, which it left longer ago than a particle lives.
+    let (trail, carried) = (flown(World), flown(Local));
+    for x in [42, 48, 54, 60] {
+        assert!(column(&trail, x) > 100, "column {x} is on its way");
+        assert_eq!(column(&carried, x), 0, "column {x}");
+    }
+    for image in [&trail, &carried] {
+        assert!(column(image, 67) > 100, "it's here now");
+        assert_eq!(column(image, 29), 0);
+        assert_eq!(column(image, 75), 0, "nothing goes ahead of it");
+    }
+}

@@ -4,10 +4,14 @@
 //! evaluates every live particle on the CPU at extraction time
 //! (`ParticleEmitter::particles`) and draws them as camera-facing
 //! billboards, added to the frame or blended over it; the `particles` system
-//! (`particles_step`) only advances `age`.
+//! (`particles_step`) only advances `age`, and for an emitter whose
+//! particles stay where they're born (`space = "world"`, ADR-0126) keeps
+//! where it has been.
+
+use std::collections::VecDeque;
 
 use engine_core::scheduler::SystemArgs;
-use engine_core::SystemError;
+use engine_core::{SystemError, Transform};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +68,10 @@ pub enum EmitterShape {
 /// a fresh run at age 0, so a fire lit at runtime begins from nothing
 /// rather than appearing mid-burn. Only `Transform.position` is used;
 /// rotation and scale don't affect the emitter.
+///
+/// `burst` particles are born at once as the run begins, besides `rate`'s: a
+/// muzzle flash or a hit is a `burst` and no `rate`, over when its last
+/// particle dies (`is_finished`), and `restart` fires it again (ADR-0126).
 ///
 /// Every number must be finite; `rate`, `radius`, `velocity_spread`,
 /// `color_*`, `size_*`, `age` and `stopped_at` must be non-negative,
@@ -148,6 +156,28 @@ pub struct ParticleEmitter {
     /// `color_*` is then what it reflects, not what it gives off.
     #[serde(default, skip_serializing_if = "is_default")]
     pub lit: bool,
+    /// Particles born all at once as the run begins (ADR-0126).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub burst: u32,
+    /// What its particles move with once born (ADR-0126).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub space: SimulationSpace,
+    /// The `particles` system despawns the entity once the run is over.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub despawn: bool,
+}
+
+/// What an emitter's particles move with (ADR-0126). Lowercase in scene
+/// files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimulationSpace {
+    /// The emitter: all of them go where it goes. A torch's flame.
+    #[default]
+    Local,
+    /// Nothing: each stays on its own way from where the emitter was when
+    /// it was born. Smoke behind a rocket, dust behind feet.
+    World,
 }
 
 /// How an emitter's particles are blended (ADR-0108). Lowercase in scene
@@ -216,7 +246,44 @@ impl ParticleEmitter {
             fade_in: 0.0,
             soft_distance: 0.0,
             lit: false,
+            burst: 0,
+            space: SimulationSpace::Local,
+            despawn: false,
         }
+    }
+
+    /// `count` particles at once and no more, its entity despawned with the
+    /// last of them: sparks, a muzzle flash, debris.
+    pub fn one_shot(count: u32, lifetime: f32) -> Self {
+        Self {
+            burst: count,
+            despawn: true,
+            ..Self::new(0.0, lifetime)
+        }
+    }
+
+    /// Begins a new run at age 0, its `burst` again. What was alive of the
+    /// last one is gone.
+    pub fn restart(&mut self) {
+        self.emitting = true;
+        self.age = 0.0;
+        self.stopped_at = None;
+    }
+
+    /// Whether the run has been and its last particle is dead: one switched
+    /// off, or a `burst` without a `rate`. One that never began isn't.
+    pub fn is_finished(&self) -> bool {
+        let end = match (self.emitting, self.stopped_at) {
+            (true, None) if self.is_one_shot() => 0.0,
+            (false, Some(stop)) if stop > 0.0 && self.is_one_shot() => 0.0,
+            (false, Some(stop)) if stop > 0.0 => stop,
+            _ => return false,
+        };
+        self.age >= end + self.lifetime
+    }
+
+    fn is_one_shot(&self) -> bool {
+        self.burst > 0 && self.rate <= 0.0
     }
 
     /// One tick of the run's clock — what `particles_step` does to each
@@ -224,13 +291,17 @@ impl ParticleEmitter {
     /// `age` grows by `dt`. Not emitting: `stopped_at` is pinned to the
     /// current age the first time, and `age` keeps growing only until the
     /// last particle has died (`stopped_at + lifetime`), so an idle emitter
-    /// (including one that never started) stays still.
+    /// (including one that never started) stays still. So does a `burst`
+    /// without a `rate` once it's over.
     pub fn advance(&mut self, dt: f32) {
         if self.emitting {
             if self.stopped_at.take().is_some() {
                 self.age = 0.0;
             }
             self.age += dt;
+            if self.is_one_shot() {
+                self.age = self.age.min(self.lifetime);
+            }
         } else {
             let stop = *self.stopped_at.get_or_insert(self.age);
             let end = stop + self.lifetime;
@@ -255,14 +326,15 @@ impl ParticleEmitter {
     }
 
     /// The most particles this emitter can have alive at once:
-    /// `floor(rate * lifetime) + 1`, whatever its age. What
+    /// `burst + floor(rate * lifetime) + 1`, whatever its age. What
     /// `MAX_PARTICLES` is checked against, so a scene that's over the cap
     /// fails on its first frame, not when its fire gets going.
     pub fn capacity(&self) -> usize {
-        if self.rate <= 0.0 {
-            return 0;
-        }
-        (f64::from(self.rate) * f64::from(self.lifetime)).floor() as usize + 1
+        let steady = match self.rate > 0.0 {
+            true => (f64::from(self.rate) * f64::from(self.lifetime)).floor() as usize + 1,
+            false => 0,
+        };
+        steady.saturating_add(self.burst as usize)
     }
 
     /// Checks every field (see the type's doc comment); the reason names
@@ -327,9 +399,21 @@ impl ParticleEmitter {
     /// Every live particle, oldest first, for an emitter at `origin`. Pure:
     /// the same component and origin always give the same particles.
     pub(crate) fn particles(&self, origin: Vec3) -> Vec<Particle> {
+        self.particles_from(|_| origin)
+    }
+
+    /// Every live particle, each from where `origin` says the emitter was at
+    /// the age it was born at.
+    pub(crate) fn particles_from(&self, origin: impl Fn(f64) -> Vec3) -> Vec<Particle> {
         let mut out = Vec::new();
         let (age, end) = self.timeline();
-        if self.rate <= 0.0 || end <= 0.0 {
+        if end <= 0.0 {
+            return out;
+        }
+        for i in 0..u64::from(self.burst) {
+            out.extend(self.particle(BURST + i, age, origin(0.0)));
+        }
+        if self.rate <= 0.0 {
             return out;
         }
         let rate = f64::from(self.rate);
@@ -338,61 +422,170 @@ impl ParticleEmitter {
         // index each way and filtered exactly below.
         let first = ((age - lifetime) * rate).floor().max(0.0) as u64;
         let last = (end * rate).ceil() as u64;
-        let seed = u64::from(self.seed);
         for i in first..=last {
             let born = i as f64 / rate;
             if born >= end {
                 break;
             }
-            let t = age - born;
-            let random = |stream: u64| unit_random(seed, i, stream);
-            let life = lifetime * (1.0 - f64::from(self.lifetime_jitter) * random(0));
-            if !(t > 0.0 && t < life) {
-                continue;
-            }
-            let t = t as f32;
-            let progress = t / life as f32;
-            let spawn = match self.shape {
-                EmitterShape::Point => Vec3::ZERO,
-                EmitterShape::Disc => {
-                    let r = self.radius * (random(1) as f32).sqrt();
-                    let angle = std::f32::consts::TAU * random(2) as f32;
-                    Vec3::new(r * angle.cos(), 0.0, r * angle.sin())
-                }
-                EmitterShape::Sphere => {
-                    let r = self.radius * (random(1) as f32).cbrt();
-                    let angle = std::f32::consts::TAU * random(2) as f32;
-                    let z = 2.0 * random(3) as f32 - 1.0;
-                    let ring = (1.0 - z * z).max(0.0).sqrt();
-                    r * Vec3::new(ring * angle.cos(), z, ring * angle.sin())
-                }
-            };
-            let spread = Vec3::from(self.velocity_spread);
-            let jitter = Vec3::new(
-                2.0 * random(4) as f32 - 1.0,
-                2.0 * random(5) as f32 - 1.0,
-                2.0 * random(6) as f32 - 1.0,
-            );
-            let velocity = Vec3::from(self.velocity) + spread * jitter;
-            let acceleration = Vec3::from(self.acceleration);
-            let position = origin + spawn + velocity * t + 0.5 * acceleration * t * t;
-            let lerp = |a: f32, b: f32| a + (b - a) * progress;
-            let appeared = match self.fade_in > 0.0 {
-                true => (progress / self.fade_in).min(1.0),
-                false => 1.0,
-            };
-            out.push(Particle {
-                position,
-                size: lerp(self.size_start, self.size_end),
-                color: [
-                    lerp(self.color_start[0], self.color_end[0]),
-                    lerp(self.color_start[1], self.color_end[1]),
-                    lerp(self.color_start[2], self.color_end[2]),
-                ],
-                opacity: lerp(self.opacity_start, self.opacity_end) * appeared,
-            });
+            out.extend(self.particle(i, age - born, origin(born)));
         }
         out
+    }
+
+    /// Particle `i`, `t` seconds after it was born of an emitter at
+    /// `origin`, if it's alive.
+    fn particle(&self, i: u64, t: f64, origin: Vec3) -> Option<Particle> {
+        let random = |stream: u64| unit_random(u64::from(self.seed), i, stream);
+        let life = f64::from(self.lifetime) * (1.0 - f64::from(self.lifetime_jitter) * random(0));
+        if !(t > 0.0 && t < life) {
+            return None;
+        }
+        let t = t as f32;
+        let progress = t / life as f32;
+        let spawn = match self.shape {
+            EmitterShape::Point => Vec3::ZERO,
+            EmitterShape::Disc => {
+                let r = self.radius * (random(1) as f32).sqrt();
+                let angle = std::f32::consts::TAU * random(2) as f32;
+                Vec3::new(r * angle.cos(), 0.0, r * angle.sin())
+            }
+            EmitterShape::Sphere => {
+                let r = self.radius * (random(1) as f32).cbrt();
+                let angle = std::f32::consts::TAU * random(2) as f32;
+                let z = 2.0 * random(3) as f32 - 1.0;
+                let ring = (1.0 - z * z).max(0.0).sqrt();
+                r * Vec3::new(ring * angle.cos(), z, ring * angle.sin())
+            }
+        };
+        let spread = Vec3::from(self.velocity_spread);
+        let jitter = Vec3::new(
+            2.0 * random(4) as f32 - 1.0,
+            2.0 * random(5) as f32 - 1.0,
+            2.0 * random(6) as f32 - 1.0,
+        );
+        let velocity = Vec3::from(self.velocity) + spread * jitter;
+        let acceleration = Vec3::from(self.acceleration);
+        let position = origin + spawn + velocity * t + 0.5 * acceleration * t * t;
+        let lerp = |a: f32, b: f32| a + (b - a) * progress;
+        let appeared = match self.fade_in > 0.0 {
+            true => (progress / self.fade_in).min(1.0),
+            false => 1.0,
+        };
+        Some(Particle {
+            position,
+            size: lerp(self.size_start, self.size_end),
+            color: [
+                lerp(self.color_start[0], self.color_end[0]),
+                lerp(self.color_start[1], self.color_end[1]),
+                lerp(self.color_start[2], self.color_end[2]),
+            ],
+            opacity: lerp(self.opacity_start, self.opacity_end) * appeared,
+        })
+    }
+}
+
+/// The first of a burst's particles' numbers, past any a `rate` reaches: a
+/// burst leaves the steady ones as they'd be without it.
+const BURST: u64 = 1 << 40;
+
+/// Faster than this, metres a second, an emitter was put somewhere, not
+/// moved there: nothing is born on the way.
+const PUT: f32 = 500.0;
+
+/// Where an emitter with `space = "world"` has been while its living
+/// particles were born: the `particles` system's (ADR-0126). The dump shows
+/// a summary.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(from = "EmitterTrackSummary")]
+pub struct EmitterTrack {
+    /// Oldest first.
+    points: VecDeque<TrackPoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrackPoint {
+    /// The emitter's `age` there.
+    age: f32,
+    position: Vec3,
+    /// It was put here, not moved here from the point before.
+    put: bool,
+}
+
+/// What a world dump shows of an [`EmitterTrack`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmitterTrackSummary {
+    pub points: usize,
+    /// A 64-bit FNV-1a, 16 hex digits, of every point.
+    pub digest: String,
+}
+
+impl EmitterTrack {
+    /// It's at `position` at `age`, `dt` after the last. Forgets what
+    /// nothing alive was born at.
+    fn push(&mut self, age: f32, position: Vec3, dt: f32, lifetime: f32) {
+        let last = self.points.back().copied();
+        if last.is_some_and(|l| l.age >= age) {
+            return;
+        }
+        let point = TrackPoint {
+            age,
+            position,
+            put: last.is_some_and(|l| l.position.distance(position) > PUT * dt),
+        };
+        // One that stays is where it came to rest and where it is now.
+        let n = self.points.len();
+        let resting = n >= 2
+            && self.points.range(n - 2..).all(|p| p.position == position)
+            && !self.points[n - 1].put;
+        match resting {
+            true => self.points[n - 1].age = age,
+            false => self.points.push_back(point),
+        }
+        while self.points.len() > 1 && self.points[1].age <= age - lifetime {
+            self.points.pop_front();
+        }
+    }
+
+    /// Where it was at `age`; `None` if it has been nowhere.
+    pub(crate) fn at(&self, age: f64) -> Option<Vec3> {
+        let next = self.points.partition_point(|p| f64::from(p.age) < age);
+        let after = self.points.get(next).or(self.points.back())?;
+        let before = match next.checked_sub(1).and_then(|i| self.points.get(i)) {
+            Some(before) if !after.put && after.age > before.age => before,
+            _ => return Some(after.position),
+        };
+        let (from, to) = (f64::from(before.age), f64::from(after.age));
+        let share = ((age - from) / (to - from)).clamp(0.0, 1.0) as f32;
+        Some(before.position.lerp(after.position, share))
+    }
+
+    pub fn summary(&self) -> EmitterTrackSummary {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for p in &self.points {
+            let [x, y, z] = p.position.to_array();
+            let values = [p.age, x, y, z, f32::from(u8::from(p.put))];
+            for byte in values.iter().flat_map(|v| v.to_bits().to_le_bytes()) {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        EmitterTrackSummary {
+            points: self.points.len(),
+            digest: format!("{hash:016x}"),
+        }
+    }
+}
+
+impl Serialize for EmitterTrack {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.summary().serialize(serializer)
+    }
+}
+
+/// A summary can't be read back into its points: it starts again.
+impl From<EmitterTrackSummary> for EmitterTrack {
+    fn from(_: EmitterTrackSummary) -> Self {
+        Self::default()
     }
 }
 
@@ -424,11 +617,43 @@ fn unit_random(seed: u64, index: u64, stream: u64) -> f64 {
 }
 
 /// The `particles` system: advances every `ParticleEmitter`'s run clock by
-/// `dt` (`ParticleEmitter::advance`). Never fails, and touches no RNG —
-/// particles draw their randomness from each emitter's own `seed`.
+/// `dt` (`ParticleEmitter::advance`), notes where those with
+/// `space = "world"` are, and despawns those with `despawn` that are over.
+/// Never fails, and touches no RNG — particles draw their randomness from
+/// each emitter's own `seed`. After what moves the emitters.
 pub fn particles_step(args: &mut SystemArgs) -> Result<(), SystemError> {
-    for (_, emitter) in args.world.query_mut::<&mut ParticleEmitter>() {
+    let mut untracked = Vec::new();
+    let mut over = Vec::new();
+    for (entity, (emitter, transform, track)) in args.world.query_mut::<(
+        &mut ParticleEmitter,
+        Option<&Transform>,
+        Option<&mut EmitterTrack>,
+    )>() {
+        let begins = emitter.age == 0.0 || (emitter.emitting && emitter.stopped_at.is_some());
         emitter.advance(args.dt);
+        if emitter.despawn && emitter.is_finished() {
+            over.push(entity);
+            continue;
+        }
+        let (SimulationSpace::World, Some(transform)) = (emitter.space, transform) else {
+            continue;
+        };
+        let mut new = EmitterTrack::default();
+        let tracked = track.is_some();
+        let track = track.unwrap_or(&mut new);
+        if begins {
+            track.points.clear();
+        }
+        track.push(emitter.age, transform.position, args.dt, emitter.lifetime);
+        if !tracked {
+            untracked.push((entity, new));
+        }
+    }
+    for (entity, track) in untracked {
+        let _ = args.world.insert_one(entity, track);
+    }
+    for entity in over {
+        let _ = args.world.despawn(entity);
     }
     Ok(())
 }
@@ -595,6 +820,150 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_burst_is_all_there_at_once_over_when_its_last_dies_and_fires_again() {
+        let mut flash = ParticleEmitter {
+            velocity_spread: [1.0; 3],
+            lifetime_jitter: 0.5,
+            ..ParticleEmitter::one_shot(40, 0.25)
+        };
+        assert_eq!(flash.capacity(), 40);
+        assert!(flash.particles(Vec3::ZERO).is_empty());
+        let dt = 1.0 / 60.0;
+        flash.advance(dt);
+        let born = flash.particles(Vec3::ZERO);
+        assert_eq!(born.len(), 40);
+        assert!(born.iter().all(|p| p.position.length() < 2.0 * dt));
+        assert!(!flash.is_finished());
+        for _ in 0..30 {
+            flash.advance(dt);
+        }
+        assert!(flash.particles(Vec3::ZERO).is_empty() && flash.is_finished());
+        assert_eq!(flash.age, 0.25, "its clock rests");
+        flash.restart();
+        flash.advance(dt);
+        assert_eq!(flash.particles(Vec3::ZERO), born);
+    }
+
+    #[test]
+    fn a_burst_leaves_the_steady_ones_as_they_were() {
+        let with = ParticleEmitter {
+            burst: 25,
+            age: 0.1,
+            ..fire()
+        };
+        let without = ParticleEmitter {
+            burst: 0,
+            ..with.clone()
+        };
+        let (with, without) = (with.particles(Vec3::ZERO), without.particles(Vec3::ZERO));
+        assert_eq!(with[25..], without[..]);
+    }
+
+    #[test]
+    fn one_switched_off_finishes_and_one_never_begun_hasnt() {
+        let mut idle = ParticleEmitter {
+            emitting: false,
+            burst: 5,
+            ..ParticleEmitter::new(0.0, 0.5)
+        };
+        idle.advance(0.1);
+        assert!(!idle.is_finished());
+        let mut steady = ParticleEmitter::new(10.0, 0.5);
+        for _ in 0..20 {
+            steady.advance(0.1);
+        }
+        assert!(!steady.is_finished(), "it goes on");
+        steady.emitting = false;
+        steady.advance(0.1);
+        assert!(!steady.is_finished());
+        for _ in 0..6 {
+            steady.advance(0.1);
+        }
+        assert!(steady.is_finished());
+    }
+
+    fn moving(emitter: ParticleEmitter) -> (engine_core::sim::Sim, hecs::Entity) {
+        let mut sim = engine_core::sim::Sim::new(1, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("particles", particles_step);
+        let e = sim.world.spawn((Transform::default(), emitter));
+        (sim, e)
+    }
+
+    fn drawn(sim: &engine_core::sim::Sim, e: hecs::Entity) -> Vec<Particle> {
+        let emitter = sim.world.get::<&ParticleEmitter>(e).unwrap();
+        let track = sim.world.get::<&EmitterTrack>(e).unwrap();
+        emitter.particles_from(|age| track.at(age).unwrap())
+    }
+
+    #[test]
+    fn in_world_space_each_stays_where_it_was_born() {
+        let (mut sim, e) = moving(ParticleEmitter {
+            space: SimulationSpace::World,
+            ..ParticleEmitter::new(240.0, 0.5)
+        });
+        for _ in 0..60 {
+            sim.world.get::<&mut Transform>(e).unwrap().position.x += 0.1;
+            sim.step().unwrap();
+        }
+        // Born evenly over the last half second of its way, at 6 m/s, and
+        // not in clumps at each tick's end.
+        let particles = drawn(&sim, e);
+        assert!((119..=121).contains(&particles.len()));
+        assert!((particles[0].position.x - 3.0).abs() < 0.05);
+        assert!((particles.last().unwrap().position.x - 6.0).abs() < 0.05);
+        for p in particles.windows(2) {
+            let apart = p[1].position.x - p[0].position.x;
+            assert!((apart - 0.025).abs() < 1e-3, "{apart}");
+        }
+        // Only what the living need is kept.
+        assert!(sim.world.get::<&EmitterTrack>(e).unwrap().points.len() <= 32);
+        // At rest they gather, and it keeps two points.
+        for _ in 0..60 {
+            sim.step().unwrap();
+        }
+        assert!(drawn(&sim, e)
+            .iter()
+            .all(|p| (p.position.x - 6.0).abs() < 1e-4));
+        assert_eq!(sim.world.get::<&EmitterTrack>(e).unwrap().points.len(), 2);
+    }
+
+    #[test]
+    fn one_put_elsewhere_or_started_again_leaves_none_on_the_way() {
+        let (mut sim, e) = moving(ParticleEmitter {
+            space: SimulationSpace::World,
+            burst: 3,
+            ..ParticleEmitter::new(600.0, 1.0)
+        });
+        for _ in 0..10 {
+            sim.step().unwrap();
+        }
+        sim.world.get::<&mut Transform>(e).unwrap().position.x = 50.0;
+        sim.step().unwrap();
+        let particles = drawn(&sim, e);
+        assert!(particles.iter().any(|p| p.position.x == 50.0));
+        assert!(particles
+            .iter()
+            .all(|p| [0.0, 50.0].contains(&p.position.x)));
+        sim.world.get::<&mut ParticleEmitter>(e).unwrap().restart();
+        sim.world.get::<&mut Transform>(e).unwrap().position.x = 52.0;
+        sim.step().unwrap();
+        assert!(drawn(&sim, e).iter().all(|p| p.position.x == 52.0));
+    }
+
+    #[test]
+    fn a_one_shots_entity_goes_with_its_last_particle() {
+        let (mut sim, e) = moving(ParticleEmitter::one_shot(8, 0.1));
+        for _ in 0..5 {
+            sim.step().unwrap();
+            assert!(sim.world.contains(e));
+        }
+        for _ in 0..3 {
+            sim.step().unwrap();
+        }
+        assert!(!sim.world.contains(e));
     }
 
     #[test]

@@ -680,6 +680,9 @@ components.ParticleEmitter = { rate = 9.0, lifetime = 5.0, shape = "disc", radiu
 ```
 
 - `lit` and `soft_distance` work on additive ones too. An emitter with none of these draws exactly as before.
+- **`space = "world"`** ([ADR-0126](docs/decisions/0126-particles-that-stay-where-theyre-born-and-bursts.md)) leaves each particle where the emitter was when it was born: a rocket's smoke, dust behind feet. `"local"`, the default, carries them all along. List `particles` after what moves the emitter. The dump's `EmitterTrack`, `{points, digest}`, is the system's.
+- **A one-shot**: `{ rate = 0.0, burst = 40, lifetime = 0.3, despawn = true, ... }` has 40 born at once as it begins, and its entity goes with the last of them. `burst` can go with a `rate` too. Without `despawn` it rests when it's over; `emitter.restart()` in Rust, or writing `age = 0`, fires it again, ending what was alive. In Rust, `ParticleEmitter::one_shot(40, 0.3)` and `is_finished()`. A prefab of one, listed in [`spawnable`](#spawning-prefabs-while-the-game-runs), is a muzzle flash or a hit.
+- `despawn` with a `rate` takes the entity away once it's switched off (`emitting = false`) and the last particle has died.
 - Smoke casts no shadow, and light probes don't see it.
 - Failures: `RENDER_INVALID_PARTICLE_EMITTER` (`context.entity`; the message names the field) for an opacity or `fade_in` outside 0–1 or a negative `soft_distance`, `SCENE_COMPONENT_ERROR` at load for an unknown `blend` or key, and `RENDER_TOO_MANY_PARTICLES` past 65,536 alive.
 

@@ -483,3 +483,43 @@ fn bad_emitter_values_fail_loudly_with_stable_codes() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Smoke that stays and a flash that goes (ADR-0126), from a scene file:
+/// the system keeps the one's track and despawns the other.
+#[test]
+fn a_world_space_emitter_is_tracked_and_a_one_shot_despawned() {
+    let dir = scratch_dir();
+    let text = small_scene(None, "rate = 30.0\nlifetime = 0.5\nspace = \"world\"", 1)
+        + "\n[[entity]]\nname = \"flash\"\ncomponents.Transform = {}\n\
+         components.ParticleEmitter = { rate = 0.0, burst = 12, lifetime = 0.1, despawn = true }\n";
+    let scene = write_scene(&dir, "both", &text);
+    let inspect = |ticks: &str| -> serde_json::Value {
+        let output = Command::cargo_bin("engine")
+            .unwrap()
+            .args(["inspect", "--scene", scene.to_str().unwrap()])
+            .args(["--ticks", ticks, "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let named = |dump: &serde_json::Value, name: &str| {
+        let entities = dump["entities"].as_array().unwrap();
+        let found = entities
+            .iter()
+            .find(|e| e["components"]["SceneName"] == name);
+        found.map(|e| e["components"].clone())
+    };
+    let early = inspect("3");
+    assert_eq!(
+        named(&early, "flash").unwrap()["ParticleEmitter"]["burst"],
+        12
+    );
+    let late = inspect("20");
+    assert!(named(&late, "flash").is_none());
+    let emitter = named(&late, "emitter").unwrap();
+    assert_eq!(emitter["ParticleEmitter"]["space"], "world");
+    assert_eq!(emitter["EmitterTrack"]["points"], 2);
+    assert_eq!(late, inspect("20"));
+    std::fs::remove_dir_all(&dir).ok();
+}

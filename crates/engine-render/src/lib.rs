@@ -38,7 +38,10 @@ pub use gpu::{
     LOCAL_SHADOW_SIZE, MAX_DECALS, MAX_LIGHT_PROBES, MAX_LOCAL_SHADOW_VIEWS,
     MAX_SINGLE_VIEW_CONE_DEGREES,
 };
-pub use particles::{particles_step, EmitterShape, ParticleBlend, ParticleEmitter, MAX_PARTICLES};
+pub use particles::{
+    particles_step, EmitterShape, EmitterTrack, EmitterTrackSummary, ParticleBlend,
+    ParticleEmitter, SimulationSpace, MAX_PARTICLES,
+};
 pub use timing::{
     median, round_ms, CpuTimes, FrameTiming, FrameTotal, GpuTimes, MainSections, RenderTiming,
 };

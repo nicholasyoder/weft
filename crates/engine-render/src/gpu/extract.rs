@@ -26,7 +26,9 @@ use crate::drawables::{
     expand_levels, scatter_drawables, Drawable, DrawableCache, Item, SwayParams, INDEX_MASK,
 };
 use crate::error::RenderError;
-use crate::particles::{ParticleBlend, ParticleEmitter, MAX_PARTICLES};
+use crate::particles::{
+    EmitterTrack, ParticleBlend, ParticleEmitter, SimulationSpace, MAX_PARTICLES,
+};
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries};
 use engine_core::{EnvironmentSettings, HudQuad, Transform, Wind};
 
@@ -1161,13 +1163,16 @@ fn validate_probe(
 /// instances. `view` supplies the billboards' facing.
 fn extract_particles(world: &hecs::World, view: Mat4) -> Result<ExtractedParticles, RenderError> {
     let mut emitters: Vec<_> = world
-        .query::<(&Transform, &ParticleEmitter)>()
+        .query::<(&Transform, &ParticleEmitter, Option<&EmitterTrack>)>()
         .iter()
-        .map(|(e, (t, p))| (e, t.position, p.clone()))
+        .map(|(e, (t, p, track))| {
+            let track = track.filter(|_| p.space == SimulationSpace::World);
+            (e, t.position, p.clone(), track.cloned())
+        })
         .collect();
-    emitters.sort_by_key(|(e, _, _)| e.to_bits());
+    emitters.sort_by_key(|(e, ..)| e.to_bits());
     let mut capacity = 0usize;
-    for (entity, _, emitter) in &emitters {
+    for (entity, _, emitter, _) in &emitters {
         emitter
             .validate()
             .map_err(|reason| RenderError::InvalidParticleEmitter {
@@ -1184,7 +1189,7 @@ fn extract_particles(world: &hecs::World, view: Mat4) -> Result<ExtractedParticl
         up: view.row(1).truncate().extend(0.0).to_array(),
         ..ExtractedParticles::default()
     };
-    for (_, origin, emitter) in &emitters {
+    for (_, origin, emitter, track) in &emitters {
         let start = extracted.instances.len() as u32;
         let textured = if emitter.texture.is_some() { 1.0 } else { 0.0 };
         let mode = ParticleMode {
@@ -1192,7 +1197,11 @@ fn extract_particles(world: &hecs::World, view: Mat4) -> Result<ExtractedParticl
             lit: emitter.lit,
             soft_distance: emitter.soft_distance,
         };
-        for p in emitter.particles(*origin) {
+        let particles = match track {
+            Some(track) => emitter.particles_from(|age| track.at(age).unwrap_or(*origin)),
+            None => emitter.particles(*origin),
+        };
+        for p in particles {
             // Added light is dimmed by its opacity; what covers keeps it
             // apart, to cover by.
             let (color, opacity) = match mode.alpha {

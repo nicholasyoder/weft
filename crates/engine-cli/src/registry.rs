@@ -23,7 +23,8 @@ use engine_physics::{
     physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, InitialVelocity, RigidBody,
 };
 use engine_render::{
-    particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text, ViewModel,
+    particles_step, Camera, EmitterTrack, Light, LightProbe, Material, MeshRef, ParticleEmitter,
+    Text, ViewModel,
 };
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::Script;
@@ -90,6 +91,9 @@ impl Named for LightProbe {
 }
 impl Named for ParticleEmitter {
     const NAME: &'static str = "ParticleEmitter";
+}
+impl Named for EmitterTrack {
+    const NAME: &'static str = "EmitterTrack";
 }
 impl Named for Script {
     const NAME: &'static str = "Script";
@@ -342,6 +346,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("StreamBodies", load::<StreamBodies>, dump::<StreamBodies>);
     registry.register("WaterSounds", load::<WaterSounds>, dump::<WaterSounds>);
     registry.register("Ribbon", load::<Ribbon>, dump::<Ribbon>);
+    registry.register("EmitterTrack", load::<EmitterTrack>, dump::<EmitterTrack>);
     registry.register("RibbonTrail", load::<RibbonTrail>, dump::<RibbonTrail>);
 
     // What each built-in does nothing without (ADR-0064): the systems
@@ -358,6 +363,7 @@ pub fn components() -> ComponentRegistry {
     registry.written_whole("WaterRipples");
     // And of a strip's points (ADR-0114).
     registry.written_whole("RibbonTrail");
+    registry.written_whole("EmitterTrack");
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
@@ -369,6 +375,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("Light", &["Transform"]);
     registry.require("LightProbe", &["Transform"]);
     registry.require("ParticleEmitter", &["Transform"]);
+    registry.require("EmitterTrack", &["ParticleEmitter"]);
     registry.require("AudioSpatial", &["Transform"]);
     registry.require("Decal", &["Transform"]);
     registry.require("DropletBurst", &["Transform"]);
