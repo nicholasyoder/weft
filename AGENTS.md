@@ -551,7 +551,7 @@ components.Scatter = { cell = 64.0, placements = [
 - With `Grounded` on the same entity, each placement is settled on the terrain at load ([above](#things-on-the-ground)): its feet are in the placement's space, and its height and (with `align`) tilt become the settled ones. The entity's own `Transform` isn't settled.
 - In a prefab, `Scatter` is a placement, like `Transform` and `Grounded`: on an instance or on a part that places a prefab, it reaches every entity the placement spawns, so a multi-part module is scattered whole (one scatter per part). A part override can't set it.
 - `inspect` and every world dump show a summary, not the rows: `{placements, cell, bounds: {min, max}, digest}`, `bounds` around the positions and `digest` a 64-bit FNV-1a (16 hex digits) of every placement's bits and the cell, so `engine test` diffs every placement. A script sees the summary; it can replace a scatter by returning one with `placements`, not edit it.
-- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiveWater`, `LiquidBox`, `Stream`, `Ribbon`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `HudQuad`, `ViewModel`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
+- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiveWater`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `HudQuad`, `ViewModel`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
 
 ## Distance haze
 
@@ -642,7 +642,7 @@ components.ViewModel = {}
 - Skinned meshes work, with an `Animator` and `PosedBy`. Otherwise make the others [`ChildOf`](#parents-and-children) one, and move that. Levels of detail aren't used.
 - **A muzzle flash or tracer** goes where the muzzle is seen, which with two fields of view isn't where it is: `camera.view_model_point(camera_position, muzzle)` in Rust gives the world point, `muzzle` in the camera's space.
 - `render --camera` from a position leaves it out; the scene's own camera, or one by name, has it. In `stats` it counts in `main`.
-- Failures: `SCENE_COMPONENT_ERROR` for a key in it (it has none), `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT` with what acts at a place in the world (`RigidBody`, `Collider`, `CharacterSettings`, `Buoyancy`, `FirstPerson`, `ThirdPerson`, `FootIk`, `Footsteps`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiquidBox`, `Stream`, `Ribbon`, `AudioSpatial`, `Terrain`, `Grounded`, `Scatter`, `Sway`); at render `RENDER_INVALID_VIEW_MODEL` (`context.entity`) for an `alpha_mode = "blend"` material, or a `Scatter` or `Sway` added in Rust, and `RENDER_INVALID_CAMERA` for a `view_model_fov_y_degrees` outside (0, 180).
+- Failures: `SCENE_COMPONENT_ERROR` for a key in it (it has none), `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT` with what acts at a place in the world (`RigidBody`, `Collider`, `CharacterSettings`, `Buoyancy`, `FirstPerson`, `ThirdPerson`, `FootIk`, `Footsteps`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `AudioSpatial`, `Terrain`, `Grounded`, `Scatter`, `Sway`); at render `RENDER_INVALID_VIEW_MODEL` (`context.entity`) for an `alpha_mode = "blend"` material, or a `Scatter` or `Sway` added in Rust, and `RENDER_INVALID_CAMERA` for a `view_model_fov_y_degrees` outside (0, 180).
 
 ## HUD
 
@@ -924,6 +924,27 @@ components.Ribbon = { lifetime = 1.0,      # seconds a point of it lasts
 - The dump's `RibbonTrail` is the system's: `{points, length, digest}`, `digest` covering every point. At most 1,024 points: longer trails need more `spacing`.
 - It's sorted with see-through things, by its middle. An entity put somewhere else starts a new strip.
 - Failures: `SCENE_COMPONENT_ERROR` at load (a range, an unknown key or value), `SCENE_MISSING_COMPONENT` without a `Transform`, `RIBBON_INVALID` from the system and `RENDER_INVALID_RIBBON` at render for one built in Rust, all with `context.entity`.
+
+## Beams
+
+A `Beam` is a strip of light between two points: a shot's tracer, a laser sight, a turret's ray ([ADR-0127](docs/decisions/0127-beams-from-one-point-to-another.md)). It needs no `Transform`.
+
+```toml
+components.Beam = { start = [0.0, 1.4, 0.0], end = [0.0, 1.0, -40.0],   # in the world
+  width = 0.02,                            # metres; never drawn thinner than 2 pixels
+  color = [1.0, 1.0, 1.0],                 # linear radiance: over 1 glows
+  opacity = 1.0,                           # 0-1
+  blend = "additive",                      # or "alpha"
+  duration = 0.1,                          # seconds it lasts; none by default: until the game ends it
+  fade = 1.0,                              # the share of its duration, at the end, it fades away over
+  despawn = true }                         # false by default: takes the entity with it once it's over
+```
+
+- **Fired**: `args.world.spawn((Beam { color: [8.0, 5.0, 2.0], ..Beam::tracer(muzzle, hit, 0.08) },))` is all of a tracer. The system `beams` ages it and despawns it. List it before what fires, so each is drawn whole in its first tick.
+- **Held**: a laser without a `duration` is the game's: write `start`, `end` and `opacity` (0 hides it) each tick. One kept with a `duration` shows again on `beam.fire(start, end)`.
+- From a [view model](#view-models)'s muzzle, start it at `camera.view_model_point(..)`.
+- It's sorted with see-through things, by its middle, and hidden by what's in front of it. It lights nothing.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a missing end, a range, an unknown key), and `RENDER_INVALID_BEAM` (`context.entity`) for one built in Rust. It conflicts with `Scatter` and `ViewModel`.
 
 ## Wind sway
 

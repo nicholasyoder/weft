@@ -110,6 +110,9 @@ pub enum RenderError {
     InvalidLiquidBox { entity: String, reason: String },
     #[error("entity {entity} has an invalid Ribbon: {reason}")]
     InvalidRibbon { entity: String, reason: String },
+    /// A `Beam` built in Rust that a scene file refuses (ADR-0127).
+    #[error("entity {entity} has an invalid Beam: {reason}")]
+    InvalidBeam { entity: String, reason: String },
     #[error("entity {entity} names unknown fluid '{fluid}' (there are {})", .available.join(", "))]
     UnknownFluid {
         entity: String,
@@ -254,6 +257,7 @@ impl RenderError {
             | Self::InvalidLiveWater { entity, .. }
             | Self::InvalidLiquidBox { entity, .. }
             | Self::InvalidRibbon { entity, .. }
+            | Self::InvalidBeam { entity, .. }
             | Self::UnknownFluid { entity, .. }
             | Self::InvalidParticleEmitter { entity, .. } => rename(entity),
             Self::ShadowBudgetExceeded { casters, .. } => {
@@ -297,6 +301,7 @@ impl RenderError {
             Self::InvalidLiveWater { .. } => "RENDER_INVALID_LIVE_WATER",
             Self::InvalidLiquidBox { .. } => "RENDER_INVALID_LIQUID_BOX",
             Self::InvalidRibbon { .. } => "RENDER_INVALID_RIBBON",
+            Self::InvalidBeam { .. } => "RENDER_INVALID_BEAM",
             Self::UnknownFluid { .. } => "RENDER_UNKNOWN_FLUID",
             Self::TooManyDecals(_) => "RENDER_TOO_MANY_DECALS",
             Self::InvalidParticleEmitter { .. } => "RENDER_INVALID_PARTICLE_EMITTER",

@@ -737,3 +737,92 @@ fn a_moving_emitter_leaves_a_trail_in_world_space_and_none_in_its_own() {
         assert_eq!(column(image, 75), 0, "nothing goes ahead of it");
     }
 }
+
+/// Where `image` is lit: the least and most x, and the least and most y.
+fn lit(image: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
+    let on = image.enumerate_pixels().filter(|(.., p)| p.0[0] > 40);
+    on.fold(None, |found, (x, y, _)| {
+        let (a, b, c, d) = found.unwrap_or((x, x, y, y));
+        Some((a.min(x), b.max(x), c.min(y), d.max(y)))
+    })
+}
+
+fn beamed(beam: engine_render::Beam) -> image::RgbaImage {
+    let mut world = world(4);
+    world.spawn(sheet(20.0, glow([0.0; 3])));
+    world.spawn((beam,));
+    render(&world, dark())
+}
+
+#[test]
+fn a_beam_is_drawn_from_one_point_to_the_other() {
+    use engine_render::Beam;
+    // At 5 m a metre is 9.6 pixels, and the middle is 48.
+    let beam = |start, end| Beam {
+        width: 0.3,
+        color: [4.0; 3],
+        ..Beam::new(start, end)
+    };
+    let (low, high) = (Vec3::new(-3.0, -2.0, -5.0), Vec3::new(3.0, 2.0, -5.0));
+    let slanted = beamed(beam(low, high));
+    let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
+    let (left, right, top, bottom) = lit(&slanted).unwrap();
+    assert!(near(left, 19) && near(right, 76), "{left} {right}");
+    assert!(near(top, 28) && near(bottom, 67), "{top} {bottom}");
+    // Along the line, and not beside it.
+    for x in [-2.0_f32, -1.0, 0.0, 1.0, 2.0] {
+        let (px, py) = ((48.0 + x * 9.6) as u32, (48.0 - x * 6.4) as u32);
+        assert!(slanted.get_pixel(px, py).0[0] > 200, "{x}");
+        assert_eq!(slanted.get_pixel(px, py - 8).0[0], 0, "{x}");
+        assert_eq!(slanted.get_pixel(px, py + 8).0[0], 0, "{x}");
+    }
+    assert_eq!(slanted, beamed(beam(high, low)));
+    // Away from the eye too, from beside it to far off: one hair-thin is
+    // still there all the way.
+    let thin = Beam {
+        width: 0.001,
+        color: [4.0; 3],
+        ..Beam::new(Vec3::new(1.0, -1.0, -1.5), Vec3::new(0.0, 0.0, -19.0))
+    };
+    let away = beamed(thin);
+    for t in [0.05_f32, 0.3, 0.6, 0.9] {
+        let p = Vec3::new(1.0, -1.0, -1.5).lerp(Vec3::new(0.0, 0.0, -19.0), t);
+        let (px, py) = (48.0 - 48.0 * p.x / p.z, 48.0 + 48.0 * p.y / p.z);
+        let around = (0..9).map(|i| (px as u32 + i % 3 - 1, py as u32 + i / 3 - 1));
+        let most = around.map(|(x, y)| away.get_pixel(x, y).0[0]).max();
+        assert!(most.unwrap() > 120, "{t}: {most:?}");
+    }
+}
+
+#[test]
+fn a_beam_is_hidden_by_what_is_in_front_and_gone_when_its_over() {
+    use engine_render::{Beam, RenderError as Error};
+    let (start, end) = (Vec3::new(-3.0, 0.0, -5.0), Vec3::new(3.0, 0.0, -5.0));
+    let mut world = world(1);
+    world.spawn(sheet(20.0, glow([0.0; 3])));
+    world.spawn(block(Vec3::new(0.0, 0.0, -3.0), Vec3::ONE, glow([0.0; 3])));
+    let nothing = render(&world, dark());
+    let e = world.spawn((Beam {
+        width: 0.3,
+        ..Beam::tracer(start, end, 1.0)
+    },));
+    let bright = |world: &hecs::World| {
+        let image = render(world, dark());
+        assert_eq!(image.get_pixel(48, 48).0[0], 0, "behind the block");
+        image.get_pixel(28, 48).0[0]
+    };
+    let whole = bright(&world);
+    world.get::<&mut Beam>(e).unwrap().age = 0.6;
+    let fading = bright(&world);
+    assert!(whole > fading && fading > 40, "{whole} {fading}");
+    world.get::<&mut Beam>(e).unwrap().age = 1.0;
+    assert_eq!(render(&world, dark()), nothing);
+    // From a point to itself there's nothing, and it's no error.
+    *world.get::<&mut Beam>(e).unwrap() = Beam::new(end, end);
+    assert_eq!(render(&world, dark()), nothing);
+    world.get::<&mut Beam>(e).unwrap().start[1] = f32::NAN;
+    let error = try_render(&world, dark()).unwrap_err();
+    assert!(matches!(error, Error::InvalidBeam { .. }), "{error}");
+    assert_eq!(error.code(), "RENDER_INVALID_BEAM");
+    assert!(error.to_string().contains("start"), "{error}");
+}

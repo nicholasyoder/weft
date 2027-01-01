@@ -168,3 +168,4 @@ Water and other fluids simulated on the GPU, and the first Water & Fluids milest
 - [Phase 125 — Leaving physics and coming back — done (2027-01-01)](phases-118-130.md#phase-125--leaving-physics-and-coming-back--done-2027-01-01)
 - [Phase 126 — Children on their parents — done (2027-01-01)](phases-118-130.md#phase-126--children-on-their-parents--done-2027-01-01)
 - [Phase 127 — Particles that stay, and bursts — done (2027-01-01)](phases-118-130.md#phase-127--particles-that-stay-and-bursts--done-2027-01-01)
+- [Phase 128 — Beams — done (2027-01-01)](phases-118-130.md#phase-128--beams--done-2027-01-01)

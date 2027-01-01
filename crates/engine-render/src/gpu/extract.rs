@@ -113,7 +113,8 @@ pub(super) struct ExtractedScene {
     pub(super) live: Option<super::rivers::ExtractedLive>,
     /// The scene's `LiquidBox`es (ADR-0117).
     pub(super) boxes: Vec<super::liquid::ExtractedBox>,
-    /// Running water (ADR-0113), and strips (ADR-0114): from there too.
+    /// Running water (ADR-0113), and strips (ADR-0114): from there too,
+    /// after the beams (ADR-0127).
     pub(super) streams: Vec<super::streams::ExtractedStream>,
     pub(super) ribbons: Vec<super::ribbons::ExtractedRibbon>,
     /// The camera its clusters are cut from.
@@ -1014,6 +1015,8 @@ fn extract_by_id(
     };
 
     let particles = extract_particles(world, view)?;
+    let pixel = 2.0 * cascade_camera.tan_half_fov_y / height as f32;
+    let beams = super::ribbons::beams(world, camera_transform.position, pixel)?;
     let probes = extract_probes(world)?;
     // Checked every frame, like the rest of the environment, since a
     // system can write it (ADR-0082).
@@ -1059,7 +1062,7 @@ fn extract_by_id(
         live: None,
         boxes: Vec::new(),
         streams: Vec::new(),
-        ribbons: Vec::new(),
+        ribbons: beams,
         cluster_view: ClusterView {
             view,
             eye: camera_transform.position,

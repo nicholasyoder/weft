@@ -1,10 +1,11 @@
 //! Ribbons (ADR-0114) as ribbon.wgsl draws them: each `RibbonTrail`'s points
 //! made into strips, facing whoever looks or lying flat, one thing each in
-//! the see-through pass's order.
+//! the see-through pass's order. Beams (ADR-0127) are strips too.
 
 use engine_core::{Ribbon, RibbonBlend, RibbonFacing, RibbonPattern, RibbonPoint, RibbonTrail};
 use glam::Vec3;
 
+use crate::beam::Beam;
 use crate::error::RenderError;
 
 /// `RibbonInput` of ribbon.wgsl.
@@ -62,19 +63,103 @@ pub(super) fn extract(
         if vertices.is_empty() {
             continue;
         }
-        let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-        for v in &vertices {
-            let p = Vec3::from_slice(&v.position_opacity[..3]);
-            (low, high) = (low.min(p), high.max(p));
-        }
         ribbons.push(ExtractedRibbon {
+            sphere: around(&vertices),
             vertices,
-            sphere: ((low + high) * 0.5, (high - low).length() * 0.5),
             on_water: ribbon.on_water,
             soft: ribbon.soft_distance > 0.0,
         });
     }
     Ok(ribbons)
+}
+
+/// The ball `vertices` are within.
+fn around(vertices: &[RibbonVertex]) -> (Vec3, f32) {
+    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+    for v in vertices {
+        let p = Vec3::from_slice(&v.position_opacity[..3]);
+        (low, high) = (low.min(p), high.max(p));
+    }
+    ((low + high) * 0.5, (high - low).length() * 0.5)
+}
+
+/// How many pieces a beam is drawn in: haze and its least width are worked
+/// out where they meet.
+const BEAM_PIECES: usize = 16;
+/// The least a beam is across, pixels.
+const BEAM_PIXELS: f32 = 2.0;
+
+/// The scene's beams that show from `eye`, by entity, checked. `pixel` is
+/// how many metres across one is, a metre away.
+pub(super) fn beams(
+    world: &hecs::World,
+    eye: Vec3,
+    pixel: f32,
+) -> Result<Vec<ExtractedRibbon>, RenderError> {
+    let mut found: Vec<_> = world
+        .query::<&Beam>()
+        .iter()
+        .map(|(e, b)| (e, b.clone()))
+        .collect();
+    found.sort_by_key(|(e, _)| e.to_bits());
+    let mut strips = Vec::new();
+    for (entity, beam) in found {
+        beam.validate().map_err(|reason| RenderError::InvalidBeam {
+            entity: format!("{entity:?}"),
+            reason,
+        })?;
+        let vertices = beam_strip(&beam, eye, pixel);
+        if !vertices.is_empty() {
+            strips.push(ExtractedRibbon {
+                sphere: around(&vertices),
+                vertices,
+                on_water: false,
+                soft: false,
+            });
+        }
+    }
+    Ok(strips)
+}
+
+/// The triangles of `beam`; none when it doesn't show.
+fn beam_strip(beam: &Beam, eye: Vec3, pixel: f32) -> Vec<RibbonVertex> {
+    let (start, end) = (Vec3::from(beam.start), Vec3::from(beam.end));
+    let opacity = beam.shown();
+    let Some(way) = (end - start).try_normalize() else {
+        return Vec::new();
+    };
+    if opacity <= 0.0 || beam.width <= 0.0 {
+        return Vec::new();
+    }
+    // The same all along a straight line.
+    let side = way
+        .cross(eye - start)
+        .normalize_or(way.any_orthonormal_vector());
+    let normal = side.cross(way);
+    let mode = match beam.blend {
+        RibbonBlend::Alpha => COVERS,
+        RibbonBlend::Additive => 0.0,
+    };
+    let [r, g, b] = beam.color;
+    let edges = |i: usize| -> [RibbonVertex; 2] {
+        let along = i as f32 / BEAM_PIECES as f32;
+        let p = start.lerp(end, along);
+        let width = beam.width.max(BEAM_PIXELS * pixel * p.distance(eye));
+        [-1.0, 1.0].map(|across| RibbonVertex {
+            position_opacity: (p + side * (across * width * 0.5))
+                .extend(opacity)
+                .to_array(),
+            color_lit: [r, g, b, 0.0],
+            uv: [across, along, width, 0.0],
+            normal_mode: normal.extend(mode).to_array(),
+        })
+    };
+    let mut vertices = Vec::with_capacity(BEAM_PIECES * 6);
+    for i in 0..BEAM_PIECES {
+        let ([a, b], [c, d]) = (edges(i), edges(i + 1));
+        vertices.extend([a, b, c, c, b, d]);
+    }
+    vertices
 }
 
 /// The triangles of `ribbon` through `points`, `time` seconds into the sim.

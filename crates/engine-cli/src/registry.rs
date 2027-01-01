@@ -23,8 +23,8 @@ use engine_physics::{
     physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, InitialVelocity, RigidBody,
 };
 use engine_render::{
-    particles_step, Camera, EmitterTrack, Light, LightProbe, Material, MeshRef, ParticleEmitter,
-    Text, ViewModel,
+    beams_step, particles_step, Beam, Camera, EmitterTrack, Light, LightProbe, Material, MeshRef,
+    ParticleEmitter, Text, ViewModel,
 };
 use engine_scene::{ComponentRegistry, SystemRegistry};
 use engine_script::Script;
@@ -91,6 +91,9 @@ impl Named for LightProbe {
 }
 impl Named for ParticleEmitter {
     const NAME: &'static str = "ParticleEmitter";
+}
+impl Named for Beam {
+    const NAME: &'static str = "Beam";
 }
 impl Named for EmitterTrack {
     const NAME: &'static str = "EmitterTrack";
@@ -346,6 +349,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("StreamBodies", load::<StreamBodies>, dump::<StreamBodies>);
     registry.register("WaterSounds", load::<WaterSounds>, dump::<WaterSounds>);
     registry.register("Ribbon", load::<Ribbon>, dump::<Ribbon>);
+    registry.register("Beam", load::<Beam>, dump::<Beam>);
     registry.register("EmitterTrack", load::<EmitterTrack>, dump::<EmitterTrack>);
     registry.register("RibbonTrail", load::<RibbonTrail>, dump::<RibbonTrail>);
 
@@ -490,6 +494,7 @@ pub fn components() -> ComponentRegistry {
             "LiquidBox",
             "Stream",
             "Ribbon",
+            "Beam",
             "Buoyancy",
             "AudioSource",
             "AudioSpatial",
@@ -525,6 +530,7 @@ pub fn components() -> ComponentRegistry {
             "LiquidBox",
             "Stream",
             "Ribbon",
+            "Beam",
             "AudioSpatial",
             "Terrain",
             "Grounded",
@@ -546,6 +552,7 @@ pub fn systems() -> SystemRegistry {
     registry.register("particles", particles_step);
     registry.register("fluids", fluids_step);
     registry.register("ribbons", ribbons_step);
+    registry.register("beams", beams_step);
     registry.register("first_person", first_person_system);
     registry.register("first_person_camera", first_person_camera_system);
     registry.register("third_person", third_person_system);

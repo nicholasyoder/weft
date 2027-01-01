@@ -75,6 +75,7 @@ What playing its first slice (Apex Lost) asked for:
 - [x] **Leaving physics and coming back** (phase 125): `RigidBody` and `Collider` taken off a living entity and put back, and a kinematic part let go of to fall. → [ADR-0124](docs/decisions/0124-a-living-entity-can-leave-physics-and-come-back.md)
 - [x] **Children on their parents** (phase 126): `ChildOf`, by name or by prefab part, placed after every system, that go with a despawned parent or are let go. → [ADR-0125](docs/decisions/0125-children-placed-on-their-parents-after-every-system.md)
 - [x] **Particles that stay, and bursts** (phase 127): `space = "world"` leaves each where it was born; `burst` and `despawn` make a one-shot. → [ADR-0126](docs/decisions/0126-particles-that-stay-where-theyre-born-and-bursts.md)
+- [x] **Beams** (phase 128): `Beam`, a strip of light between two points, that fades and despawns by itself or is the game's to hold. → [ADR-0127](docs/decisions/0127-beams-from-one-point-to-another.md)
 
 ### Fluids
 

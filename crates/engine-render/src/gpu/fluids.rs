@@ -229,8 +229,10 @@ pub(super) fn extract(
             stream.from = stream.lip();
         }
     }
-    scene.ribbons = super::ribbons::extract(world, scene.camera_pos, time)
-        .map_err(|e| e.naming_entities(world))?;
+    let ribbons = super::ribbons::extract(world, scene.camera_pos, time);
+    scene
+        .ribbons
+        .extend(ribbons.map_err(|e| e.naming_entities(world))?);
     extract_drops(world, fluids, &mut scene.particles).map_err(|e| e.naming_entities(world))
 }
 

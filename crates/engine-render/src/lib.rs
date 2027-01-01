@@ -1,4 +1,5 @@
 mod batch;
+mod beam;
 mod camera;
 mod components;
 mod detail;
@@ -21,6 +22,7 @@ use std::path::Path;
 use serde::Serialize;
 
 pub use batch::{PassStats, RenderStats};
+pub use beam::{beams_step, Beam};
 pub use camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
 pub use components::{
     AlphaMode, Camera, Impostor, Light, LightKind, LightProbe, LodLevel, Material, MeshKind,
