@@ -15,7 +15,7 @@ A game binary built on `engine_cli` (e.g. `campsite`) is the same CLI and, via i
 cargo build --workspace
 ```
 
-`cargo nextest run --workspace` (plus `cargo test --doc --workspace` — nextest doesn't run doc-tests), `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo fmt --all -- --check` must all stay clean — every phase in [`docs/history/`](docs/history/README.md) has held to this gate. `cargo-nextest` (`cargo install cargo-nextest --locked`) runs the workspace's many integration-test binaries through one shared thread pool instead of one-by-one — dramatically faster wall-clock than plain `cargo test` for this workspace's shape (~7s warm vs. 120s+); prefer it for local runs. `.github/workflows/ci.yml` runs this same full gate on every push/PR — during iterative work, scope local runs to the crate(s)/test file you're touching (`cargo nextest run -p <crate>` or `--test <file>`) for fast feedback, and lean on CI as the authoritative full-workspace gate rather than re-running everything locally before every push.
+`cargo nextest run --workspace` (plus `cargo test --doc --workspace` — nextest doesn't run doc-tests), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check`, and `tools/check-external-game.sh` ([a game outside the workspace](#a-game-in-its-own-repository)) must all stay clean — every phase in [`docs/history/`](docs/history/README.md) has held to this gate. `cargo-nextest` (`cargo install cargo-nextest --locked`) runs the workspace's many integration-test binaries through one shared thread pool instead of one-by-one — dramatically faster wall-clock than plain `cargo test` for this workspace's shape (~7s warm vs. 120s+); prefer it for local runs. `.github/workflows/ci.yml` runs this same full gate on every push/PR — during iterative work, scope local runs to the crate(s)/test file you're touching (`cargo nextest run -p <crate>` or `--test <file>`) for fast feedback, and lean on CI as the authoritative full-workspace gate rather than re-running everything locally before every push.
 
 ## Committing and pushing
 
@@ -98,6 +98,35 @@ fn main() -> std::process::ExitCode { engine_cli::cli::main(&mygame::game()) }
 ```
 
 In Rust (tests, tools), the same operations are methods on the `Game`. The seven take a request, as a tool call does, with the same defaults and checks: `game.run_op(RunRequest { scene: Some(..), ticks: Some(5), ..Default::default() })`, `test_op`, `inspect_op`, `replay_op`, `render_op`, `mix_op`, `import_op`, each giving a response whose `into_json()` is the CLI's and the tool's JSON. Below them are the building blocks, which take every argument and apply no defaults (0 ticks is a tick-0 dump, not `INVALID_TICKS`): `game.run_and_dump(..)`, `verify_determinism`, `render_scene`, `mix_scene`, `build_sim`, `play`. `engine_mcp::WeftServer::for_game(game)` is the MCP server. The engine-only free functions (`engine_cli::run_and_dump`, ...) are just `Game::engine()` versions of these. The stock `engine` binary has no MCP server built in, so `engine mcp` fails with `MCP_UNAVAILABLE`. Use `engine-mcp` there.
+
+## A game in its own repository
+
+A game needn't be in `games/`. In another repository it depends on weft's crates by git, all at one commit ([ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)). `tests/external-game` is a whole one, as small as it gets, and `tools/check-external-game.sh` checks it still builds. CI doesn't run that yet, so run it before pushing.
+
+```toml
+[dependencies]
+engine-cli = { git = "https://github.com/nicholasyoder/weft", rev = "<commit>" }
+engine-core = { git = "https://github.com/nicholasyoder/weft", rev = "<commit>" }
+# ... and engine-mcp, engine-scene, engine-render, engine-physics as it uses them
+
+[profile.dev.package."*"]      # a dependency's profiles aren't used, and physics and
+opt-level = 1                  # image decoding crawl without this
+```
+
+- **hecs is `engine_core::hecs`.** Don't depend on hecs: crates.io's is another crate, whose `World` isn't the engine's and which has no change stamps. For `glam` (and `rapier3d` or `wgpu`, if it needs them), ask for the version in weft's root `Cargo.toml`, for the same reason.
+- **Copy weft's `Cargo.lock`** beside the game's `Cargo.toml` to start with. Cargo drops what it doesn't need, and everything else is at the versions weft is tested with.
+- **Assets** are imported by the game's own binary, `cargo run -- import model.glb`, into the store `Game::with_assets_dir` names. The fetch tools (`tools/asset-fetch`) stay in a weft checkout: give them the game's manifest, `--assets-dir` and, as `--engine`, its binary.
+- **Gameplay in Rust** needs no paths. A Lua `Script.path` that's relative is looked for in the working directory, not beside the scene, so a game with scripts sets the public field `game.script_root = Some(..)` to its own directory (`env!("CARGO_MANIFEST_DIR")`). A package sets it itself.
+- **Working on both at once**: leave the game's dependencies as they are, and point them at a checkout in its `.cargo/config.toml`, uncommitted. List every weft crate the game's `Cargo.toml` names, or Cargo builds that one from git and its types don't match the rest's (what those crates use in turn comes from the checkout by itself):
+
+  ```toml
+  [patch."https://github.com/nicholasyoder/weft"]
+  engine-cli = { path = "../weft/crates/engine-cli" }
+  engine-core = { path = "../weft/crates/engine-core" }
+  # ... and so on, for each one the game names
+  ```
+
+  When the engine's change is pushed, move `rev` to it and take the patch out.
 
 ## Packaging a game (CLI-only)
 

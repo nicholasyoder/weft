@@ -124,6 +124,8 @@ games/
   alley/           second vertical slice: a back alley at dusk going into night, finished
   trail/           third vertical slice: a trail up a wooded hillside in daylight
   lake/            fifth vertical slice: a lake under a hillside, a stream and its waterfall
+tests/
+  external-game/   the smallest game outside the workspace, built as another repository would
 tools/
   asset-gen/       headless-Blender asset generation scripts (outside the Cargo workspace)
   asset-fetch/     manifest-driven CC0 fetch + import (Poly Haven, pinned URLs)

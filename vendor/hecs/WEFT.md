@@ -1,6 +1,6 @@
 # hecs 0.10.5, with change stamps
 
-This is [hecs](https://github.com/Ralith/hecs) 0.10.5 as published on crates.io (MIT or Apache-2.0, see `LICENSE-*`), patched into the workspace by `[patch.crates-io]` in the root `Cargo.toml`. It adds change stamps, so the renderer can skip what nothing wrote ([ADR-0077](../../docs/decisions/0077-change-stamps-in-the-ecs-and-a-sync-that-skips-what-nothing-wrote.md)). Every change is marked `weft:` in the source:
+This is [hecs](https://github.com/Ralith/hecs) 0.10.5 as published on crates.io (MIT or Apache-2.0, see `LICENSE-*`), used by path from the root `Cargo.toml`, so a game in another repository gets it too ([ADR-0118](../../docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)). It adds change stamps, so the renderer can skip what nothing wrote ([ADR-0077](../../docs/decisions/0077-change-stamps-in-the-ecs-and-a-sync-that-skips-what-nothing-wrote.md)). Every change is marked `weft:` in the source:
 
 - `fresh_change_stamp()`: a process-wide counter. Every stamp is one, so a later change has a greater stamp, and no two archetypes, in any worlds, share one.
 - `Archetype::structure_stamp()`: replaced when an entity is added, removed or moved (`allocate`, `remove`, `move_to`, `set_len`, `set_entity_id`, `merge`, `clear`).

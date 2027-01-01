@@ -6,3 +6,6 @@ __pycache__/
 /dist/
 /vendor/hecs/target/
 /vendor/hecs/Cargo.lock
+# Copied from weft's by tools/check-external-game.sh.
+/tests/external-game/Cargo.lock
+/tests/external-game/target/

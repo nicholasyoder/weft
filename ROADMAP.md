@@ -59,6 +59,16 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [x] **Hiker M4 blockers** (signed off 2027-01-01; phases 109–113): skinned levels of detail, a texture size cap at import, one side kept of a card modelled twice, screen-space ambient occlusion, block-compressed textures (BC7), the package checked. → ADR [0102](docs/decisions/0102-skinned-levels-of-detail.md)–[0106](docs/decisions/0106-textures-compressed-to-bc7-at-import.md)
 
+### A game in its own repository
+
+The next game, a first-person one of fighting robots on a small map, lives outside this repository. What it needs of the engine before its first slice:
+
+- [x] **Weft as a dependency** (phase 119): hecs by path instead of a patch only this workspace saw, and a game outside the workspace to check it with. → [ADR-0118](docs/decisions/0118-hecs-by-path-so-a-game-can-live-in-its-own-repository.md)
+- [ ] **The external game in CI**: a step of `.github/workflows/ci.yml` that runs `tools/check-external-game.sh`.
+- [ ] **Queries and pushes for combat.** Rays and sweeps filtered by collision group, past sensors and past more than one entity; what's within a radius, for a blast; an impulse, and a velocity to start with.
+- [ ] **Prefabs spawned at runtime**, by name and place, with their parts found by name and the same checks as at load, and everything they use in the package (`package` reads only the scene's first tick today).
+- [ ] **Triangle-mesh colliders** for a map's fixed geometry, from the store.
+
 ### Fluids
 
 Water, spray, blood and smoke, as layers that share a few pieces rather than one simulation. Four waves, in this order (agreed 2027-01-01), each useful without the next:
@@ -145,7 +155,7 @@ Later, each when a game asks for it:
 ## Scene format backlog
 
 - [ ] Runtime checks for what a component needs, beyond physics: the renderer, audio and controller skip a Rust-built entity missing part of its set (a `MeshRef` without a `Material`) without a word; scene files fail at load ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). The registry's `require` table, checked once per tick, would cover them all, once a game builds such entities at runtime.
-- [ ] Entity names usable from Rust: `SceneName` is private to engine-scene, so game code and tests can't look up an entity by its scene name. *campsite P8.* The renderer's errors name entities by id too (`RENDER_INVALID_LIGHT`, `RENDER_SHADOW_BUDGET_EXCEEDED`'s casters). *alley P30.*
+- [ ] An entity found by its scene name in one call from Rust: `engine_core::SceneName` is public, but game code and tests each write the query, and decide what two of one name mean, themselves. *campsite P8.*
 - [ ] Removing a prefab's component from one instance ([ADR-0035](docs/decisions/0035-load-time-prefabs.md)), or a nested prefab's part from one placement.
 - [ ] Overriding a component on every leaf of a multi-part prefab instance at once (an instance's `components` are rejected on a prefab with parts, so turning off `casts_shadow` for a whole building means one override per leaf). *alley P47.*
 - [ ] A repeat/array construct for kits (a row of windows, a gutter run), so a wall isn't one part per module placement, if a converted kit shows it's needed ([ADR-0056](docs/decisions/0056-nested-prefabs-and-library-includes.md)). The alley's converted walls didn't: with bay prefabs they're one line per bay, 134 in all (phase 54).
@@ -191,4 +201,4 @@ Not scheduled. Revisit only when the stated trigger happens.
 
 Places where the code doesn't do what its own docs, tests or design claim, or debt that's cheap now and expensive later. Fix these before building new things on top of them, and remove each item once it's fixed (`git log` is the record).
 
-None open.
+- [ ] **A fall's picture isn't the same every run on an NVIDIA GPU.** `engine-render`'s `a_fall_and_its_spray_are_the_same_every_run` fails on most runs on an RTX 5000 ("the picture differs": its measured water agrees), since phase 118. It passes on lavapipe, so CI doesn't see it.

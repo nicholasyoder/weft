@@ -148,11 +148,7 @@ impl<'a, T: Component> Query for &'a mut T {
 
 /// weft: the column, its row stamps, and the stamp to mark rows with.
 #[doc(hidden)]
-pub struct FetchWrite<T>(
-    NonNull<T>,
-    NonNull<core::sync::atomic::AtomicU64>,
-    u64,
-);
+pub struct FetchWrite<T>(NonNull<T>, NonNull<core::sync::atomic::AtomicU64>, u64);
 
 unsafe impl<T: Component> Fetch for FetchWrite<T> {
     type State = usize;

@@ -1,0 +1,27 @@
+# A game in its own repository, as small as one can be (ADR-0118). It's excluded
+# from weft's workspace, so Cargo gives it what it would give any other
+# repository: none of the root manifest's `[patch]`, profiles or lockfile.
+# `tools/check-external-game.sh` builds and tests it.
+[package]
+name = "external-game"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# No hecs here: a game uses `engine_core::hecs`, the one the engine was built
+# with. In another repository each of these is
+# `{ git = "https://github.com/nicholasyoder/weft", rev = "<commit>" }`.
+[dependencies]
+engine-cli = { path = "../../crates/engine-cli" }
+engine-core = { path = "../../crates/engine-core" }
+engine-mcp = { path = "../../crates/engine-mcp" }
+engine-render = { path = "../../crates/engine-render" }
+engine-scene = { path = "../../crates/engine-scene" }
+serde = { version = "1", features = ["derive"] }
+
+# Weft's own, which a dependency's profiles don't bring along.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1

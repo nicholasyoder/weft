@@ -1,0 +1,19 @@
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.0, 4.0] }
+components.Camera = { target = [0.0, 0.5, 0.0] }
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.4, -1.0, -0.6], color = [1.0, 1.0, 1.0], intensity = 2.0 }
+
+[[entity]]
+name = "riser"
+components.Transform = {}
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.3, 0.8] }
+components.Riser = { speed = 1.0, glow_above = 0.5 }
+
+[[system]]
+name = "rise"
