@@ -1056,4 +1056,29 @@ mod tests {
             ["PHYSICS_INVALID_QUERY"; 7]
         );
     }
+
+    #[test]
+    fn queries_find_a_body_where_its_last_step_took_it() {
+        let (mut sim, [door]) = bodies([(ball(0.5, 1, u32::MAX, false), Vec3::ZERO)]);
+        // 30 m in one tick, then 1 m in one tick: a leap and a run.
+        for x in [30.0, 31.0, 32.0] {
+            sim.world.get::<&mut Transform>(door).unwrap().position.x = x;
+            sim.step().unwrap();
+            let state = sim.resources.get::<PhysicsState>().unwrap();
+            let all = QueryFilter::new();
+            let sphere = CastShape::Sphere { radius: 0.1 };
+            let q = glam::Quat::IDENTITY;
+            let (here, above) = (Vec3::X * x, Vec3::new(x, 5.0, 0.0));
+            let found = state.overlap_shape(sphere, here, q, &all).unwrap();
+            assert_eq!(found.len(), 1, "at {x}");
+            assert!(state
+                .cast_ray_filtered(above, Vec3::NEG_Y, 9.0, &all)
+                .unwrap()
+                .is_some());
+            assert!(state
+                .cast_shape_filtered(sphere, above, q, Vec3::NEG_Y, 9.0, &all)
+                .unwrap()
+                .is_some());
+        }
+    }
 }

@@ -1,0 +1,32 @@
+# Bodies that start moving (ADR-0119): a grenade thrown along +X, and a
+# crate a script kicks upward at tick 30 by giving it an InitialVelocity.
+# The script also looks down through a trigger zone at the crate under it.
+
+[[entity]]
+name = "floor"
+components.Transform = {}
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "half_space" } }
+
+[[entity]]
+name = "grenade"
+components.Transform = { position = [0.0, 1.5, 0.0] }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "sphere", radius = 0.05 }, restitution = 0.4 }
+components.InitialVelocity = { linear = [12.0, 3.0, 0.0], angular = [0.0, 0.0, -20.0] }
+
+[[entity]]
+name = "zone"
+components.Transform = { position = [0.0, 3.0, 5.0] }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [1.0, 0.5, 1.0] }, sensor = true }
+
+[[entity]]
+name = "crate"
+components.Transform = { position = [0.0, 0.5, 5.0] }
+components.RigidBody = { body_type = "dynamic" }
+components.Collider = { shape = { kind = "box", half_extents = [0.5, 0.5, 0.5] } }
+components.Script = { path = "tests/fixtures/scripts/kick_up.lua", function = "on_tick" }
+
+[[system]]
+name = "physics"
