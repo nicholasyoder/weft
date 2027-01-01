@@ -11,6 +11,7 @@ mod post;
 mod probes;
 mod queue;
 mod resources;
+mod see_through;
 mod shadows;
 mod sky;
 #[cfg(test)]
@@ -137,6 +138,11 @@ pub struct RenderContext {
     terrain: TerrainGpu,
     sky: SkyResources,
     particles: ParticleResources,
+    /// What's drawn over the opaque scene (ADR-0107).
+    see_through: see_through::SeeThrough,
+    /// What its meshes add to `stats.main`, kept apart since the GPU's
+    /// counts replace those.
+    see_through_stats: crate::batch::PassStats,
     post: PostResources,
     ui: UiResources,
     core: GraphicsCore,
@@ -196,6 +202,8 @@ impl RenderContext {
             probes,
             sky,
             particles,
+            see_through: see_through::SeeThrough::default(),
+            see_through_stats: crate::batch::PassStats::default(),
             core,
         })
     }
@@ -332,6 +340,7 @@ impl RenderContext {
             return Ok(());
         };
         self.stats.main = culled.main;
+        self.stats.main.add(&self.see_through_stats);
         self.stats.shadow = culled.shadow;
         self.shadows.passes_drawn = culled.shadow_drawn.iter().filter(|&&d| d).count() as u32;
         if let Some(gpu) = gpu {

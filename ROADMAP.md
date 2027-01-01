@@ -59,6 +59,16 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 
 - [x] **Hiker M4 blockers** (signed off 2027-01-01; phases 109–113): skinned levels of detail, a texture size cap at import, one side kept of a card modelled twice, screen-space ambient occlusion, block-compressed textures (BC7), the package checked. → ADR [0102](docs/decisions/0102-skinned-levels-of-detail.md)–[0106](docs/decisions/0106-textures-compressed-to-bc7-at-import.md)
 
+### Fluids
+
+Water, spray, blood and smoke, as layers that share a few pieces rather than one simulation. Four waves, in this order (agreed 2027-01-01), each useful without the next:
+
+- [x] **Wave 1: see-through rendering** (phase 114): sorted blending after ambient occlusion, copies of the scene's depth and color, refraction, absorption, blended, soft and lit particles. Shown on the alley's windows and the campsite's smoke; to judge in play. → ADR [0107](docs/decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md), [0108](docs/decisions/0108-blended-soft-and-lit-particles.md)
+- [ ] **Wave 2: spatter and wetness.** Lights and decals binned in one compute pass (clustered light culling, below, with it), wet materials, one-shot particle bursts, droplets traced to where they land, a fluid's look as data, and Lua calls to trigger them. Shown on the sandbox: a burst on a wall and floor, as blood and as water.
+- [ ] **Wave 3: a lake.** A water surface with waves that physics and rendering agree on, reflections of what's on screen, shore foam, volumes with buoyancy and drag, ripples from wading, the view from under water. A new slice: walk into a lake, float a crate. No swimming animations.
+- [ ] **Wave 4: a stream and a waterfall.** Flow maps, a falling sheet, mist, foam, ribbons, sound. The same slice, continued uphill.
+- [ ] *Optional, later:* particle fluid on the GPU with a screen-space surface, if a game needs pouring seen close up.
+
 ### Not blocking a game milestone
 
 - [x] **Game-registry-aware CLI/MCP** (phase 25). → [ADR-0029](docs/decisions/0029-game-registry-aware-cli-mcp.md)
@@ -69,7 +79,8 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 → [docs/design/rendering.md](docs/design/rendering.md)
 
 - [ ] Sphere point lights: a source `radius` on point lights, so a light a few centimetres from a surface (a fire's light among its logs and stones) softens instead of hitting inverse-square's near-field spike. *campsite P34.* With it, shadows whose penumbra follows the source's size (PCSS), so a lantern's frame can cast again without throwing hard wedges across the street (*alley P28*; [ADR-0051](docs/decisions/0051-shadows-from-spot-and-point-lights.md)).
-- [ ] Sorted alpha blending (glass, smoke). `"blend"` materials draw as an opaque stand-in, blended over black, today ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
+- [x] Sorted alpha blending (glass, smoke), with refraction and absorption (phase 114). → [ADR-0107](docs/decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md)
+- [ ] Frosted glass: roughness that blurs what's seen through a surface, from a mip chain of the scene's copy ([ADR-0107](docs/decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md)). With it, `KHR_materials_transmission`, `_volume` and `_ior` on import.
 - [ ] Light through thin cards (hair, leaves): a material option that lights a double-sided card's underside like its top, or lets some of the far side's light through, with ambient occlusion weakened on it. Today an underside is lit as a solid sheet's, which is right by glTF and too dark for hair, and occlusion takes it to black. Tried on the hiker in a scratch build: undersides at 8.5 of 255 went to 57 (the scalp beside them is 95), but the cards' edges still showed, so that hair is hidden instead. Worth doing with better cards, or for foliage. *hiker P8.*
 - [ ] Hair shading: a highlight along the strands. The hiker's dark bands were the mesh's ([ADR-0104](docs/decisions/0104-one-side-of-a-card-modelled-twice.md)), not this. Cutouts already have alpha-to-coverage ([ADR-0048](docs/decisions/0048-alpha-modes-cutout-and-a-blend-stand-in.md)).
 - [x] Screen-space ambient occlusion (GTAO), multiplied with material occlusion maps (phase 112). → [ADR-0105](docs/decisions/0105-screen-space-ambient-occlusion.md). Off unless a scene asks; *campsite P15* and *alley P1* can now have it.
@@ -80,7 +91,8 @@ Done so far (details in each ADR and [history](docs/history/README.md)):
 - [ ] Screen-space reflections (reflection probes done as local light probes, [ADR-0054](docs/decisions/0054-local-light-probes.md)).
 - [ ] Light probes that keep up with moving lights: a sun moving every tick or a flickering lamp recaptures every probe each frame it changes (~0.2 s on the alley). Time-sliced recapture (a probe or a face a frame), GPU prefiltering, or a relit layer per directional light, like the sky's. *alley P32.* → [ADR-0054](docs/decisions/0054-local-light-probes.md)
 - [ ] An option to draw `ground_albedo`'s ground below the horizon in the visible sky, not only in the lighting ([ADR-0045](docs/decisions/0045-ground-occluded-lower-hemisphere.md)), for pure skies seen past a scene's edge. *alley P9.*
-- [ ] Particles beyond additive emitters ([ADR-0039](docs/decisions/0039-additive-particles-as-a-function-of-age.md)): sorted alpha-blended smoke, lit particles, soft-particle depth fade, world interaction (collisions, wind), GPU evaluation for large counts.
+- [x] Blended, soft and lit particles (phase 114). → [ADR-0108](docs/decisions/0108-blended-soft-and-lit-particles.md)
+- [ ] Particles that interact with the world (collisions, wind), and evaluated on the GPU for large counts.
 - [ ] Cables: a thin tube (or camera-facing ribbon) along a sagging curve between two points, for overhead wires, hanging cables and ropes, so they're round close up and follow their anchors when one moves. The alley's line is 70 stretched cubes written by a script today. *alley P44.*
 - [ ] Decals.
 - [ ] Volumetric fog / light shafts.

@@ -81,6 +81,11 @@ pub(crate) struct MaterialUniform {
     /// The detail's two frequencies, `1 / detail_reach` and the pivot (0
     /// the stem, 1 each piece's base).
     pub sway_detail: [f32; 4],
+    /// `[transmission, ior, refraction, thickness]` of a see-through
+    /// material (ADR-0107), zero for any other.
+    pub see_through: [f32; 4],
+    /// What a metre of it absorbs: rgb of Beer-Lambert's coefficient.
+    pub absorption: [f32; 4],
 }
 
 pub(crate) const MATERIAL_WORDS: usize = std::mem::size_of::<MaterialUniform>() / 4;
@@ -379,6 +384,18 @@ pub(crate) struct ViewCount {
 }
 
 impl PassStats {
+    /// Adds what else a view drew (the see-through pass's meshes, ADR-0107).
+    pub(crate) fn add(&mut self, other: &PassStats) {
+        self.views += other.views;
+        self.draws += other.draws;
+        self.instances += other.instances;
+        self.culled += other.culled;
+        for (sum, n) in self.levels.iter_mut().zip(other.levels) {
+            *sum += n;
+        }
+        self.faded += other.faded;
+    }
+
     /// Adds a view of `candidates` entities, its `batches`, and what they
     /// drew (`count`).
     pub(crate) fn add_view(&mut self, batches: &[Batch], candidates: u32, count: ViewCount) {

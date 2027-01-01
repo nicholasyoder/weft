@@ -147,7 +147,7 @@ const OPEN: [Vec3; 3] = [
 #[test]
 fn creases_darken_and_open_surfaces_and_the_sky_dont() {
     for msaa in [1, 4] {
-        for alpha_mode in [AlphaMode::Opaque, AlphaMode::Mask, AlphaMode::Blend] {
+        for alpha_mode in [AlphaMode::Opaque, AlphaMode::Mask] {
             let world = cube_on_a_floor(0.0, msaa, alpha_mode);
             let off = render(&world, even_sky(0.8, AmbientOcclusion::OFF));
             for quality in [
@@ -171,6 +171,39 @@ fn creases_darken_and_open_surfaces_and_the_sky_dont() {
                 }
                 assert_eq!(off.get_pixel(80, 2), ao.get_pixel(80, 2), "{case}: the sky");
             }
+        }
+    }
+}
+
+/// A see-through surface (ADR-0107) is drawn over the darkened scene: it
+/// isn't darkened itself, and the crease behind it still is.
+#[test]
+fn a_see_through_surface_is_drawn_over_the_darkened_scene() {
+    for msaa in [1, 4] {
+        let blended = cube_on_a_floor(0.0, msaa, AlphaMode::Blend);
+        let off = render(&blended, even_sky(0.8, AmbientOcclusion::OFF));
+        assert!(off == render(&blended, even_sky(0.8, on(1.0))), "{msaa}x");
+
+        // A black pane half covering the whole view leaves half of it.
+        let mut world = cube_on_a_floor(0.0, msaa, AlphaMode::Opaque);
+        let bare = render(&world, even_sky(0.8, on(1.0)));
+        let pane = Material {
+            color: [0.0; 3],
+            alpha: 0.5,
+            ior: 1.0,
+            ..matte(AlphaMode::Blend)
+        };
+        let ahead = (TARGET - EYE).normalize();
+        world.spawn(block(EYE + ahead, Vec3::new(4.0, 4.0, 0.01), pane));
+        let through = render(&world, even_sky(0.8, on(1.0)));
+        let linear = |v: i32| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4);
+        for p in CREASE {
+            let (bare, through) = (linear(at(&bare, p)), linear(at(&through, p)));
+            // Plus the little a rough surface reflects at a slant.
+            assert!(
+                (bare * 0.5 - 0.01..bare * 0.5 + 0.03).contains(&through),
+                "{msaa}x {p}: {bare} -> {through}"
+            );
         }
     }
 }

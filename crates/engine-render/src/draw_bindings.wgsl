@@ -60,6 +60,11 @@ struct Material {
     // xy: the detail's two frequencies, in hertz; z: 1 / detail_reach;
     // w: 1 when each piece hangs on its own base, 0 on the stem.
     sway_detail: vec4<f32>,
+    // A see-through material's (ADR-0107), zero for any other, read only
+    // by the see-through pass: [transmission, ior, refraction, thickness].
+    see_through: vec4<f32>,
+    // rgb: what a metre of it absorbs (Beer-Lambert's coefficient).
+    absorption: vec4<f32>,
 };
 
 @group(0) @binding(0)

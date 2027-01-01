@@ -604,7 +604,7 @@ def gltf_pieces(asset):
 def write_patch(asset, layout, name):
     """Writes `layout`, a list of (piece, x, z, yaw, scale), as one glTF
     mesh of one primitive with the asset's material, cut out at 0.5 (the
-    engine draws blend as an opaque stand-in, ADR-0048), its textures
+    engine drew blend opaque when this was made, ADR-0048), its textures
     referenced where the fetch put them. Returns its path."""
     g, src, pieces = gltf_pieces(asset)
     P, N, U, I = [], [], [], []

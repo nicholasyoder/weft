@@ -101,6 +101,9 @@ pub(crate) struct Drawable {
     pub alpha_mode: AlphaMode,
     pub alpha: f32,
     pub alpha_cutoff: f32,
+    /// What a see-through material lets through (ADR-0107), all zero for
+    /// any other, validated by `see_through_words`.
+    pub see_through: [[f32; 4]; 2],
     /// A content hash into the `SkinData` asset store, plus the same
     /// entity's `JointPalette` matrices (if any) — both must be present to
     /// actually draw skinned; see `draw()`'s `use_skinned` check for why a
@@ -460,6 +463,7 @@ fn impostor_drawable(
         alpha_mode: AlphaMode::Mask,
         alpha: 1.0,
         alpha_cutoff: 0.5,
+        see_through: [[0.0; 4]; 2],
         skin: None,
         joint_matrices: None,
         tangent: None,
@@ -516,7 +520,30 @@ impl Drawable {
             sway_up: sway[2],
             sway_bend: sway[3],
             sway_detail: sway[4],
+            see_through: self.see_through[0],
+            absorption: self.see_through[1],
         }
+    }
+
+    /// Whether it's drawn in the see-through pass (ADR-0107) and not in the
+    /// main one: a visible `"blend"` mesh. Terrain has no alpha, and an
+    /// impostor is drawn as it was baked, opaque.
+    pub fn is_see_through(&self) -> bool {
+        self.visible
+            && self.alpha_mode == AlphaMode::Blend
+            && self.impostor.is_none()
+            && self.terrain.is_none()
+    }
+
+    /// The share of its body that shows what's behind it.
+    pub fn transmission(&self) -> f32 {
+        self.see_through[0][0]
+    }
+
+    /// Metres of it light crosses; 0 for a body that ends at the opaque
+    /// surface behind it.
+    pub fn thickness(&self) -> f32 {
+        self.see_through[0][3]
     }
 
     /// Whether the scene's wind bends it this frame (ADR-0082).
@@ -982,6 +1009,12 @@ fn same_material(a: &Material, b: &Material) -> bool {
         alpha,
         alpha_cutoff,
         double_sided,
+        transmission,
+        ior,
+        refraction,
+        thickness,
+        absorption_color,
+        absorption_distance,
     } = a;
     bits(*color) == bits(b.color)
         && *texture == b.texture
@@ -999,6 +1032,20 @@ fn same_material(a: &Material, b: &Material) -> bool {
             == bits([b.occlusion_strength, b.alpha, b.alpha_cutoff])
         && *alpha_mode == b.alpha_mode
         && *double_sided == b.double_sided
+        && bits([
+            *transmission,
+            *ior,
+            *refraction,
+            *thickness,
+            *absorption_distance,
+        ]) == bits([
+            b.transmission,
+            b.ior,
+            b.refraction,
+            b.thickness,
+            b.absorption_distance,
+        ])
+        && bits(*absorption_color) == bits(b.absorption_color)
 }
 
 /// Builds an entity's drawables from its components, validating them:
@@ -1503,8 +1550,10 @@ pub(crate) struct FrameTables {
     /// The frame's group 0 before any view: models and materials.
     pub template: FrameDraws,
     pub main_keys: Vec<DrawKey>,
-    /// `None` for a hidden drawable (ADR-0060).
+    /// `None` for a hidden drawable (ADR-0060), or a see-through one.
     pub main_class: Vec<Option<u32>>,
+    /// The see-through pass's drawables (ADR-0107), in order.
+    pub see_through: Vec<u32>,
     /// A level of detail's class while it crossfades (ADR-0068): the same
     /// draw through its pipeline's dithered variant. `None` for a drawable
     /// without levels, or a hidden one.

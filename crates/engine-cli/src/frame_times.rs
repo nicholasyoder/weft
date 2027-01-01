@@ -131,6 +131,9 @@ impl FrameTimeLog {
             if let Some(ao) = g.ambient_occlusion {
                 line += &format!(", ambient occlusion {ao:.2}");
             }
+            if let Some(see_through) = g.see_through {
+                line += &format!(", see-through {see_through:.2}");
+            }
             if let Some(bloom) = g.bloom {
                 line += &format!(", bloom {bloom:.2}");
             }

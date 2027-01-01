@@ -1,7 +1,7 @@
 //! Alpha modes (ADR-0048), proven through the real scene text format →
 //! `engine import` → `engine render`/`inspect` path: a cutout's holes show
-//! what's behind them and let light through in the shadow map, the blend
-//! stand-in draws a surface over black, glTF's alpha fields land in the
+//! what's behind them and let light through in the shadow map, a blended
+//! surface is drawn over what's behind it (ADR-0107), glTF's alpha fields land in the
 //! import fragment, and bad values fail loudly with stable codes.
 
 use std::path::{Path, PathBuf};
@@ -194,30 +194,35 @@ fn a_cutout_casts_the_shadow_of_its_opaque_texels_only() {
     half_of_the_card_is_cut_out("shadow");
 }
 
-/// The blend stand-in draws the surface over black: at alpha 0 the card is
-/// a black silhouette (it still hides the ground, and still shadows it),
-/// darker the lower its alpha.
+/// A blended card is drawn over what's behind it (ADR-0107): at alpha 0
+/// the ground shows as if it weren't there, at 1 it's the opaque card, and
+/// in between both show.
 #[test]
-fn a_blend_card_is_drawn_over_black() {
+fn a_blend_card_is_drawn_over_the_ground() {
     let dir = scratch_dir();
     let assets = dir.join("assets");
-    let render_card = |name: &str, card: &str| {
+    let render_card = |name: &str, card: Option<&str>| {
         render(
-            &write_card_scene(&dir, name, "card", Some(card)),
+            &write_card_scene(&dir, name, "card", card),
             &dir,
             &assets,
             1,
         )
         .unwrap()
     };
-    let center = |image: &image::RgbaImage| image.get_pixel(SIZE / 2, SIZE / 2).0;
-    let opaque = center(&render_card("opaque", "alpha = 0.0"));
-    let half = center(&render_card("half", "alpha = 0.5\nalpha_mode = \"blend\""));
-    let clear = center(&render_card("clear", "alpha = 0.0\nalpha_mode = \"blend\""));
-    assert_eq!(clear[..3], [0, 0, 0], "alpha 0 is black");
+    let none = render_card("none", None);
+    let center = |image: &image::RgbaImage| i32::from(image.get_pixel(SIZE / 2, SIZE / 2).0[0]);
+    let blend = |name: &str, alpha: f32| {
+        let material = format!("alpha = {alpha:?}\nalpha_mode = \"blend\"");
+        render_card(name, Some(&material))
+    };
+    assert!(differing(&none, &blend("clear", 0.0)).is_empty());
+    let (ground, half) = (center(&none), center(&blend("half", 0.5)));
+    let opaque = center(&render_card("opaque", Some("")));
+    assert!((center(&blend("full", 1.0)) - opaque).abs() <= 1);
     assert!(
-        half[0] > 10 && half[0] + 10 < opaque[0],
-        "half alpha lands between black and opaque: {half:?} vs {opaque:?}"
+        ground + 10 < half && half + 10 < opaque,
+        "ground {ground}, half {half}, opaque {opaque}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -335,6 +340,23 @@ fn bad_alpha_values_fail_loudly_with_stable_codes() {
         (
             "cutoff_opaque",
             "alpha_cutoff = 2.0",
+            "RENDER_INVALID_MATERIAL",
+        ),
+        // What a see-through material lets through (ADR-0107), and the
+        // same on one that isn't.
+        (
+            "ior_below_one",
+            "alpha_mode = \"blend\"\nior = 0.5",
+            "RENDER_INVALID_MATERIAL",
+        ),
+        (
+            "absorption_above_white",
+            "alpha_mode = \"blend\"\nabsorption_color = [1.0, 2.0, 1.0]",
+            "RENDER_INVALID_MATERIAL",
+        ),
+        (
+            "opaque_transmission",
+            "transmission = 0.5",
             "RENDER_INVALID_MATERIAL",
         ),
     ];

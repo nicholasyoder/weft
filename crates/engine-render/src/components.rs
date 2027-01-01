@@ -380,11 +380,13 @@ fn default_in_light_probes() -> bool {
 /// alpha is the base color texture's alpha times `alpha`. `"opaque"` (the
 /// default) ignores it, as glTF says. `"mask"` is a cutout: the surface is
 /// there where alpha is at least `alpha_cutoff` and absent elsewhere, in
-/// the shadow map too, with edges antialiased by MSAA. `"blend"` is drawn
-/// opaque, as the surface would look blended over black (its whole shaded
-/// color, reflections and emission included, times alpha), since the
-/// engine has no sorted blending yet: glass reads as dark glass rather
-/// than as a pale sheet. It casts shadows like an opaque surface.
+/// the shadow map too, with edges antialiased by MSAA. `"blend"` is
+/// see-through (ADR-0107): drawn back to front over the finished opaque
+/// scene, its whole shaded color, reflections and emission included,
+/// times alpha, over what's behind it times one minus alpha. It casts
+/// shadows like an opaque surface, and ambient occlusion doesn't darken
+/// it. Light probes capture it over black, and not at all with a
+/// `transmission`.
 /// `alpha` and `alpha_cutoff` must be finite and in `[0, 1]`, or
 /// rendering fails with `RenderError::InvalidMaterial`; an unknown mode is
 /// a `SCENE_COMPONENT_ERROR` at load.
@@ -444,6 +446,39 @@ pub struct Material {
     pub alpha_cutoff: f32,
     #[serde(default)]
     pub double_sided: bool,
+    /// How much of the surface is clear (ADR-0107): the share of its body
+    /// that shows the refracted scene behind it instead of its own diffuse
+    /// color. `"blend"` only, like every field below it.
+    #[serde(default, skip_serializing_if = "is_default_transmission")]
+    pub transmission: f32,
+    /// Its index of refraction: what a `"blend"` surface reflects (4% face
+    /// on at 1.5, glass; 2% at 1.33, water) and how far `transmission`
+    /// bends the view.
+    #[serde(default = "default_ior", skip_serializing_if = "is_default_ior")]
+    pub ior: f32,
+    /// How far what's seen through it is bent: 1 as `ior` says, 0 not.
+    #[serde(
+        default = "default_refraction",
+        skip_serializing_if = "is_default_refraction"
+    )]
+    pub refraction: f32,
+    /// Metres of it light crosses: a pane, or a solid's depth. 0, the
+    /// default, is a body without a far side of its own (water): it ends
+    /// at the opaque surface behind it.
+    #[serde(default, skip_serializing_if = "is_default_thickness")]
+    pub thickness: f32,
+    /// What's left of white light after `absorption_distance` metres of it
+    /// (Beer-Lambert). White, the default, absorbs nothing.
+    #[serde(
+        default = "default_absorption_color",
+        skip_serializing_if = "is_default_absorption_color"
+    )]
+    pub absorption_color: [f32; 3],
+    #[serde(
+        default = "default_absorption_distance",
+        skip_serializing_if = "is_default_absorption_distance"
+    )]
+    pub absorption_distance: f32,
 }
 
 /// How a `Material` uses its alpha (ADR-0048): glTF's `alphaMode`, written
@@ -456,8 +491,8 @@ pub enum AlphaMode {
     Opaque,
     /// A cutout at `Material.alpha_cutoff`.
     Mask,
-    /// Translucent. Drawn as an opaque stand-in, blended over black, until
-    /// the engine sorts and blends transparent surfaces.
+    /// See-through (ADR-0107): drawn back to front over the finished opaque
+    /// scene, writing no depth.
     Blend,
 }
 
@@ -485,8 +520,56 @@ impl Default for Material {
             alpha: default_alpha(),
             alpha_cutoff: default_alpha_cutoff(),
             double_sided: false,
+            transmission: 0.0,
+            ior: default_ior(),
+            refraction: default_refraction(),
+            thickness: 0.0,
+            absorption_color: default_absorption_color(),
+            absorption_distance: default_absorption_distance(),
         }
     }
+}
+
+fn default_ior() -> f32 {
+    1.5
+}
+
+fn default_refraction() -> f32 {
+    1.0
+}
+
+fn default_absorption_color() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_absorption_distance() -> f32 {
+    1.0
+}
+
+// Left out of a dump at their defaults, so a scene without see-through
+// materials dumps as it did before they existed.
+fn is_default_transmission(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_default_ior(v: &f32) -> bool {
+    *v == default_ior()
+}
+
+fn is_default_refraction(v: &f32) -> bool {
+    *v == default_refraction()
+}
+
+fn is_default_thickness(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_default_absorption_color(v: &[f32; 3]) -> bool {
+    *v == default_absorption_color()
+}
+
+fn is_default_absorption_distance(v: &f32) -> bool {
+    *v == default_absorption_distance()
 }
 
 fn default_alpha() -> f32 {

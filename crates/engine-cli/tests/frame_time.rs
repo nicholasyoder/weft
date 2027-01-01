@@ -121,6 +121,7 @@ fn stats_carry_the_frames_cpu_and_gpu_times() {
                     "frame",
                     "main",
                     "main_sections",
+                    "see_through",
                     "shadow",
                     "shadow_views",
                     "tonemap",
@@ -135,8 +136,8 @@ fn stats_carry_the_frames_cpu_and_gpu_times() {
             );
             assert!(views.iter().all(Value::is_f64), "{gpu}");
             assert!(gpu["frame"].as_f64().unwrap() >= gpu["main"].as_f64().unwrap());
-            // No ambient occlusion, bloom or text.
-            for off in ["ambient_occlusion", "bloom", "ui"] {
+            // No ambient occlusion, bloom, text or anything see-through.
+            for off in ["ambient_occlusion", "bloom", "see_through", "ui"] {
                 assert!(gpu[off].is_null(), "{gpu}");
             }
             assert_eq!(gpu["main_sections"].is_object(), source == "sections");

@@ -53,6 +53,8 @@ const OCCLUSION_GOLDEN: &str = "tests/fixtures/scenes/render_occlusion.golden.pn
 const OCCLUSION_ASSETS_DIR: &str = "tests/fixtures/assets";
 const ALPHA_SCENE: &str = "tests/fixtures/scenes/render_alpha.toml";
 const ALPHA_GOLDEN: &str = "tests/fixtures/scenes/render_alpha.golden.png";
+const SEE_THROUGH_SCENE: &str = "tests/fixtures/scenes/render_see_through.toml";
+const SEE_THROUGH_GOLDEN: &str = "tests/fixtures/scenes/render_see_through.golden.png";
 const TWO_SIDED_SCENE: &str = "tests/fixtures/scenes/render_two_sided.toml";
 const TWO_SIDED_GOLDEN: &str = "tests/fixtures/scenes/render_two_sided.golden.png";
 const SPOT_LIGHT_SCENE: &str = "tests/fixtures/scenes/render_spot_light.toml";
@@ -770,15 +772,8 @@ fn render_of_occlusion_maps_matches_golden_image_within_tolerance() {
     );
 }
 
-/// The ground-occluded lower hemisphere (ADR-0045): a sky map with no
-/// ground in it, a brown `ground_albedo` standing in below the horizon,
-/// and the camera on the objects' shadowed sides. The rough sphere's
-/// underside and the cube's shadowed face are lit warm by the sunlit
-/// ground instead of blue by the mirrored sky, and the mirror sphere
-/// reflects the ground below its equator. Every pre-existing golden renders
-/// byte-identically with this change (none sets a ground).
 /// ADR-0048: a cutout grille with its holes and their shadow, and the
-/// blend stand-in's dark glass beside the same glass drawn opaque.
+/// box seen through a blended pane (ADR-0107) beside the same pane opaque.
 #[test]
 fn render_of_alpha_modes_matches_golden_image_within_tolerance() {
     let out = scratch_png();
@@ -809,6 +804,46 @@ fn render_of_alpha_modes_matches_golden_image_within_tolerance() {
     std::fs::remove_file(&out).ok();
 }
 
+/// ADR-0107 and ADR-0108: panes of three indices over bars, glass balls, a
+/// pool over steps, sheets one behind the other, and smoke, soft and lit
+/// beside unlit and cut off.
+#[test]
+fn render_of_see_through_things_matches_golden_image_within_tolerance() {
+    let out = scratch_png();
+    Command::cargo_bin("engine")
+        .unwrap()
+        .env_remove("DISPLAY")
+        .args([
+            "render",
+            SEE_THROUGH_SCENE,
+            "--to",
+            out.to_str().unwrap(),
+            "--assets-dir",
+            IMPORTED_ASSETS_DIR,
+            "--width",
+            "320",
+            "--height",
+            "180",
+        ])
+        .assert()
+        .success();
+
+    let fresh = image::open(&out).unwrap().into_rgba8();
+    let golden = image::open(SEE_THROUGH_GOLDEN).unwrap().into_rgba8();
+    assert!(
+        images_match_within_tolerance(&fresh, &golden),
+        "rendered see-through image drifted from the golden reference"
+    );
+    std::fs::remove_file(&out).ok();
+}
+
+/// The ground-occluded lower hemisphere (ADR-0045): a sky map with no
+/// ground in it, a brown `ground_albedo` standing in below the horizon,
+/// and the camera on the objects' shadowed sides. The rough sphere's
+/// underside and the cube's shadowed face are lit warm by the sunlit
+/// ground instead of blue by the mirrored sky, and the mirror sphere
+/// reflects the ground below its equator. Every pre-existing golden renders
+/// byte-identically with this change (none sets a ground).
 #[test]
 fn render_of_a_ground_occluded_environment_matches_golden_image_within_tolerance() {
     let out = scratch_png();

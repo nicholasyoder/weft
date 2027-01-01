@@ -149,3 +149,4 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 111 — Hair cards modelled twice — done (2026-12-31)](phases-97-116.md#phase-111--hair-cards-modelled-twice--done-2026-12-31)
 - [Phase 112 — Ambient occlusion — done (2026-12-31)](phases-97-116.md#phase-112--ambient-occlusion--done-2026-12-31)
 - [Phase 113 — Textures compressed to BC7 — done (2026-12-31)](phases-97-116.md#phase-113--textures-compressed-to-bc7--done-2026-12-31)
+- [Phase 114 — See-through rendering (Fluids Wave 1) — done; to judge in play (2027-01-01)](phases-97-116.md#phase-114--see-through-rendering-fluids-wave-1--done-to-judge-in-play-2027-01-01)

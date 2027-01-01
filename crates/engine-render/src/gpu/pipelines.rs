@@ -16,7 +16,7 @@ use crate::terrain::TerrainGpu;
 /// sample count — a pipeline's sample count must match its attachments'.
 #[derive(Clone)]
 pub(super) struct MainPipelines {
-    /// The mesh pipelines (`MeshPipelineKey`). The six one-sided, unfaded
+    /// The mesh pipelines (`MeshPipelineKey`). The four one-sided, unfaded
     /// ones are built with the rest; double-sided (ADR-0049) and
     /// crossfading (ADR-0068) ones on first use, since most scenes have
     /// neither.
@@ -68,7 +68,8 @@ impl MainPipelines {
 /// vertex layout and joint bind group (`skinned_shader.wgsl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MeshPipelineKey {
-    /// Each alpha mode has its own fragment entry point (ADR-0048).
+    /// Each alpha mode has its own fragment entry point (ADR-0048);
+    /// `Blend` has none here, drawn by the see-through pass (ADR-0107).
     alpha_mode: AlphaMode,
     skinned: bool,
     /// A double-sided material's (ADR-0049): no culling.
@@ -101,6 +102,9 @@ impl PipelineNeeds {
     }
 
     fn add(&mut self, drawable: &Drawable, wind: bool) {
+        if drawable.is_see_through() {
+            return;
+        }
         let sway = drawable.sways(wind);
         let mut mesh = |key| {
             if !self.meshes.contains(&key) {
@@ -161,20 +165,17 @@ impl MeshPipelineKey {
             // A crossfade keeps its fade's samples in the main pass too:
             // its two levels' surfaces can meet at one depth.
             (AlphaMode::Mask, true) => Some(("fs_prepass_mask_faded", "fs_main_faded")),
-            (AlphaMode::Opaque, true) => Some(("fs_prepass_faded", "fs_main_faded")),
-            (AlphaMode::Blend, true) => Some(("fs_prepass_faded", "fs_main_blend_faded")),
+            (_, true) => Some(("fs_prepass_faded", "fs_main_faded")),
             (_, false) => None,
         }
     }
 
     fn fragment_entry_point(self) -> &'static str {
         match (self.alpha_mode, self.faded) {
-            (AlphaMode::Opaque, false) => "fs_main",
             (AlphaMode::Mask, false) => "fs_main_mask",
-            (AlphaMode::Blend, false) => "fs_main_blend",
-            (AlphaMode::Opaque, true) => "fs_main_faded",
             (AlphaMode::Mask, true) => "fs_main_mask_faded",
-            (AlphaMode::Blend, true) => "fs_main_blend_faded",
+            (_, false) => "fs_main",
+            (_, true) => "fs_main_faded",
         }
     }
 
@@ -195,12 +196,10 @@ impl MeshPipelineKey {
                 skinned,
                 ..
             } => match (alpha_mode, skinned) {
-                (AlphaMode::Opaque, false) => "weft-pipeline",
-                (AlphaMode::Opaque, true) => "weft-skinned-pipeline",
                 (AlphaMode::Mask, false) => "weft-mask-pipeline",
                 (AlphaMode::Mask, true) => "weft-skinned-mask-pipeline",
-                (AlphaMode::Blend, false) => "weft-blend-pipeline",
-                (AlphaMode::Blend, true) => "weft-skinned-blend-pipeline",
+                (_, false) => "weft-pipeline",
+                (_, true) => "weft-skinned-pipeline",
             },
         }
     }
@@ -378,6 +377,8 @@ pub(super) struct Overrides {
     /// The main pass's second target, when there's ambient occlusion
     /// (ADR-0105). One that writes it is built with `AMBIENT_OCCLUSION`.
     pub indirect: IndirectTarget,
+    /// `SEE_THROUGH` (ADR-0107): a see-through mesh's pipelines.
+    pub see_through: bool,
 }
 
 /// What a pipeline does with the main pass's target for the environment's
@@ -424,6 +425,7 @@ impl Overrides {
             haze: main_pass.haze,
             wind,
             indirect: main_pass.indirect(IndirectTarget::Written),
+            see_through: false,
         }
     }
 
@@ -437,6 +439,9 @@ impl Overrides {
         }
         if self.indirect == IndirectTarget::Written {
             constants.push(("AMBIENT_OCCLUSION", 1.0));
+        }
+        if self.see_through {
+            constants.push(("SEE_THROUGH", 1.0));
         }
         constants
     }
@@ -1212,10 +1217,9 @@ impl PipelineCache {
         // skinned ones use their own shader, vertex layout, and a third
         // (joint-matrix storage buffer) bind group — see
         // `skinned_shader.wgsl`. A mask's uncovered samples write nothing
-        // (its sample mask), and the blend stand-in is opaque, so none of
-        // them blends.
+        // (its sample mask), so neither blends.
         let mut meshes = HashMap::new();
-        for alpha_mode in [AlphaMode::Opaque, AlphaMode::Mask, AlphaMode::Blend] {
+        for alpha_mode in [AlphaMode::Opaque, AlphaMode::Mask] {
             for skinned in [false, true] {
                 let key = MeshPipelineKey {
                     alpha_mode,

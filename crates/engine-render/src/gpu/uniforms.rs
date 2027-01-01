@@ -170,6 +170,17 @@ pub(super) struct ParticleInstance {
     pub(super) color_textured: [f32; 4],
 }
 
+/// A particle in the see-through pass (ADR-0108): `ParticleInput` in
+/// see_through_particles.wgsl.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct SeeThroughParticle {
+    pub(super) center_size: [f32; 4],
+    pub(super) color_textured: [f32; 4],
+    /// `[opacity, soft_distance, lit, alpha]`.
+    pub(super) mode: [f32; 4],
+}
+
 /// `particle_shader.wgsl`'s per-frame uniform — see that file.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

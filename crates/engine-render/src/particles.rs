@@ -1,9 +1,9 @@
-//! Additive particle emitters (ADR-0039): a scene-authorable component whose
+//! Particle emitters (ADR-0039, ADR-0108): a scene-authorable component whose
 //! particles are a pure function of its parameters, its `seed` and its
 //! `age` — never entities, never simulated step by step. The renderer
 //! evaluates every live particle on the CPU at extraction time
-//! (`ParticleEmitter::particles`) and draws them as camera-facing,
-//! additively blended billboards; the `particles` system
+//! (`ParticleEmitter::particles`) and draws them as camera-facing
+//! billboards, added to the frame or blended over it; the `particles` system
 //! (`particles_step`) only advances `age`.
 
 use engine_core::scheduler::SystemArgs;
@@ -34,11 +34,16 @@ pub enum EmitterShape {
 }
 
 /// A particle emitter on an entity with a `Transform` (ADR-0039). Its
-/// particles are camera-facing billboards, blended additively into the HDR
-/// frame after the opaque meshes and the sky, depth-tested but not writing
-/// depth — so they're hidden behind solid objects, never sorted, and suit
-/// fire, sparks and glows. Not lit; `color_*` is radiance, so it may exceed
-/// 1 and feed bloom.
+/// particles are camera-facing billboards, by default blended additively into
+/// the HDR frame after the opaque meshes and the sky, depth-tested but not
+/// writing depth — so they're hidden behind solid objects, never sorted, and
+/// suit fire, sparks and glows. Not lit; `color_*` is radiance, so it may
+/// exceed 1 and feed bloom.
+///
+/// `blend = "alpha"` draws them over what's behind, sorted back to front
+/// with every other see-through thing, `soft_distance` fades them where
+/// they meet a surface, and `lit` lights them: smoke, dust and mist
+/// (ADR-0108).
 ///
 /// Particle `i` of a run is born `i / rate` seconds after the run began, at
 /// a spot in `shape` drawn from `(seed, i)`, with velocity `velocity` plus
@@ -62,7 +67,8 @@ pub enum EmitterShape {
 ///
 /// Every number must be finite; `rate`, `radius`, `velocity_spread`,
 /// `color_*`, `size_*`, `age` and `stopped_at` must be non-negative,
-/// `lifetime` positive, and `lifetime_jitter` in `[0, 1)`; otherwise
+/// `lifetime` positive, `lifetime_jitter` in `[0, 1)`, `opacity_*` and
+/// `fade_in` in `[0, 1]` and `soft_distance` non-negative; otherwise
 /// rendering fails with `RenderError::InvalidParticleEmitter`. Unknown keys
 /// are rejected (`deny_unknown_fields`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +127,54 @@ pub struct ParticleEmitter {
     /// system; `None` while emitting.
     #[serde(default)]
     pub stopped_at: Option<f32>,
+    /// Whether its particles add light or cover what's behind (ADR-0108).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blend: ParticleBlend,
+    /// How much of what's behind it a particle covers, at its center, at
+    /// birth and at death; of an additive one, a factor on its light.
+    #[serde(default = "default_opacity", skip_serializing_if = "is_one")]
+    pub opacity_start: f32,
+    #[serde(default = "default_opacity", skip_serializing_if = "is_one")]
+    pub opacity_end: f32,
+    /// The share of its life a particle takes to appear, 0 to 1: its
+    /// opacity rises from 0 over it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub fade_in: f32,
+    /// Metres over which a particle fades as it nears the surface behind
+    /// it, or the camera; 0 cuts it off where they meet.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub soft_distance: f32,
+    /// Lit by the sun (shadowed), every other light and the environment:
+    /// `color_*` is then what it reflects, not what it gives off.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lit: bool,
+}
+
+/// How an emitter's particles are blended (ADR-0108). Lowercase in scene
+/// files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParticleBlend {
+    /// Added to what's behind: fire, sparks, glows.
+    #[default]
+    Additive,
+    /// Over what's behind, by their opacity, drawn back to front with
+    /// every see-through surface: smoke, dust, mist.
+    Alpha,
+}
+
+fn default_opacity() -> f32 {
+    1.0
+}
+
+// The fields of ADR-0108 are left out of a dump at their defaults, so an
+// emitter without them dumps as it did before they existed.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
 }
 
 fn default_color_start() -> [f32; 3] {
@@ -156,6 +210,12 @@ impl ParticleEmitter {
             emitting: true,
             age: 0.0,
             stopped_at: None,
+            blend: ParticleBlend::Additive,
+            opacity_start: default_opacity(),
+            opacity_end: default_opacity(),
+            fade_in: 0.0,
+            soft_distance: 0.0,
+            lit: false,
         }
     }
 
@@ -249,6 +309,18 @@ impl ParticleEmitter {
         if let Some(stop) = self.stopped_at {
             non_negative("stopped_at", &[stop])?;
         }
+        for (name, value) in [
+            ("opacity_start", self.opacity_start),
+            ("opacity_end", self.opacity_end),
+            ("fade_in", self.fade_in),
+        ] {
+            if !(value.is_finite() && (0.0..=1.0).contains(&value)) {
+                return Err(format!(
+                    "{name} must be a finite number from 0 to 1 (got {value})"
+                ));
+            }
+        }
+        non_negative("soft_distance", &[self.soft_distance])?;
         Ok(())
     }
 
@@ -305,6 +377,10 @@ impl ParticleEmitter {
             let acceleration = Vec3::from(self.acceleration);
             let position = origin + spawn + velocity * t + 0.5 * acceleration * t * t;
             let lerp = |a: f32, b: f32| a + (b - a) * progress;
+            let appeared = match self.fade_in > 0.0 {
+                true => (progress / self.fade_in).min(1.0),
+                false => 1.0,
+            };
             out.push(Particle {
                 position,
                 size: lerp(self.size_start, self.size_end),
@@ -313,6 +389,7 @@ impl ParticleEmitter {
                     lerp(self.color_start[1], self.color_end[1]),
                     lerp(self.color_start[2], self.color_end[2]),
                 ],
+                opacity: lerp(self.opacity_start, self.opacity_end) * appeared,
             });
         }
         out
@@ -325,8 +402,10 @@ pub(crate) struct Particle {
     pub position: Vec3,
     /// Billboard width, meters.
     pub size: f32,
-    /// Linear RGB radiance.
+    /// Linear RGB radiance, or what it reflects when lit.
     pub color: [f32; 3],
+    /// 0 to 1, its fade-in included.
+    pub opacity: f32,
 }
 
 /// A uniform number in `[0, 1)` for particle `index`'s `stream`th random

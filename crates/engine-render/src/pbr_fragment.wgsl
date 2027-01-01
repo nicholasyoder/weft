@@ -218,6 +218,19 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
+// Whether this pipeline draws a see-through surface (ADR-0107), whose
+// reflectance follows its index of refraction; see_through.wgsl sets it
+// before shading. Every other surface is glTF's dielectric, 4% face on.
+override SEE_THROUGH: bool = false;
+var<private> see_through_f0: f32 = 0.04;
+
+fn dielectric_f0() -> vec3<f32> {
+    if (SEE_THROUGH) {
+        return vec3<f32>(see_through_f0);
+    }
+    return vec3<f32>(0.04);
+}
+
 // Cook-Torrance metallic-roughness BRDF for one light, returning its
 // contribution to outgoing radiance (not yet including the light's own
 // color/intensity, which the caller multiplies in).
@@ -238,7 +251,7 @@ fn shade_light(
     let n_dot_h = max(dot(n, h), 0.0);
     let v_dot_h = max(dot(v, h), 0.0);
 
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let f0 = mix(dielectric_f0(), albedo, metallic);
     let d = distribution_ggx(n_dot_h, roughness);
     let g = geometry_smith(n_dot_v, n_dot_l, roughness);
     let f = fresnel_schlick(v_dot_h, f0);
@@ -545,7 +558,7 @@ fn ibl_apply(
     let a = roughness * roughness;
     let brdf = textureSampleLevel(brdf_lut, ibl_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
 
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let f0 = mix(dielectric_f0(), albedo, metallic);
     // Roughness-aware Fresnel: a rough surface's grazing reflectance
     // rises only to max(1 - roughness, f0), not to 1.
     let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
@@ -948,23 +961,6 @@ fn fs_main_mask(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutO
     return out;
 }
 
-// `alpha_mode = "blend"`, until the engine sorts and blends transparent
-// surfaces: drawn opaque, as the surface blended over black, so all of
-// its light (reflections and emission too) is scaled by alpha. A glass
-// pane is its dark reflections, not a pale sheet.
-@fragment
-fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> SurfaceOutput {
-    let base_color = base_color_at(in.uv);
-    let color = shade(in, base_color, front) * base_color.a;
-    if (AMBIENT_OCCLUSION) {
-        indirect *= base_color.a;
-    }
-    var out: SurfaceOutput;
-    out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
-    out.indirect = vec4<f32>(indirect, 1.0);
-    return out;
-}
-
 // Levels of detail crossfading (ADR-0068). Near a switch both levels are
 // drawn, each keeping the samples the other leaves: a fade code's low
 // seven bits are the finer level's weight `w` in 127ths, and its top bit
@@ -1000,7 +996,7 @@ fn fade_mask(code: u32, position: vec2<f32>, samples: u32) -> u32 {
     return mask;
 }
 
-// `fs_main`, `fs_main_mask` and `fs_main_blend` for a crossfading level
+// `fs_main` and `fs_main_mask` for a crossfading level
 // of detail: the same surface, covering only its fade's samples.
 @fragment
 fn fs_main_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
@@ -1031,27 +1027,9 @@ fn fs_main_mask_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> C
     return out;
 }
 
-@fragment
-fn fs_main_blend_faded(in: VertexOutput, @builtin(front_facing) front: bool) -> CutoutOutput {
-    let mask = fade_mask(in.fade, in.clip_position.xy, u32(view.camera_pos.w));
-    let base_color = base_color_at(in.uv);
-    var out: CutoutOutput;
-    let color = shade(in, base_color, front) * base_color.a;
-    if (AMBIENT_OCCLUSION) {
-        indirect *= base_color.a;
-    }
-    out.color = vec4<f32>(apply_haze(color, in.world_position), 1.0);
-    out.indirect = vec4<f32>(indirect, 1.0);
-    out.mask = mask;
-    if (mask == 0u) {
-        discard;
-    }
-    return out;
-}
-
 // The depth prepass's entry points (ADR-0085): a cutout's or a
 // crossfade's samples, depth only. The main pass then shades what they
-// left in front with `fs_main` or `fs_main_blend` and an `Equal` depth
+// left in front with `fs_main` and an `Equal` depth
 // test, which needs no discard, so hidden needles cost no shading.
 struct PrepassOutput {
     @builtin(sample_mask) mask: u32,
@@ -1092,9 +1070,10 @@ fn fs_prepass_mask_faded(in: VertexOutput) -> PrepassOutput {
 
 // The capture's entry points (ADR-0054), one per alpha mode, as the main
 // pass's: opaque; a cutout, one sample, so exactly glTF's alpha test; and
-// the blend stand-in, both layers scaled by alpha. Each covers its pixel
-// (alpha 1 in `local`), so glass hides the sky from a probe as it hides
-// what's behind it on screen.
+// "blend", over black, both layers scaled by alpha: a probe doesn't sort,
+// so what's behind tinted glass isn't in it, and what lets the scene
+// through (`transmission`) isn't captured at all (ADR-0107). Each covers
+// its pixel (alpha 1 in `local`), so glass hides the sky from a probe.
 @fragment
 fn fs_capture(in: VertexOutput, @builtin(front_facing) front: bool) -> CaptureOutput {
     return shade_capture(in, base_color_at(in.uv), front);

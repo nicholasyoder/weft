@@ -265,3 +265,20 @@ Part of the [build log](README.md).
 - Close-ups of the face, hair, vest, back and shoes against uncompressed: no blocks or shifted colors, enlarged four times.
 
 **Hiker M4 signed off** on 2027-01-01 after the user's play-test, and with it the slice. The play-test found two things. A store rebuilt with another Blender build lacked a level of detail the scene names, so the hiker's meshes are now committed with its rig ([ADR-0097](../decisions/0097-skeletons-and-clips-quantized-and-kept-across-reimports.md)). And bands still showed in the hair: its cards' undersides and edges, which the scenes now hide (*hiker P8*).
+
+## Phase 114 — See-through rendering (Fluids Wave 1) — **done; to judge in play** (2027-01-01)
+
+**Goal**: glass you can see through and smoke that hides what's behind it, and the scene's depth and color in reach of a shader, which water needs. The first of four fluids waves. See [ADR-0107](../decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md) and [ADR-0108](../decisions/0108-blended-soft-and-lit-particles.md).
+
+- **The pass** (`engine-render` `gpu/see_through.rs`, `see_through.wgsl`, `scene_depth.wgsl`): `"blend"` surfaces sorted back to front after ambient occlusion and before bloom, over the main pass's own samples, replacing the stand-in of ADR-0048. `gpu_ms.see_through`. — **done**
+- **Materials**: `transmission`, `ior`, `refraction`, `thickness`, `absorption_color`, `absorption_distance`. — **done**
+- **Particles** (`particles.rs`, `see_through_particles.wgsl`): `blend`, `opacity_start`, `opacity_end`, `fade_in`, `soft_distance`, `lit`. — **done**
+- **The alley** (*P17, P23*): dark storeys behind every facade, lit and furnished rooms behind ten windows. — **done**
+- **The campsite**: the fire smokes. — **done**
+- On the way: the watch tests wrote a scene in two steps, and a rerun could read half of it; and the alley's and campsite's scenes named meshes as they were stored before phase 90, so a fresh fetch couldn't render them.
+
+**Definition of done**:
+- Tests: `engine-render/tests/see_through.rs` (order whatever the spawn order, with either culling; antialiased edges; a slab's shift; nothing in front leaking in; absorption by depth and by thickness; reflection by angle; soft edges; the sun, its shadow and the sky on smoke; a reused context; every error), `engine-cli/tests/alpha.rs`, `render.rs` (two goldens), `frame_time.rs`.
+- The hiker, the campsite before its smoke, and 34 engine fixtures give the same PNG from the build before and this one, on an RTX 5000 and on lavapipe; `render_alpha`, which has a pane in it, doesn't.
+- RTX 5000, 1280×720: the hiker 10.16 → 10.18 ms standing and 15.41 → 15.44 with `--moving`, within its noise. The alley 3.9 → 5.2, 0.9 of it ten more lamps.
+- Side by side, windows were counted as in front of each other by their bounding spheres, and the color was copied eight times a frame. By their boxes: 0.68 → 0.23 ms.

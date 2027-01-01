@@ -1,0 +1,240 @@
+# See-through surfaces (ADR-0107) and blended particles (ADR-0108), under a
+# test sky with its sun. Back to front and left to right:
+#
+# - A wall of pale and dark bars, to see what bends.
+# - Three panes, each clear and a hand thick, turned 35 degrees, with
+#   nothing but the index different: 1 (bends nothing), 1.33 and 1.5,
+#   which shift the bars behind them further and reflect more sky.
+# - A glass ball and an amber one, which turn the bars around.
+# - A pool: a body without a thickness, so it ends at the steps in it. Each
+#   step is 30 cm lower than the last, and bluer (Beer-Lambert); the post
+#   standing in it isn't smeared into the water beside it, and toward its
+#   far side, at a slant, the sky's reflection takes over.
+# - Two half-covering panes, red and green, one behind the other.
+# - Smoke standing on the ground, lit by the sun and soft where it meets
+#   the ground and the post, beside the same smoke unlit and cut off.
+#
+# Regenerate the map with tools/asset-gen/generate_test_sky.py.
+
+[environment]
+map = "fb265f059bc1b2c95cf5f7232dbfedfdbd0ea884d5a92019f9b05c24316863a4"
+map_intensity = 1.0
+ground_albedo = [0.2, 0.2, 0.18]
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0, 2.6, 6.4] }
+components.Camera = { target = [0.0, 0.75, 0.0], fov_y_degrees = 46.0, exposure = -0.8 }
+
+[[entity]]
+name = "sun"
+components.Transform = { position = [0, 0, 0] }
+components.Light = { type = "directional", direction = [0.6, -0.55, -0.5], color = [1.0, 0.96, 0.9], intensity = 3.0, casts_shadow = true }
+
+[[entity]]
+name = "ground_back"
+components.Transform = { position = [0, -0.5, -3.9], scale = [12, 1, 8.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.2, 0.18] }
+
+[[entity]]
+name = "ground_left"
+components.Transform = { position = [-3.1, -0.5, 2.6], scale = [5.8, 1, 5.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.2, 0.18] }
+
+[[entity]]
+name = "ground_right"
+components.Transform = { position = [4.5, -0.5, 2.6], scale = [3.0, 1, 5.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.2, 0.18] }
+
+[[entity]]
+name = "ground_front"
+components.Transform = { position = [1.4, -0.5, 3.9], scale = [3.2, 1, 2.4] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.2, 0.2, 0.18] }
+
+[[entity]]
+name = "step_0"
+components.Transform = { position = [0.2, -0.65, 1.4], scale = [0.8, 1, 2.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.75, 0.72, 0.65] }
+
+[[entity]]
+name = "step_1"
+components.Transform = { position = [1.0, -0.95, 1.4], scale = [0.8, 1, 2.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.75, 0.72, 0.65] }
+
+[[entity]]
+name = "step_2"
+components.Transform = { position = [1.8, -1.25, 1.4], scale = [0.8, 1, 2.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.75, 0.72, 0.65] }
+
+[[entity]]
+name = "step_3"
+components.Transform = { position = [2.6000000000000005, -1.55, 1.4], scale = [0.8, 1, 2.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.75, 0.72, 0.65] }
+
+[[entity]]
+name = "post"
+components.Transform = { position = [1.4, 0.2, 1.3], scale = [0.14, 1.8, 0.14] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.8, 0.1, 0.05] }
+
+[[entity]]
+name = "water"
+components.Transform = { position = [1.4, -0.55, 1.4], scale = [3.2, 1.0, 2.6] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.03, alpha_mode = "blend", transmission = 1.0, ior = 1.33, absorption_color = [0.25, 0.7, 0.8], absorption_distance = 0.8 }
+
+[[entity]]
+name = "bar_00"
+components.Transform = { position = [-4.2, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_01"
+components.Transform = { position = [-3.6, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_02"
+components.Transform = { position = [-3.0, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_03"
+components.Transform = { position = [-2.4000000000000004, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_04"
+components.Transform = { position = [-1.8000000000000003, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_05"
+components.Transform = { position = [-1.2000000000000002, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_06"
+components.Transform = { position = [-0.6000000000000005, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_07"
+components.Transform = { position = [0.0, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_08"
+components.Transform = { position = [0.5999999999999996, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_09"
+components.Transform = { position = [1.1999999999999993, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_10"
+components.Transform = { position = [1.7999999999999998, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_11"
+components.Transform = { position = [2.3999999999999995, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_12"
+components.Transform = { position = [2.999999999999999, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "bar_13"
+components.Transform = { position = [3.5999999999999996, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.05, 0.1, 0.3] }
+
+[[entity]]
+name = "bar_14"
+components.Transform = { position = [4.2, 1.0, -2.6], scale = [0.3, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.85, 0.8, 0.7] }
+
+[[entity]]
+name = "pane_nothing"
+components.Transform = { position = [-3.1, 0.85, -1.0], scale = [0.95, 1.5, 0.1], rotation = [0, 0.300706, 0, 0.953717] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.0, alpha_mode = "blend", transmission = 1.0, ior = 1.0, thickness = 0.4 }
+
+[[entity]]
+name = "pane_water"
+components.Transform = { position = [-1.85, 0.85, -1.0], scale = [0.95, 1.5, 0.1], rotation = [0, 0.300706, 0, 0.953717] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.0, alpha_mode = "blend", transmission = 1.0, ior = 1.33, thickness = 0.4 }
+
+[[entity]]
+name = "pane_glass"
+components.Transform = { position = [-0.6000000000000001, 0.85, -1.0], scale = [0.95, 1.5, 0.1], rotation = [0, 0.300706, 0, 0.953717] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.0, alpha_mode = "blend", transmission = 1.0, ior = 1.5, thickness = 0.4 }
+
+[[entity]]
+name = "ball_glass"
+components.Transform = { position = [1.05, 0.6, -1.0], scale = [1.1, 1.1, 1.1] }
+components.MeshRef = { mesh = "sphere", casts_shadow = false }
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.0, alpha_mode = "blend", transmission = 1.0, thickness = 0.9 }
+
+[[entity]]
+name = "ball_amber"
+components.Transform = { position = [2.5, 0.6, -1.0], scale = [1.1, 1.1, 1.1] }
+components.MeshRef = { mesh = "sphere", casts_shadow = false }
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.0, alpha_mode = "blend", transmission = 1.0, thickness = 0.9, absorption_color = [0.9, 0.45, 0.08] }
+
+[[entity]]
+name = "sheet_red"
+components.Transform = { position = [3.75, 0.7, -0.9], scale = [0.9, 1.2, 0.02] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.8, 0.05, 0.03], alpha_mode = "blend", alpha = 0.5 }
+
+[[entity]]
+name = "sheet_green"
+components.Transform = { position = [3.45, 0.55, 0.0], scale = [0.8, 1.0, 0.02] }
+components.MeshRef = { mesh = "cube", casts_shadow = false }
+components.Material = { color = [0.05, 0.6, 0.08], alpha_mode = "blend", alpha = 0.5 }
+
+[[entity]]
+name = "smoke_post"
+components.Transform = { position = [-2.3, 0.5, 1.5], scale = [0.14, 1.0, 0.14] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.8, 0.1, 0.05] }
+
+[[entity]]
+name = "smoke_soft"
+components.Transform = { position = [-2.2, 0.1, 1.6] }
+components.ParticleEmitter = { rate = 12.0, lifetime = 2.0, shape = "disc", radius = 0.35, velocity = [0.0, 0.35, 0.0], size_start = 0.7, size_end = 1.0, color_start = [0.7, 0.7, 0.7], color_end = [0.7, 0.7, 0.7], blend = "alpha", opacity_start = 0.6, opacity_end = 0.0, age = 3.0, seed = 4, soft_distance = 0.35, lit = true }
+
+[[entity]]
+name = "smoke_hard"
+components.Transform = { position = [-0.95, 0.1, 1.6] }
+components.ParticleEmitter = { rate = 12.0, lifetime = 2.0, shape = "disc", radius = 0.35, velocity = [0.0, 0.35, 0.0], size_start = 0.7, size_end = 1.0, color_start = [0.7, 0.7, 0.7], color_end = [0.7, 0.7, 0.7], blend = "alpha", opacity_start = 0.6, opacity_end = 0.0, age = 3.0, seed = 4 }

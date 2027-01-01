@@ -28,7 +28,8 @@ pub struct CpuTimes {
     pub upload: f64,
     /// Recording the shadow passes.
     pub shadow: f64,
-    /// Recording the main pass: meshes, terrain, sky and particles.
+    /// Recording the main pass (meshes, terrain, sky and particles) and the
+    /// see-through one.
     pub main: f64,
     /// Recording bloom and the tone map.
     pub post: f64,
@@ -80,6 +81,9 @@ pub struct GpuTimes {
     pub main_sections: Option<MainSections>,
     /// Ambient occlusion's passes (ADR-0105), summed; `None` when it's off.
     pub ambient_occlusion: Option<f64>,
+    /// See-through surfaces and the particles sorted with them (ADR-0107),
+    /// every pass summed; `None` on a frame without any.
+    pub see_through: Option<f64>,
     /// `None` when bloom is off.
     pub bloom: Option<f64>,
     pub tonemap: f64,
@@ -237,6 +241,7 @@ impl GpuTimes {
                 particles: s(|s| s.particles),
             }),
             ambient_occlusion: median_of(frames, |g| g.ambient_occlusion),
+            see_through: median_of(frames, |g| g.see_through),
             bloom: median_of(frames, |g| g.bloom),
             tonemap: m(|g| g.tonemap),
             ui: median_of(frames, |g| g.ui),

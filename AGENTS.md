@@ -134,12 +134,12 @@ Culling runs on the GPU where the device has `INDIRECT_FIRST_INSTANCE` ([ADR-008
              "submit", "acquire": null, "readback", "total"},
   "gpu_ms": {"frame", "cull", "shadow", "shadow_views": [..], "main",
              "main_sections": {"meshes", "terrain", "impostors", "sky", "particles"},
-             "ambient_occlusion", "bloom", "tonemap", "ui"},
+             "ambient_occlusion", "see_through", "bloom", "tonemap", "ui"},
   "first_frame_ms": {"cpu", "gpu"}, "min_frame_ms": {"cpu", "gpu"}}
 ```
 
 - `cpu_ms` is per step on the rendering thread: `extract` syncs the world's components into the kept drawables, `prepare` readies pipelines, targets and new drawables' GPU state, `cull` lays out every view's culling (on the CPU path, culls and batches them), `shadow`/`main`/`post`/`ui` record those passes, and offscreen `readback` runs from submission until the pixels are on the CPU (the GPU's frame plus a copy, ~7 ms at 1280×720 that a window doesn't pay). `probes` is a light-probe capture, GPU wait included, and isn't timed on the GPU.
-- `gpu_ms` comes from timestamp queries around each pass. `cull` is the compute pass that culls every view, chooses levels and compacts the draws ([ADR-0085](docs/decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md)), `null` on a frame culled on the CPU. `shadow_views` is per view in `stats.shadow`'s order (the sun's cascades nearest first, then local lights), `null` for one not redrawn; `ambient_occlusion` is its own passes together, `null` with it [off](#ambient-occlusion); `bloom` is `null` with bloom off, `ui` with no text. `main_sections` splits the main pass by its draws (approximate: draws overlap) and is `null` without `TIMESTAMP_QUERY_INSIDE_PASSES`; `meshes` includes the depth prepass of cutouts and crossfades. `frame` runs from the first pass's start to the last one's end.
+- `gpu_ms` comes from timestamp queries around each pass. `cull` is the compute pass that culls every view, chooses levels and compacts the draws ([ADR-0085](docs/decisions/0085-gpu-driven-culling-indirect-draws-and-a-depth-prepass.md)), `null` on a frame culled on the CPU. `shadow_views` is per view in `stats.shadow`'s order (the sun's cascades nearest first, then local lights), `null` for one not redrawn; `ambient_occlusion` is its own passes together, `null` with it [off](#ambient-occlusion); `see_through` is the [see-through pass](#see-through-surfaces) with its copies of the scene, `null` in a frame without one (its CPU time is in `main`); `bloom` is `null` with bloom off, `ui` with no text. `main_sections` splits the main pass by its draws (approximate: draws overlap) and is `null` without `TIMESTAMP_QUERY_INSIDE_PASSES`; `meshes` includes the depth prepass of cutouts and crossfades. `frame` runs from the first pass's start to the last one's end.
 - Without timestamp queries, or with `--no-gpu-times` (`gpu_times: false`), `gpu_timestamps` and every GPU value are `null`; nothing fails.
 
 A world dump (`inspect`'s output, `run`/`test`'s `world`, each `replay` snapshot) always has the same five keys ([ADR-0041](docs/decisions/0041-scene-settings-in-the-world-dump.md)):
@@ -468,7 +468,7 @@ sun_anisotropy = 0.7      # its Henyey-Greenstein lobe, strictly between -1 and 
 ```
 
 - The transmittance to a surface `d` metres away over level ground is `exp(−density · (d − start_distance))`: 0.002 fades half at ~350 m. With a falloff it's integrated exactly along the ray.
-- It applies to every mesh (opaque, cutout, the blend stand-in, skinned), impostors and terrain, per fragment, before bloom and the tone map. Additive particles are dimmed by it and add nothing. The sky, shadow maps and light probes aren't hazed.
+- It applies to every mesh (opaque, cutout, see-through, skinned), impostors and terrain, per fragment, before bloom and the tone map. Additive particles are dimmed by it and add nothing; blended ones take it like a surface. The sky, shadow maps and light probes aren't hazed.
 - The world dump's `environment.haze` always has all seven keys, and a system can write it (a day cycle thinning the haze), like the rest of `[environment]`.
 - With `density = 0` a frame is byte-identical to one rendered before haze existed. With it on, the main pass costs ~0.3–0.9 ms more at 1280×720 on the trail.
 - Failures: `SCENE_PARSE_ERROR` at load for an unknown key or a `color` that isn't `"sky"` or three numbers; `RENDER_INVALID_ENVIRONMENT` at render (the message names `haze.<field>`) for a negative or non-finite value, a non-finite `base_height`, or `sun_anisotropy` outside (−1, 1).
@@ -485,11 +485,56 @@ quality = "medium"        # "low", "medium" (the default) or "high": 8, 18 or 48
 ```
 
 - It darkens only the environment's light (the map's or the gradient's, light probes', the ground's; diffuse and reflected). The sun, lamps and emission are never touched, and it multiplies a material's `occlusion_texture`.
-- It works on everything the main pass draws, from the depth of what's on screen: what's out of view or behind something hides nothing. Light probes are captured without it, and the sky and particles aren't darkened.
+- It works on everything the main pass draws, from the depth of what's on screen: what's out of view or behind something hides nothing. Light probes are captured without it, and the sky, see-through surfaces and particles aren't darkened (what's seen through them is).
 - Nothing is random or kept between frames, so `render` is as deterministic with it as without.
 - With `strength = 0` a frame is byte-identical to one rendered before it existed. On the hiker at 1280×720 on an RTX 5000, medium adds 0.8 ms of GPU to the frame (0.7 low, 1.2 high); `stats.timing.gpu_ms.ambient_occlusion` is its own passes.
 - The world dump's `environment.ambient_occlusion` always has all three keys, and a system can write it.
 - Failures: `SCENE_PARSE_ERROR` at load for an unknown key or `quality`; `RENDER_INVALID_ENVIRONMENT` at render (the message names `ambient_occlusion.<field>`) for a `strength` outside 0–4 or a `radius` outside 0.01–10, even with it off.
+
+## See-through surfaces
+
+A `Material` with `alpha_mode = "blend"` is drawn back to front over the finished opaque scene, after ambient occlusion and before bloom ([ADR-0107](docs/decisions/0107-see-through-surfaces-in-their-own-sorted-pass.md)). On its own that's tinted film: its whole shaded color times alpha, over what's behind. These make it glass or water:
+
+```toml
+components.MeshRef = { mesh = "cube", casts_shadow = false }   # it casts an opaque surface's shadow otherwise
+components.Material = { color = [1.0, 1.0, 1.0], roughness = 0.03, alpha_mode = "blend",
+  transmission = 1.0,                    # 0 (default) to 1: how much of its body is clear, showing the scene bent behind it
+  ior = 1.33,                            # 1-3: how much it reflects and bends; 1.5 (glass) by default, 1.33 is water
+  refraction = 1.0,                      # 0-1: how much of that bending to show; 1 by default
+  thickness = 0.0,                       # metres through it (a pane, a ball); 0 (default): it ends at the opaque surface behind, as water does
+  absorption_color = [0.25, 0.7, 0.8],   # what's left of white light after absorption_distance; white (default) absorbs nothing
+  absorption_distance = 0.8 }            # metres; 1 by default
+```
+
+- `alpha` (times the texture's) is how much of what's behind is covered at all; `transmission` is how much of the covered part is glass rather than paint. Clear glass has `alpha = 1`. `color` tints what's seen through it once, whatever its depth; absorption deepens with the metres.
+- It reflects the environment, light probes and lights like any surface, more at a slant. `roughness` blurs reflections, not what's seen through it.
+- Things are sorted by their centers: split a big surface that surrounds or crosses another. Clear surfaces show in each other. A surface in front never leaks into the bent view, and what's off screen can't be seen in it.
+- `double_sided` draws back faces, then front ones.
+- Light probes capture a `"blend"` surface over black, and one with `transmission` not at all.
+- In `stats` its meshes count in `main`. A frame with nothing see-through in view is byte-identical to one rendered before the pass existed, and pays nothing.
+- The six fields are in a dump only when they aren't at their defaults. In glTF, `KHR_materials_transmission` and its kin aren't imported: set the fields in the scene.
+- Failures: `RENDER_INVALID_MATERIAL` (`context.entity`; the message names the field) for a `transmission` or `refraction` outside 0–1, an `ior` outside 1–3, a negative `thickness`, an `absorption_color` outside 0–1, an `absorption_distance` that isn't positive, anything non-finite, or any of the six set on a material that isn't `"blend"`.
+
+`crates/engine-cli/tests/fixtures/scenes/render_see_through.toml` shows all of it: panes, balls, a pool, smoke.
+
+## Particles
+
+A `ParticleEmitter` on an entity with a `Transform` draws camera-facing billboards, a pure function of its fields, `seed` and `age` ([ADR-0039](docs/decisions/0039-additive-particles-as-a-function-of-age.md)); the `particles` system advances `age`, and `emitting` switches it. By default they add light: fire, sparks. For smoke, dust and mist ([ADR-0108](docs/decisions/0108-blended-soft-and-lit-particles.md)):
+
+```toml
+components.ParticleEmitter = { rate = 9.0, lifetime = 5.0, shape = "disc", radius = 0.12, velocity = [0.0, 0.75, 0.0],
+  size_start = 0.35, size_end = 1.7, color_start = [0.3, 0.3, 0.3], color_end = [0.55, 0.55, 0.55],
+  blend = "alpha",         # over what's behind, sorted with every see-through thing; "additive" by default
+  opacity_start = 0.3,     # 0-1, at birth and at death; 1 by default. An additive particle's light is multiplied by it
+  opacity_end = 0.0,
+  fade_in = 0.15,          # the share of its life it takes to appear; 0 by default
+  soft_distance = 0.4,     # metres over which it fades toward the surface behind it, or the camera; 0 (default) cuts it off
+  lit = true }             # color_* is what it reflects of the sun (shadowed), lights, sky and probes; false by default: what it gives off
+```
+
+- `lit` and `soft_distance` work on additive ones too. An emitter with none of these draws exactly as before.
+- Smoke casts no shadow, and light probes don't see it.
+- Failures: `RENDER_INVALID_PARTICLE_EMITTER` (`context.entity`; the message names the field) for an opacity or `fade_in` outside 0–1 or a negative `soft_distance`, `SCENE_COMPONENT_ERROR` at load for an unknown `blend` or key, and `RENDER_TOO_MANY_PARTICLES` past 65,536 alive.
 
 ## Wind sway
 

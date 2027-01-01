@@ -824,12 +824,11 @@ fn a_cutout_below_its_cutoff_leaves_no_trace_not_even_a_shadow() {
     assert_eq!(differing_pixels(&with(AlphaMode::Opaque, 0.0), &opaque), 0);
 }
 
-/// ADR-0048's blend stand-in: the surface over black. At alpha 1 that's
-/// the opaque image exactly; at 0 the cube is a black silhouette that still
-/// hides what's behind it and still casts its shadow; in between it's
-/// darker than opaque and brighter than black.
+/// ADR-0107: a see-through surface is drawn over what's behind it. At
+/// alpha 1 that's the opaque image, but for what the compositing rounds;
+/// at 0 only its shadow is left; in between it's between the two.
 #[test]
-fn the_blend_stand_in_is_the_surface_over_black() {
+fn a_blend_surface_is_drawn_over_what_is_behind_it() {
     let (_, _, red) = cube_at(Vec3::ZERO);
     let blend = |alpha| {
         render_alpha_cube(Some(Material {
@@ -838,31 +837,26 @@ fn the_blend_stand_in_is_the_surface_over_black() {
             ..red.clone()
         }))
     };
+    let largest = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let channels = a.as_raw().iter().zip(b.as_raw());
+        channels.map(|(p, q)| p.abs_diff(*q)).max().unwrap()
+    };
     let opaque = render_alpha_cube(Some(red.clone()));
-    assert_eq!(differing_pixels(&blend(1.0), &opaque), 0);
-    let (black, half) = (blend(0.0), blend(0.5));
-    let center = |image: &image::RgbaImage| *image.get_pixel(32, 32);
-    assert_eq!(center(&black).0[..3], [0, 0, 0]);
-    let (h, o) = (luma(&center(&half)), luma(&center(&opaque)));
-    assert!(h > 5.0 && h < o - 5.0, "half {h}, opaque {o}");
-    // Same silhouette, shadow included: every pixel is black (the cube),
-    // the opaque frame's (everything else, its shadow too), or an MSAA
-    // silhouette edge next to a black one.
-    let is_black = |x: u32, y: u32| black.get_pixel(x, y).0[..3] == [0, 0, 0];
-    let mut edges = 0;
-    for (x, y, p) in black.enumerate_pixels() {
-        if is_black(x, y) || p == opaque.get_pixel(x, y) {
-            continue;
-        }
-        edges += 1;
-        let near_black = (x.saturating_sub(1)..=(x + 1).min(63))
-            .any(|nx| (y.saturating_sub(1)..=(y + 1).min(63)).any(|ny| is_black(nx, ny)));
-        assert!(
-            near_black,
-            "({x}, {y}) is neither the cube nor the opaque frame"
-        );
-    }
-    assert!(edges > 0, "the silhouette should be antialiased");
+    assert!(largest(&blend(1.0), &opaque) <= 1);
+    let (clear, half) = (blend(0.0), blend(0.5));
+    let without = render_alpha_cube(None);
+    let center = |image: &image::RgbaImage| luma(image.get_pixel(32, 32));
+    let (o, h, c) = (center(&opaque), center(&half), center(&clear));
+    assert!(
+        o + 10.0 < h && h + 10.0 < c,
+        "opaque {o}, half {h}, clear {c}"
+    );
+    // The cube's top hides only lit ground: clear, it's as if not there.
+    let (x, y) = (32, 20);
+    assert!(opaque.get_pixel(x, y) != without.get_pixel(x, y));
+    assert_eq!(clear.get_pixel(x, y), without.get_pixel(x, y));
+    // Its shadow is an opaque surface's.
+    assert!(differing_pixels(&clear, &without) > 20);
 }
 
 /// A 16x16 RGBA texture whose alpha ramps from 0 at its left edge to 255

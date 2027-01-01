@@ -398,6 +398,7 @@ pub(crate) fn terrain_drawables(
                 alpha_mode: AlphaMode::Opaque,
                 alpha: 1.0,
                 alpha_cutoff: 0.5,
+                see_through: [[0.0; 4]; 2],
                 skin: None,
                 joint_matrices: None,
                 tangent: None,

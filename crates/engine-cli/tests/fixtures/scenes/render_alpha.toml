@@ -6,10 +6,9 @@
 # Right, two panes of the same
 # glossy grey glass in front of an orange box: the far one is the glass
 # drawn opaque, alpha ignored (a pale, milky sheet, which is how the
-# alley's window glass looked before), the near one alpha_mode = "blend"
-# at alpha 0.3, whose stand-in draws it blended over black: dark glass
-# that keeps its reflections, at 30%. Neither shows the box behind it:
-# the stand-in isn't see-through until sorted blending exists.
+# alley's window glass looked at first), the near one alpha_mode = "blend"
+# at alpha 0.3: the box shows through it, under 30% of the pane and its
+# reflections (ADR-0107).
 # Regenerate the map with tools/asset-gen/generate_test_sky.py.
 
 [environment]

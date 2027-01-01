@@ -107,7 +107,8 @@ impl ParticleResources {
             return Ok(None);
         }
         let mut draws = Vec::with_capacity(particles.batches.len());
-        for (texture, range) in &particles.batches {
+        for batch in &particles.batches {
+            let texture = &batch.texture;
             if !self.bind_groups.contains(texture) {
                 let view = match texture {
                     Some(hash) => load_rgba_view(
@@ -141,7 +142,7 @@ impl ParticleResources {
                 self.bind_groups.put(texture.clone(), bind_group);
             }
             let bind_group = self.bind_groups.get(texture).unwrap().clone();
-            draws.push((bind_group, range.clone()));
+            draws.push((bind_group, batch.range.clone()));
         }
 
         let frame = ParticleFrameUniform {

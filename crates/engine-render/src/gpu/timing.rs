@@ -43,6 +43,9 @@ pub(super) enum Mark {
     Main,
     /// Ambient occlusion's passes (ADR-0105).
     AmbientOcclusion,
+    /// What's drawn over the opaque scene, and its depth in metres
+    /// (ADR-0107).
+    SeeThrough,
     Bloom,
     Tonemap,
     Ui,
@@ -382,6 +385,7 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
                 main_end = Some(at + 1);
             }
             Mark::AmbientOcclusion => *times.ambient_occlusion.get_or_insert(0.0) += t,
+            Mark::SeeThrough => *times.see_through.get_or_insert(0.0) += t,
             Mark::Bloom => *times.bloom.get_or_insert(0.0) += t,
             Mark::Tonemap => times.tonemap = t,
             Mark::Ui => *times.ui.get_or_insert(0.0) += t,

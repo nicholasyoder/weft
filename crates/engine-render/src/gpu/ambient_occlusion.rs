@@ -69,7 +69,26 @@ pub(super) struct OcclusionPipelines {
     blur_across: wgpu::RenderPipeline,
     blur_down: wgpu::RenderPipeline,
     apply: wgpu::RenderPipeline,
+    /// `apply` into a multisampled color, by its sample count, for a frame
+    /// drawn over afterwards (ADR-0107); `apply_samples` builds it.
+    apply_msaa: Option<(u32, wgpu::RenderPipeline)>,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
 }
+
+/// The frame less what the pass writes, its alpha kept.
+const SUBTRACT: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::ReverseSubtract,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 impl OcclusionPipelines {
     pub(super) fn new(device: &wgpu::Device) -> Self {
@@ -165,19 +184,6 @@ impl OcclusionPipelines {
                 IndirectTarget::None,
             )
         };
-        // The frame less what the pass writes, its alpha kept.
-        let subtract = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::ReverseSubtract,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
         Self {
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("weft-occlusion-uniform"),
@@ -190,9 +196,32 @@ impl OcclusionPipelines {
             occlusion: pipeline("fs_occlusion", VISIBLE_FORMAT, None),
             blur_across: pipeline("fs_blur_across", VISIBLE_FORMAT, None),
             blur_down: pipeline("fs_blur_down", VISIBLE_FORMAT, None),
-            apply: pipeline("fs_apply", HDR_FORMAT, Some(subtract)),
+            apply: pipeline("fs_apply", HDR_FORMAT, Some(SUBTRACT)),
+            apply_msaa: None,
+            shader: passes,
+            pipeline_layout: shared_layout,
             layout,
         }
+    }
+
+    /// Readies `apply` for a color of `samples` samples (ADR-0107).
+    pub(super) fn apply_samples(&mut self, device: &wgpu::Device, samples: u32) {
+        if samples == 1 || self.apply_msaa.as_ref().is_some_and(|(n, _)| *n == samples) {
+            return;
+        }
+        let pipeline = fullscreen_pipeline(
+            device,
+            "weft-occlusion-apply-pipeline",
+            &self.pipeline_layout,
+            &self.shader,
+            "fs_apply",
+            HDR_FORMAT,
+            Some(SUBTRACT),
+            None,
+            samples,
+            IndirectTarget::None,
+        );
+        self.apply_msaa = Some((samples, pipeline));
     }
 }
 
@@ -322,14 +351,15 @@ impl OcclusionTargets {
     }
 
     /// Records every pass, taking what's hidden off `hdr`, the frame the
-    /// main pass just drew.
+    /// main pass just drew, and off its samples, `msaa`, when it's to be
+    /// drawn over (ADR-0107; `apply_samples` readied the pipeline).
     pub(super) fn encode(
         &self,
         queue: &GpuQueue,
         encoder: &mut wgpu::CommandEncoder,
         pipelines: &OcclusionPipelines,
         frame: &OcclusionSettings,
-        hdr: &wgpu::TextureView,
+        (hdr, msaa): (&wgpu::TextureView, Option<&wgpu::TextureView>),
         timer: &GpuTimer,
     ) {
         let (width, height) = (self.size.0 as f32, self.size.1 as f32);
@@ -389,6 +419,9 @@ impl OcclusionTargets {
         pass(label, &self.visible, clear, &p.blur_down, &self.down_source);
         let label = "weft-occlusion-apply-pass";
         pass(label, hdr, wgpu::LoadOp::Load, &p.apply, &self.apply_source);
+        if let (Some(msaa), Some((_, apply))) = (msaa, &p.apply_msaa) {
+            pass(label, msaa, wgpu::LoadOp::Load, apply, &self.apply_source);
+        }
     }
 }
 

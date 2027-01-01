@@ -275,7 +275,7 @@ fn a_climbing_ray_integrates_the_height_falloff_exactly() {
 }
 
 /// Far away a surface takes the haze's color, whatever its alpha mode:
-/// opaque, a cutout, the blend stand-in (hazed over its black backdrop).
+/// opaque, a cutout, or see-through with something as hazed behind it.
 #[test]
 fn far_surfaces_of_every_alpha_mode_fade_to_the_haze_color() {
     let assets = scratch_assets_dir();
@@ -294,6 +294,7 @@ fn far_surfaces_of_every_alpha_mode_fade_to_the_haze_color() {
                 ..material
             },
         ));
+        world.spawn(glowing_cube(Vec3::new(0.0, 0.0, -200.0), 60.0, 1.0));
         let hazed = render(
             &world,
             &assets,

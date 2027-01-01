@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use super::ambient_occlusion::{OcclusionPipelines, OcclusionSettings, OcclusionTargets};
 use super::frame::color_pass;
 use super::pipelines::{fullscreen_pipeline, IndirectTarget};
+use super::see_through::SceneReads;
 use super::timing::{GpuTimer, Mark};
 use super::uniforms::TonemapParams;
 use super::{DEPTH_FORMAT, HDR_FORMAT};
@@ -59,6 +60,8 @@ pub(super) struct FrameTargets {
     width: u32,
     height: u32,
     samples: u32,
+    /// What the see-through pass may read of them (ADR-0107).
+    reads: SceneReads,
     pub(super) depth_view: wgpu::TextureView,
     /// The multisampled HDR color target; `None` when `samples == 1`, in
     /// which case the main pass draws straight into `hdr_view`.
@@ -79,6 +82,12 @@ pub(super) struct FrameTargets {
     /// `bloom_up[i]` samples level `i + 1`, which upsample pass `i` adds
     /// onto level `i`. One shorter than `bloom_levels`.
     bloom_up: Vec<wgpu::BindGroup>,
+}
+
+impl FrameTargets {
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
 }
 
 /// Everything after the main pass (rendering design doc, step 1): the
@@ -294,12 +303,15 @@ impl PostResources {
     }
 
     /// Records ambient occlusion (ADR-0105) over the resolved HDR frame of
-    /// the current targets, which `prepare_targets` readied for it.
+    /// the current targets, which `prepare_targets` readied for it, and
+    /// over its samples too when the frame is `drawn_over` afterwards
+    /// (ADR-0107).
     pub(super) fn encode_ambient_occlusion(
         &self,
         queue: &GpuQueue,
         encoder: &mut wgpu::CommandEncoder,
         settings: &OcclusionSettings,
+        drawn_over: bool,
         timer: &GpuTimer,
     ) {
         let targets = self.targets();
@@ -309,7 +321,10 @@ impl PostResources {
                 encoder,
                 pipelines,
                 settings,
-                &targets.hdr_view,
+                (
+                    &targets.hdr_view,
+                    targets.msaa_view.as_ref().filter(|_| drawn_over),
+                ),
                 timer,
             );
         }
@@ -406,16 +421,26 @@ impl PostResources {
     /// Readies this frame's depth/HDR targets (`targets`) at
     /// `width`x`height` with `samples` samples per pixel, with or without
     /// ambient occlusion's, reusing the cached set when none has changed.
+    /// `see_through` is what a see-through pass over them reads (ADR-0107),
+    /// `None` without one. Targets once readied for a read stay so, so
+    /// glass coming into view remakes them once.
     pub(super) fn prepare_targets(
         &mut self,
         device: &wgpu::Device,
         (width, height): (u32, u32),
         samples: u32,
         ambient_occlusion: bool,
+        see_through: Option<SceneReads>,
     ) {
+        let wanted = see_through.unwrap_or_default();
+        let had = self.targets.as_ref().map(|t| t.reads).unwrap_or_default();
+        let reads = SceneReads {
+            depth: wanted.depth || had.depth,
+            color: wanted.color || had.color,
+        };
         let stale = !matches!(&self.targets,
             Some(t) if t.width == width && t.height == height && t.samples == samples
-                && t.indirect.is_some() == ambient_occlusion);
+                && t.indirect.is_some() == ambient_occlusion && t.reads == reads);
         if stale {
             let make = |label, format, usage, sample_count| {
                 device
@@ -438,7 +463,7 @@ impl PostResources {
             let depth_view = make(
                 "weft-depth-target",
                 DEPTH_FORMAT,
-                match ambient_occlusion {
+                match ambient_occlusion || reads.depth {
                     true => {
                         wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING
@@ -459,7 +484,12 @@ impl PostResources {
             let hdr_view = make(
                 "weft-hdr-target",
                 HDR_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | match reads.color {
+                        true => wgpu::TextureUsages::COPY_SRC,
+                        false => wgpu::TextureUsages::empty(),
+                    },
                 1,
             );
             // The bloom chain: one texture, one mip per level, so each
@@ -544,6 +574,7 @@ impl PostResources {
                 width,
                 height,
                 samples,
+                reads,
                 depth_view,
                 msaa_view,
                 hdr_view,
@@ -553,6 +584,11 @@ impl PostResources {
                 bloom_down,
                 bloom_up,
             });
+        }
+        if let (true, Some(_), Some(occlusion)) =
+            (ambient_occlusion, see_through, &mut self.occlusion)
+        {
+            occlusion.apply_samples(device, samples);
         }
     }
 

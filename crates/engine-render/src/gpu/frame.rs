@@ -8,6 +8,7 @@ use super::particles_gpu::ParticleDraws;
 use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCache};
 use super::post::FrameTargets;
 use super::resources::live_skinned;
+use super::see_through::{lights_group, SeeThroughList};
 use super::shadows::{
     cascade_eye, cascade_receivers, encode_shadow_passes, shadow_view_batches, ShadowCasters,
 };
@@ -105,6 +106,7 @@ impl RenderContext {
         // prepares drawables too, and an eviction it causes must reach
         // `prepare_cached`.
         self.assets.evicted = false;
+        self.see_through_stats = Default::default();
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
         // below then rewrites.
@@ -126,8 +128,6 @@ impl RenderContext {
         );
         let ui_pipeline = self.ui.pipeline_for(device, color_format);
         let tonemap_pipeline = self.post.tonemap_pipeline_for(device, color_format);
-        self.post
-            .prepare_targets(device, (width, height), msaa, main_pass.ambient_occlusion);
         let sky_bind_group = self
             .sky
             .prepare(device, queue, scene.sky.as_ref(), &asset_store)?;
@@ -158,6 +158,16 @@ impl RenderContext {
             &main_pipelines,
             &self.pipelines,
             self.shared.draw_stride,
+        );
+        // What's drawn over the opaque scene (ADR-0107), which decides what
+        // the targets are read by.
+        let see_through = SeeThroughList::of(cache, scene);
+        self.post.prepare_targets(
+            device,
+            (width, height),
+            msaa,
+            main_pass.ambient_occlusion,
+            see_through.as_ref().map(|list| list.reads),
         );
         cpu.prepare += lap(since);
         // Each shadow view's wind, its time stepped by its distance.
@@ -290,6 +300,37 @@ impl RenderContext {
             &asset_store,
         )?;
 
+        // A see-through pass draws every particle, in order with its
+        // surfaces; otherwise the main pass does.
+        let (particle_draws, see_through) = match see_through {
+            None => (particle_draws, None),
+            Some(list) => {
+                let groups = particle_draws.into_iter().flat_map(|(_, draws)| draws);
+                let (draws, stats) = self.see_through.prepare(
+                    (device, queue),
+                    &self.shared,
+                    (
+                        &self.particles.bind_group_layout,
+                        groups.map(|(group, _)| group).collect(),
+                    ),
+                    cache,
+                    (scene, main_pass, wind_frame),
+                    self.post.targets(),
+                    lights_group(
+                        device,
+                        &self.lighting,
+                        &self.shadows,
+                        &self.ibl,
+                        &self.probes,
+                    ),
+                    list,
+                );
+                self.see_through_stats = stats;
+                self.stats.main.add(&stats);
+                (None, Some(draws))
+            }
+        };
+
         let lights_bind_group =
             self.lighting
                 .bind_group(device, &self.shadows, &self.ibl, &self.probes);
@@ -332,6 +373,7 @@ impl RenderContext {
             &main_pipelines,
             sky_bind_group.as_ref(),
             particle_draws.as_ref(),
+            see_through.is_some(),
             &self.timer,
         );
         cpu.main = lap(since);
@@ -339,9 +381,23 @@ impl RenderContext {
         // The environment's light darkened where surfaces hide the sky
         // from each other (ADR-0105), before anything reads the frame.
         if let Some(settings) = &scene.ambient_occlusion {
-            self.post
-                .encode_ambient_occlusion(queue, encoder, settings, &self.timer);
+            self.post.encode_ambient_occlusion(
+                queue,
+                encoder,
+                settings,
+                see_through.is_some(),
+                &self.timer,
+            );
         }
+        cpu.post = lap(since);
+
+        // See-through surfaces and particles over what's now the finished
+        // opaque scene (ADR-0107).
+        if let Some(draws) = &see_through {
+            self.see_through
+                .encode(encoder, self.post.targets(), draws, &self.timer);
+        }
+        cpu.main += lap(since);
 
         // Bloom (ADR-0038) and the tone map, into `color_view`.
         self.post.encode(
@@ -353,7 +409,7 @@ impl RenderContext {
             scene.tonemap,
             &self.timer,
         );
-        cpu.post = lap(since);
+        cpu.post += lap(since);
 
         // UI pass: drawn onto the tone-mapped output, so text colors land
         // exactly as authored (rendering design doc, step 7).
@@ -821,6 +877,7 @@ fn encode_gpu_shadow_passes<'t>(
 /// (ADR-0025) and the particles (ADR-0039), each when there are any. The
 /// pass is timed by `timer`, and each run of draws of one `Section` from
 /// its first draw (ADR-0075).
+#[allow(clippy::too_many_arguments)]
 fn encode_main_pass(
     encoder: &mut wgpu::CommandEncoder,
     targets: &FrameTargets,
@@ -828,14 +885,22 @@ fn encode_main_pass(
     pipelines: &MainPipelines,
     sky: Option<&wgpu::BindGroup>,
     particles: Option<&ParticleDraws>,
+    drawn_over: bool,
     timer: &GpuTimer,
 ) {
     // With MSAA, draw into the multisampled target and resolve (average
     // each pixel's samples) into `hdr_view` at the end of the pass, before
-    // tone mapping (ADR-0032). The samples themselves are never read
-    // again, so they aren't stored.
+    // tone mapping (ADR-0032). The samples themselves are read again only
+    // by what's `drawn_over` them (ADR-0107), and otherwise aren't stored.
     let (view, resolve_target, store) = match &targets.msaa_view {
-        Some(msaa_view) => (msaa_view, Some(&targets.hdr_view), wgpu::StoreOp::Discard),
+        Some(msaa_view) => (
+            msaa_view,
+            Some(&targets.hdr_view),
+            match drawn_over {
+                true => wgpu::StoreOp::Store,
+                false => wgpu::StoreOp::Discard,
+            },
+        ),
         None => (&targets.hdr_view, None, wgpu::StoreOp::Store),
     };
     let background = wgpu::Color {
@@ -1066,7 +1131,9 @@ fn intern(
     // A swaying mesh's pieces (ADR-0083), bound with its swaying
     // pipelines only.
     let sway = p.sway.as_ref().filter(|_| d.sways(wind)).cloned();
-    let main = d.visible.then(|| {
+    // A see-through one is drawn by its own pass (ADR-0107).
+    let opaque = d.visible && !d.is_see_through();
+    let main = opaque.then(|| {
         interned.main.id(DrawKey {
             pipeline: main_pipeline(main_pipelines, d, p.joints.is_some(), wind).clone(),
             vertex: p.vertex.clone(),
@@ -1080,7 +1147,7 @@ fn intern(
     });
     // A level of detail's crossfading draw (ADR-0068): the same,
     // through the dithered pipeline.
-    let fade = (d.visible && d.lod.is_some()).then(|| {
+    let fade = (opaque && d.lod.is_some()).then(|| {
         interned.main.id(DrawKey {
             pipeline: faded_pipeline(main_pipelines, d, p.joints.is_some(), wind).clone(),
             vertex: p.vertex.clone(),
@@ -1192,6 +1259,11 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (MainPass, bool)), draw_st
             shadow_sway[*class as usize] |= d.sways(key.1 .1);
         }
     }
+    let see_through = (0u32..)
+        .zip(&cache.drawables)
+        .filter(|(_, d)| d.is_see_through())
+        .map(|(i, _)| i)
+        .collect();
     let bounds = cache.prepared().map(|p| p.bounds).collect();
     // Levels of detail (ADR-0068): each level's band in the world. A
     // scatter cell's are its placements' (`ClusterView`).
@@ -1238,6 +1310,7 @@ fn build_tables(cache: &mut DrawableCache, key: (u64, (MainPass, bool)), draw_st
         template,
         main_keys,
         main_class,
+        see_through,
         fade_class,
         shadow_keys,
         shadow_class,
@@ -1389,7 +1462,7 @@ pub(super) type BeforeDraw<'a> = &'a mut dyn FnMut(&mut wgpu::RenderPass, &DrawK
 
 /// Binds what a main or capture pass's draw of `key` through `pipeline`
 /// (its own, or its depth prepass's) reads.
-fn bind_mesh_draw(
+pub(super) fn bind_mesh_draw(
     pass: &mut wgpu::RenderPass,
     state: &mut PassState,
     (key, pipeline): (&DrawKey, &wgpu::RenderPipeline),

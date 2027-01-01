@@ -20,12 +20,12 @@ use super::uniforms::{
     HAZE_SKY_VEC4S, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
 };
 use crate::camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
-use crate::components::{Camera, Light, LightKind, LightProbe, Material, Text};
+use crate::components::{AlphaMode, Camera, Light, LightKind, LightProbe, Material, Text};
 use crate::drawables::{
     expand_levels, scatter_drawables, Drawable, DrawableCache, Item, SwayParams, INDEX_MASK,
 };
 use crate::error::RenderError;
-use crate::particles::{ParticleEmitter, MAX_PARTICLES};
+use crate::particles::{ParticleBlend, ParticleEmitter, MAX_PARTICLES};
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries};
 use engine_core::{EnvironmentSettings, Transform, Wind};
 
@@ -35,13 +35,41 @@ use engine_core::{EnvironmentSettings, Transform, Wind};
 #[derive(Debug, Default)]
 pub(super) struct ExtractedParticles {
     pub(super) instances: Vec<ParticleInstance>,
-    /// `(sprite texture hash, instance range)`, one per emitter with live
-    /// particles.
-    pub(super) batches: Vec<(Option<String>, std::ops::Range<u32>)>,
+    /// Each instance's opacity (ADR-0108); 1 for one that adds light,
+    /// whose color has it already.
+    pub(super) opacities: Vec<f32>,
+    /// One per emitter with live particles.
+    pub(super) batches: Vec<ParticleBatch>,
     /// The camera's world-space right and up vectors (`w` unused): the
     /// view matrix's first two rows, so each quad lies in the view plane.
     pub(super) right: [f32; 4],
     pub(super) up: [f32; 4],
+}
+
+/// One emitter's live particles.
+#[derive(Debug, Clone)]
+pub(super) struct ParticleBatch {
+    /// Its sprite's hash.
+    pub(super) texture: Option<String>,
+    pub(super) range: std::ops::Range<u32>,
+    pub(super) mode: ParticleMode,
+}
+
+/// How an emitter's particles are drawn (ADR-0108).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ParticleMode {
+    /// Blended over what's behind rather than added to it.
+    pub(super) alpha: bool,
+    pub(super) lit: bool,
+    pub(super) soft_distance: f32,
+}
+
+impl ParticleMode {
+    /// Whether only the see-through pass can draw it (ADR-0107); plain
+    /// additive ones need nothing but the main pass.
+    pub(super) fn needs_see_through(&self) -> bool {
+        self.alpha || self.lit || self.soft_distance > 0.0
+    }
 }
 
 /// Everything `draw()` needs from the ECS world for one frame, but the
@@ -69,6 +97,8 @@ pub(super) struct ExtractedScene {
     /// Ambient occlusion (ADR-0105), validated, when it's on
     /// (`strength > 0`).
     pub(super) ambient_occlusion: Option<OcclusionSettings>,
+    /// The camera's near and far planes, metres.
+    pub(super) near_far: [f32; 2],
 }
 
 /// Packs a `Material`'s UV transform for the shader, rejecting values that
@@ -200,6 +230,88 @@ fn validate_alpha(entity: hecs::Entity, field: &str, value: f32) -> Result<f32, 
         });
     }
     Ok(value)
+}
+
+/// Checks what a `Material` lets through (ADR-0107) and packs it for the
+/// shaders: `MaterialUniform`'s `see_through` and `absorption`. Set on a
+/// material that isn't `"blend"` it would do nothing, so it's refused.
+fn see_through_words(
+    entity: hecs::Entity,
+    material: &Material,
+) -> Result<[[f32; 4]; 2], RenderError> {
+    let invalid = |reason: String| {
+        Err(RenderError::InvalidMaterial {
+            entity: format!("{entity:?}"),
+            reason,
+        })
+    };
+    if material.alpha_mode != AlphaMode::Blend {
+        let default = Material::default();
+        let set = [
+            ("transmission", material.transmission != 0.0),
+            ("ior", material.ior != default.ior),
+            ("refraction", material.refraction != default.refraction),
+            ("thickness", material.thickness != 0.0),
+            (
+                "absorption_color",
+                material.absorption_color != default.absorption_color,
+            ),
+            (
+                "absorption_distance",
+                material.absorption_distance != default.absorption_distance,
+            ),
+        ];
+        return match set.iter().find(|(_, set)| *set) {
+            Some((field, _)) => invalid(format!(
+                "{field} applies only with alpha_mode = \"blend\", which is see-through"
+            )),
+            None => Ok([[0.0; 4]; 2]),
+        };
+    }
+    for (field, value) in [
+        ("transmission", material.transmission),
+        ("refraction", material.refraction),
+    ] {
+        validate_alpha(entity, field, value)?;
+    }
+    let (ior, thickness) = (material.ior, material.thickness);
+    if !(ior.is_finite() && (1.0..=3.0).contains(&ior)) {
+        return invalid(format!(
+            "ior must be a finite number from 1 to 3 (got {ior:?})"
+        ));
+    }
+    if !(thickness.is_finite() && thickness >= 0.0) {
+        return invalid(format!(
+            "thickness must be a finite, non-negative number of metres (got {thickness:?})"
+        ));
+    }
+    let (color, distance) = (material.absorption_color, material.absorption_distance);
+    if !color
+        .iter()
+        .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+    {
+        return invalid(format!(
+            "absorption_color must be three finite numbers from 0 to 1, what's left of white \
+             light (got {color:?})"
+        ));
+    }
+    if !(distance.is_finite() && distance > 0.0) {
+        return invalid(format!(
+            "absorption_distance must be a finite, positive number of metres (got {distance:?})"
+        ));
+    }
+    // Black would absorb infinitely much; a millionth looks the same.
+    let [r, g, b] = color.map(|c| -c.max(1e-6).ln() / distance);
+    Ok([
+        [
+            material.transmission,
+            material.ior,
+            material.refraction,
+            material.thickness,
+        ],
+        // `-ln(1)` is -0.
+        [r.max(0.0), g.max(0.0), b.max(0.0), 0.0],
+    ])
 }
 
 /// Checks a `Material`'s `occlusion_strength` (ADR-0043) and returns the
@@ -525,10 +637,15 @@ fn extract_by_id(
             visible: m.visible,
             casts_shadow: m.visible && m.casts_shadow,
             two_sided_shadow: m.two_sided_shadow,
-            in_light_probes: m.visible && m.in_light_probes,
+            // What lets the scene through isn't captured (ADR-0107): over
+            // black, as a capture draws it, it would hide what's behind.
+            in_light_probes: m.visible
+                && m.in_light_probes
+                && !(mat.alpha_mode == AlphaMode::Blend && mat.transmission > 0.0),
             alpha_mode: mat.alpha_mode,
             alpha: validate_alpha(e, "alpha", mat.alpha)?,
             alpha_cutoff: validate_alpha(e, "alpha_cutoff", mat.alpha_cutoff)?,
+            see_through: see_through_words(e, mat)?,
             skin: m.skin.clone(),
             joint_matrices: palette.map(|p| p.matrices.clone()),
             tangent: m.tangent.clone(),
@@ -863,6 +980,7 @@ fn extract_by_id(
         probes,
         wind,
         ambient_occlusion,
+        near_far: [camera.near, camera.far],
     })
 }
 
@@ -973,22 +1091,31 @@ fn extract_particles(world: &hecs::World, view: Mat4) -> Result<ExtractedParticl
     for (_, origin, emitter) in &emitters {
         let start = extracted.instances.len() as u32;
         let textured = if emitter.texture.is_some() { 1.0 } else { 0.0 };
-        extracted
-            .instances
-            .extend(
-                emitter
-                    .particles(*origin)
-                    .into_iter()
-                    .map(|p| ParticleInstance {
-                        center_size: [p.position.x, p.position.y, p.position.z, p.size],
-                        color_textured: [p.color[0], p.color[1], p.color[2], textured],
-                    }),
-            );
+        let mode = ParticleMode {
+            alpha: emitter.blend == ParticleBlend::Alpha,
+            lit: emitter.lit,
+            soft_distance: emitter.soft_distance,
+        };
+        for p in emitter.particles(*origin) {
+            // Added light is dimmed by its opacity; what covers keeps it
+            // apart, to cover by.
+            let (color, opacity) = match mode.alpha {
+                true => (p.color, p.opacity),
+                false => (p.color.map(|c| c * p.opacity), 1.0),
+            };
+            extracted.instances.push(ParticleInstance {
+                center_size: [p.position.x, p.position.y, p.position.z, p.size],
+                color_textured: [color[0], color[1], color[2], textured],
+            });
+            extracted.opacities.push(opacity);
+        }
         let end = extracted.instances.len() as u32;
         if end > start {
-            extracted
-                .batches
-                .push((emitter.texture.clone(), start..end));
+            extracted.batches.push(ParticleBatch {
+                texture: emitter.texture.clone(),
+                range: start..end,
+                mode,
+            });
         }
     }
     Ok(extracted)
