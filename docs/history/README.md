@@ -154,14 +154,15 @@ The engine's third-person controller and camera, and the rest of the hiker's M1 
 - [Phase 116 — A lake (Fluids Wave 3) — done; to judge in play (2027-01-01)](phases-97-117.md#phase-116--a-lake-fluids-wave-3--done-to-judge-in-play-2027-01-01)
 - [Phase 117 — A stream and a waterfall (Fluids Wave 4) — done; to judge in play (2027-01-01)](phases-97-117.md#phase-117--a-stream-and-a-waterfall-fluids-wave-4--done-to-judge-in-play-2027-01-01)
 
-### [Phases 118–124: Live water, and the groundwork for a game in its own repository](phases-118-124.md)
+### [Phases 118–130: Live water, and a game in its own repository](phases-118-130.md)
 
-Water and other fluids simulated on the GPU, and the first Water & Fluids milestone complete; weft usable from another repository, and what a first-person game of fighting robots needs of it (2027-01-01).
+Water and other fluids simulated on the GPU, and the first Water & Fluids milestone complete; weft usable from another repository, what a first-person game of fighting robots needs of it, and what playing its first slice asked for (2027-01-01).
 
-- [Phase 118 — Live water and liquids — done (2027-01-01)](phases-118-124.md#phase-118--live-water-and-liquids--done-2027-01-01)
-- [Phase 119 — A game in its own repository — done (2027-01-01)](phases-118-124.md#phase-119--a-game-in-its-own-repository--done-2027-01-01)
-- [Phase 120 — Queries and pushes for combat — done (2027-01-01)](phases-118-124.md#phase-120--queries-and-pushes-for-combat--done-2027-01-01)
-- [Phase 121 — Prefabs spawned at runtime — done (2027-01-01)](phases-118-124.md#phase-121--prefabs-spawned-at-runtime--done-2027-01-01)
-- [Phase 122 — Triangle-mesh colliders — done (2027-01-01)](phases-118-124.md#phase-122--triangle-mesh-colliders--done-2027-01-01)
-- [Phase 123 — View models — done (2027-01-01)](phases-118-124.md#phase-123--view-models--done-2027-01-01)
-- [Phase 124 — A HUD for any window — done (2027-01-01)](phases-118-124.md#phase-124--a-hud-for-any-window--done-2027-01-01)
+- [Phase 118 — Live water and liquids — done (2027-01-01)](phases-118-130.md#phase-118--live-water-and-liquids--done-2027-01-01)
+- [Phase 119 — A game in its own repository — done (2027-01-01)](phases-118-130.md#phase-119--a-game-in-its-own-repository--done-2027-01-01)
+- [Phase 120 — Queries and pushes for combat — done (2027-01-01)](phases-118-130.md#phase-120--queries-and-pushes-for-combat--done-2027-01-01)
+- [Phase 121 — Prefabs spawned at runtime — done (2027-01-01)](phases-118-130.md#phase-121--prefabs-spawned-at-runtime--done-2027-01-01)
+- [Phase 122 — Triangle-mesh colliders — done (2027-01-01)](phases-118-130.md#phase-122--triangle-mesh-colliders--done-2027-01-01)
+- [Phase 123 — View models — done (2027-01-01)](phases-118-130.md#phase-123--view-models--done-2027-01-01)
+- [Phase 124 — A HUD for any window — done (2027-01-01)](phases-118-130.md#phase-124--a-hud-for-any-window--done-2027-01-01)
+- [Phase 125 — Leaving physics and coming back — done (2027-01-01)](phases-118-130.md#phase-125--leaving-physics-and-coming-back--done-2027-01-01)

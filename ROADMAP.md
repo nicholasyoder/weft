@@ -70,6 +70,10 @@ The next game, a first-person one of fighting robots on a small map, lives outsi
 - [x] **View models** (phase 123): a weapon in the camera's space with its own field of view, lit by the scene, that no wall cuts into. → [ADR-0122](docs/decisions/0122-view-models-in-the-cameras-space-over-the-finished-world.md)
 - [x] **A HUD for any window** (phase 124): text and flat quads hung from nine anchors, the picture's size for systems to read, and the game's own window title. → [ADR-0123](docs/decisions/0123-hud-anchors-flat-quads-and-the-viewports-size.md)
 
+What playing its first slice (Apex Lost) asked for:
+
+- [x] **Leaving physics and coming back** (phase 125): `RigidBody` and `Collider` taken off a living entity and put back, and a kinematic part let go of to fall. → [ADR-0124](docs/decisions/0124-a-living-entity-can-leave-physics-and-come-back.md)
+
 ### Fluids
 
 Water, spray, blood and smoke, as layers that share a few pieces rather than one simulation. Four waves, in this order (agreed 2027-01-01), each useful without the next:

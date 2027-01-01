@@ -24,7 +24,9 @@ pub enum PhysicsError {
     InvalidBuoyancy { entity: String, reason: String },
     /// An entity with a `RigidBody` or a `Collider` but not all three of
     /// `RigidBody`, `Collider` and `Transform` (ADR-0064), which physics
-    /// can't place: spawned so in Rust, or a registered body that lost one.
+    /// can't place: spawned so in Rust, or a registered body that lost its
+    /// `Transform`. One that lost its `RigidBody` or `Collider` left physics
+    /// instead (ADR-0124).
     /// A scene file never gets here (`SCENE_MISSING_COMPONENT` at load).
     #[error(
         "entity {entity} has {has} but no {}: a physics body needs RigidBody, Collider and Transform",

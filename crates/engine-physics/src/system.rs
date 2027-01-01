@@ -45,6 +45,12 @@ pub struct PhysicsState {
     /// Synced per-body [`CharacterSettings`] (ADR-0094), read by
     /// `move_character` and updated on every `physics_sync` / `physics_step`.
     pub(crate) character_settings: HashMap<hecs::Entity, CharacterSettings>,
+    /// Living entities taken out of physics by removing their `RigidBody`
+    /// or `Collider` (ADR-0124). What's left of the pair, and their
+    /// `CharacterSettings`, wait there for the rest to come back; on an
+    /// entity that never was a body, they're a mistake
+    /// (`PHYSICS_BODY_INCOMPLETE`).
+    released: HashSet<hecs::Entity>,
 }
 
 /// Which parts of a kinematic body's next pose were set this tick.
@@ -310,7 +316,8 @@ impl PhysicsState {
     }
 
     /// Registers, rebuilds and evicts bodies to match the world (ADR-0080):
-    /// evicts despawned entities' bodies, fails on an incomplete body,
+    /// evicts the bodies of entities that were despawned or lost their
+    /// `RigidBody` or `Collider` (ADR-0124), fails on an incomplete body,
     /// rebuilds in place every registered body whose `RigidBody`,
     /// `Collider` or terrain changed, and registers every new complete
     /// body. Every change is checked before any is made, so a failing sync
@@ -371,14 +378,18 @@ impl PhysicsState {
                 )),
             }
         }
-        // Every entity with a RigidBody or a Collider has all three, and
-        // every registered body still does: nothing to report. Otherwise
-        // find the first, in id order.
+        // A registered body that isn't complete any more: one whose
+        // RigidBody or Collider was taken off leaves physics.
+        if registered != self.built.len() {
+            evict_released(self, world);
+        }
+        // Every entity with a RigidBody or a Collider has all three:
+        // nothing to report. Otherwise find the first, in id order.
         let partial = world
             .query::<hecs::Or<&RigidBody, &Collider>>()
             .iter()
             .count();
-        if partial != complete || registered != self.built.len() {
+        if partial != complete {
             check_complete_bodies(self, world)?;
         }
         changed.sort_by_key(|(e, _)| e.to_bits());
@@ -417,6 +428,9 @@ impl PhysicsState {
             let has_rb = world.satisfies::<&RigidBody>(entity).unwrap_or(false);
             let has_col = world.satisfies::<&Collider>(entity).unwrap_or(false);
             let has_tr = world.satisfies::<&Transform>(entity).unwrap_or(false);
+            if !(has_rb && has_col) && self.released.contains(&entity) {
+                continue;
+            }
             if !(has_rb && has_col && has_tr) {
                 let missing: Vec<String> = [
                     ("RigidBody", has_rb),
@@ -479,8 +493,10 @@ impl PhysicsState {
             self.entity_by_collider.insert(collider_handle, entity);
             self.built.insert(entity, now);
             self.unstepped.insert(entity);
+            self.released.remove(&entity);
         }
         self.character_settings.clear();
+        characters.retain(|(entity, _)| self.bodies.contains_key(entity));
         for (entity, settings) in characters {
             self.character_settings.insert(entity, settings);
         }
@@ -523,6 +539,10 @@ impl PhysicsState {
                     // Held where it is until something moves it.
                     let pose = *body.position();
                     body.set_next_kinematic_position(pose);
+                } else {
+                    // It starts where its `Transform` is (ADR-0124): a part
+                    // let go of was placed there since the last step.
+                    self.unstepped.insert(entity);
                 }
             }
             body.set_linear_damping(now.body.linear_damping);
@@ -588,13 +608,17 @@ fn launches(world: &hecs::World) -> Result<Vec<(hecs::Entity, InitialVelocity)>,
     launches.sort_by_key(|(e, _)| e.to_bits());
     for (entity, velocity) in &launches {
         let label = || entity_label(world, *entity);
-        let Ok(body) = world.get::<&RigidBody>(*entity) else {
-            return Err(PhysicsError::IncompleteBody {
-                entity: label(),
-                has: "InitialVelocity".to_string(),
-                missing: vec!["RigidBody".to_string()],
-            });
+        let incomplete = |missing: &str| PhysicsError::IncompleteBody {
+            entity: label(),
+            has: "InitialVelocity".to_string(),
+            missing: vec![missing.to_string()],
         };
+        let Ok(body) = world.get::<&RigidBody>(*entity) else {
+            return Err(incomplete("RigidBody"));
+        };
+        if !world.satisfies::<&Collider>(*entity).unwrap_or(false) {
+            return Err(incomplete("Collider"));
+        }
         if body.body_type != BodyType::Dynamic {
             return Err(PhysicsError::BodyNotDynamic {
                 entity: label(),
@@ -947,34 +971,58 @@ fn evict_despawned(state: &mut PhysicsState, world: &hecs::World) {
         .collect();
     stale.sort_by_key(|e| e.to_bits());
     for entity in stale {
-        if let Some(handle) = state.bodies.remove(&entity) {
-            state.world.remove_body(handle); // also drops its rapier-side collider
-        }
-        if let Some(collider_handle) = state.colliders.remove(&entity) {
-            state.entity_by_collider.remove(&collider_handle);
-        }
-        state.built.remove(&entity);
-        state.unstepped.remove(&entity);
-        state.staged.remove(&entity);
-        state.character_settings.remove(&entity);
+        evict(state, entity);
     }
+    state.released.retain(|e| world.contains(*e));
+}
+
+/// Takes every living entity that lost its `RigidBody` or its `Collider`
+/// out of physics (ADR-0124), in id order. What touched it wakes, as
+/// rapier does for any collider removed.
+fn evict_released(state: &mut PhysicsState, world: &hecs::World) {
+    let mut lost: Vec<hecs::Entity> = state
+        .bodies
+        .keys()
+        .copied()
+        .filter(|e| {
+            !world
+                .satisfies::<(&RigidBody, &Collider)>(*e)
+                .unwrap_or(false)
+        })
+        .collect();
+    lost.sort_by_key(|e| e.to_bits());
+    for entity in lost {
+        evict(state, entity);
+        state.released.insert(entity);
+    }
+}
+
+fn evict(state: &mut PhysicsState, entity: hecs::Entity) {
+    if let Some(handle) = state.bodies.remove(&entity) {
+        state.world.remove_body(handle); // also drops its rapier-side collider
+    }
+    if let Some(collider_handle) = state.colliders.remove(&entity) {
+        state.entity_by_collider.remove(&collider_handle);
+    }
+    state.built.remove(&entity);
+    state.unstepped.remove(&entity);
+    state.staged.remove(&entity);
+    state.character_settings.remove(&entity);
 }
 
 /// Fails on the first entity, in id order, that physics would otherwise
 /// skip without a word (ADR-0064): one with a `RigidBody` or a `Collider`
-/// that lacks any of `RigidBody`, `Collider` and `Transform`, or a body
-/// already registered whose entity has since lost one. Scene files are
-/// checked at load (`SCENE_MISSING_COMPONENT`); this catches entities
-/// built or changed in Rust.
+/// that lacks any of `RigidBody`, `Collider` and `Transform`. One left with
+/// only the `RigidBody` or the `Collider` of a body it was isn't (ADR-0124).
+/// Scene files are checked at load (`SCENE_MISSING_COMPONENT`); this catches
+/// entities built or changed in Rust.
 fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<(), PhysicsError> {
     let mut entities: Vec<hecs::Entity> = world
         .query::<hecs::Or<&RigidBody, &Collider>>()
         .iter()
         .map(|(entity, _)| entity)
-        .chain(state.bodies.keys().copied().filter(|e| world.contains(*e)))
         .collect();
     entities.sort_by_key(|e| e.to_bits());
-    entities.dedup();
     for entity in entities {
         let present = [
             (
@@ -995,11 +1043,11 @@ fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<()
             .filter(|(_, has)| !has)
             .map(|(name, _)| name.to_string())
             .collect();
-        if missing.is_empty() {
+        let pair = present[0].1 && present[1].1;
+        if missing.is_empty() || (!pair && state.released.contains(&entity)) {
             continue;
         }
-        // What makes it a body: its RigidBody and/or Collider, or, when it
-        // has lost both, the body physics already registered for it.
+        // What makes it a body: its RigidBody and/or Collider.
         let has: Vec<&str> = present[..2]
             .iter()
             .filter(|(_, has)| *has)
@@ -1007,11 +1055,7 @@ fn check_complete_bodies(state: &PhysicsState, world: &hecs::World) -> Result<()
             .collect();
         return Err(PhysicsError::IncompleteBody {
             entity: entity_label(world, entity),
-            has: if has.is_empty() {
-                "a registered physics body".to_string()
-            } else {
-                has.join(" and ")
-            },
+            has: has.join(" and "),
             missing,
         });
     }
@@ -1683,9 +1727,9 @@ mod tests {
         }
     }
 
-    /// A registered body whose entity loses its `Transform` (or its
-    /// `Collider`) can no longer be written back or followed, so it fails
-    /// too, rather than freezing where it was.
+    /// A registered body whose entity loses its `Transform` can no longer
+    /// be written back or followed, so it fails too, rather than freezing
+    /// where it was. (One that loses the others leaves: ADR-0124.)
     #[test]
     fn a_registered_body_that_loses_its_transform_fails_the_tick() {
         let mut sim = Sim::new(0, 1.0 / 60.0);
@@ -1697,20 +1741,6 @@ mod tests {
         assert_eq!(error.code, "PHYSICS_BODY_INCOMPLETE");
         assert!(
             error.message.contains("but no Transform"),
-            "{}",
-            error.message
-        );
-
-        let mut sim = Sim::new(0, 1.0 / 60.0);
-        sim.scheduler_mut().add_system("physics", physics_step);
-        let ball = spawn_ball(&mut sim, 5.0);
-        sim.step().unwrap();
-        sim.world.remove::<(RigidBody, Collider)>(ball).unwrap();
-        let (_, error) = sim.step().unwrap_err();
-        assert_eq!(error.code, "PHYSICS_BODY_INCOMPLETE");
-        assert!(
-            error.message.contains("a registered physics body")
-                && error.message.contains("RigidBody or Collider"),
             "{}",
             error.message
         );
