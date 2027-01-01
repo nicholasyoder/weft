@@ -9,8 +9,8 @@ pub enum PhysicsError {
     #[error("entity {entity} has an invalid Collider: {reason}")]
     InvalidCollider { entity: String, reason: String },
     /// A `RigidBody` that [`crate::RigidBody::validate`] rejects (a NaN or
-    /// negative damping), built in Rust: a scene file fails at load
-    /// (`SCENE_COMPONENT_ERROR`).
+    /// negative damping), or an `InitialVelocity` that isn't finite, built
+    /// in Rust: a scene file fails at load (`SCENE_COMPONENT_ERROR`).
     #[error("entity {entity} has an invalid RigidBody: {reason}")]
     InvalidBody { entity: String, reason: String },
     /// A `CharacterSettings` that [`crate::CharacterSettings::validate`]
@@ -50,13 +50,21 @@ pub enum PhysicsError {
         body_type: String,
         action: String,
     },
-    /// `apply_force` on a body that isn't dynamic (ADR-0080): rapier
-    /// would ignore the force.
+    /// A force, an impulse or an `InitialVelocity` on a body that isn't
+    /// dynamic (ADR-0080, ADR-0119): rapier would ignore it.
     #[error(
-        "entity {entity} was given a force, but its RigidBody is {body_type}: \
-         only a dynamic body is moved by forces"
+        "entity {entity} was given {given}, but its RigidBody is {body_type}: \
+         only a dynamic body is moved by one"
     )]
-    BodyNotDynamic { entity: String, body_type: String },
+    BodyNotDynamic {
+        entity: String,
+        body_type: String,
+        given: &'static str,
+    },
+    /// An impulse that isn't finite, or one at a point that isn't
+    /// (ADR-0119): the body would be nowhere from then on.
+    #[error("entity {entity} was given an invalid impulse: {reason}")]
+    InvalidImpulse { entity: String, reason: String },
     /// Two writers for one body's pose in one tick: its `Transform` written
     /// and a target given through `PhysicsState` (`move_character`,
     /// `set_kinematic_translation`, `set_character_rotation`), or two
@@ -108,6 +116,7 @@ impl PhysicsError {
             | Self::IncompleteBody { entity, .. }
             | Self::BodyNotKinematic { entity, .. }
             | Self::BodyNotDynamic { entity, .. }
+            | Self::InvalidImpulse { entity, .. }
             | Self::PoseConflict { entity, .. }
             | Self::UnknownBody { entity }
             | Self::InvalidPose { entity, .. }
@@ -130,6 +139,7 @@ impl PhysicsError {
             | Self::IncompleteBody { entity, .. }
             | Self::BodyNotKinematic { entity, .. }
             | Self::BodyNotDynamic { entity, .. }
+            | Self::InvalidImpulse { entity, .. }
             | Self::PoseConflict { entity, .. }
             | Self::UnknownBody { entity }
             | Self::InvalidPose { entity, .. }
@@ -149,6 +159,7 @@ impl PhysicsError {
             Self::IncompleteBody { .. } => "PHYSICS_BODY_INCOMPLETE",
             Self::BodyNotKinematic { .. } => "PHYSICS_BODY_NOT_KINEMATIC",
             Self::BodyNotDynamic { .. } => "PHYSICS_BODY_NOT_DYNAMIC",
+            Self::InvalidImpulse { .. } => "PHYSICS_INVALID_IMPULSE",
             Self::PoseConflict { .. } => "PHYSICS_POSE_CONFLICT",
             Self::UnknownBody { .. } => "PHYSICS_UNKNOWN_BODY",
             Self::InvalidPose { .. } => "PHYSICS_INVALID_POSE",

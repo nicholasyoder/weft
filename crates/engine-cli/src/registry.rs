@@ -20,7 +20,7 @@ use engine_core::{
 };
 use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
-    physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, RigidBody,
+    physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, InitialVelocity, RigidBody,
 };
 use engine_render::{
     particles_step, Camera, Light, LightProbe, Material, MeshRef, ParticleEmitter, Text,
@@ -92,6 +92,10 @@ impl Named for RigidBody {
 }
 impl Named for Collider {
     const NAME: &'static str = "Collider";
+}
+/// A dynamic body's velocity as physics takes it up (ADR-0119).
+impl Named for InitialVelocity {
+    const NAME: &'static str = "InitialVelocity";
 }
 /// Physics tuning for a kinematic character body (ADR-0036, ADR-0094).
 impl Named for CharacterSettings {
@@ -269,6 +273,11 @@ pub fn components() -> ComponentRegistry {
     registry.register("RigidBody", load::<RigidBody>, dump::<RigidBody>);
     registry.register("Collider", load::<Collider>, dump::<Collider>);
     registry.register(
+        "InitialVelocity",
+        load::<InitialVelocity>,
+        dump::<InitialVelocity>,
+    );
+    registry.register(
         "CharacterSettings",
         load::<CharacterSettings>,
         dump::<CharacterSettings>,
@@ -338,6 +347,7 @@ pub fn components() -> ComponentRegistry {
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
+    registry.require("InitialVelocity", &["Transform", "RigidBody", "Collider"]);
     registry.require("CharacterSettings", &["Transform", "RigidBody", "Collider"]);
     registry.require("MeshRef", &["Transform", "Material"]);
     registry.require("Camera", &["Transform"]);

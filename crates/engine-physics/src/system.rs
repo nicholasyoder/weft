@@ -6,7 +6,7 @@ use engine_core::Transform;
 use rapier3d::prelude as rp;
 
 use crate::character::CharacterSettings;
-use crate::components::{BodyType, Collider, ColliderShape, RigidBody};
+use crate::components::{BodyType, Collider, ColliderShape, InitialVelocity, RigidBody};
 use crate::error::PhysicsError;
 
 /// Cross-tick rapier state, held in a `Sim`'s `Resources` bag (see
@@ -207,15 +207,78 @@ impl PhysicsState {
         force: glam::Vec3,
         wake_up: bool,
     ) -> Result<(), PhysicsError> {
+        self.dynamic_body(entity, "a force")?
+            .add_force(force, wake_up);
+        Ok(())
+    }
+
+    /// `entity`'s body, failing with `PHYSICS_BODY_NOT_DYNAMIC` unless
+    /// it's dynamic: rapier ignores a push on any other. `given` is what
+    /// it was given, for the error.
+    fn dynamic_body(
+        &mut self,
+        entity: hecs::Entity,
+        given: &'static str,
+    ) -> Result<&mut rp::RigidBody, PhysicsError> {
         let (handle, _) = self.body(entity)?;
         let body = &mut self.world.bodies[handle];
         if !body.is_dynamic() {
             return Err(PhysicsError::BodyNotDynamic {
                 entity: format!("{entity:?}"),
                 body_type: body_type_name(body).to_string(),
+                given,
             });
         }
-        body.add_force(force, wake_up);
+        Ok(body)
+    }
+
+    /// Kicks `entity`'s dynamic body once (ADR-0119): its velocity changes
+    /// at once by `impulse` (newton-seconds) over its [`Self::mass`],
+    /// whichever side of `physics` the caller runs on, and it wakes. Use
+    /// it for a hit or a blast, and [`Self::apply_force`] for a push that
+    /// lasts.
+    ///
+    /// Fails with `PHYSICS_UNKNOWN_BODY` if `entity` has no registered
+    /// body (one spawned this tick has none yet: give it an
+    /// [`InitialVelocity`]), `PHYSICS_BODY_NOT_DYNAMIC` if it isn't
+    /// dynamic, and `PHYSICS_INVALID_IMPULSE` if `impulse` isn't finite.
+    pub fn apply_impulse(
+        &mut self,
+        entity: hecs::Entity,
+        impulse: glam::Vec3,
+    ) -> Result<(), PhysicsError> {
+        let body = self.dynamic_body(entity, "an impulse")?;
+        check_impulse(entity, "the impulse", impulse)?;
+        body.apply_impulse(impulse, true);
+        Ok(())
+    }
+
+    /// [`Self::apply_impulse`] at the world point `point`, so one off the
+    /// body's centre of mass turns it too.
+    pub fn apply_impulse_at_point(
+        &mut self,
+        entity: hecs::Entity,
+        impulse: glam::Vec3,
+        point: glam::Vec3,
+    ) -> Result<(), PhysicsError> {
+        let body = self.dynamic_body(entity, "an impulse")?;
+        check_impulse(entity, "the impulse", impulse)?;
+        check_impulse(entity, "the point", point)?;
+        body.apply_impulse_at_point(impulse, point, true);
+        Ok(())
+    }
+
+    /// Spins `entity`'s dynamic body once, by `impulse` about each world
+    /// axis (newton-metre-seconds). It fails as [`Self::apply_impulse`]
+    /// does.
+    pub fn apply_torque_impulse(
+        &mut self,
+        entity: hecs::Entity,
+        impulse: glam::Vec3,
+    ) -> Result<(), PhysicsError> {
+        let body = self.dynamic_body(entity, "an impulse")?;
+        check_impulse(entity, "the impulse", impulse)?;
+        body.apply_torque_impulse(impulse, true);
         Ok(())
     }
 
@@ -246,12 +309,26 @@ impl PhysicsState {
     /// `Collider` or terrain changed, and registers every new complete
     /// body. Every change is checked before any is made, so a failing sync
     /// leaves rapier as it was. Runs at the start of every tick
-    /// ([`physics_sync`]) and again at the start of [`physics_step`].
+    /// ([`physics_sync`]) and again at the start of [`physics_step`]. Each
+    /// [`InitialVelocity`] is given to its body and removed (ADR-0119).
     fn sync(
+        &mut self,
+        world: &mut hecs::World,
+        assets_dir: Option<&std::path::Path>,
+    ) -> Result<(), PhysicsError> {
+        for entity in self.sync_bodies(world, assets_dir)? {
+            let _ = world.remove_one::<InitialVelocity>(entity);
+        }
+        Ok(())
+    }
+
+    /// [`Self::sync`], giving the entities whose `InitialVelocity` was
+    /// taken up.
+    fn sync_bodies(
         &mut self,
         world: &hecs::World,
         assets_dir: Option<&std::path::Path>,
-    ) -> Result<(), PhysicsError> {
+    ) -> Result<Vec<hecs::Entity>, PhysicsError> {
         evict_despawned(self, world);
 
         // One pass over every complete body: the registered ones whose
@@ -374,6 +451,8 @@ impl PhysicsState {
             }
         }
 
+        let launched = launches(world)?;
+
         for (entity, now) in changed {
             self.rebuild(entity, now, terrains.get(&entity));
         }
@@ -402,7 +481,12 @@ impl PhysicsState {
         for (entity, settings) in characters {
             self.character_settings.insert(entity, settings);
         }
-        Ok(())
+        for (entity, velocity) in &launched {
+            let body = &mut self.world.bodies[self.bodies[entity]];
+            body.set_linvel(velocity.linear, true);
+            body.set_angvel(velocity.angular, true);
+        }
+        Ok(launched.into_iter().map(|(entity, _)| entity).collect())
     }
 
     /// Puts a collider's current bounds into the broad phase's tree now,
@@ -491,6 +575,55 @@ impl PhysicsState {
             }
         }
     }
+}
+
+/// Every `InitialVelocity` waiting to be taken up, in id order, checked:
+/// finite, and on a complete dynamic body.
+fn launches(world: &hecs::World) -> Result<Vec<(hecs::Entity, InitialVelocity)>, PhysicsError> {
+    let mut launches: Vec<(hecs::Entity, InitialVelocity)> = world
+        .query::<&InitialVelocity>()
+        .iter()
+        .map(|(entity, velocity)| (entity, *velocity))
+        .collect();
+    launches.sort_by_key(|(e, _)| e.to_bits());
+    for (entity, velocity) in &launches {
+        let label = || entity_label(world, *entity);
+        let Ok(body) = world.get::<&RigidBody>(*entity) else {
+            return Err(PhysicsError::IncompleteBody {
+                entity: label(),
+                has: "InitialVelocity".to_string(),
+                missing: vec!["RigidBody".to_string()],
+            });
+        };
+        if body.body_type != BodyType::Dynamic {
+            return Err(PhysicsError::BodyNotDynamic {
+                entity: label(),
+                body_type: match body.body_type {
+                    BodyType::Fixed => "fixed",
+                    _ => "kinematic_position_based",
+                }
+                .to_string(),
+                given: "an InitialVelocity",
+            });
+        }
+        velocity
+            .validate()
+            .map_err(|reason| PhysicsError::InvalidBody {
+                entity: label(),
+                reason,
+            })?;
+    }
+    Ok(launches)
+}
+
+fn check_impulse(entity: hecs::Entity, what: &str, value: glam::Vec3) -> Result<(), PhysicsError> {
+    if value.is_finite() {
+        return Ok(());
+    }
+    Err(PhysicsError::InvalidImpulse {
+        entity: format!("{entity:?}"),
+        reason: format!("{what} must be three finite numbers (got {value})"),
+    })
 }
 
 fn rapier_body_type(body_type: BodyType) -> rp::RigidBodyType {
@@ -2424,5 +2557,147 @@ mod tests {
             error.message
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One crate 1 m on a side (1 kg) floating at the origin, with
+    /// `velocity` if any.
+    fn crate_in_space(velocity: Option<InitialVelocity>) -> (Sim, hecs::Entity) {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_tick_start("physics", physics_sync);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        let mut state = PhysicsState::default();
+        state.world.gravity = Vec3::ZERO;
+        sim.resources.insert(state);
+        let entity = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Dynamic,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            Collider::new(ColliderShape::Box {
+                half_extents: Vec3::splat(0.5),
+            }),
+            Transform::default(),
+        ));
+        if let Some(velocity) = velocity {
+            sim.world.insert_one(entity, velocity).unwrap();
+        }
+        (sim, entity)
+    }
+
+    #[test]
+    fn an_initial_velocity_moves_a_body_on_its_first_tick_and_is_used_up() {
+        let (mut sim, e) = crate_in_space(Some(InitialVelocity {
+            linear: Vec3::new(6.0, 0.0, 0.0),
+            angular: Vec3::new(0.0, 3.0, 0.0),
+        }));
+        sim.step().unwrap();
+        let at = *sim.world.get::<&Transform>(e).unwrap();
+        assert!(at.position.abs_diff_eq(Vec3::X * 0.1, 1e-4), "{at:?}");
+        assert!(
+            at.rotation
+                .abs_diff_eq(glam::Quat::from_rotation_y(0.05), 1e-4),
+            "{at:?}"
+        );
+        assert!(sim.world.get::<&InitialVelocity>(e).is_err());
+        sim.run(9).unwrap();
+        let x = |sim: &Sim| sim.world.get::<&Transform>(e).unwrap().position.x;
+        assert!((x(&sim) - 1.0).abs() < 1e-3, "{}", x(&sim));
+
+        // Given to a body already moving, it replaces the velocity, once.
+        sim.world
+            .insert_one(e, InitialVelocity::linear(Vec3::NEG_X * 6.0))
+            .unwrap();
+        sim.run(10).unwrap();
+        assert!(x(&sim).abs() < 1e-3, "{}", x(&sim));
+    }
+
+    #[test]
+    fn an_impulse_kicks_once_and_off_centre_it_spins() {
+        let (mut sim, e) = crate_in_space(None);
+        sim.step().unwrap();
+        let physics = sim.resources.get_mut::<PhysicsState>().unwrap();
+        assert!((physics.mass(e).unwrap() - 1.0).abs() < 1e-4);
+        physics.apply_impulse(e, Vec3::X * 3.0).unwrap();
+        // At once, and for good.
+        let middle = physics.velocity_at_point(e, Vec3::ZERO).unwrap();
+        assert!(middle.abs_diff_eq(Vec3::X * 3.0, 1e-4), "{middle}");
+        sim.run(60).unwrap();
+        let at = *sim.world.get::<&Transform>(e).unwrap();
+        assert!(at.position.abs_diff_eq(Vec3::X * 3.0, 1e-2), "{at:?}");
+        assert!(at.rotation.abs_diff_eq(glam::Quat::IDENTITY, 1e-4));
+
+        // Upward at its +X side: it rises, and turns about +Z.
+        let physics = sim.resources.get_mut::<PhysicsState>().unwrap();
+        physics
+            .apply_impulse_at_point(e, Vec3::Y, at.position + Vec3::X * 0.5)
+            .unwrap();
+        let spin = |physics: &PhysicsState| {
+            physics.velocity_at_point(e, at.position + Vec3::X).unwrap()
+                - physics.velocity_at_point(e, at.position).unwrap()
+        };
+        // 0.5 over the crate's 1/6 kg m^2.
+        assert!(spin(physics).abs_diff_eq(Vec3::Y * 3.0, 1e-2));
+        physics.apply_torque_impulse(e, Vec3::Z * -0.5).unwrap();
+        assert!(spin(physics).abs_diff_eq(Vec3::ZERO, 1e-2));
+    }
+
+    #[test]
+    fn an_impulse_wakes_a_sleeping_body() {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut().add_system("physics", physics_step);
+        spawn_ground(&mut sim);
+        let ball = spawn_ball(&mut sim, 0.6);
+        sim.run(600).unwrap();
+        let physics = sim.resources.get_mut::<PhysicsState>().unwrap();
+        assert!(physics.world.bodies[physics.bodies[&ball]].is_sleeping());
+        physics.apply_impulse(ball, Vec3::X * 2.0).unwrap();
+        let before = sim.world.get::<&Transform>(ball).unwrap().position.x;
+        sim.run(30).unwrap();
+        let after = sim.world.get::<&Transform>(ball).unwrap().position.x;
+        assert!(after - before > 0.5, "{before} -> {after}");
+    }
+
+    #[test]
+    fn impulses_and_initial_velocities_refuse_what_they_cannot_move() {
+        let (mut sim, e) = crate_in_space(None);
+        let wall = sim.world.spawn((
+            RigidBody {
+                body_type: BodyType::Fixed,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+            },
+            Collider::new(ColliderShape::Sphere { radius: 0.5 }),
+            Transform::from_position(Vec3::Y * 9.0),
+        ));
+        sim.step().unwrap();
+        let bare = sim.world.spawn((Transform::default(),));
+        let physics = sim.resources.get_mut::<PhysicsState>().unwrap();
+        let codes = [
+            physics.apply_impulse(wall, Vec3::X),
+            physics.apply_impulse_at_point(wall, Vec3::X, Vec3::ZERO),
+            physics.apply_torque_impulse(wall, Vec3::X),
+            physics.apply_impulse(bare, Vec3::X),
+            physics.apply_impulse(e, Vec3::NAN),
+            physics.apply_impulse_at_point(e, Vec3::X, Vec3::INFINITY),
+            physics.apply_torque_impulse(e, Vec3::NAN),
+        ]
+        .map(|r| r.unwrap_err().code());
+        assert_eq!(codes[..3], ["PHYSICS_BODY_NOT_DYNAMIC"; 3]);
+        assert_eq!(codes[3], "PHYSICS_UNKNOWN_BODY");
+        assert_eq!(codes[4..], ["PHYSICS_INVALID_IMPULSE"; 3]);
+
+        let fails = |sim: &mut Sim, entity, velocity| {
+            sim.world.insert_one(entity, velocity).unwrap();
+            let error = sim.step().unwrap_err().1;
+            sim.world.remove_one::<InitialVelocity>(entity).unwrap();
+            error.code
+        };
+        let east = InitialVelocity::linear(Vec3::X);
+        assert_eq!(fails(&mut sim, wall, east), "PHYSICS_BODY_NOT_DYNAMIC");
+        assert_eq!(fails(&mut sim, bare, east), "PHYSICS_BODY_INCOMPLETE");
+        let nowhere = InitialVelocity::linear(Vec3::NAN);
+        assert_eq!(fails(&mut sim, e, nowhere), "PHYSICS_INVALID_BODY");
+        sim.step().unwrap();
     }
 }

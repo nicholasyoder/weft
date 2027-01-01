@@ -7,7 +7,7 @@
 //! Rust; only cross-crate `impl`s are restricted by the orphan rule.
 
 use rapier3d::parry::query::ShapeCastOptions;
-use rapier3d::parry::shape::{Ball, Capsule};
+use rapier3d::parry::shape::{Ball, Capsule, Shape};
 use rapier3d::prelude as rp;
 use serde::{Deserialize, Serialize};
 
@@ -28,8 +28,8 @@ pub struct RaycastHit {
     pub normal: glam::Vec3,
 }
 
-/// A shape swept through the world by [`PhysicsState::cast_shape`]
-/// (ADR-0090): a sphere, or a capsule upright along its rotation's +Y
+/// A shape swept through the world by [`PhysicsState::cast_shape`], or
+/// held still in it by [`PhysicsState::overlap_shape`] (ADR-0090): a sphere, or a capsule upright along its rotation's +Y
 /// (`half_height` from its centre to each cap's centre, 0 a sphere), as
 /// `ColliderShape` spells them (`{kind = "sphere", radius}`, `{kind =
 /// "capsule", half_height, radius}`).
@@ -61,6 +61,16 @@ impl CastShape {
         }
         Ok(())
     }
+
+    fn parry(&self) -> Box<dyn Shape> {
+        match *self {
+            CastShape::Sphere { radius } => Box::new(Ball::new(radius)),
+            CastShape::Capsule {
+                half_height,
+                radius,
+            } => Box::new(Capsule::new_y(half_height, radius)),
+        }
+    }
 }
 
 /// What a shape cast hit first: the entity, how far the shape travelled
@@ -75,20 +85,153 @@ pub struct ShapeHit {
     pub normal: glam::Vec3,
 }
 
+/// Which colliders a query sees (ADR-0119), for
+/// [`PhysicsState::cast_ray_filtered`],
+/// [`PhysicsState::cast_shape_filtered`] and
+/// [`PhysicsState::overlap_shape`]. [`QueryFilter::new`] sees every solid
+/// collider; each method narrows or widens that:
+///
+/// ```
+/// # use engine_physics::QueryFilter;
+/// # let (me, my_shield) = (hecs::Entity::DANGLING, hecs::Entity::DANGLING);
+/// const WORLD: u32 = 1;
+/// const HITBOXES: u32 = 1 << 3;
+/// // A shot: the world and weak points, not whoever fired it.
+/// let own = [me, my_shield];
+/// let shot = QueryFilter::new().mask(WORLD | HITBOXES).exclude(&own);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryFilter<'a> {
+    /// The collision groups it sees: a collider whose `membership` shares
+    /// no bit with it is passed through. Every group by default. The
+    /// collider's own `filter` isn't asked, so a hitbox with `filter = 0`
+    /// touches nothing and can still be shot.
+    pub mask: u32,
+    /// The groups the query itself is in, when it should also respect each
+    /// collider's `filter`, as a body with this `membership` would: a
+    /// collider whose `filter` shares no bit with it is passed through.
+    /// `None` by default.
+    pub membership: Option<u32>,
+    /// Whether it sees sensors. Not by default: a trigger zone stops
+    /// nothing.
+    pub sensors: bool,
+    /// Entities whose bodies it passes through. One without a body is
+    /// fine, as there's nothing of it to hit.
+    pub exclude: &'a [hecs::Entity],
+}
+
+impl Default for QueryFilter<'_> {
+    fn default() -> Self {
+        Self {
+            mask: u32::MAX,
+            membership: None,
+            sensors: false,
+            exclude: &[],
+        }
+    }
+}
+
+impl<'a> QueryFilter<'a> {
+    /// Every solid collider, no sensors.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Only colliders in one of these groups ([`Self::mask`]).
+    pub fn mask(mut self, groups: u32) -> Self {
+        self.mask = groups;
+        self
+    }
+
+    /// Only colliders that would collide with a body in these groups
+    /// ([`Self::membership`]).
+    pub fn membership(mut self, groups: u32) -> Self {
+        self.membership = Some(groups);
+        self
+    }
+
+    /// Sensors too ([`Self::sensors`]).
+    pub fn with_sensors(mut self) -> Self {
+        self.sensors = true;
+        self
+    }
+
+    /// Nothing of these entities ([`Self::exclude`]).
+    pub fn exclude(mut self, entities: &'a [hecs::Entity]) -> Self {
+        self.exclude = entities;
+        self
+    }
+
+    fn sees(&self, entity: Option<&hecs::Entity>, collider: &rp::Collider) -> bool {
+        let groups = collider.collision_groups();
+        (self.sensors || !collider.is_sensor())
+            && groups.memberships.bits() & self.mask != 0
+            && self
+                .membership
+                .is_none_or(|m| groups.filter.bits() & m != 0)
+            && !entity.is_some_and(|e| self.exclude.contains(e))
+    }
+}
+
+/// One entity [`PhysicsState::overlap_shape`] found: where its collider
+/// comes nearest the shape's centre, and how far that is, in metres (0
+/// when the centre is inside it). A blast's damage falls off with
+/// `distance`, and pushes from the centre towards `point`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Overlap {
+    pub entity: hecs::Entity,
+    pub distance: f32,
+    pub point: glam::Vec3,
+}
+
+fn invalid(reason: String) -> PhysicsError {
+    PhysicsError::InvalidQuery { reason }
+}
+
+/// A query shape's pose, its rotation normalized; `what` names the query.
+fn check_query_pose(
+    what: &str,
+    origin: glam::Vec3,
+    rotation: glam::Quat,
+) -> Result<rp::Pose, PhysicsError> {
+    if !origin.is_finite() {
+        return Err(invalid(format!(
+            "{what}'s origin must be finite (got {origin})"
+        )));
+    }
+    if !rotation.is_finite() || rotation.length_squared() < 1e-12 {
+        return Err(invalid(format!(
+            "{what}'s rotation must be finite and non-zero (got {rotation})"
+        )));
+    }
+    Ok(rp::Pose::from_parts(origin, rotation.normalize()))
+}
+
+/// A cast's unit direction; `what` names the query.
+fn check_query_way(
+    what: &str,
+    direction: glam::Vec3,
+    max_distance: f32,
+) -> Result<glam::Vec3, PhysicsError> {
+    let Some(unit) = direction.try_normalize() else {
+        return Err(invalid(format!(
+            "{what}'s direction must be finite and non-zero (got {direction})"
+        )));
+    };
+    if max_distance.is_nan() || max_distance < 0.0 {
+        return Err(invalid(format!(
+            "{what}'s max_distance must be non-negative (got {max_distance})"
+        )));
+    }
+    Ok(unit)
+}
+
 impl PhysicsState {
-    /// Sweeps `shape`, centred at `origin` and turned by `rotation`, along
-    /// `direction` (normalized here; `distance` on a hit is metres) up to
-    /// `max_distance`, and returns the first collider it touches
-    /// (ADR-0090). Like [`Self::cast_ray`], `exclude` skips one entity's
-    /// body (the caller's own), failing with `PHYSICS_UNKNOWN_BODY` if it
-    /// has none. Unlike it, sensors are never hit: a sweep asks what a
-    /// moving thing would bump into, and a trigger zone isn't that.
-    ///
-    /// Fails with `PHYSICS_INVALID_QUERY` for a radius that isn't
-    /// positive, a negative `half_height`, a non-finite `origin` or
-    /// `rotation`, a zero `rotation` or `direction`, or a `max_distance`
-    /// that's negative or NaN. A shape that starts touching or inside a
-    /// collider hits it at distance 0, with the normal pushing it out.
+    /// [`Self::cast_shape_filtered`] with one entity to skip, if any, which
+    /// must have a body (`PHYSICS_UNKNOWN_BODY`): the caller's own. Like
+    /// every sweep unless its filter says otherwise, it passes through
+    /// sensors: it asks what a moving thing would bump into, and a trigger
+    /// zone isn't that.
     pub fn cast_shape(
         &self,
         shape: CastShape,
@@ -98,57 +241,49 @@ impl PhysicsState {
         max_distance: f32,
         exclude: Option<hecs::Entity>,
     ) -> Result<Option<ShapeHit>, PhysicsError> {
-        let invalid = |reason: String| PhysicsError::InvalidQuery { reason };
-        shape.check().map_err(invalid)?;
-        if !origin.is_finite() {
-            return Err(invalid(format!(
-                "a shape cast's origin must be finite (got {origin})"
-            )));
-        }
-        if !rotation.is_finite() || rotation.length_squared() < 1e-12 {
-            return Err(invalid(format!(
-                "a shape cast's rotation must be finite and non-zero (got {rotation})"
-            )));
-        }
-        let Some(unit) = direction.try_normalize() else {
-            return Err(invalid(format!(
-                "a shape cast's direction must be finite and non-zero (got {direction})"
-            )));
-        };
-        if max_distance.is_nan() || max_distance < 0.0 {
-            return Err(invalid(format!(
-                "a shape cast's max_distance must be non-negative (got {max_distance})"
-            )));
-        }
-        let mut filter = rp::QueryFilter::default().exclude_sensors();
         if let Some(entity) = exclude {
-            let (handle, _) = self.body(entity)?;
-            filter = filter.exclude_rigid_body(handle);
+            self.body(entity)?;
         }
-        let pose = rp::Pose::from_parts(origin, rotation.normalize());
+        let filter = QueryFilter::new().exclude(exclude.as_slice());
+        self.cast_shape_filtered(shape, origin, rotation, direction, max_distance, &filter)
+    }
+
+    /// Sweeps `shape`, centred at `origin` and turned by `rotation`, along
+    /// `direction` (normalized here; `distance` on a hit is metres) up to
+    /// `max_distance`, and returns the first collider `filter` sees that it
+    /// touches (ADR-0090, ADR-0119).
+    ///
+    /// Fails with `PHYSICS_INVALID_QUERY` for a radius that isn't
+    /// positive, a negative `half_height`, a non-finite `origin` or
+    /// `rotation`, a zero `rotation` or `direction`, or a `max_distance`
+    /// that's negative or NaN. A shape that starts touching or inside a
+    /// collider hits it at distance 0, with the normal pushing it out.
+    pub fn cast_shape_filtered(
+        &self,
+        shape: CastShape,
+        origin: glam::Vec3,
+        rotation: glam::Quat,
+        direction: glam::Vec3,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Result<Option<ShapeHit>, PhysicsError> {
+        shape.check().map_err(invalid)?;
+        let pose = check_query_pose("a shape cast", origin, rotation)?;
+        let unit = check_query_way("a shape cast", direction, max_distance)?;
         let options = ShapeCastOptions {
             max_time_of_impact: max_distance,
             target_distance: 0.0,
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let hit = match shape {
-            CastShape::Sphere { radius } => {
-                self.world
-                    .cast_shape(&pose, unit, &Ball::new(radius), options, filter)
-            }
-            CastShape::Capsule {
-                half_height,
-                radius,
-            } => self.world.cast_shape(
-                &pose,
-                unit,
-                &Capsule::new_y(half_height, radius),
-                options,
-                filter,
-            ),
+        let sees = |handle, collider: &rp::Collider| {
+            filter.sees(self.entity_by_collider.get(&handle), collider)
         };
-        let Some((collider, hit)) = hit else {
+        let filter = rp::QueryFilter::default().predicate(&sees);
+        let Some((collider, hit)) =
+            self.world
+                .cast_shape(&pose, unit, shape.parry().as_ref(), options, filter)
+        else {
             return Ok(None);
         };
         Ok(Some(ShapeHit {
@@ -157,6 +292,47 @@ impl PhysicsState {
             point: hit.witness1,
             normal: hit.normal1,
         }))
+    }
+
+    /// Everything `filter` sees that touches `shape`, centred at `center`
+    /// and turned by `rotation` (ADR-0119): a blast's or a shockwave's
+    /// reach. Solid colliders and, if asked, sensors, in order of
+    /// `Entity::to_bits()` (ADR-0002). Walls don't shelter what's behind
+    /// them: cast a ray to each [`Overlap::point`] for that.
+    ///
+    /// Unlike [`Self::overlapping`], it needs no body and answers for
+    /// where bodies are now, not for the last step's collision pass. Fails
+    /// with `PHYSICS_INVALID_QUERY` as [`Self::cast_shape_filtered`] does.
+    pub fn overlap_shape(
+        &self,
+        shape: CastShape,
+        center: glam::Vec3,
+        rotation: glam::Quat,
+        filter: &QueryFilter,
+    ) -> Result<Vec<Overlap>, PhysicsError> {
+        shape.check().map_err(invalid)?;
+        let pose = check_query_pose("an overlap", center, rotation)?;
+        let sees = |handle, collider: &rp::Collider| {
+            filter.sees(self.entity_by_collider.get(&handle), collider)
+        };
+        let filter = rp::QueryFilter::default().predicate(&sees);
+        let mut found: Vec<Overlap> = self
+            .world
+            .intersect_shape(pose, shape.parry().as_ref(), filter)
+            .map(|(handle, collider)| {
+                let nearest = collider
+                    .shape()
+                    .project_point(collider.position(), center, true)
+                    .point;
+                Overlap {
+                    entity: self.entity_by_collider[&handle],
+                    distance: center.distance(nearest),
+                    point: nearest,
+                }
+            })
+            .collect();
+        found.sort_by_key(|o| o.entity.to_bits());
+        Ok(found)
     }
 
     /// Every entity whose collider currently overlaps `entity`'s, per
@@ -216,6 +392,9 @@ impl PhysicsState {
     /// Returns `Ok(None)` on a miss. Fails with `PHYSICS_UNKNOWN_BODY` if
     /// `exclude` names an entity with no registered body (ADR-0080), rather
     /// than casting a ray that could hit the body it was meant to skip.
+    ///
+    /// It sees sensors, and every group: [`Self::cast_ray_filtered`]
+    /// chooses.
     pub fn cast_ray(
         &self,
         origin: glam::Vec3,
@@ -242,6 +421,43 @@ impl PhysicsState {
             point: ray.point_at(hit.time_of_impact),
             normal: hit.normal,
         }))
+    }
+
+    /// The first collider `filter` sees along `direction` (normalized here;
+    /// `distance` on a hit is metres) from `origin`, up to `max_distance`
+    /// (ADR-0119). An origin inside a solid shape hits it at distance 0; a
+    /// triangle mesh is a surface, with no inside.
+    ///
+    /// Fails with `PHYSICS_INVALID_QUERY` for a non-finite `origin`, a zero
+    /// or non-finite `direction`, or a `max_distance` that's negative or
+    /// NaN.
+    pub fn cast_ray_filtered(
+        &self,
+        origin: glam::Vec3,
+        direction: glam::Vec3,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Result<Option<RaycastHit>, PhysicsError> {
+        if !origin.is_finite() {
+            return Err(invalid(format!(
+                "a ray's origin must be finite (got {origin})"
+            )));
+        }
+        let unit = check_query_way("a ray", direction, max_distance)?;
+        let ray = rp::Ray::new(origin, unit);
+        let sees = |handle, collider: &rp::Collider| {
+            filter.sees(self.entity_by_collider.get(&handle), collider)
+        };
+        let filter = rp::QueryFilter::default().predicate(&sees);
+        Ok(self
+            .world
+            .cast_ray_and_get_normal(&ray, max_distance, true, filter)
+            .map(|(collider, hit)| RaycastHit {
+                entity: self.entity_by_collider[&collider],
+                distance: hit.time_of_impact,
+                point: ray.point_at(hit.time_of_impact),
+                normal: hit.normal,
+            }))
     }
 }
 
@@ -656,5 +872,188 @@ mod tests {
             }
         );
         assert!(serde_json::from_str::<CastShape>(r#"{"kind": "box"}"#).is_err());
+    }
+
+    /// Bodies at rest: each its collider and where it is.
+    fn bodies<const N: usize>(bodies: [(Collider, Vec3); N]) -> (Sim, [hecs::Entity; N]) {
+        let mut sim = Sim::new(0, 1.0 / 60.0);
+        sim.scheduler_mut()
+            .add_system("physics", crate::system::physics_step);
+        let entities = bodies.map(|(collider, at)| {
+            sim.world.spawn((
+                RigidBody {
+                    body_type: BodyType::KinematicPositionBased,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                },
+                collider,
+                Transform::from_position(at),
+            ))
+        });
+        sim.step().unwrap();
+        (sim, entities)
+    }
+
+    fn ball(radius: f32, membership: u32, filter: u32, sensor: bool) -> Collider {
+        Collider {
+            membership,
+            filter,
+            sensor,
+            ..Collider::new(ColliderShape::Sphere { radius })
+        }
+    }
+
+    const ROBOT: u32 = 1 << 1;
+    const HITBOX: u32 = 1 << 2;
+
+    #[test]
+    fn a_shot_passes_the_movement_capsule_and_hits_the_weak_point_inside_it() {
+        // From the shooter at the origin, along +X: its own two bodies, a
+        // trigger zone, a robot's movement shape, and inside that a weak
+        // point that collides with nothing (`filter = 0`).
+        let (sim, [me, gun, zone, robot, weak]) = bodies([
+            (ball(0.4, 1, u32::MAX, false), Vec3::ZERO),
+            (ball(0.1, 1, u32::MAX, false), Vec3::X),
+            (ball(1.0, 1, u32::MAX, true), Vec3::X * 4.0),
+            (ball(1.0, ROBOT, u32::MAX, false), Vec3::X * 10.0),
+            (ball(0.25, HITBOX, 0, false), Vec3::X * 10.0),
+        ]);
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+        let sphere = CastShape::Sphere { radius: 0.05 };
+        let first = |filter: QueryFilter| {
+            let ray = state
+                .cast_ray_filtered(Vec3::ZERO, Vec3::X * 3.0, 100.0, &filter)
+                .unwrap();
+            let sweep = state
+                .cast_shape_filtered(
+                    sphere,
+                    Vec3::ZERO,
+                    glam::Quat::IDENTITY,
+                    Vec3::X,
+                    100.0,
+                    &filter,
+                )
+                .unwrap();
+            // A thin sweep finds what the ray does, its radius sooner.
+            assert_eq!(ray.map(|h| h.entity), sweep.map(|h| h.entity));
+            ray.map(|h| (h.entity, (h.distance * 100.0).round() / 100.0))
+        };
+        let own = [me, gun];
+
+        assert_eq!(first(QueryFilter::new()), Some((me, 0.0)));
+        assert_eq!(first(QueryFilter::new().exclude(&own[..1])).unwrap().0, gun);
+        let past_own = QueryFilter::new().exclude(&own);
+        // Metres, though the direction was three long.
+        assert_eq!(first(past_own), Some((robot, 9.0)));
+        assert_eq!(first(past_own.with_sensors()), Some((zone, 3.0)));
+        // By group, and by naming the robot.
+        assert_eq!(first(past_own.mask(HITBOX)), Some((weak, 9.75)));
+        assert_eq!(first(past_own.mask(1)), None);
+        let all = [me, gun, robot];
+        assert_eq!(first(QueryFilter::new().exclude(&all)), Some((weak, 9.75)));
+        // As a body in group 1 would see it, the weak point isn't there.
+        assert_eq!(first(QueryFilter::new().exclude(&all).membership(1)), None);
+        assert_eq!(first(past_own.membership(1)), Some((robot, 9.0)));
+    }
+
+    #[test]
+    fn excluding_an_entity_without_a_body_is_fine_in_a_filter() {
+        let (mut sim, [target]) = bodies([(ball(1.0, 1, u32::MAX, false), Vec3::ZERO)]);
+        let bare = sim.world.spawn((Transform::default(),));
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+        let exclude = [bare];
+        let hit = state
+            .cast_ray_filtered(
+                Vec3::Y * 5.0,
+                Vec3::NEG_Y,
+                10.0,
+                &QueryFilter::new().exclude(&exclude),
+            )
+            .unwrap();
+        assert_eq!(hit.unwrap().entity, target);
+    }
+
+    #[test]
+    fn a_blast_finds_everything_in_reach_in_order_with_its_nearest_point() {
+        let (sim, [near, far, zone, out, hitbox]) = bodies([
+            (ball(0.5, 1, u32::MAX, false), Vec3::X * 2.0),
+            (ball(0.5, 1, u32::MAX, false), Vec3::Z * -3.25),
+            (ball(0.5, 1, u32::MAX, true), Vec3::Y * 2.0),
+            (ball(0.5, 1, u32::MAX, false), Vec3::X * 3.6),
+            (ball(0.5, HITBOX, 0, false), Vec3::ZERO),
+        ]);
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+        let blast = |filter: QueryFilter| {
+            state
+                .overlap_shape(
+                    CastShape::Sphere { radius: 3.0 },
+                    Vec3::ZERO,
+                    glam::Quat::IDENTITY,
+                    &filter,
+                )
+                .unwrap()
+        };
+        let entities = |found: &[Overlap]| found.iter().map(|o| o.entity).collect::<Vec<_>>();
+
+        let found = blast(QueryFilter::new());
+        assert_eq!(entities(&found), [near, far, hitbox]);
+        assert!((found[0].distance - 1.5).abs() < 1e-4);
+        assert!(found[0].point.abs_diff_eq(Vec3::X * 1.5, 1e-4));
+        assert!((found[1].distance - 2.75).abs() < 1e-4);
+        assert_eq!(found[2].distance, 0.0, "the blast is inside it");
+
+        assert_eq!(
+            entities(&blast(QueryFilter::new().with_sensors())),
+            [near, far, zone, hitbox]
+        );
+        assert_eq!(entities(&blast(QueryFilter::new().mask(HITBOX))), [hitbox]);
+        let skip = [near, hitbox];
+        assert_eq!(entities(&blast(QueryFilter::new().exclude(&skip))), [far]);
+
+        // A capsule lying along X reaches what the sphere didn't.
+        let lying = state
+            .overlap_shape(
+                CastShape::Capsule {
+                    half_height: 3.0,
+                    radius: 0.2,
+                },
+                Vec3::ZERO,
+                glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                &QueryFilter::new(),
+            )
+            .unwrap();
+        assert_eq!(entities(&lying), [near, out, hitbox]);
+    }
+
+    #[test]
+    fn filtered_queries_refuse_bad_questions() {
+        let (sim, _) = bodies([]);
+        let state = sim.resources.get::<PhysicsState>().unwrap();
+        let all = QueryFilter::new();
+        let ray = |origin, way, max| {
+            state
+                .cast_ray_filtered(origin, way, max, &all)
+                .unwrap_err()
+                .code()
+        };
+        let sphere = |radius, center, rotation| {
+            state
+                .overlap_shape(CastShape::Sphere { radius }, center, rotation, &all)
+                .unwrap_err()
+                .code()
+        };
+        let q = glam::Quat::IDENTITY;
+        assert_eq!(
+            [
+                ray(Vec3::NAN, Vec3::X, 1.0),
+                ray(Vec3::ZERO, Vec3::ZERO, 1.0),
+                ray(Vec3::ZERO, Vec3::X, -1.0),
+                ray(Vec3::ZERO, Vec3::X, f32::NAN),
+                sphere(0.0, Vec3::ZERO, q),
+                sphere(1.0, Vec3::INFINITY, q),
+                sphere(1.0, Vec3::ZERO, glam::Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)),
+            ],
+            ["PHYSICS_INVALID_QUERY"; 7]
+        );
     }
 }

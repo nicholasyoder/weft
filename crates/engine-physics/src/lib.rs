@@ -7,10 +7,10 @@ pub mod system;
 pub mod water;
 
 pub use character::{CharacterMoveResult, CharacterSettings};
-pub use components::{BodyType, Collider, ColliderShape, RigidBody};
+pub use components::{BodyType, Collider, ColliderShape, InitialVelocity, RigidBody};
 pub use error::PhysicsError;
 pub use ground::{ground_at, Ground};
-pub use queries::{CastShape, RaycastHit, ShapeHit};
+pub use queries::{CastShape, Overlap, QueryFilter, RaycastHit, ShapeHit};
 pub use system::{physics_step, physics_sync, PhysicsState};
 pub use water::{
     float_bodies, hull_parts, water_height_at, water_time, Buoyancy, HullPart, RunningWater, Water,

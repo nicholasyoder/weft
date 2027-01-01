@@ -360,8 +360,9 @@ impl ScriptHost {
                     let physics = physics_of(&resources, "engine.raycast")?;
                     // The calling entity is skipped when it's a body.
                     let exclude = physics.has_body(entity).then_some(entity);
+                    let filter = engine_physics::QueryFilter::new().exclude(exclude.as_slice());
                     let Some(hit) = physics
-                        .cast_ray(origin, direction, max_distance, exclude)
+                        .cast_ray_filtered(origin, direction, max_distance, &filter)
                         .map_err(|e| physics_error("engine.raycast", e))?
                     else {
                         return Ok(mlua::Value::Nil);

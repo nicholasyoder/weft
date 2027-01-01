@@ -99,6 +99,69 @@ impl RigidBody {
     }
 }
 
+/// How fast a dynamic body is going when physics takes it (ADR-0119):
+/// `linear` in metres a second and `angular` in radians a second about
+/// each axis, both in the world's axes. For what starts already moving: a
+/// grenade, a slug, a part blown off.
+///
+/// Physics takes it up when it registers the body, before the body's first
+/// step, and removes it, so a dump after the first tick doesn't have it.
+/// Added to a body already registered, it replaces that body's velocity
+/// the same way. Only a `dynamic` body can have one
+/// (`PHYSICS_BODY_NOT_DYNAMIC`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(try_from = "InitialVelocityFields")]
+pub struct InitialVelocity {
+    pub linear: Vec3,
+    pub angular: Vec3,
+}
+
+/// [`InitialVelocity`]'s fields as a scene file spells them, before
+/// [`InitialVelocity::validate`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitialVelocityFields {
+    #[serde(default)]
+    linear: Vec3,
+    #[serde(default)]
+    angular: Vec3,
+}
+
+impl TryFrom<InitialVelocityFields> for InitialVelocity {
+    type Error = String;
+
+    fn try_from(f: InitialVelocityFields) -> Result<Self, String> {
+        let velocity = InitialVelocity {
+            linear: f.linear,
+            angular: f.angular,
+        };
+        velocity.validate()?;
+        Ok(velocity)
+    }
+}
+
+impl InitialVelocity {
+    /// Moving at `linear` metres a second, not turning.
+    pub fn linear(linear: Vec3) -> Self {
+        Self {
+            linear,
+            angular: Vec3::ZERO,
+        }
+    }
+
+    /// Checks that both are finite. The error names the field.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [("linear", self.linear), ("angular", self.angular)] {
+            if !value.is_finite() {
+                return Err(format!(
+                    "initial velocity {name} must be three finite numbers (got {value})"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A collider's shape, in engine-native terms — never a raw rapier type in
 /// a scene file (see ADR-0008). An unrecognized `kind` fails scene load
 /// with a normal, structured serde/TOML error, the same as any other
