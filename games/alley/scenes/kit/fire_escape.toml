@@ -9,35 +9,35 @@
 
 # fire_escape_modular_fire_escape_railing_middle: bounds [-2.3535, -0.6351, -1.1124] to [2.3578, 0.3491, 0.2743], at [-0.0065, 5.7589, 0.3275] in the file
 [prefab.fire_escape_modular_fire_escape_railing_middle]
-components.MeshRef = { mesh = { asset = "4ec3ac492b16afbc91282c5ba5829d4349fc706954f534e302cdd114d0bdb91a" }, tangent = "815ece4ccd762fc9b18e6ce5c693809e76aa04a907c6b2d462823f904632a86c" }
+components.MeshRef = { mesh = { asset = "13b2de25fffa89349ae1ad935ae8e6753fb07fa975fbf7e614e1efb137db3587" }, tangent = "f7f5828265fe810941b68a204ec36c5f5bfc9e1f93ee416d70912e8a96a62f72" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "50b15363269bee95c4c4aeb54a4a4df31a3e52680877fe286259c92885c17b74", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d", normal_texture = "2db2bfc1d9d487cec32f68a846883ded440a1d10a328d81d8dcc522be45e7734", normal_scale = 1.0, double_sided = true, occlusion_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d" }
 
 # fire_escape_modular_fire_escape_platform_railing: bounds [-0.6859, -0.9039, -0.2503] to [1.5481, 0.0818, 0.4801], at [-0.1542, 5.9076, 0.1107] in the file
 [prefab.fire_escape_modular_fire_escape_platform_railing]
-components.MeshRef = { mesh = { asset = "f19c408c2aa5452ec24f0f79dad436b64c3b615626a3e6f494fb633a8c396884" }, tangent = "9f67dbc7ad2930b5fbc36aeb1ae3dddb6bd9524146b027454fb54360de31b54d" }
+components.MeshRef = { mesh = { asset = "087f7a5deade6b2fc4d4cf6c9ca0c3ee7b87b4a257d46f6f429be838a8ad4edd" }, tangent = "605bfce8ad783f8a603730b9211fbd2593cd7146b32fa7114c0613043bdf16e3" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "50b15363269bee95c4c4aeb54a4a4df31a3e52680877fe286259c92885c17b74", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d", normal_texture = "2db2bfc1d9d487cec32f68a846883ded440a1d10a328d81d8dcc522be45e7734", normal_scale = 1.0, double_sided = true, occlusion_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d" }
 
 # fire_escape_modular_fire_escape_platform_middle: bounds [-2.3192, -0.7002, -0.8501] to [2.4739, 0.0722, 0.5143], at [-0.0817, 4.0517, 0.0834] in the file
 [prefab.fire_escape_modular_fire_escape_platform_middle]
-components.MeshRef = { mesh = { asset = "d9a3209e569b43640bab9949fd8e60b3931e74b0ecae9ed305b8ae94760ac785" }, tangent = "68991cc2f0f66121670cbf93337687b1955b43fa3d9fdbb52b37d5837f458c06" }
+components.MeshRef = { mesh = { asset = "6b92ae70e8345ed12c0bbbc9e5a43a018b59d0b60888100e85b320043ae4366e" }, tangent = "b9681de526bf13a7bffc7e566646e88392b2b652757c6b51f793e93dff5bb955" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "9e969f5912b61aee6a6aa6dac3d98a4be3a4c92bf3b8f71e80fedc068493aa18", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "b4b65ebcd05e6c4502240a46eebd6535e9f83c0c65e0baaebaf25dae207c7c95", normal_texture = "d9024407844f8baf514d005354ea4a729aff3659753e36cbab92fb09d0df3565", normal_scale = 1.0, double_sided = true, occlusion_texture = "b4b65ebcd05e6c4502240a46eebd6535e9f83c0c65e0baaebaf25dae207c7c95" }
 
 # fire_escape_modular_fire_escape_stairs: bounds [-1.6617, -2.4027, -1.1422] to [1.3330, 1.6028, 0.2293], at [0.0538, 1.5054, 0.3754] in the file
 [prefab.fire_escape_modular_fire_escape_stairs]
-components.MeshRef = { mesh = { asset = "c3e069099f85bc0902bb8eb4c9e79783fde0e82b4f9c500f7611266b3eed37e6" }, tangent = "296cf975da0b9835d91747a3346526c164572b0a7790f3a7c3f65046bfd0c0ad" }
+components.MeshRef = { mesh = { asset = "1c9605110845bb5cb0a60de6619e5f542127374ef6035f8469f14abab8754de4" }, tangent = "a2dfc86a6c602de602b021a5c90176fb769c2b4fd7caa7837cf703088861dc72" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "50b15363269bee95c4c4aeb54a4a4df31a3e52680877fe286259c92885c17b74", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d", normal_texture = "2db2bfc1d9d487cec32f68a846883ded440a1d10a328d81d8dcc522be45e7734", normal_scale = 1.0, double_sided = true, occlusion_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d" }
 
 # fire_escape_modular_fire_escape_ladder_bottom: bounds [-0.3867, -3.5649, -0.0387] to [0.3882, 2.9010, 0.0257], at [3.8721, 1.4274, 0.6102] in the file
 [prefab.fire_escape_modular_fire_escape_ladder_bottom]
-components.MeshRef = { mesh = { asset = "0108a1e413a2031042f33570e4be16c1ca985e7c32b132732705654f9b57c0e3" }, tangent = "927bd01c96955f38b470d8e92a396a58eae8d0ddf0492e1b2cab451958dae726" }
+components.MeshRef = { mesh = { asset = "dc61d0e18cd624160c24e93270b847b9385deb3082b3a21e9e750994df4055d7" }, tangent = "84c4850a8e26225637c0a0ee830f32b6a5e8ef957d0a30dc041f09f3cd9abdf4" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "50b15363269bee95c4c4aeb54a4a4df31a3e52680877fe286259c92885c17b74", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d", normal_texture = "2db2bfc1d9d487cec32f68a846883ded440a1d10a328d81d8dcc522be45e7734", normal_scale = 1.0, double_sided = true, occlusion_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d" }
 
 # fire_escape_modular_fire_escape_railing_bottom: bounds [-2.3809, -0.6890, -1.1258] to [2.3304, 0.2952, 0.2820], at [0.0209, -1.1872, 0.3409] in the file
 [prefab.fire_escape_modular_fire_escape_railing_bottom]
-components.MeshRef = { mesh = { asset = "3614505d3a0786e0eae1303d10abaa11b0a882aa2d5e7d7210d2f4f70e1af468" }, tangent = "fdb957cf62ce5179d8a604ec2cfa8af3ec12fd2f57594d30d671a36d146c3ede" }
+components.MeshRef = { mesh = { asset = "166f434a01441bb320c83406cb9cd835449fc8cf49246a41e2398c3514f0f3c0" }, tangent = "d16c41451ad901f8a10656644c55c845951ca8c9a00e2f391be6ea4a4b6ee78f" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "50b15363269bee95c4c4aeb54a4a4df31a3e52680877fe286259c92885c17b74", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d", normal_texture = "2db2bfc1d9d487cec32f68a846883ded440a1d10a328d81d8dcc522be45e7734", normal_scale = 1.0, double_sided = true, occlusion_texture = "ca4ada942209b9b880b180f0646e1bf7c86f46b7599b12ff56b4ef6ad533c44d" }
 
 # fire_escape_modular_fire_escape_platform_bottom: bounds [-2.2796, -0.6950, -0.8922] to [2.5135, 0.0774, 0.4722], at [-0.1213, -2.9536, 0.1254] in the file
 [prefab.fire_escape_modular_fire_escape_platform_bottom]
-components.MeshRef = { mesh = { asset = "51cf1919451479548e539d7d50a5c32d9672b647de73d06588362237598aa417" }, tangent = "436e2fe9b2211653d5ea20ecc415964b5cf223a82295e1c806affaddf4081934" }
+components.MeshRef = { mesh = { asset = "b2e6b60cee19ee00341ae405ee67314132221f6ba18edae90d0b4aa305392f66" }, tangent = "cd218269ce148dab1a5bcb8a689e31317408284e7a1f01fa42f6a13d0c5f5e28" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "9e969f5912b61aee6a6aa6dac3d98a4be3a4c92bf3b8f71e80fedc068493aa18", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "b4b65ebcd05e6c4502240a46eebd6535e9f83c0c65e0baaebaf25dae207c7c95", normal_texture = "d9024407844f8baf514d005354ea4a729aff3659753e36cbab92fb09d0df3565", normal_scale = 1.0, double_sided = true, occlusion_texture = "b4b65ebcd05e6c4502240a46eebd6535e9f83c0c65e0baaebaf25dae207c7c95" }

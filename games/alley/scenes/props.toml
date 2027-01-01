@@ -40,17 +40,17 @@ at = 10.0
 
 [[prefab.wall_lamp.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "d29762dd2248ffb590e3eb9cd059d75d22a59499bce00ebc865e3179887886ad" }, tangent = "afa57334f0dba0f10693741ac06524c1ef22a434722f3cdef15c256ce53e4e38", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "5970c12d7ce1f49e2a73d56dffd408d51889022f10233ac77ab41ce8618f5228" }, tangent = "54aafef785380662f0d1c5949304c4bb013ba64c5fdc8bb160d92fa0279dcdf7", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "19882567313dd43fef60f9fa41a4c55f81a957f9fee539e931fc36a32e386b6c", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "a1e2d654e7d5d48a1fdfbf720840192d171df54e5ea5f055145d0472d617eede", normal_texture = "fdd9fb26ca853020ed156fdd84e90ce3f9a68bf94edf71c0ffe72add67e316c6", normal_scale = 1.0, occlusion_texture = "a1e2d654e7d5d48a1fdfbf720840192d171df54e5ea5f055145d0472d617eede" }
 
 [[prefab.wall_lamp.part]]
 name = "glass"
-components.MeshRef = { mesh = { asset = "96c467ad7471a672653edc27adf00387795cff1783f1cdd2d359e2850de9404b" }, tangent = "0c91e2f01c1e588b2fbf50668178b673c0ceb9a7c0b15d764b71f9be625e0186", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "98caa0038a14c7457b5ea3c2f1778b59aa97091b28f8075679c73521365db253" }, tangent = "aa2a2521e63493a7b2cef59569871e6d79e70da3464e1b5c76dbb5b9ebb3d1fb", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "19882567313dd43fef60f9fa41a4c55f81a957f9fee539e931fc36a32e386b6c", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "a1e2d654e7d5d48a1fdfbf720840192d171df54e5ea5f055145d0472d617eede", normal_texture = "fdd9fb26ca853020ed156fdd84e90ce3f9a68bf94edf71c0ffe72add67e316c6", normal_scale = 1.0, occlusion_texture = "a1e2d654e7d5d48a1fdfbf720840192d171df54e5ea5f055145d0472d617eede", emissive = [28.0, 18.0, 8.5] }
 
 [[prefab.wall_lamp.part]]
 name = "bulb"
-components.MeshRef = { mesh = { asset = "b4118e1689587ee45994eab26056828b6c13f438f0ffc529e0f40aa508f97cad" }, tangent = "4c5b46f0cbb0e2419c61de2d2ac12c448baa75e5b5984cfd893595c0aa53b423", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "0404a1fc19691c489ea8543578773a1d8fc71653f8304c12d1809867b23aac78" }, tangent = "0b46eab8bfa2fd024c8bdb9e59ec59cc494fc669ee3aed5c7f3a1714934d039a", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "19882567313dd43fef60f9fa41a4c55f81a957f9fee539e931fc36a32e386b6c", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "a1e2d654e7d5d48a1fdfbf720840192d171df54e5ea5f055145d0472d617eede", normal_texture = "fdd9fb26ca853020ed156fdd84e90ce3f9a68bf94edf71c0ffe72add67e316c6", normal_scale = 1.0, occlusion_texture = "a1e2d654e7d5d48a1fdfbf720840192d171df54e5ea5f055145d0472d617eede", emissive = [190.0, 120.0, 57.0] }
 
 [[prefab.wall_lamp.part]]
@@ -79,17 +79,17 @@ at = 6.0
 
 [[prefab.pole_lamp.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "79c055df47503e443b43b0f85056d94a7eca295030cc23645bc857066bf531d6" }, tangent = "ddf251275d7c3e95577771cf2939b8f55059722903d200b59faad95f0750abec", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "73b03cb247cf5c8fc8d6a800e48e96a685af34926401d751fbe90d10b129e368" }, tangent = "7c10bfd2710e462605649fefe559acf68df894d2625d2b7e0bc4faea47bee146", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "3e9d3471b33eb1f8075ed741c2b1932103598626d057ca12ef38005ea5fcb165", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4b5487a6c7ee300c3cf5449629e01c35409e5c7ac1695edb9fe69d4821853c7c", normal_texture = "172af0fd7ed4999e9f520b9f56e1f357a6dba87adbd7b8aa87e0a0b95840c63d", normal_scale = 1.0, occlusion_texture = "4b5487a6c7ee300c3cf5449629e01c35409e5c7ac1695edb9fe69d4821853c7c" }
 
 [[prefab.pole_lamp.part]]
 name = "glass"
-components.MeshRef = { mesh = { asset = "0bef9c2537c8bf4b184caff4c0c61c3143e667a26b8c7bc072ecf0927e5be952" }, tangent = "290138a7e27d2dd6b46d4fb534afd33a3cd70a0d15e265272a0103c5778068a3", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "1deab80ad32d34bf998789b607d6ee407cbb5dd6e6927388b77eced7d9b7a38e" }, tangent = "7cd9e5e5a55fdea6bb7dd3ff7f9e3b81cb44c04711ac3f3f1bf12e4758278e38", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "3e9d3471b33eb1f8075ed741c2b1932103598626d057ca12ef38005ea5fcb165", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4b5487a6c7ee300c3cf5449629e01c35409e5c7ac1695edb9fe69d4821853c7c", normal_texture = "172af0fd7ed4999e9f520b9f56e1f357a6dba87adbd7b8aa87e0a0b95840c63d", normal_scale = 1.0, occlusion_texture = "4b5487a6c7ee300c3cf5449629e01c35409e5c7ac1695edb9fe69d4821853c7c", emissive = [28.0, 18.0, 8.5] }
 
 [[prefab.pole_lamp.part]]
 name = "bulb"
-components.MeshRef = { mesh = { asset = "a0311ec2ac727c39bf54186bef877a4b6c4a2286867dc388e8cd7ac76b1da121" }, tangent = "d74a536e599968f96e0241580024bbb43f872c5a2074e138b7e1e64de987b0f2", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "bc819de87206dcc20d3c2e21ac506a4bcf311d40777dcbf12ee118a6ddd85a51" }, tangent = "c0a5f27c5648503da1303deca5c2df5e798f8b57376b22dcae51224c5286860c", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "3e9d3471b33eb1f8075ed741c2b1932103598626d057ca12ef38005ea5fcb165", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4b5487a6c7ee300c3cf5449629e01c35409e5c7ac1695edb9fe69d4821853c7c", normal_texture = "172af0fd7ed4999e9f520b9f56e1f357a6dba87adbd7b8aa87e0a0b95840c63d", normal_scale = 1.0, occlusion_texture = "4b5487a6c7ee300c3cf5449629e01c35409e5c7ac1695edb9fe69d4821853c7c", emissive = [190.0, 120.0, 57.0] }
 
 [[prefab.pole_lamp.part]]
@@ -128,17 +128,17 @@ components.Collider = { shape = { kind = "cylinder", half_height = 1.0, radius =
 
 [[prefab.security_light.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "aee9b038e1eec8493986ee47ac85d99915058ed2bf3cc22e25808a8e7dfeebbd" }, tangent = "c5439b051d878db8ea02a5b9a6792a8bda336aa538303fd838daf13e2481630e" }
+components.MeshRef = { mesh = { asset = "0941ca0df48e450c47be9d93865b2ba1f5912d77e700756bc7675a019a2a40fe" }, tangent = "66f2ff4e9c6e01345c27886511b5a799bbe7e1fa3d758deff86090fa355b26af" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "2e7064d89f03ef51bffda6f78c86baac1edba3346f82f243aa0c33b20fa8b0e5", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4f8fe251eb31144de0eff820a7aef205d306b3b5dd4a19aff0ad4e87ca50a767", normal_texture = "7d14ecdf5f6c70152ca6fdfc290c72a28553248f0e5a79e7b77c8f601b00ddc2", normal_scale = 1.0, occlusion_texture = "4f8fe251eb31144de0eff820a7aef205d306b3b5dd4a19aff0ad4e87ca50a767", double_sided = true }
 
 [[prefab.security_light.part]]
 name = "bulb"
-components.MeshRef = { mesh = { asset = "bbd7e0837734bf93bdbe07b67b6e521510bbd9858cea0dee1450bf9b7f9d8d54" }, tangent = "9054d7a1120f2931afb0a412200a0bda09765ae1701b78738a58a9d6d7a02e80", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "378a8cabb9b49c1cc0ceee7cf57e4ac422b056087863c684ff9d1e660c5bd23c" }, tangent = "05689d15343750d0b8cd31aa465885d8af827b0c278c4c82655408dae5d4a8c0", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "2e7064d89f03ef51bffda6f78c86baac1edba3346f82f243aa0c33b20fa8b0e5", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4f8fe251eb31144de0eff820a7aef205d306b3b5dd4a19aff0ad4e87ca50a767", normal_texture = "7d14ecdf5f6c70152ca6fdfc290c72a28553248f0e5a79e7b77c8f601b00ddc2", normal_scale = 1.0, occlusion_texture = "4f8fe251eb31144de0eff820a7aef205d306b3b5dd4a19aff0ad4e87ca50a767", double_sided = true, emissive = [143.0, 152.0, 162.0] }
 
 [[prefab.security_light.part]]
 name = "glass"
-components.MeshRef = { mesh = { asset = "cee157bf261df844f14a065b321cc55711514be2b4b1b9d13541f10f20c7edf2" }, tangent = "77190fcd1c31b0dfda201dbd33bb31f5944ac150292ce709be3cb35da6a7459e", casts_shadow = false }
+components.MeshRef = { mesh = { asset = "1986399e00c0a41d9a1215b572f9372e06c6bcefbf68b628a7a790889612ddb3" }, tangent = "3917092e032ddd7419ce492eb1e30d913d809120d4e28305f5bf35fb0c0f5cdc", casts_shadow = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "2e7064d89f03ef51bffda6f78c86baac1edba3346f82f243aa0c33b20fa8b0e5", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "4f8fe251eb31144de0eff820a7aef205d306b3b5dd4a19aff0ad4e87ca50a767", normal_texture = "7d14ecdf5f6c70152ca6fdfc290c72a28553248f0e5a79e7b77c8f601b00ddc2", normal_scale = 1.0, occlusion_texture = "4f8fe251eb31144de0eff820a7aef205d306b3b5dd4a19aff0ad4e87ca50a767", double_sided = true, emissive = [19.0, 20.5, 22.0] }
 
 [[prefab.security_light.part]]
@@ -175,7 +175,7 @@ components.Collider = { shape = { kind = "cylinder", half_height = 0.0965, radiu
 
 [[prefab.iron_gate.part]]
 name = "right_leaf"
-components.MeshRef = { mesh = { asset = "ac051395755d19c1f02e28768175f19a056bd54e1fbfd68671d93871d7b5aeaf" }, tangent = "e3def2e26b719261288c7072f2f674cbb1fb100ee0d86b0df95a2744b0b0955f", in_light_probes = false }
+components.MeshRef = { mesh = { asset = "41b36d910c1b4809cb7e2b3e3d4377333bb2eccc78eff8562cafc1915da16c8a" }, tangent = "c5569434f1b517f8c608ef64bf428ca9caaca60137589c6719bd19304e275321", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "422b17616829c7a48805211fcca9699c0aec63dee40a8d851f5ba81fcf329575", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a", normal_texture = "c46a14086705f0d4bc2858c461aa8dfdd3bf7a09955c370591511612429d60fb", normal_scale = 1.0, occlusion_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a" }
 components.RigidBody = { body_type = "kinematic_position_based" }
 components.Collider = { shape = { kind = "box", half_extents = [0.735, 1.46, 0.035] }, offset = [0.699, 1.46, 0.0] }
@@ -183,13 +183,13 @@ components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3
 
 [[prefab.iron_gate.part]]
 name = "bolt"
-components.MeshRef = { mesh = { asset = "da51f3f2d9b4bdea50aef711c0e96d5a4d27f773cc5547c98658a17d16dbb315" }, tangent = "ae3da673e81790aeabb6c6942721780accdd9b91e40feb2527f797b749963b3a", in_light_probes = false }
+components.MeshRef = { mesh = { asset = "d2d0f49f73fc3c8e89930a36ebe19d8f8936a87056447963c905d1bb47edd4cc" }, tangent = "e31745f6f0d80fef1cebcc0f91dd9e83905e3f96769b0cb3bba63b689f828bed", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "422b17616829c7a48805211fcca9699c0aec63dee40a8d851f5ba81fcf329575", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a", normal_texture = "c46a14086705f0d4bc2858c461aa8dfdd3bf7a09955c370591511612429d60fb", normal_scale = 1.0, occlusion_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a" }
 components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [1.43, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 [[prefab.iron_gate.part]]
 name = "left_leaf"
-components.MeshRef = { mesh = { asset = "f9e1635c8b8e37fad097d145a86c3cad0a3f4aac50763c1f4784b4bd03fe6fa1" }, tangent = "5000e67735a836d705b8522ee819819e3f0d6ebc2e658699f8ea268c3554d17e", in_light_probes = false }
+components.MeshRef = { mesh = { asset = "24336d0efe4d802d1120af28ddfa5470a7b6063ced7ca9cd0f1e5460daa485d3" }, tangent = "ee03cc1a139299d1ff5c425175353bd4dcd1890d87d268699ed32d43162797eb", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "422b17616829c7a48805211fcca9699c0aec63dee40a8d851f5ba81fcf329575", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a", normal_texture = "c46a14086705f0d4bc2858c461aa8dfdd3bf7a09955c370591511612429d60fb", normal_scale = 1.0, occlusion_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a" }
 components.RigidBody = { body_type = "kinematic_position_based" }
 components.Collider = { shape = { kind = "box", half_extents = [0.735, 1.46, 0.035] }, offset = [-0.699, 1.46, 0.0] }
@@ -198,14 +198,14 @@ components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3
 [[prefab.iron_gate.part]]
 name = "rail_right"
 components.Transform = { position = [0.7375, 0.0, 0.0], scale = [0.5, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d", in_light_probes = false }
+components.MeshRef = { mesh = { asset = "a404ab86e53d663f81d82ff6ca5d5633aea19be9cd4528d9f7882b4e696940f6" }, tangent = "ed9c682f356564d8329968c015a5dc94434b202205cf4bbe0b9a7813d9464ca6", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "422b17616829c7a48805211fcca9699c0aec63dee40a8d851f5ba81fcf329575", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a", normal_texture = "c46a14086705f0d4bc2858c461aa8dfdd3bf7a09955c370591511612429d60fb", normal_scale = 1.0, occlusion_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a" }
 components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [0.6925, 0.0, 0.0], degrees = -70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
 [[prefab.iron_gate.part]]
 name = "rail_left"
 components.Transform = { position = [-0.7375, 0.0, 0.0], scale = [0.5, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "770a996de906af2bd4eedfb6f4513246c02bc172654069c7b913658a402ed4dd" }, tangent = "bd528cfbc2082507ee52f7f37cea157d866fca8330b9ce93faa030cbd3937e1d", in_light_probes = false }
+components.MeshRef = { mesh = { asset = "a404ab86e53d663f81d82ff6ca5d5633aea19be9cd4528d9f7882b4e696940f6" }, tangent = "ed9c682f356564d8329968c015a5dc94434b202205cf4bbe0b9a7813d9464ca6", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "422b17616829c7a48805211fcca9699c0aec63dee40a8d851f5ba81fcf329575", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a", normal_texture = "c46a14086705f0d4bc2858c461aa8dfdd3bf7a09955c370591511612429d60fb", normal_scale = 1.0, occlusion_texture = "f528b46396e097324af2c14cc2f15b855b5f9b909bf6a8da9819f528e6ebde4a" }
 components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3.0, swing = { hinge = [-0.6925, 0.0, 0.0], degrees = 70.0 }, locked_sound = "806b9c77dc37ed04e1158a43ab5e57b074dc154fe2a3d4ef233bd2de79eb49e7", locked_volume = 0.8, open_sound = "c28597c0f68cb6a2fdd052cdcb5acfa71e0edb1906184f0555bdee5c5e8e8542", open_volume = 0.6 }
 
@@ -225,13 +225,13 @@ components.Door = { name = "gate", key = "gate_key", label = "gate", seconds = 3
 [[prefab.roller_shutter.part]]
 name = "shutter"
 components.Transform = { position = [-2.0, 0.0, 0.0] }
-components.MeshRef = { mesh = { asset = "be7856e3907ef40ff921ee049326f4ec144aa2585fa3bcfb0083d8322a8169e3" }, tangent = "6f148126c2560dc796caaed97b6210e3636ab255814dab2c548b11ffaa756f7c" }
+components.MeshRef = { mesh = { asset = "9b9d0f5fd4b2d17c89508b2f9fceb526855a386937a7ee12b0abcee56bbe2c3e" }, tangent = "8558e9adc848c80088386d4e07cbab281370b84fbac57b52aaa254b6d6ca1730" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "7438bee86fc32e3b6ca23ec694f179576749554dff7c3b281f30acd917c250af", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "0a45cf8585a339ae542ef891f3aa697258079b98f1755b2d6716ea542d3de14a", normal_texture = "3eaad465ac23e4b3d5fbf2e315b738f8d3039cd244a69ab8adcc7a0e786cdffb", normal_scale = 1.0, occlusion_texture = "0a45cf8585a339ae542ef891f3aa697258079b98f1755b2d6716ea542d3de14a" }
 
 [[prefab.roller_shutter.part]]
 name = "curtain"
 components.Transform = { position = [-2.0, 0.0, -0.02] }
-components.MeshRef = { mesh = { asset = "555b73f817447b5b45d1d18ce27d368de3db2f83f3e8ff77c2eb1181b9d7a6a7" }, tangent = "7e653537a29b141d86d946e7e836152e793e8840dc35cdbe872472884e414268", in_light_probes = false }
+components.MeshRef = { mesh = { asset = "eb534b7d8ca76339755af834561162bcc0cb219d4166ccfe7d525225a6edbd20" }, tangent = "0c25c28938e5b50378ef62539bfface120264c72da05eee40ea881ce704ec704", in_light_probes = false }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "7438bee86fc32e3b6ca23ec694f179576749554dff7c3b281f30acd917c250af", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "0a45cf8585a339ae542ef891f3aa697258079b98f1755b2d6716ea542d3de14a", normal_texture = "3eaad465ac23e4b3d5fbf2e315b738f8d3039cd244a69ab8adcc7a0e786cdffb", normal_scale = 1.0, occlusion_texture = "0a45cf8585a339ae542ef891f3aa697258079b98f1755b2d6716ea542d3de14a" }
 components.RigidBody = { body_type = "kinematic_position_based" }
 components.Collider = { shape = { kind = "box", half_extents = [0.5, 1.05, 0.01] }, offset = [2.0, 1.05, 0.01] }
@@ -259,61 +259,61 @@ components.Collider = { shape = { kind = "box", half_extents = [0.54, 0.16, 0.15
 [[prefab.chainlink_fence.part]]
 name = "post_west"
 components.Transform = { position = [-2.88, 0.0, 1.0] }
-components.MeshRef = { mesh = { asset = "3d32e9b73773434dfea0ff4de788e5846ce90fc2fea592c41c937ec0c5aebf82" }, tangent = "f0a4d440e0bd1fb4f749a98b39c8de73cc7b57bd7e8f7a09dd489896882ae65f" }
+components.MeshRef = { mesh = { asset = "c85874dad309f3f7d17d882ea4de68f820fa40b1dcb90ef0e43ebcacd2e0f31e" }, tangent = "68fda9853ed093517723821d0ef18f591d402e4f85eccbe781b94019a4c6edb7" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "post_east"
 components.Transform = { position = [2.82, 0.0, -1.0], rotation = [0.0, 1.0, 0.0, 0.0] }
-components.MeshRef = { mesh = { asset = "3d32e9b73773434dfea0ff4de788e5846ce90fc2fea592c41c937ec0c5aebf82" }, tangent = "f0a4d440e0bd1fb4f749a98b39c8de73cc7b57bd7e8f7a09dd489896882ae65f" }
+components.MeshRef = { mesh = { asset = "c85874dad309f3f7d17d882ea4de68f820fa40b1dcb90ef0e43ebcacd2e0f31e" }, tangent = "68fda9853ed093517723821d0ef18f591d402e4f85eccbe781b94019a4c6edb7" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "post_middle_west"
 components.Transform = { position = [-1.979996, 0.0, 1.0] }
-components.MeshRef = { mesh = { asset = "f134a34dde698cd97ec337a6ae2ef4d1785a7f86c364fd359b59ad932d66bccd" }, tangent = "46c8ebb0ff9af050af9e2af597e74115eece9589b4eeec15cf10b377cd830d3f" }
+components.MeshRef = { mesh = { asset = "a526a61c0e38ae7dfaf57ef41a5a9af00715e81c04ff2c091671c6f651e85979" }, tangent = "cea9773e5d4947a2c326664ef7b3471d071c1af4cf5e1e4d58945829cca460bd" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "post_middle_east"
 components.Transform = { position = [-0.079996, 0.0, 1.0] }
-components.MeshRef = { mesh = { asset = "f134a34dde698cd97ec337a6ae2ef4d1785a7f86c364fd359b59ad932d66bccd" }, tangent = "46c8ebb0ff9af050af9e2af597e74115eece9589b4eeec15cf10b377cd830d3f" }
+components.MeshRef = { mesh = { asset = "a526a61c0e38ae7dfaf57ef41a5a9af00715e81c04ff2c091671c6f651e85979" }, tangent = "cea9773e5d4947a2c326664ef7b3471d071c1af4cf5e1e4d58945829cca460bd" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "panel_west"
 components.Transform = { position = [-0.98475, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "dbd18fbb39e4f4398cd1373e1e37acedba9597cbc7295a289acfd53fc3b29972" }, tangent = "40b278108e3bdbf2cb2ccf3284085b416ba98213e361cf0fa3b7f252eb2c34a9" }
+components.MeshRef = { mesh = { asset = "85dfb857168c23ee0628327170ad905133e20f510e12045fa75fc2ec1fc1f8f9" }, tangent = "240bc2f158b4fd7887c3cbcd39cc6d5853e175e5e246b56839f7c35c8e5dbc68" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "wire_west"
 components.Transform = { position = [-0.98475, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "bddabd46a1c7eddecd206b8069b5e7e50059ac6ad17069a01d836c728949caca" }, tangent = "a17d578581ec182dfa4760ffe0a7fb8307d3e8dc56c2d9ec385c98f148f532ed" }
+components.MeshRef = { mesh = { asset = "63ecf2bd5a6213986a2bff8dfe98c50059f2826314699bca7c4a87d353149397" }, tangent = "0a2ee3853216292c7500857090c57775f371bc6a0010ee65d8925bdde86b86de" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "e6fbb1a9487a564640575e8b9e0f3a3da31781c71fe408370a73b8ec8193e4c3", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88af8364890b0645cd730eca11b30e6cd1c7578ad3aa1f012bb84915b9be5a03", normal_texture = "5cbf280f80e948de2422f0bb2fe2223a3b6f8e6fc75f54b00cd8d3e070938230", normal_scale = 1.0, uv_scale = [4.0, 4.0], uv_rotation = 1.570796, uv_offset = [-4.0, 1.0], alpha_mode = "mask", double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "panel_middle"
 components.Transform = { position = [0.91525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "dbd18fbb39e4f4398cd1373e1e37acedba9597cbc7295a289acfd53fc3b29972" }, tangent = "40b278108e3bdbf2cb2ccf3284085b416ba98213e361cf0fa3b7f252eb2c34a9" }
+components.MeshRef = { mesh = { asset = "85dfb857168c23ee0628327170ad905133e20f510e12045fa75fc2ec1fc1f8f9" }, tangent = "240bc2f158b4fd7887c3cbcd39cc6d5853e175e5e246b56839f7c35c8e5dbc68" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "wire_middle"
 components.Transform = { position = [0.91525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "bddabd46a1c7eddecd206b8069b5e7e50059ac6ad17069a01d836c728949caca" }, tangent = "a17d578581ec182dfa4760ffe0a7fb8307d3e8dc56c2d9ec385c98f148f532ed" }
+components.MeshRef = { mesh = { asset = "63ecf2bd5a6213986a2bff8dfe98c50059f2826314699bca7c4a87d353149397" }, tangent = "0a2ee3853216292c7500857090c57775f371bc6a0010ee65d8925bdde86b86de" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "e6fbb1a9487a564640575e8b9e0f3a3da31781c71fe408370a73b8ec8193e4c3", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88af8364890b0645cd730eca11b30e6cd1c7578ad3aa1f012bb84915b9be5a03", normal_texture = "5cbf280f80e948de2422f0bb2fe2223a3b6f8e6fc75f54b00cd8d3e070938230", normal_scale = 1.0, uv_scale = [4.0, 4.0], uv_rotation = 1.570796, uv_offset = [-4.0, 1.0], alpha_mode = "mask", double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "panel_east"
 components.Transform = { position = [2.81525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "dbd18fbb39e4f4398cd1373e1e37acedba9597cbc7295a289acfd53fc3b29972" }, tangent = "40b278108e3bdbf2cb2ccf3284085b416ba98213e361cf0fa3b7f252eb2c34a9" }
+components.MeshRef = { mesh = { asset = "85dfb857168c23ee0628327170ad905133e20f510e12045fa75fc2ec1fc1f8f9" }, tangent = "240bc2f158b4fd7887c3cbcd39cc6d5853e175e5e246b56839f7c35c8e5dbc68" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "ec273fedef04fbcac26460b996beeeceeff3f91c1bea73ed2c6db1d0fdb30b73", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1694ecc2746ddaa93951ea5d2f2b830f544adf929f7ac9fae855f8b8fdfbad50", normal_texture = "b43b8214c90a55bb84222d2a27430b31080d68dc14879632b86dbd316cb5f060", normal_scale = 1.0, double_sided = true }
 
 [[prefab.chainlink_fence.part]]
 name = "wire_east"
 components.Transform = { position = [2.81525, 0.0, 0.0], scale = [0.95, 1.0, 1.0] }
-components.MeshRef = { mesh = { asset = "bddabd46a1c7eddecd206b8069b5e7e50059ac6ad17069a01d836c728949caca" }, tangent = "a17d578581ec182dfa4760ffe0a7fb8307d3e8dc56c2d9ec385c98f148f532ed" }
+components.MeshRef = { mesh = { asset = "63ecf2bd5a6213986a2bff8dfe98c50059f2826314699bca7c4a87d353149397" }, tangent = "0a2ee3853216292c7500857090c57775f371bc6a0010ee65d8925bdde86b86de" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "e6fbb1a9487a564640575e8b9e0f3a3da31781c71fe408370a73b8ec8193e4c3", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "88af8364890b0645cd730eca11b30e6cd1c7578ad3aa1f012bb84915b9be5a03", normal_texture = "5cbf280f80e948de2422f0bb2fe2223a3b6f8e6fc75f54b00cd8d3e070938230", normal_scale = 1.0, uv_scale = [4.0, 4.0], uv_rotation = 1.570796, uv_offset = [-4.0, 1.0], alpha_mode = "mask", double_sided = true }
 
 # Impassable, like the box it replaces: 3 m tall, so it can't be jumped.
@@ -328,7 +328,7 @@ components.Collider = { shape = { kind = "box", half_extents = [2.95, 1.5, 0.1] 
 # the foot and the body above it.
 [[prefab.barrier.part]]
 name = "barrier"
-components.MeshRef = { mesh = { asset = "19229eace866117e7f152fbba1921183b2d04d7b9ed280c3be96922d3e9fc9f4" }, tangent = "344a24e223641444e103b865b0addfa9a86cceffbfb10ea1c94c80f7fd3fc14b" }
+components.MeshRef = { mesh = { asset = "d05055e2afbd70876b5bba010eb32fe21da48b0087f3323ef4add0c1235ceaef" }, tangent = "88bc1dc2935bcafad5b387c38fb96e186df587061fe2fc5b2e7436c734670515" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "9329260ebfc8632a5d47d9b344ab6f916e26604e73ebd2c495fee544df4bdefa", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "6fb282f242ce86a3e44663678c2e0366c37de8244b08acc003d99771cb780e53", normal_texture = "42ec702843df209f0aef1d247c76dfb91385f0bf3b226b752d22a4c0e3780a31", normal_scale = 1.0, occlusion_texture = "6fb282f242ce86a3e44663678c2e0366c37de8244b08acc003d99771cb780e53" }
 
 [[prefab.barrier.part]]
@@ -348,22 +348,22 @@ position = [-0.5, 0.0, 0.0]
 
 [[prefab.trash_can.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "37b5aa678bc4ba7000267d20c63d2025edc572ab87232535ff6f48b039e7b864" }, tangent = "6bd93b442c1e52c8c6f0d0fd77b74005ecd46a3e0fe8c5ba51dacfddd560871f" }
+components.MeshRef = { mesh = { asset = "e10deffdfdb9e7704e22c33c973f7516f66bdf576a1ae6ab8f842819e85c8175" }, tangent = "5d8575464dd8104221a1c8cd73d5abb547aa1378c70a4d650c18df70c0f9be88" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "920c895a31b1cd2c000123c0592c70c33d46562752987da98070e7e0eebb662f", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb", normal_texture = "b977f17aa9d4718ffc91a62868b7171b4479578b8cffd1d32001d92552af81a4", normal_scale = 1.0, occlusion_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb" }
 
 [[prefab.trash_can.part]]
 name = "lid"
-components.MeshRef = { mesh = { asset = "7f85014bb64cec5d5d4c0181930d175e63280c9f34adde072d7ce57a9cc7060d" }, tangent = "425363835331228a12ed949e06760b3b95943a389c2107c7d84e401c2acafa0a" }
+components.MeshRef = { mesh = { asset = "f92e4ab2170242875c19752f55d5c4c8f27036d00f975e41664118f16d24fc65" }, tangent = "78466b44e4e0c9a888641036657b7418b4920d16dfda553a1ae1b7faef756bed" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "920c895a31b1cd2c000123c0592c70c33d46562752987da98070e7e0eebb662f", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb", normal_texture = "b977f17aa9d4718ffc91a62868b7171b4479578b8cffd1d32001d92552af81a4", normal_scale = 1.0, occlusion_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb" }
 
 [[prefab.trash_can.part]]
 name = "handle_left"
-components.MeshRef = { mesh = { asset = "3999246e7da4b9e46244b884a3112d69219a659a6bdea158e73cd963b1d08ff3" }, tangent = "10c7bdb668ce9c6d784c18490fdfcd8483661712559d9bd353fc278b4ec36aa7" }
+components.MeshRef = { mesh = { asset = "a9ce2930e7d18a191f4ff96523b67716fbc1c107beb1e7fe27db89d9e5062492" }, tangent = "5534b9e4fb0ca10943c006cf978b7489edfc521eda8ae089c6e2ac3a5e44b727" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "920c895a31b1cd2c000123c0592c70c33d46562752987da98070e7e0eebb662f", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb", normal_texture = "b977f17aa9d4718ffc91a62868b7171b4479578b8cffd1d32001d92552af81a4", normal_scale = 1.0, occlusion_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb" }
 
 [[prefab.trash_can.part]]
 name = "handle_right"
-components.MeshRef = { mesh = { asset = "0681069cd2d09ad1d18a915a6ffc584198211dfd45a8f0d772618ec6e7ee69ef" }, tangent = "e53cc02b9bf817773599e7cfc65efd6972222bc6798952fda3fa08e657878b9e" }
+components.MeshRef = { mesh = { asset = "30bdede38b04c83f44eeff44d8880c85bb7019e16dd7e0b6f7548a58e9deb433" }, tangent = "41e585aeee9cbb0dc7b2ba63231a0cce3117931d6e468561666e4c58530f289b" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "920c895a31b1cd2c000123c0592c70c33d46562752987da98070e7e0eebb662f", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb", normal_texture = "b977f17aa9d4718ffc91a62868b7171b4479578b8cffd1d32001d92552af81a4", normal_scale = 1.0, occlusion_texture = "b23dcdb2ed40c1c6cfbd2d2779c6f075025b7269bfbbed2a70c6bdb7167e47fb" }
 
 [[prefab.trash_can.part]]
@@ -391,22 +391,22 @@ position = [0.5, 0.0, 0.0]
 
 [[prefab.rusty_trash_can.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "e3f0e5035685f22c49565c0c12cb84501aa643e8f56cab2d15977e7b2d0e27db" }, tangent = "83f7c3a7e5bbd9a24170bf671469ad9d383dc99c1b8b503f06d62b00dd845f91" }
+components.MeshRef = { mesh = { asset = "9ffa563675da56e40c5aab1e6aa1a45e90a26ffbbb4e6ac5997f08d8804934a2" }, tangent = "eabe779b42f66ec7b48cc6ef352c60bec8f83ade10b8e99c2a22f6e63d84007f" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "51c44248305b111d978f7e0cbfe4a71ab7f49549968ce37c54b635d74c2cfba1", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159", normal_texture = "a5497588e00e5e56db72e701457fc8a46d3a1fa7d9dd7bf9d79e02cada09e84b", normal_scale = 1.0, occlusion_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159" }
 
 [[prefab.rusty_trash_can.part]]
 name = "lid"
-components.MeshRef = { mesh = { asset = "30fbcc87421c9550af2e56e8f0a09e77aeda49f38f9346d7869d96bd1793ecf6" }, tangent = "4e03b2cf6b75db3d13582bebf5e35ea6e41c25b7734c9597f02d2fd236362e7c" }
+components.MeshRef = { mesh = { asset = "e387bcae738d167484dd9d3c7dc6458f66b070caf9b43ef946b760cb629463c7" }, tangent = "7e638496d9138b769ae388a9015f702360fc20a89de0e9a9f64165e6cdd30e23" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "51c44248305b111d978f7e0cbfe4a71ab7f49549968ce37c54b635d74c2cfba1", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159", normal_texture = "a5497588e00e5e56db72e701457fc8a46d3a1fa7d9dd7bf9d79e02cada09e84b", normal_scale = 1.0, occlusion_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159" }
 
 [[prefab.rusty_trash_can.part]]
 name = "handle_left"
-components.MeshRef = { mesh = { asset = "91aab4742907e4c845f73a3c45fc65c930b846bc5e0f14eb86d4c46e2db36360" }, tangent = "96b51f3f41405519e36e94c87a0cc78d6f808138824e0f2045dc3a94b07f7ae0" }
+components.MeshRef = { mesh = { asset = "f082bdf3dfcbd2a0ccd0af7fdc2ef13585acef7a35652fdcdb569a3011eb1528" }, tangent = "33e50305e7fedbe516fb55675059a26f8753f7f61f4744a0d9fead2b35d21b60" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "51c44248305b111d978f7e0cbfe4a71ab7f49549968ce37c54b635d74c2cfba1", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159", normal_texture = "a5497588e00e5e56db72e701457fc8a46d3a1fa7d9dd7bf9d79e02cada09e84b", normal_scale = 1.0, occlusion_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159" }
 
 [[prefab.rusty_trash_can.part]]
 name = "handle_right"
-components.MeshRef = { mesh = { asset = "e8dfab58e04fbb9aa1a19bb73e3d8cc47e2d909424542dc1dadbf20cf3a1f36c" }, tangent = "8242f1be3d49a430afd8ef1ce7342c343e8c885dde810dd4016a8f67fa9edddf" }
+components.MeshRef = { mesh = { asset = "349ee0776d4dd0e5ca5a753ab7a8122fc0c65d6b44f51ff1cfd7b497eb11820a" }, tangent = "681d9b63b9f3ac4f0fdacb51f42958baa1215687d35ebe9fb536e309d08e43c4" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "51c44248305b111d978f7e0cbfe4a71ab7f49549968ce37c54b635d74c2cfba1", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159", normal_texture = "a5497588e00e5e56db72e701457fc8a46d3a1fa7d9dd7bf9d79e02cada09e84b", normal_scale = 1.0, occlusion_texture = "31a6269e98a3a8b2a2d6db8f58724e0151d5312b5137e6d59b5a2ba873989159" }
 
 [[prefab.rusty_trash_can.part]]
@@ -435,8 +435,8 @@ body_type = "fixed"
 shape = { kind = "box", half_extents = [0.26, 0.56, 0.216] }
 offset = [0.0, 0.56, 0.006]
 [prefab.utility_box.components.MeshRef]
-mesh = { asset = "63e2310e9f7af35952d4173a2230ae7724e0ae073cc6695b3a81068c100dc6d3" }
-tangent = "02c68a40884c3097acea9aa8443b6e2e2222ef83dd199c55887042ed07e71546"
+mesh = { asset = "91ebc85995fd30115c10f1904ad925070d095603e5da012c9867d59f95018ca4" }
+tangent = "799092dc65d1c88fef4f321d3797cb83ac85a27ace80bbb88be89d3b9ad1c38a"
 [prefab.utility_box.components.Material]
 color = [1.0, 1.0, 1.0]
 texture = "6a703a4cdf20c3fc3d0400fa815e5a1834836c96c207bdb57ba9e4a5db3a5532"
@@ -457,7 +457,7 @@ position = [0.493, 0.32, 0.216]
 
 [[prefab.aircon.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "fbaab7befdb0a9c37aa78cc9a3630500e4402855a5df6560eab315fd3246fcf2" }, tangent = "705734f50084253e9f1ff64c79383b19fef901dd76cac007b5731d0b4002783c" }
+components.MeshRef = { mesh = { asset = "4d57e90d3f4f4bead3498147bdbcb53ec21a911b5538e87b8616c6e253ad87bc" }, tangent = "30b1d7038c68c08e858ddada3ec75b1dc22c250f139edd71fd6caf7411dd6c58" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "2ae5005b4836d2c91d1e712d9acf425c7dcc4973b7c0fc6f23da9afaa6381da6", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "14671920f716691dc3b8940432f7aba5c469e3b466441ff8ad500de92d3178fb", normal_texture = "e5a6f3c135b942d6efe62a24496c575d03f6a4316188efe65079035d7faf1c38", normal_scale = 1.0, occlusion_texture = "14671920f716691dc3b8940432f7aba5c469e3b466441ff8ad500de92d3178fb" }
 
 # The grille is a fine wire mesh over the fan: the scan's material is
@@ -466,7 +466,7 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "2ae5005b4836d2c91d1e
 # (diffuse plus the opacity map the glTF lost, alley P5).
 [[prefab.aircon.part]]
 name = "grille"
-components.MeshRef = { mesh = { asset = "d4d5f944d7338f571dfa42e3e98bed18f70672ed642a9aec36d5fb8d75416f81" }, tangent = "4e00cbd3040e65836c589df04d5d06734445ddd8cd8ec41fd092c02fe443f234" }
+components.MeshRef = { mesh = { asset = "093a4bb72baae6d17a3f6359a20ec168f995564de2f5315d3e1368ac876a9248" }, tangent = "6dd8ae586f09de880ae64b77a8c51a097a9fcfc7efec462b7add630181368025" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "5c7da0ed2edabb2623b5a88404d656902beca3b0bc1c70e4a8b633c214a70a4f", alpha_mode = "mask", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "1cdfa2d1c938c3af61a5f06510b0d94aeddddd4bdc1832008b3826240dd1535d", normal_texture = "864c0fb1e55aff910d826a8c1f6a2ad459f7db0124b5846445d466cabf0cadf5", normal_scale = 1.0, occlusion_texture = "1cdfa2d1c938c3af61a5f06510b0d94aeddddd4bdc1832008b3826240dd1535d" }
 
 [[prefab.aircon.part]]
@@ -490,7 +490,7 @@ components.AudioSpatial = { min_distance = 1.5, max_distance = 15.0 }
 [[prefab.tyre.part]]
 name = "tyre"
 components.Transform = { position = [0.0, 0.083, 0.0], rotation = [0.707107, 0.0, 0.0, 0.707107] }
-components.MeshRef = { mesh = { asset = "1e30f1cc855e86acf8c9023d6176de3160d7930d0eb00d2fa91282577a457fd9" }, tangent = "8428c10c30fc8a408f8c995823da3875d017b14d0582d00d88c0f55282f4118f" }
+components.MeshRef = { mesh = { asset = "0d7c0efdee494d6390428a3fb8102061e6c29b7d6560cce083e47ef651bba9c5" }, tangent = "85f3de0816bab8033b0a65fc8214941b677147240b143162c9b0b54dcfff4928" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "0e34ce658c0844c0c94022233226d495930d514c917a5fa15ffee4760567439e", roughness = 1.0, metallic = 0.0, metallic_roughness_texture = "3bcf192f5b99a7a574f9e21e75927043e6726c601a5da15e3210a31db05e12d4", normal_texture = "34b716e140408985ddbab7d4bf1d8d430edf834cd2fd4639d82b14cb393fa73e", normal_scale = 1.0, occlusion_texture = "3bcf192f5b99a7a574f9e21e75927043e6726c601a5da15e3210a31db05e12d4" }
 
 [[prefab.tyre.part]]
@@ -504,12 +504,12 @@ components.Collider = { shape = { kind = "cylinder", half_height = 0.083, radius
 
 [[prefab.manhole.part]]
 name = "frame"
-components.MeshRef = { mesh = { asset = "e59f12d72c228434a8ed520cae47869ce46b4e60ae2487618b0f2006aa5cc3ee" }, tangent = "034527c35ac170f7c7cc99bc661bd72361bb79e965480c8712aea97013cbd055" }
+components.MeshRef = { mesh = { asset = "f6759a768c1e3b883ca9d88970b06a44194ded4cdc8ca7c5bab75f6dd6cbc233" }, tangent = "bdabe083fae997a811366f2c86f15bf53602da0935ee0517162756a228a7e293" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "cb78919f60c929125317f19f9ecbba9f21089b7c0d6e0428c68f6fa401e6e720", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "6d5856a467c9286fc993f2bd80bb5c30464fd8a127c8418fc8fc6c34bc54231d", normal_texture = "e2c1eac759b8c7430ffc8c59a45f4db98f890f9a22c3d968605a81e99e92bf43", normal_scale = 1.0, occlusion_texture = "6d5856a467c9286fc993f2bd80bb5c30464fd8a127c8418fc8fc6c34bc54231d" }
 
 [[prefab.manhole.part]]
 name = "cover"
-components.MeshRef = { mesh = { asset = "8f4162c3b263eca236067a81f3ae8e79eeae176eb105a49c48001e81e3e871c6" }, tangent = "8e364fa8ddbf4e2c416764b86391688eabaad78b0a50e5f6887280bbe9a2c7ca" }
+components.MeshRef = { mesh = { asset = "ac90b1798159c68a8268e7b07eb79a7450c666f56af2c2f2285ace42187708cd" }, tangent = "51075049395186c744fe2103533bb34891e64461e93edc7542764eaa325b152b" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "cb78919f60c929125317f19f9ecbba9f21089b7c0d6e0428c68f6fa401e6e720", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "6d5856a467c9286fc993f2bd80bb5c30464fd8a127c8418fc8fc6c34bc54231d", normal_texture = "e2c1eac759b8c7430ffc8c59a45f4db98f890f9a22c3d968605a81e99e92bf43", normal_scale = 1.0, occlusion_texture = "6d5856a467c9286fc993f2bd80bb5c30464fd8a127c8418fc8fc6c34bc54231d" }
 
 # A car under a dust sheet (covered_car), 4.38 m long along Z, 1.79 m wide,
@@ -517,27 +517,27 @@ components.Material = { color = [1.0, 1.0, 1.0], texture = "cb78919f60c929125317
 
 [[prefab.covered_car.part]]
 name = "body"
-components.MeshRef = { mesh = { asset = "736ca4812e5b52c5100b58544f8adf9d3024664d5c7c75faf2b66215830476cf" }, tangent = "51aa2bb8a839e87489e1132d70822942e00f34d1a7dd4e0411b7c77d10ff1d34" }
+components.MeshRef = { mesh = { asset = "c8e51084b170b2fe1c293a107f2fe0b842731746b15b7de16fa851bac8e82f84" }, tangent = "3f5b7cb0afc118cd961cc3a24310360fc74684a15b40c971ffb48dbebd591ed1" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "c4616a5c7c1327e4bc127b600e59d9dcb2123f8926f1570a1ca4a068d97f4d34", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085", normal_texture = "6769694abe28c53e5c35ad1cefdd462b56416e7d89a6bcf5a9d9f6c922b46d05", normal_scale = 1.0, occlusion_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085" }
 
 [[prefab.covered_car.part]]
 name = "wheel_1"
-components.MeshRef = { mesh = { asset = "aab8d8ec9e085c29bf9891581bd5badc8918f3ff5a536a4bbefd1604fc601e6c" }, tangent = "a7a81e9af48aa5a03d24a7dbb573212e5619cd753d055be156f1e2cda847d68f" }
+components.MeshRef = { mesh = { asset = "03378a9a0eafe903297452d8a2cdbb20b0cbec8a0bae0b9546e536a5586ea84f" }, tangent = "3ca7b49a21a1d46f4ea69f88c299eb6c4b6cd1d1d18933df04d1dc744bd10ad1" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "c4616a5c7c1327e4bc127b600e59d9dcb2123f8926f1570a1ca4a068d97f4d34", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085", normal_texture = "6769694abe28c53e5c35ad1cefdd462b56416e7d89a6bcf5a9d9f6c922b46d05", normal_scale = 1.0, occlusion_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085" }
 
 [[prefab.covered_car.part]]
 name = "wheel_2"
-components.MeshRef = { mesh = { asset = "cbc2b5a2794829f0c4a6543e6674e72ef852215ea62bfb9b8ef88840b91d79fc" }, tangent = "2062ec258b82337f72b9c1bb4069caf5d60aa057c09b6baaee056f10afd42ba7" }
+components.MeshRef = { mesh = { asset = "07ff1e4fa12e0dbd049bb24c0ba800807bcab1194955c0779985922b7381f2dd" }, tangent = "f676928b4adf164ef56bb6fe2f5e34b09fc6098437e5449405e7ffc731286cdc" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "c4616a5c7c1327e4bc127b600e59d9dcb2123f8926f1570a1ca4a068d97f4d34", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085", normal_texture = "6769694abe28c53e5c35ad1cefdd462b56416e7d89a6bcf5a9d9f6c922b46d05", normal_scale = 1.0, occlusion_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085" }
 
 [[prefab.covered_car.part]]
 name = "wheel_3"
-components.MeshRef = { mesh = { asset = "0ca0decff92616229bd9959c8e5649519b1a97c6417181147747b38403de13a3" }, tangent = "7486d07221d60003c3f0968ba52cee91b5c64d345439e507728bd29f814a121e" }
+components.MeshRef = { mesh = { asset = "4c781d8e9ee514f64f37fa7a006b3ee6351637aedb8eadbf38b1786c2ef49b24" }, tangent = "f0bee8ee111b58b4d4b03d8a213a70ce0a3efde43483a05b47f981010d6de482" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "c4616a5c7c1327e4bc127b600e59d9dcb2123f8926f1570a1ca4a068d97f4d34", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085", normal_texture = "6769694abe28c53e5c35ad1cefdd462b56416e7d89a6bcf5a9d9f6c922b46d05", normal_scale = 1.0, occlusion_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085" }
 
 [[prefab.covered_car.part]]
 name = "wheel_4"
-components.MeshRef = { mesh = { asset = "cc4a0e001176a788f911fd2d19e66f12858c59a323cfd20f86242d28456fea51" }, tangent = "6a6c9daf1d84076406b6129e8175b671aecf630e30f24da3980a3e2973713f61" }
+components.MeshRef = { mesh = { asset = "c56a49d1b8851e3c52149219150110e591276b082f492a802dc2fd8d65b3c09f" }, tangent = "feb5448f8cdf84770e5d477419f3b7d55842dbc3cf4c787e6f7d35b4a63b4761" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "c4616a5c7c1327e4bc127b600e59d9dcb2123f8926f1570a1ca4a068d97f4d34", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085", normal_texture = "6769694abe28c53e5c35ad1cefdd462b56416e7d89a6bcf5a9d9f6c922b46d05", normal_scale = 1.0, occlusion_texture = "e77f73234311701dd8088ec572e61d4ec7838bd28e9ea13ffe5e28f79da8e085" }
 
 # Its plan is rounded at the corners, narrowing to 1.5 m at the tail and

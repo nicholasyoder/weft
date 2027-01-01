@@ -9,60 +9,60 @@
 
 # gutter_modular_metal_gutter_outlet: bounds [-0.0767, -0.2722, -0.1674] to [0.0766, 0.1316, 0.0940], at [0.0003, 0.2660, -0.0970] in the file
 [prefab.gutter_modular_metal_gutter_outlet]
-components.MeshRef = { mesh = { asset = "cb31a3b91fa247574dd8d249877ed65bea043c93ab885832eb7603ed1b108086" }, tangent = "975717abc0d4e011dabd55d5045d863e0d61d18d52aa8a27eb2c6fca01b43ab3" }
+components.MeshRef = { mesh = { asset = "f493c38c0e67f9d303b48889739bd648528420e540c65bf0b0e842cd5cd46d14" }, tangent = "df429a0cae196b07a19c928cde877a64752a08eb31d2240f28c5cdfa6c179c96" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_coupler: bounds [-0.0787, 0.0004, -0.0799] to [0.0787, 0.1547, 0.0786], at [-0.3499, 1.1566, -0.1889] in the file
 [prefab.gutter_modular_metal_gutter_coupler]
-components.MeshRef = { mesh = { asset = "ab1dc686b1887d354e746e1d95f3ff87e64c22269ad86cd5c94241d3854fd363" }, tangent = "5c4d6c89c5bf1b216616b84826a5c86ed237bf3e1682301c4f4fcb9601e15f9d" }
+components.MeshRef = { mesh = { asset = "77fd9c819aee088add4661106f061cca4162d357335a649539f581f369d02424" }, tangent = "fc16f865bd87d7016f3419abc59b4809245b1da51d89e68417189e4edf6a5aac" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_funnel: bounds [-0.1711, -0.0001, -0.1719] to [0.1719, 0.3631, 0.1719], at [-0.3445, 1.4733, -0.1893] in the file
 [prefab.gutter_modular_metal_gutter_funnel]
-components.MeshRef = { mesh = { asset = "306344f77458dedceed2c306d115929736b7a463ee110aa388b4f0b384be5db9" }, tangent = "bdc1af2a23bffb3c6db4a75044de50d1ceacd86c73771f14a4355c0bc8282176" }
+components.MeshRef = { mesh = { asset = "b507ae1479e757bd65ee57218676cd3c5274389647fa5410984e27658fd38290" }, tangent = "c6334d6c6a6f0a77c296476d63a1946d1cd85f693a8f282a18ea17ece38ad422" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_bend: bounds [-0.0803, -0.2592, 0.0000] to [0.0778, 0.0815, 0.3463], at [-0.0033, 0.8841, -0.4344] in the file
 [prefab.gutter_modular_metal_gutter_bend]
-components.MeshRef = { mesh = { asset = "c6ee123ef94cfab6228cce40d2b54adcede81eaffb89f0d487a07ddc0b110cdd" }, tangent = "0e05baba4ee9b5a27fb56522b0d102ae22c0c26a3cad51ab3627339889bbc4f8" }
+components.MeshRef = { mesh = { asset = "b6510c673cf2f60ad5509c3983e3419bf2f157fcafdfe5e990e1ee3f8dc9d5f3" }, tangent = "1283e17bc70ffd193bc12ed6123d4e086ad97c249edebb8afebd93cd2604c151" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_bracing: bounds [-0.0990, -0.0504, 0.0001] to [0.0993, 0.0501, 0.2826], at [0.6845, 1.4017, -0.4034] in the file
 [prefab.gutter_modular_metal_gutter_bracing]
-components.MeshRef = { mesh = { asset = "8fa9d6a12ac0f4131a7ccc5e9173ba2fb777efa904cbef40ac750f81cbe9a32c" }, tangent = "a56c9e743baeb9effe47a8d9229a3c49bdafc1824e9588427988216874cddbe7" }
+components.MeshRef = { mesh = { asset = "c0e1f379104a1832f24c49e6fa6953c3eb619da28b4a5130c071fb8476ea568b" }, tangent = "377704356f084b0de640407026efd7356377e0959ef0c1b07b6ed1add983f12a" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_gutter_plug: bounds [-0.0122, -0.0644, -0.1972] to [0.0001, 0.0801, 0.1972], at [0.2670, 1.0654, -0.2005] in the file
 [prefab.gutter_modular_metal_gutter_gutter_plug]
-components.MeshRef = { mesh = { asset = "800ef3ec7d770299b7dbea7dec31c6e395712fc7b6c8c0d7332fe881770281f1" }, tangent = "ddd5338315caa5808ec8b2352202e95f93a4d91437ea63d7a3c144ede520f2d1" }
+components.MeshRef = { mesh = { asset = "8c2f59a2f664c7333c1d5ceab88b677b29ceeed0221cd0a00fdfbf66fe8db0e4" }, tangent = "231a54c0c94fba997d2af4a21d28727f5279c4e9687604eb64016cb3faeec7ca" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter: bounds [-0.0010, -0.0601, -0.1946] to [1.5099, 0.0773, 0.1946], at [0.2430, 0.5854, -0.1115] in the file
 [prefab.gutter_modular_metal_gutter]
-components.MeshRef = { mesh = { asset = "756630203e3d240de0ce7ba9d36d0ba67db22919380cd917a0ab5cdf0771200c" }, tangent = "73f49c57fb5f9a86873e4f8150c65688e59b4a6241f7aed45ed840dc20ff1d29" }
+components.MeshRef = { mesh = { asset = "efc4b39f0c3ff5748ca9f66b16bc78733765b34dba52b6767def4b83b6791c4c" }, tangent = "345428134ed7b628a19eb4e8de95a2887d2edbe6a2d39b8d6c9933e5e59e9376" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_gutter_bracing: bounds [-0.0179, -0.0877, -0.2061] to [0.0179, 0.3921, 0.1969], at [1.1975, 0.9338, -0.2233] in the file
 [prefab.gutter_modular_metal_gutter_gutter_bracing]
-components.MeshRef = { mesh = { asset = "f1edf7293a238f3b62e77a7a8f59792ec3121795de820662f295b5af31babbc5" }, tangent = "294a5383fece85ad67c25afcd7303b2f5c587e2bdd78ca5504a5a7429d623074" }
+components.MeshRef = { mesh = { asset = "27fd0dcc0144b31700433d718f685cb730709fada48f0240b663e685d8ea2e2f" }, tangent = "6a3721e04e6dbf2e36a13c95282e1791a60bd66b5d768da3e4ebdc52b49502ba" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_corner: bounds [0.0004, -0.0612, -1.3201] to [1.5088, 0.0762, 0.1946], at [0.2423, 0.0644, -0.1115] in the file
 [prefab.gutter_modular_metal_gutter_corner]
-components.MeshRef = { mesh = { asset = "3be04e0ed0eb7b3ea694a8aabc6fb9b17fce0a18f9bef10ec8fd58d44286a14c" }, tangent = "07a9c266ebfa9490dded78776846d6250858bc096ee4dc154f27cd111a9c3f91" }
+components.MeshRef = { mesh = { asset = "78640e3223b3903cfd1e6226e1a809e8e0d1846c859e6b490f11b69bca8ff9fe" }, tangent = "fa03671fdf8ae919e463019f76e37492b5174a4b9f6519fabfb39ce87e252931" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_shower_receiver: bounds [-0.2160, -0.0001, -0.1945] to [0.2083, 0.3103, 0.1947], at [0.6862, 0.8303, -0.2001] in the file
 [prefab.gutter_modular_metal_gutter_shower_receiver]
-components.MeshRef = { mesh = { asset = "b5641d0291ef9b359e190e1a44cf0b0b3dfadede7c8c8c3f5ada933389cebedb" }, tangent = "27cf380af6b5dbb2f9fa5e7f9dc85d293182660e3333558d637dbc5cebacec47" }
+components.MeshRef = { mesh = { asset = "0514c44b780e4d1c3bbda073f8b94ee980c09f0bc74a86f0075b1d23de0cf618" }, tangent = "20e6f5cf05397948c1b5d1f33db214ad1dc10cab135f0dd2b855e5e490fd65da" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_gutter_coupler: bounds [-0.0149, -0.0920, -0.1970] to [0.0149, 0.0545, 0.1967], at [1.5895, 0.9359, -0.2233] in the file
 [prefab.gutter_modular_metal_gutter_gutter_coupler]
-components.MeshRef = { mesh = { asset = "a974880d852deb533ff5445109d55fc86dbe8de26bc24375aeb5e104f87c9741" }, tangent = "5b5f8a2c2414c0abccf6322d8f4beb05047627981fb2931685c4cc72f61b6378" }
+components.MeshRef = { mesh = { asset = "51c256b234c7b54773f46b0a999ca46ca9b635d33ba020009ce284c4e5493320" }, tangent = "fc654d18f5d1c7f1b61b46a025252586103e24b02e981527e86e5922280cbe28" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
 
 # gutter_modular_metal_gutter_section: bounds [-0.0787, 0.0006, -0.0824] to [0.0787, 1.0006, 0.0787], at [-0.3510, 0.0031, -0.1866] in the file
 [prefab.gutter_modular_metal_gutter_section]
-components.MeshRef = { mesh = { asset = "bdedba4c2e3cade42a1dc0ebd2cef358e4195d3f1bd10ee1204aeeb051c33320" }, tangent = "3bfd31bae522d02490156c0407a887949add9f4572fe540a377687a92e2eadee" }
+components.MeshRef = { mesh = { asset = "ddad136ae25a115872644789df96b2ee56f7a26ff4f2fb579a701769ae18183a" }, tangent = "ed2fa2ebef263ddd054e178b4abfae1c6e85f7047f61ea1cc2e5e011145fdfbd" }
 components.Material = { color = [1.0, 1.0, 1.0], texture = "458152e55e2256477b62088515e40fa17e5cc7dd050e99f959535943b9ba2b58", roughness = 1.0, metallic = 1.0, metallic_roughness_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277", normal_texture = "83bd6f51d1ed46991f4cfffae0e7f73b683b3f49daf1456831b7f2d47e637c19", normal_scale = 1.0, double_sided = true, occlusion_texture = "8501be1fc4f6092caed475fc08a31f69699f44fb28760734fd69ae2df2818277" }
