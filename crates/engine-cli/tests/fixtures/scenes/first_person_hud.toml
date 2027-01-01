@@ -1,0 +1,66 @@
+# A view model (ADR-0122) held up to a wall, and a HUD (ADR-0123) over it.
+
+[environment]
+sky_color = [0.35, 0.45, 0.6]
+ground_color = [0.2, 0.18, 0.15]
+intensity = 0.6
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.6, 0.0] }
+components.Camera = { target = [0.0, 1.55, -1.0], fov_y_degrees = 90.0, view_model_fov_y_degrees = 55.0 }
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.5, -1.0, -0.6], color = [1.0, 0.96, 0.9], intensity = 2.5, casts_shadow = true }
+
+[[entity]]
+name = "floor"
+components.Transform = { position = [0.0, -0.05, 0.0], scale = [20.0, 0.1, 20.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.4, 0.38, 0.35] }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [0.0, 1.0, -0.55], scale = [1.6, 2.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.6, 0.3, 0.2] }
+
+[[entity]]
+name = "rifle/body"
+components.Transform = { position = [0.14, -0.15, -0.5], scale = [0.05, 0.09, 0.45] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.12, 0.13, 0.14], roughness = 0.5 }
+components.ViewModel = {}
+
+[[entity]]
+name = "rifle/barrel"
+components.Transform = { position = [0.14, -0.13, -0.95], scale = [0.02, 0.02, 0.5] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.3, 0.32], roughness = 0.3, metallic = 1.0 }
+components.ViewModel = {}
+
+[[entity]]
+name = "health back"
+components.HudQuad = { anchor = "bottom_left", x = 22, y = -22, width = 204, height = 20, color = [0, 0, 0], alpha = 0.6 }
+
+[[entity]]
+name = "health"
+components.HudQuad = { anchor = "bottom_left", x = 24, y = -24, width = 140, height = 16, color = [0.8, 0.1, 0.1], layer = 1 }
+
+[[entity]]
+name = "crosshair across"
+components.HudQuad = { anchor = "center", width = 16, height = 2 }
+
+[[entity]]
+name = "crosshair down"
+components.HudQuad = { anchor = "center", width = 2, height = 16 }
+
+[[entity]]
+name = "ammo"
+components.Text = { content = "24 / 90", anchor = "bottom_right", x = -24, y = -20, size = 32 }
+
+[[entity]]
+name = "title"
+components.Text = { content = "HOLD THE LINE\nwave 1", anchor = "top_center", y = 16 }

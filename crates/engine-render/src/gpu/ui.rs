@@ -1,6 +1,8 @@
 use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
+use engine_core::{Anchor, HudQuad, ViewportSize};
+use glam::Vec2;
 use lru::LruCache;
 
 use super::frame::color_pass;
@@ -9,7 +11,7 @@ use super::timing::{GpuTimer, Mark};
 use super::uniforms::ScreenUniform;
 use super::CACHE_CAPACITY;
 use crate::error::RenderError;
-use crate::text::{self, GlyphAtlas};
+use crate::text::{self, GlyphAtlas, UiVertex};
 
 pub(super) struct TextDrawable {
     pub(super) content: String,
@@ -18,9 +20,10 @@ pub(super) struct TextDrawable {
     pub(super) size: f32,
     pub(super) color: [f32; 4],
     pub(super) font: Option<String>,
+    pub(super) anchor: Anchor,
 }
 
-/// The UI/text pass's resources (ADR-0014): a shader and pipelines
+/// The UI pass's resources (ADR-0014): a shader and pipelines
 /// (alpha-blended, depth-always) cached per output format, since an
 /// offscreen render and a windowed surface may use different formats, and
 /// the glyph atlases. The atlases' textures use the material texture
@@ -130,9 +133,10 @@ impl UiResources {
             .clone()
     }
 
-    /// Records the UI pass: `texts` drawn with `pipeline` onto
-    /// `color_view` (`width`x`height`), loading each imported font's atlas
-    /// on first use. Records nothing without text.
+    /// Records the UI pass: `quads` in their order (ADR-0123) and then
+    /// `texts`, drawn with `pipeline` onto `color_view` (`width`x`height`),
+    /// loading each imported font's atlas on first use. Records nothing
+    /// without either.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &mut self,
@@ -142,14 +146,12 @@ impl UiResources {
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         pipeline: &wgpu::RenderPipeline,
-        texts: &[TextDrawable],
+        (quads, texts): (&[HudQuad], &[TextDrawable]),
         (width, height): (u32, u32),
         asset_store: &engine_assets::AssetStore,
         timer: &GpuTimer,
     ) -> Result<(), RenderError> {
-        let mut ui_buffers: Vec<(wgpu::Buffer, wgpu::Buffer, u32)> = Vec::new();
-        let mut ui_uniform_state: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
-        if texts.is_empty() {
+        if texts.is_empty() && quads.is_empty() {
             return Ok(());
         }
         let ops = wgpu::Operations {
@@ -177,11 +179,19 @@ impl UiResources {
                 resource: screen_buffer.as_entire_binding(),
             }],
         });
-        ui_uniform_state.push((screen_buffer, screen_bind_group));
-        let (_, screen_bind_group) = ui_uniform_state.last().unwrap();
 
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, screen_bind_group, &[]);
+        pass.set_bind_group(0, &screen_bind_group, &[]);
+
+        let viewport = ViewportSize::new(width, height);
+        if !quads.is_empty() {
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+            for quad in quads {
+                text::quad(quad, viewport, &mut vertices, &mut indices);
+            }
+            draw(&mut pass, queue, &self.default_atlas, &vertices, &indices);
+        }
 
         // Grouped by font (a `BTreeMap` for stable iteration order, per
         // ADR-0002) so a HUD using two fonts costs two draw calls, not one
@@ -212,36 +222,44 @@ impl UiResources {
                 text::layout(
                     atlas,
                     &t.content,
-                    t.x,
-                    t.y,
+                    viewport,
+                    t.anchor,
+                    Vec2::new(t.x, t.y),
                     t.size,
                     t.color,
                     &mut vertices,
                     &mut indices,
                 );
             }
-            if indices.is_empty() {
-                continue;
-            }
-
-            let vbuf = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("weft-ui-vertices"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ibuf = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("weft-ui-indices"),
-                contents: bytemuck::cast_slice(&indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            ui_buffers.push((vbuf, ibuf, indices.len() as u32));
-            let (vbuf, ibuf, index_count) = ui_buffers.last().unwrap();
-
-            pass.set_bind_group(1, &atlas.bind_group, &[]);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*index_count, 0, 0..1);
+            draw(&mut pass, queue, atlas, &vertices, &indices);
         }
         Ok(())
     }
+}
+
+/// Draws `vertices` with `atlas` bound, if there are any.
+fn draw(
+    pass: &mut wgpu::RenderPass,
+    queue: &GpuQueue,
+    atlas: &GlyphAtlas,
+    vertices: &[UiVertex],
+    indices: &[u32],
+) {
+    if indices.is_empty() {
+        return;
+    }
+    let vbuf = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("weft-ui-vertices"),
+        contents: bytemuck::cast_slice(vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let ibuf = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("weft-ui-indices"),
+        contents: bytemuck::cast_slice(indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    pass.set_bind_group(1, &atlas.bind_group, &[]);
+    pass.set_vertex_buffer(0, vbuf.slice(..));
+    pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+    pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
 }

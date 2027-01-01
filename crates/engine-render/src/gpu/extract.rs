@@ -28,7 +28,7 @@ use crate::drawables::{
 use crate::error::RenderError;
 use crate::particles::{ParticleBlend, ParticleEmitter, MAX_PARTICLES};
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries};
-use engine_core::{EnvironmentSettings, Transform, Wind};
+use engine_core::{EnvironmentSettings, HudQuad, Transform, Wind};
 
 /// Every live particle in the scene this frame (ADR-0039), evaluated on
 /// the CPU by `extract_scene`: one instance array, split into one batch per
@@ -86,6 +86,8 @@ pub(super) struct ExtractedScene {
     /// of detail measure screen size (ADR-0068).
     pub(super) lod_scale: f32,
     pub(super) texts: Vec<TextDrawable>,
+    /// The HUD's flat quads (ADR-0123), validated, in drawing order.
+    pub(super) quads: Vec<HudQuad>,
     pub(super) lights: Lights,
     pub(super) ibl_source: IblSource,
     /// The crossfade's second environment (ADR-0040), when `map_b` is set.
@@ -760,11 +762,27 @@ fn extract_by_id(
                     size: t.size,
                     color: [t.color[0], t.color[1], t.color[2], 1.0],
                     font: t.font.clone(),
+                    anchor: t.anchor,
                 },
             )
         })
         .collect();
     texts.sort_by_key(|(e, _)| e.to_bits());
+
+    // Flat quads (ADR-0123), in the order they're drawn in.
+    let mut quads: Vec<_> = world
+        .query::<&HudQuad>()
+        .iter()
+        .map(|(e, quad)| (e, *quad))
+        .collect();
+    quads.sort_by_key(|(e, quad)| (quad.layer, e.to_bits()));
+    for (e, quad) in &quads {
+        quad.validate()
+            .map_err(|reason| RenderError::InvalidHudQuad {
+                entity: format!("{e:?}"),
+                reason,
+            })?;
+    }
 
     let mut scene_lights: Vec<_> = world
         .query::<(&Transform, &Light)>()
@@ -1019,6 +1037,7 @@ fn extract_by_id(
         camera_pos: camera_transform.position,
         lod_scale: 1.0 / cascade_camera.tan_half_fov_y,
         texts: texts.into_iter().map(|(_, t)| t).collect(),
+        quads: quads.into_iter().map(|(_, quad)| quad).collect(),
         lights,
         ibl_source: environment_lighting.source,
         ibl_source_b: environment_lighting.source_b,

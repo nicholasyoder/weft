@@ -47,6 +47,8 @@ pub struct Game {
     /// Default `--width`/`--height` for `render` and `play` (and `weft_render`).
     /// `None` keeps the engine's defaults: 256×256 render, 1024×768 play.
     pub resolution: Option<(u32, u32)>,
+    /// The title of `play`'s window.
+    pub window_title: &'static str,
     /// Default `--detail` for `render` and `play` (and `weft_render`'s
     /// `detail`): the factor on the screen sizes levels of detail are
     /// chosen by (ADR-XXXX). The engine's is 1.
@@ -72,6 +74,9 @@ pub const DEFAULT_RENDER_SIZE: (u32, u32) = (256, 256);
 /// Default `play` window size when a game sets no [`Game::resolution`].
 pub const DEFAULT_PLAY_SIZE: (u32, u32) = (1024, 768);
 
+/// `play`'s window title when a game sets no [`Game::window_title`].
+pub const DEFAULT_WINDOW_TITLE: &str = "Weft";
+
 impl Game {
     /// A game with the given registries and the engine's own defaults.
     pub fn new(
@@ -87,6 +92,7 @@ impl Game {
             default_scene: None,
             assets_dir: PathBuf::from(crate::DEFAULT_ASSETS_DIR),
             resolution: None,
+            window_title: DEFAULT_WINDOW_TITLE,
             detail: engine_render::Detail::Scale(1.0),
             mcp: None,
             notes: None,
@@ -122,6 +128,12 @@ impl Game {
 
     pub fn with_resolution(mut self, width: u32, height: u32) -> Self {
         self.resolution = Some((width, height));
+        self
+    }
+
+    /// The title of the window `play` opens.
+    pub fn with_window_title(mut self, title: &'static str) -> Self {
+        self.window_title = title;
         self
     }
 

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use engine_core::inspect::ComponentDumper;
 use engine_core::sim::Sim;
-use engine_core::{Input, KeyCode, MouseButton, MouseDelta};
+use engine_core::{Input, KeyCode, MouseButton, MouseDelta, ViewportSize};
 use engine_render::WindowRenderer;
 use engine_scene::ComponentRegistry;
 use engine_script::ScriptHost;
@@ -25,7 +25,7 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
 use crate::diagnostics::CliError;
 use crate::frame_times::{FrameTimeLog, FrameTimesSummary};
@@ -65,7 +65,8 @@ pub fn play(
     let detail = detail
         .validate()
         .map_err(|e| CliError::from_render_error(&e))?;
-    let (sim, dumpers, host) = build(game, scene, seed, assets_dir)?;
+    let (mut sim, dumpers, host) = build(game, scene, seed, assets_dir)?;
+    sim.resources.insert(ViewportSize::new(width, height));
     let components = &(game.components)();
 
     let event_loop =
@@ -78,6 +79,7 @@ pub fn play(
         host,
         components,
         assets_dir: assets_dir.to_path_buf(),
+        title: game.window_title,
         width,
         height,
         backends,
@@ -171,6 +173,7 @@ struct App<'a> {
     host: Option<ScriptHost>,
     components: &'a ComponentRegistry,
     assets_dir: PathBuf,
+    title: &'static str,
     width: u32,
     height: u32,
     backends: wgpu::Backends,
@@ -385,17 +388,24 @@ fn run_due_ticks(
     Ok(DueTicks::Ran)
 }
 
+/// The window `play` opens.
+fn window_attributes(title: &str, width: u32, height: u32) -> WindowAttributes {
+    Window::default_attributes()
+        .with_inner_size(winit::dpi::PhysicalSize::new(width, height))
+        .with_title(title)
+}
+
 impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
 
-        let window = match event_loop.create_window(
-            Window::default_attributes()
-                .with_inner_size(winit::dpi::PhysicalSize::new(self.width, self.height))
-                .with_title("Weft"),
-        ) {
+        let window = match event_loop.create_window(window_attributes(
+            self.title,
+            self.width,
+            self.height,
+        )) {
             Ok(w) => Arc::new(w),
             Err(e) => {
                 self.error = Some(CliError::play_window_init_failed(&e.to_string()));
@@ -484,8 +494,14 @@ impl ApplicationHandler for App<'_> {
                 self.input.add_scroll(scroll_lines(delta, scale));
             }
             WindowEvent::Resized(size) => {
+                // A minimized one has no size, and draws nothing.
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
                 self.width = size.width;
                 self.height = size.height;
+                let viewport = ViewportSize::new(size.width, size.height);
+                self.sim.resources.insert(viewport);
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size.width, size.height);
                 }
@@ -585,6 +601,15 @@ mod tests {
             sim.resources.get::<engine_core::AssetsDir>().map(|a| &a.0),
             Some(&PathBuf::from("assets")),
         );
+    }
+
+    #[test]
+    fn a_games_window_has_its_title() {
+        let game = crate::testbed::game();
+        assert_eq!(game.window_title, "Weft");
+        let game = game.with_window_title("Apex Lost");
+        let window = window_attributes(game.window_title, 1280, 720);
+        assert_eq!(window.title, "Apex Lost");
     }
 
     fn basic_sim() -> Sim {

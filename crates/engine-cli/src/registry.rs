@@ -15,8 +15,8 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{
-    Decal, DropletBurst, FluidVolume, Grounded, LiquidBox, LiveWater, Ribbon, RibbonTrail, Scatter,
-    Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
+    Decal, DropletBurst, FluidVolume, Grounded, HudQuad, LiquidBox, LiveWater, Ribbon, RibbonTrail,
+    Scatter, Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
 };
 use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
@@ -74,6 +74,9 @@ impl Named for Material {
 }
 impl Named for ViewModel {
     const NAME: &'static str = "ViewModel";
+}
+impl Named for HudQuad {
+    const NAME: &'static str = "HudQuad";
 }
 
 impl Named for Text {
@@ -266,6 +269,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("MeshRef", load::<MeshRef>, dump::<MeshRef>);
     registry.register("Material", load::<Material>, dump::<Material>);
     registry.register("Text", load::<Text>, dump::<Text>);
+    registry.register("HudQuad", load::<HudQuad>, dump::<HudQuad>);
     registry.register("Light", load::<Light>, dump::<Light>);
     registry.register("LightProbe", load::<LightProbe>, dump::<LightProbe>);
     registry.register(
@@ -458,6 +462,7 @@ pub fn components() -> ComponentRegistry {
             "AudioSource",
             "AudioSpatial",
             "Text",
+            "HudQuad",
             "Terrain",
             "FirstPerson",
             "FirstPersonCamera",

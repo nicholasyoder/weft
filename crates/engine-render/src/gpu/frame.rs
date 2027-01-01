@@ -485,7 +485,7 @@ impl RenderContext {
             encoder,
             color_view,
             &ui_pipeline,
-            &scene.texts,
+            (&scene.quads, &scene.texts),
             (width, height),
             &asset_store,
             &self.timer,

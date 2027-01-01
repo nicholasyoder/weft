@@ -15,6 +15,7 @@ pub mod camera;
 pub mod environment_settings;
 pub mod fluid;
 pub mod ground;
+pub mod hud;
 pub mod input;
 pub mod joint_palette;
 pub mod live_water;
@@ -41,6 +42,7 @@ pub use fluid::{
     FluidProfile, Fluids, Thrown, ThrownSummary, BUILT_IN_FLUIDS, DROP_GRAVITY, MAX_BURST_DROPS,
 };
 pub use ground::{GroundAnchor, Grounded, MAX_GROUNDED_FEET};
+pub use hud::{Anchor, HudQuad, ViewportSize};
 pub use input::{Input, KeyCode, MouseButton, SCROLL_PIXELS_PER_LINE};
 pub use joint_palette::JointPalette;
 pub use live_water::{Block, Falls, LiquidBox, LiveWater, Pour, Spring, MAX_BLOCKS, MAX_SPRINGS};

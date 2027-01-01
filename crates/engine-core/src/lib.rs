@@ -6,16 +6,16 @@ pub mod scheduler;
 pub mod sim;
 
 pub use engine_types::{
-    across_speed, falling, mouths_in, AmbientOcclusion, AmbientOcclusionQuality, AssetsDir,
+    across_speed, falling, mouths_in, AmbientOcclusion, AmbientOcclusionQuality, Anchor, AssetsDir,
     AudioSettings, Block, Camera, Decal, DecalShape, Disturber, DropEnd, DropMark, Droplet,
     DropletBurst, EnvironmentSettings, Falls, FluidEvent, FluidEventQueue, FluidProfile,
-    FluidVolume, Fluids, GroundAnchor, Grounded, Haze, HazeColor, Input, JointPalette, KeyCode,
-    LiquidBox, LiveWater, MouseButton, MouseDelta, Mouth, Pour, Ribbon, RibbonBlend, RibbonFacing,
-    RibbonPattern, RibbonPoint, RibbonSummary, RibbonTrail, Ripples, RipplesSummary, Scatter,
-    ScatterPlacement, SoundEvent, SoundEventQueue, Spring, Station, Stream, StreamBodies,
+    FluidVolume, Fluids, GroundAnchor, Grounded, Haze, HazeColor, HudQuad, Input, JointPalette,
+    KeyCode, LiquidBox, LiveWater, MouseButton, MouseDelta, Mouth, Pour, Ribbon, RibbonBlend,
+    RibbonFacing, RibbonPattern, RibbonPoint, RibbonSummary, RibbonTrail, Ripples, RipplesSummary,
+    Scatter, ScatterPlacement, SoundEvent, SoundEventQueue, Spring, Station, Stream, StreamBodies,
     StreamCourse, StreamPoint, Sway, SwayPivot, Terrain, TerrainLayer, Thrown, Tonemap, Transform,
-    WaterPoint, WaterRipples, WaterSurface, Wave, Waves, Wind, BUILT_IN_FLUIDS, CHOP_COUNT,
-    DEFAULT_MSAA, DEFAULT_MUFFLED_CUTOFF, DEFAULT_MUFFLED_VOLUME, DEFAULT_SCATTER_CELL,
+    ViewportSize, WaterPoint, WaterRipples, WaterSurface, Wave, Waves, Wind, BUILT_IN_FLUIDS,
+    CHOP_COUNT, DEFAULT_MSAA, DEFAULT_MUFFLED_CUTOFF, DEFAULT_MUFFLED_VOLUME, DEFAULT_SCATTER_CELL,
     DEFAULT_SHADOW_DISTANCE, DROP_GRAVITY, MAX_BLOCKS, MAX_BURST_DROPS, MAX_GROUNDED_FEET,
     MAX_MOUTHS, MAX_RIBBON_POINTS, MAX_SCATTER_PLACEMENTS, MAX_SPRINGS, MAX_STREAM_POINTS,
     MAX_SWAY_FREQUENCY, MAX_TERRAIN_LAYERS, MIN_SWAY_FREQUENCY, MUFFLED_CUTOFFS,

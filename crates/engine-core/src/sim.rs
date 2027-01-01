@@ -25,6 +25,8 @@ impl Sim {
         resources.insert(crate::AudioSettings::default());
         resources.insert(crate::EnvironmentSettings::default());
         resources.insert(crate::Fluids::default());
+        // Whatever draws says how big (ADR-0123).
+        resources.insert(crate::ViewportSize::default());
         Self {
             world: hecs::World::new(),
             rng: rng::seeded(seed),

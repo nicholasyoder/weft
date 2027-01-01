@@ -1,3 +1,4 @@
+use engine_core::Anchor;
 pub use engine_core::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -838,8 +839,11 @@ pub struct ViewModel {}
 
 /// Screen-space HUD text — no `Transform`, since this is 2D UI, not a 3D
 /// billboard (world-space text is a possible future addition, not this
-/// one). `(x, y)` is the text block's top-left origin in pixels, `size` its
-/// pixel height. `font` is a content hash into `engine-assets` (import any
+/// one). `anchor` is which point of the screen it hangs from, by the same
+/// point of its own, and `(x, y)` how many pixels right and down it's then
+/// moved (ADR-0123): with the default, `"top_left"`, `(x, y)` is the text
+/// block's top-left origin. A right or centre anchor aligns each line so.
+/// `size` is its pixel height. `font` is a content hash into `engine-assets` (import any
 /// `.ttf`/`.otf` via `engine import`, see ADR-0014); `None` falls back to
 /// the engine's embedded default font, so text renders with zero asset
 /// authoring required. Unknown keys are rejected (`deny_unknown_fields`).
@@ -847,7 +851,9 @@ pub struct ViewModel {}
 #[serde(deny_unknown_fields)]
 pub struct Text {
     pub content: String,
+    #[serde(default)]
     pub x: f32,
+    #[serde(default)]
     pub y: f32,
     #[serde(default = "default_text_size")]
     pub size: f32,
@@ -855,6 +861,8 @@ pub struct Text {
     pub color: [f32; 3],
     #[serde(default)]
     pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Anchor::is_top_left")]
+    pub anchor: Anchor,
 }
 
 fn default_text_size() -> f32 {

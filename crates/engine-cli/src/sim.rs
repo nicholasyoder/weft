@@ -91,6 +91,10 @@ impl SimSource {
         };
         sim.resources
             .insert(engine_core::AssetsDir(assets_dir.to_path_buf()));
+        // `render` and `play` put their own over it (ADR-0123).
+        let (width, height) = game.render_size();
+        sim.resources
+            .insert(engine_core::ViewportSize::new(width, height));
         // Grounded placements onto the terrain (ADR-0075), before the
         // first tick and the tick-0 dump.
         if let SimSource::Scene(path) = self {

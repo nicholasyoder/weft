@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::Transform;
 use engine_render::{
-    render_scene, render_scene_with_context, AlphaMode, Camera, EnvironmentSettings, Light,
+    render_scene, render_scene_with_context, AlphaMode, Anchor, Camera, EnvironmentSettings, Light,
     LightKind, Material, MeshKind, MeshRef, ParticleEmitter, RenderContext, Text, Tonemap,
 };
 use glam::Vec3;
@@ -107,6 +107,7 @@ fn rendering_the_same_world_twice_is_byte_identical() {
         size: 16.0,
         color: [1.0, 1.0, 1.0],
         font: None,
+        anchor: Anchor::TopLeft,
     },));
 
     let assets_dir = scratch_assets_dir();
@@ -170,6 +171,7 @@ fn rendering_text_with_the_default_font_produces_non_blank_output() {
         size: 24.0,
         color: [1.0, 1.0, 1.0],
         font: None,
+        anchor: Anchor::TopLeft,
     },));
 
     let assets_dir = scratch_assets_dir();
@@ -198,6 +200,7 @@ fn rendering_text_with_an_imported_custom_font_produces_non_blank_output() {
         size: 24.0,
         color: [1.0, 1.0, 1.0],
         font: Some(font_hash),
+        anchor: Anchor::TopLeft,
     },));
 
     let image = render_scene(&world, 64, 64, &assets_dir, EnvironmentSettings::default()).unwrap();
@@ -220,6 +223,7 @@ fn rendering_text_with_an_unknown_font_hash_is_a_structured_error() {
         size: 24.0,
         color: [1.0, 1.0, 1.0],
         font: Some("does-not-exist".to_string()),
+        anchor: Anchor::TopLeft,
     },));
 
     let assets_dir = scratch_assets_dir();
@@ -419,6 +423,7 @@ fn text_color_is_unaffected_by_exposure_and_tone_mapping() {
         size: 32.0,
         color: [1.0, 1.0, 1.0],
         font: None,
+        anchor: Anchor::TopLeft,
     },));
     let image = render_rgba(&world);
     assert!(

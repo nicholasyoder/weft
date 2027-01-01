@@ -7,7 +7,9 @@
 use crate::gpu::GpuQueue;
 use std::collections::HashMap;
 
+use engine_core::{Anchor, HudQuad, ViewportSize};
 use fontdue::{Font, FontSettings};
+use glam::Vec2;
 
 use crate::error::RenderError;
 
@@ -254,64 +256,87 @@ impl GlyphAtlas {
     }
 }
 
-/// Lays out `content` starting at pixel-space `(x, y)` (top-left origin,
-/// screen space, y-down) at `size` pixels tall, appending one textured quad
-/// per visible glyph to `vertices`/`indices`. `'\n'` starts a new line at
-/// the same `x`; no word-wrapping.
+/// Lays out `content` at `size` pixels tall, appending one textured quad
+/// per visible glyph to `vertices`/`indices` in pixels from the screen's
+/// top left corner. The block hangs from `anchor` and is moved by `offset`
+/// (ADR-0123); each line is placed across by its own width, so the lines of
+/// a right-anchored block end together. `'\n'` starts a new line; no
+/// word-wrapping.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout(
     atlas: &GlyphAtlas,
     content: &str,
-    x: f32,
-    y: f32,
+    viewport: ViewportSize,
+    anchor: Anchor,
+    offset: Vec2,
     size: f32,
     color: [f32; 4],
     vertices: &mut Vec<UiVertex>,
     indices: &mut Vec<u32>,
 ) {
     let scale = size / BASE_PX;
-    let mut pen_x = x;
-    let mut pen_y = y;
-    for ch in content.chars() {
-        if ch == '\n' {
-            pen_x = x;
-            pen_y += atlas.line_height * scale;
-            continue;
+    let line_height = atlas.line_height * scale;
+    let height = content.split('\n').count() as f32 * line_height;
+    let mut pen_y = anchor.place(viewport, Vec2::new(0.0, height), offset).y;
+    for line in content.split('\n') {
+        let glyphs = || line.chars().filter_map(|ch| atlas.glyphs.get(&ch));
+        let width = glyphs().map(|g| g.advance * scale).sum();
+        let mut pen_x = anchor.place(viewport, Vec2::new(width, height), offset).x;
+        for glyph in glyphs() {
+            if glyph.width > 0.0 && glyph.height > 0.0 {
+                let x = pen_x + glyph.xmin * scale;
+                let y = pen_y + (atlas.ascent - glyph.ymin) * scale - glyph.height * scale;
+                push_quad(
+                    Vec2::new(x, y),
+                    Vec2::new(glyph.width * scale, glyph.height * scale),
+                    (glyph.uv_min, glyph.uv_max),
+                    color,
+                    vertices,
+                    indices,
+                );
+            }
+            pen_x += glyph.advance * scale;
         }
-        let Some(glyph) = atlas.glyphs.get(&ch) else {
-            continue;
-        };
-        if glyph.width > 0.0 && glyph.height > 0.0 {
-            let quad_x = pen_x + glyph.xmin * scale;
-            let quad_y = pen_y + (atlas.ascent - glyph.ymin) * scale - glyph.height * scale;
-            let quad_w = glyph.width * scale;
-            let quad_h = glyph.height * scale;
-
-            let base = vertices.len() as u32;
-            vertices.extend_from_slice(&[
-                UiVertex {
-                    position: [quad_x, quad_y],
-                    uv: [glyph.uv_min[0], glyph.uv_min[1]],
-                    color,
-                },
-                UiVertex {
-                    position: [quad_x + quad_w, quad_y],
-                    uv: [glyph.uv_max[0], glyph.uv_min[1]],
-                    color,
-                },
-                UiVertex {
-                    position: [quad_x + quad_w, quad_y + quad_h],
-                    uv: [glyph.uv_max[0], glyph.uv_max[1]],
-                    color,
-                },
-                UiVertex {
-                    position: [quad_x, quad_y + quad_h],
-                    uv: [glyph.uv_min[0], glyph.uv_max[1]],
-                    color,
-                },
-            ]);
-            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        }
-        pen_x += glyph.advance * scale;
+        pen_y += line_height;
     }
+}
+
+/// Appends a flat quad (ADR-0123).
+pub(crate) fn quad(
+    quad: &HudQuad,
+    viewport: ViewportSize,
+    vertices: &mut Vec<UiVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let size = Vec2::new(quad.width, quad.height);
+    let at = quad.anchor.place(viewport, size, Vec2::new(quad.x, quad.y));
+    let [r, g, b] = quad.color;
+    let flat = ([-1.0; 2], [-1.0; 2]);
+    push_quad(at, size, flat, [r, g, b, quad.alpha], vertices, indices);
+}
+
+fn push_quad(
+    min: Vec2,
+    size: Vec2,
+    (uv_min, uv_max): ([f32; 2], [f32; 2]),
+    color: [f32; 4],
+    vertices: &mut Vec<UiVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let base = vertices.len() as u32;
+    let max = min + size;
+    vertices.extend(
+        [
+            ([min.x, min.y], [uv_min[0], uv_min[1]]),
+            ([max.x, min.y], [uv_max[0], uv_min[1]]),
+            ([max.x, max.y], [uv_max[0], uv_max[1]]),
+            ([min.x, max.y], [uv_min[0], uv_max[1]]),
+        ]
+        .map(|(position, uv)| UiVertex {
+            position,
+            uv,
+            color,
+        }),
+    );
+    indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
 }

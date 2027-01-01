@@ -82,6 +82,9 @@ pub enum RenderError {
     /// in Rust, with a component a scene file refuses beside it.
     #[error("entity {entity} has an invalid ViewModel: {reason}")]
     InvalidViewModel { entity: String, reason: String },
+    /// A `HudQuad` built in Rust that a scene file refuses (ADR-0123).
+    #[error("entity {entity} has an invalid HudQuad: {reason}")]
+    InvalidHudQuad { entity: String, reason: String },
     /// More instances in one frame than a visible-list entry can index
     /// (ADR-0078): every drawable and every scatter placement at each of
     /// its levels of detail.
@@ -243,6 +246,7 @@ impl RenderError {
             | Self::InvalidScatter { entity, .. }
             | Self::InvalidSway { entity, .. }
             | Self::InvalidViewModel { entity, .. }
+            | Self::InvalidHudQuad { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidDecal { entity, .. }
             | Self::InvalidWater { entity, .. }
@@ -283,6 +287,7 @@ impl RenderError {
             Self::InvalidScatter { .. } => "RENDER_INVALID_SCATTER",
             Self::InvalidSway { .. } => "RENDER_INVALID_SWAY",
             Self::InvalidViewModel { .. } => "RENDER_INVALID_VIEW_MODEL",
+            Self::InvalidHudQuad { .. } => "RENDER_INVALID_HUD_QUAD",
             Self::TooManyInstances { .. } => "RENDER_TOO_MANY_INSTANCES",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",
             Self::TooManyLightProbes(_) => "RENDER_TOO_MANY_LIGHT_PROBES",

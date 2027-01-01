@@ -1,4 +1,5 @@
-// Screen-space HUD text pass. Vertex positions arrive in pixel space
+// Screen-space HUD pass: text, and flat quads (ADR-0123), whose uv.x is
+// negative and which sample nothing. Vertex positions arrive in pixel space
 // (top-left origin, y-down — see text.rs's layout() coordinate doc) and are
 // mapped directly to NDC here; no model/view/projection matrix, unlike
 // shader.wgsl's 3D pipeline.
@@ -42,5 +43,6 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let coverage = textureSample(t_atlas, s_atlas, in.uv).r;
-    return vec4<f32>(in.color.rgb, in.color.a * coverage);
+    let alpha = in.color.a * select(coverage, 1.0, in.uv.x < 0.0);
+    return vec4<f32>(in.color.rgb, alpha);
 }

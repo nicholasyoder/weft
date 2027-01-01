@@ -29,8 +29,8 @@ pub use components::{
 };
 pub use detail::Detail;
 pub use engine_core::{
-    AmbientOcclusion, AmbientOcclusionQuality, EnvironmentSettings, Haze, HazeColor, Sway,
-    SwayPivot, Wind,
+    AmbientOcclusion, AmbientOcclusionQuality, Anchor, EnvironmentSettings, Haze, HazeColor,
+    HudQuad, Sway, SwayPivot, ViewportSize, Wind,
 };
 pub use error::RenderError;
 pub use gpu::{

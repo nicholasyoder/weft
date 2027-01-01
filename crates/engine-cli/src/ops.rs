@@ -1256,6 +1256,8 @@ impl Game {
             mut host,
             ..
         } = SimSource::Scene(scene.to_path_buf()).build_with_scripts(self, seed, assets_dir)?;
+        sim.resources
+            .insert(engine_core::ViewportSize::new(width, height));
         let components = (self.components)();
         for _ in 0..ticks {
             step_recorded(&mut sim, &dumpers, host.as_mut(), &components, inputs)?;
