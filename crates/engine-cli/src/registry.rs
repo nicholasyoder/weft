@@ -6,7 +6,8 @@
 
 use engine_anim::{
     animation_step, footsteps_step, AnimationEvents, Animator, AttachedTo, FootIk, Footsteps,
-    JointOverrides, JointPalette, MovedBy, PosedBy, RootMotion, StateMachine,
+    JointOverrides, JointPalette, LeggedLocomotion, LocomotionCommand, LocomotionEvents, MovedBy,
+    PosedBy, RootMotion, StateMachine,
 };
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
@@ -173,6 +174,18 @@ impl Named for FootIk {
 impl Named for JointOverrides {
     const NAME: &'static str = "JointOverrides";
 }
+/// General N-legged procedural locomotion.
+impl Named for LeggedLocomotion {
+    const NAME: &'static str = "LeggedLocomotion";
+}
+/// Per-tick steering and combat intent for `LeggedLocomotion`.
+impl Named for LocomotionCommand {
+    const NAME: &'static str = "LocomotionCommand";
+}
+/// Per-tick foot touchdown/liftoff contact events from `LeggedLocomotion`.
+impl Named for LocomotionEvents {
+    const NAME: &'static str = "LocomotionEvents";
+}
 impl Named for AudioSource {
     const NAME: &'static str = "AudioSource";
 }
@@ -333,6 +346,21 @@ pub fn components() -> ComponentRegistry {
         load::<JointOverrides>,
         dump::<JointOverrides>,
     );
+    registry.register(
+        "LeggedLocomotion",
+        load::<LeggedLocomotion>,
+        dump::<LeggedLocomotion>,
+    );
+    registry.register(
+        "LocomotionCommand",
+        load::<LocomotionCommand>,
+        dump::<LocomotionCommand>,
+    );
+    registry.register(
+        "LocomotionEvents",
+        load::<LocomotionEvents>,
+        dump::<LocomotionEvents>,
+    );
     registry.register("StateMachine", load::<StateMachine>, dump::<StateMachine>);
     registry.register(
         "AnimationEvents",
@@ -431,7 +459,9 @@ pub fn components() -> ComponentRegistry {
     registry.require("Buoyancy", &["Transform", "RigidBody", "Collider"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
-    registry.require("JointOverrides", &["Animator", "Transform"]);
+    registry.require("JointOverrides", &["Animator|LeggedLocomotion", "Transform"]);
+    registry.require("LeggedLocomotion", &["Transform"]);
+    registry.require("LocomotionCommand", &["LeggedLocomotion"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
     registry.require("AttachedTo", &["Transform"]);
     registry.require("ChildOf", &["Transform"]);
@@ -444,7 +474,8 @@ pub fn components() -> ComponentRegistry {
     registry.require("ThirdPersonCamera", &["Transform", "Camera"]);
     registry.require("Locomotion", &["Animator"]);
     registry.require("StateMachine", &["Animator"]);
-    registry.require("Footsteps", &["Animator", "Transform"]);
+    registry.require("Footsteps", &["Animator|LeggedLocomotion", "Transform"]);
+    registry.exclude("LeggedLocomotion", &["FootIk", "PosedBy", "Scatter", "ViewModel"]);
     // Both would choose the Animator's clip (ADR-0100).
     registry.exclude("StateMachine", &["Locomotion", "Scatter"]);
     // Two controllers on one body would both move it (PHYSICS_POSE_CONFLICT

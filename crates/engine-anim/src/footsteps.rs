@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::components::Animator;
 use crate::events::AnimationEvents;
 use crate::foot_ik::FootIk;
+use crate::locomotion::{FootEventKind, LocomotionEvents};
 use crate::system::AnimCache;
 
 /// Plays a one-shot for each of an [`Animator`]'s clip events that is a foot
@@ -24,7 +25,13 @@ use crate::system::AnimCache;
 #[serde(try_from = "FootstepsFields")]
 pub struct Footsteps {
     /// Which joint each event puts down: `{ foot_down_left = "Bip01 L Toe0" }`.
+    /// May be empty when `procedural = true` (reads [`LocomotionEvents`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub feet: BTreeMap<String, String>,
+    /// When true, triggers footsteps directly from [`LocomotionEvents`]
+    /// touchdown events instead of clip [`AnimationEvents`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub procedural: bool,
     /// The clips of each surface, by the names the terrain's layers give
     /// theirs. One is picked at random, never the same twice running.
     pub surfaces: BTreeMap<String, Vec<String>>,
@@ -77,7 +84,10 @@ pub struct Footstep {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FootstepsFields {
+    #[serde(default)]
     feet: BTreeMap<String, String>,
+    #[serde(default)]
+    procedural: bool,
     surfaces: BTreeMap<String, Vec<String>>,
     default: String,
     #[serde(default = "default_pace")]
@@ -120,6 +130,7 @@ impl TryFrom<FootstepsFields> for Footsteps {
     fn try_from(f: FootstepsFields) -> Result<Self, String> {
         let steps = Footsteps {
             feet: f.feet,
+            procedural: f.procedural,
             surfaces: f.surfaces,
             default: f.default,
             pace: f.pace,
@@ -142,7 +153,7 @@ impl Footsteps {
     /// What a scene's are checked for at load, and those built in Rust each
     /// tick.
     pub fn validate(&self) -> Result<(), String> {
-        if self.feet.is_empty() {
+        if self.feet.is_empty() && !self.procedural {
             return Err("feet is empty: no event would be a step".to_string());
         }
         if let Some((name, _)) = self.surfaces.iter().find(|(_, clips)| clips.is_empty()) {
@@ -229,6 +240,72 @@ pub fn footsteps_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             ground_at(args.world, args.resources, here[0], here[1])?;
         }
         steps.was = Some(here);
+
+        if steps.procedural {
+            let loco_events = args
+                .world
+                .get::<&LocomotionEvents>(entity)
+                .ok()
+                .map(|e| e.foot_events.clone())
+                .unwrap_or_default();
+            for fe in loco_events {
+                if fe.kind != FootEventKind::Touchdown {
+                    continue;
+                }
+                let position = fe.position;
+                let surface = match fe.surface.filter(|s| steps.surfaces.contains_key(s)) {
+                    Some(s) => s,
+                    None => {
+                        let ground = ground_at(args.world, args.resources, position.x, position.z)?;
+                        ground
+                            .filter(|g| (g.height - position.y).abs() < OFF_TERRAIN)
+                            .and_then(|g| g.surface)
+                            .filter(|s| steps.surfaces.contains_key(s))
+                            .unwrap_or_else(|| steps.default.clone())
+                    }
+                };
+                let clips = &steps.surfaces[&surface];
+                let last = steps.last.as_ref().map(|l| l.clip.as_str());
+                let others: Vec<&String> =
+                    clips.iter().filter(|c| Some(c.as_str()) != last).collect();
+                let clip = match others.as_slice() {
+                    [] => clips[0].clone(),
+                    others => others[args.rng.gen_range(0..others.len())].clone(),
+                };
+                let [from, to] = steps.pace;
+                let eff_speed = steps.speed.max(fe.impact_speed);
+                let t = ((eff_speed - from) / (to - from)).clamp(0.0, 1.0);
+                let mut at_pace = |[a, b]: [f32; 2], vary: f32| {
+                    (a + (b - a) * t) * (1.0 + vary * args.rng.gen_range(-1.0f32..=1.0))
+                };
+                let volume = at_pace(steps.volume, steps.vary[0]);
+                let pitch = at_pace(steps.pitch, steps.vary[1]);
+                args.resources
+                    .get_or_insert_with(SoundEventQueue::default)
+                    .0
+                    .push(
+                        SoundEvent::new(entity, clip.clone())
+                            .with_volume(volume)
+                            .at(position)
+                            .with_speed(pitch),
+                    );
+                steps.last = Some(Footstep {
+                    tick: args.tick,
+                    event: format!("foot_down_{}", fe.leg_id),
+                    surface,
+                    clip,
+                    position,
+                    volume,
+                    pitch,
+                });
+            }
+            if let Ok(mut current) = args.world.get::<&mut Footsteps>(entity) {
+                if *current != steps {
+                    *current = steps;
+                }
+            }
+            continue;
+        }
 
         let airborne = args
             .world

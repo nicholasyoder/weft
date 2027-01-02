@@ -170,7 +170,6 @@ pub(crate) fn rotate_subtree_about(
 
 /// Scales `root` and every descendant of `root` rigidly about `root`'s current
 /// pivot (used e.g. to hide a `DisabledLegMode::Detached` limb cleanly).
-#[allow(dead_code)]
 pub(crate) fn scale_subtree_about(
     skeleton: &Skeleton,
     model_matrices: &mut [Mat4],

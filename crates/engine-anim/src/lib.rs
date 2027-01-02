@@ -5,6 +5,7 @@ pub mod foot_ik;
 pub mod footsteps;
 pub mod ik;
 pub mod layers;
+pub mod locomotion;
 pub mod overrides;
 pub mod sampling;
 pub mod state_machine;
@@ -22,6 +23,12 @@ pub use ik::{
     FabrikJointLimit, FabrikParams, JointRef, TwoBoneParams,
 };
 pub use layers::{AnimationLayer, LayerMode};
+pub use locomotion::{
+    BodyImpulse, DisabledLegMode, FootEvent, FootEventKind, GaitDef, GaitPreset, GaitSchedule,
+    GroundingConfig, LegChain, LegDef, LegLimits, LegRuntime, LegState, LeggedLocomotion,
+    LocomotionCommand, LocomotionEvents, LocomotionRuntime, ModelForward, MultiBoneJoint,
+    RigBackend, StabilityStatus, SuspensionConfig, SuspensionRuntime,
+};
 pub use overrides::{JointOverride, JointOverrides, OverrideMode};
 pub use state_machine::{
     AnimationState, Blend, BlendClip, Condition, Enter, StateMachine, Steer, Transition,

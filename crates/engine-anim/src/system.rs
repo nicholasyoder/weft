@@ -14,6 +14,9 @@ use crate::attachment::{self, AttachedTo};
 use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 use crate::events::{AnimationEvents, Pass};
 use crate::foot_ik::{self, FootIk};
+use crate::locomotion::{
+    self, LeggedLocomotion, LocomotionCommand, LocomotionEvents, RigBackend,
+};
 use crate::overrides::{self, JointOverrides};
 use crate::sampling::{self, Part};
 use crate::state_machine::{Clock, Source, StateMachine};
@@ -201,7 +204,14 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     let attached = attachments(args.world)?;
     if let Some(assets_dir) = args.resources.get::<AssetsDir>() {
         let store = AssetStore::new(assets_dir.0.clone());
-        sample_all(args.world, args.resources, &store, args.dt, &attached)?;
+        sample_all(
+            args.world,
+            args.resources,
+            &store,
+            args.tick,
+            args.dt,
+            &attached,
+        )?;
     } else {
         // Nothing plays, so nothing moves: no `RootMotion` is left for a
         // body to keep moving by (ADR-0088).
@@ -216,7 +226,32 @@ pub fn animation_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             let _ = args.world.remove_one::<RootMotion>(entity);
         }
     }
+    step_articulated_rigs(args.world, args.resources, args.tick, args.dt)?;
     follow(args.world)
+}
+
+/// Steps all `RigBackend::ArticulatedNodes` entities (`ChildOf` hierarchies
+/// without a skinned `Animator`) in deterministic entity order.
+fn step_articulated_rigs(
+    world: &mut hecs::World,
+    resources: &mut Resources,
+    tick: u64,
+    dt: f32,
+) -> Result<(), SystemError> {
+    let mut rigs: Vec<hecs::Entity> = world
+        .query::<&LeggedLocomotion>()
+        .iter()
+        .filter(|(_, l)| l.backend == RigBackend::ArticulatedNodes)
+        .map(|(e, _)| e)
+        .collect();
+    rigs.sort_by_key(|e| e.to_bits());
+    for entity in rigs {
+        let events = locomotion::solver::step_articulated_locomotion(
+            world, resources, entity, tick, dt,
+        )?;
+        set(world, entity, events);
+    }
+    Ok(())
 }
 
 /// Samples every `Animator` once and writes its entity's `JointPalette`,
@@ -226,6 +261,7 @@ fn sample_all(
     world: &mut hecs::World,
     resources: &mut Resources,
     store: &AssetStore,
+    tick: u64,
     dt: f32,
     attached: &HashMap<hecs::Entity, Vec<(hecs::Entity, AttachedTo)>>,
 ) -> Result<(), SystemError> {
@@ -514,6 +550,45 @@ fn sample_all(
             if ik != was {
                 set(world, entity, ik);
             }
+        }
+
+        let skinned_loco = world
+            .get::<&LeggedLocomotion>(entity)
+            .ok()
+            .filter(|l| l.backend == RigBackend::Skinned)
+            .map(|l| LeggedLocomotion::clone(&l));
+        if let Some(mut loco) = skinned_loco {
+            let transform = world
+                .get::<&Transform>(entity)
+                .ok()
+                .map(|t| *t)
+                .unwrap_or_default();
+            let command = world
+                .get::<&LocomotionCommand>(entity)
+                .ok()
+                .map(|c| LocomotionCommand::clone(&c));
+            let was = loco.clone();
+            let events: LocomotionEvents = locomotion::solver::apply_skinned_locomotion(
+                world,
+                resources,
+                entity,
+                transform,
+                &skeleton,
+                &mut model_matrices,
+                &mut loco,
+                command.as_ref(),
+                tick,
+                dt,
+            )?;
+            if command.as_ref().is_some_and(|c| !c.impulses.is_empty()) {
+                if let Ok(mut cmd) = world.get::<&mut LocomotionCommand>(entity) {
+                    cmd.impulses.clear();
+                }
+            }
+            if loco != was {
+                set(world, entity, loco);
+            }
+            set(world, entity, events);
         }
 
         let joint_overrides = world
