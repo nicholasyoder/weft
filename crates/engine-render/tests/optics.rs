@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use engine_core::{
-    Combustion, EnvironmentSettings, FireSource, FocalPlane, Optic, OpticKind, OpticMode,
-    ReticleKind, SceneName, Transform,
+    Combustion, CombustionTrack, EnvironmentSettings, FireSource, FocalPlane, MuzzleFlash, Optic,
+    OpticKind, OpticMode, ReticleKind, SceneName, Transform,
 };
 use engine_render::{
     render_scene_with_context, Beam, Camera, Light, LightKind, Material, MeshKind, MeshRef,
@@ -632,8 +632,270 @@ fn invalid_optic_returns_structured_error() {
     assert!(matches!(err, RenderError::InvalidOptic { .. }));
 }
 
+/// Spawns a hollow tubular scope body extending forward from the ocular lens
+/// with a narrower inner bore (matching real rifle scopes like LPVO & 3x prism),
+/// plus the outer bezel ring around the ocular lens.
+fn spawn_hollow_scope_tube(world: &mut hecs::World, pos: Vec3, rot: Quat, radius: f32) {
+    spawn_scope_bezel(world, pos, rot, radius);
+    let mat = Material {
+        color: [0.04, 0.042, 0.046],
+        metallic: 0.85,
+        roughness: 0.4,
+        ..Material::default()
+    };
+    let segs = 24;
+    // Narrower forward tube bore (r_in ~ 0.65 * lens_radius) extending to z = -0.22 m
+    // behind the ocular lens, creating the exact inner-wall + open-center-bore depth
+    // profile that previously let Pass 9 foreground fire bleed into the scope center.
+    let bore_r = radius * 0.72;
+    let wall_t = radius * 0.45;
+    let ring_r = bore_r + wall_t * 0.5;
+    let seg_w = std::f32::consts::TAU * ring_r / segs as f32 * 1.18;
+    let tube_len = 0.16;
+    for i in 0..segs {
+        let a = std::f32::consts::TAU * i as f32 / segs as f32;
+        let local = Vec3::new(a.cos() * ring_r, a.sin() * ring_r, -0.04 - tube_len * 0.5);
+        let q = rot * Quat::from_rotation_z(a);
+        world.spawn((
+            Transform {
+                position: pos + rot * local,
+                rotation: q,
+                scale: Vec3::new(wall_t, seg_w, tube_len),
+            },
+            MeshRef {
+                casts_shadow: false,
+                ..cube_ref()
+            },
+            mat.clone(),
+            ViewModel {},
+        ));
+    }
+}
+
+/// Steps all `Combustion` + `CombustionTrack` entities in `world` by one tick.
+fn advance_combustion(world: &mut hecs::World, tick: u64) {
+    for (_, (it, t, track)) in
+        world.query_mut::<(&mut Combustion, &Transform, &mut CombustionTrack)>()
+    {
+        let turn = (t.rotation * it.aim).normalize();
+        track.advance(it, tick, t.position, turn);
+        let low = it.low(t.position, turn);
+        if let Some(region) = track.wants_solids(low, it.extent(), 1) {
+            track.set_solids(region, 1, Vec::new());
+        }
+    }
+}
+
+/// Foreground `over_view_models = true` combustion placed along `-Z` in front of
+/// an active PiP scope ocular lens (with a hollow narrower scope tube behind it)
+/// must NEVER paint a bright circle onto the center of the scope glass, while
+/// still bursting naturally around the outside of the scope housing.
+#[test]
+fn pip_scope_blocks_foreground_muzzle_flash_inside_lens_uniformly() {
+    let (w, h) = (320, 320);
+    let mut ctx = new_ctx();
+    let dark = EnvironmentSettings::default();
+
+    let build = |fire_flash: bool| {
+        let mut world = base_world(58.0, Some(55.0), Tonemap::None);
+        // Calm uniform blue-gray backdrop far downrange so any flash bleed onto
+        // the scope glass stands out immediately.
+        world.spawn((
+            Transform {
+                position: Vec3::new(0.0, 1.7, -30.0),
+                scale: Vec3::new(60.0, 60.0, 0.2),
+                ..Transform::default()
+            },
+            cube_ref(),
+            glow([0.08, 0.14, 0.22]),
+        ));
+
+        let lens_pos = Vec3::new(0.0, 0.0, -0.08);
+        let radius = 0.0175;
+        spawn_hollow_scope_tube(&mut world, lens_pos, Quat::IDENTITY, radius);
+
+        let mut optic = Optic::magnified(radius, 3.0, 0.08, ReticleKind::Dot);
+        optic.reticle_color = [0.0, 0.0, 0.0];
+        spawn_lens(&mut world, lens_pos, Quat::IDENTITY, optic);
+
+        // Wide foreground muzzle flash along -Z in front of the scope.
+        // Disable its PointLight here so we strictly verify zero Pass-9 fire bleed
+        // on the ocular glass while verifying peripheral flash visibility.
+        let mut flash = MuzzleFlash::BRAKED_RIFLE.combustion();
+        flash.over_view_models = true;
+        flash.light = None;
+        if fire_flash {
+            flash.fire();
+        }
+        world.spawn((
+            Transform::from_position(Vec3::new(0.0, 1.7, -0.50)),
+            flash,
+            CombustionTrack::default(),
+        ));
+        world
+    };
+
+    let baseline_world = build(false);
+    ctx.set_sim_time(1.0 / 60.0);
+    let baseline = render(&mut ctx, &baseline_world, w, h, dark.clone());
+
+    let mut flash_world = build(true);
+    advance_combustion(&mut flash_world, 0);
+    advance_combustion(&mut flash_world, 1);
+    ctx.set_sim_time(2.0 / 60.0);
+    let flashing = render(&mut ctx, &flash_world, w, h, dark);
+
+    // 1. Inside the entire ocular aperture (both center hollow bore AND outer
+    //    annulus): ZERO muzzle-flash bleed — every pixel matches the baseline!
+    let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+    let mut max_diff = 0u8;
+    let mut checked_inside = 0usize;
+    let mut bright_outside = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let r = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            let p0 = baseline.get_pixel(x, y).0;
+            let p1 = flashing.get_pixel(x, y).0;
+            if r <= 55.0 {
+                checked_inside += 1;
+                for c in 0..3 {
+                    max_diff = max_diff.max(p0[c].abs_diff(p1[c]));
+                }
+            } else if r >= 85.0 && p1[0] > p0[0].saturating_add(60) {
+                bright_outside += 1;
+            }
+        }
+    }
+    assert!(checked_inside > 5000);
+    assert!(
+        max_diff <= 2,
+        "foreground muzzle flash bled onto the PiP ocular lens (max channel diff = {max_diff})"
+    );
+    assert!(
+        bright_outside > 50,
+        "expected foreground muzzle flash visible outside the scope housing in periphery, got only {bright_outside} bright pixels"
+    );
+}
+
+/// `MilCrosshair` in both `FocalPlane::Second` and `FocalPlane::First` renders
+/// crisp, hair-thin crosshairs and a compact pinpoint illuminated center dot at
+/// both 1x and 6x without bloated/chunky center strokes.
+#[test]
+fn mil_crosshair_stays_hair_thin_and_pinpoint_in_sfp_and_ffp() {
+    let (w, h) = (320, 320);
+    let mut ctx = new_ctx();
+    let dark = EnvironmentSettings::default();
+
+    let shot = |ctx: &mut RenderContext, focal_plane: FocalPlane, mag: f32| {
+        let mut world = base_world(58.0, Some(55.0), Tonemap::None);
+        // Medium-bright uniform neutral backdrop (~137 sRGB) so both dark etched
+        // hairlines (< 90) and bright red illuminated pixels (R > G + 70) stand out.
+        world.spawn((
+            Transform {
+                position: Vec3::new(0.0, 1.7, -30.0),
+                scale: Vec3::new(60.0, 60.0, 0.2),
+                ..Transform::default()
+            },
+            cube_ref(),
+            glow([0.25, 0.25, 0.25]),
+        ));
+        let optic = Optic {
+            kind: OpticKind::Magnified {
+                magnification: mag,
+                mode: OpticMode::PictureInPicture,
+                eye_relief: 0.080,
+                exit_pupil: 0.0055,
+                relief_tolerance: 0.048,
+                distortion: 0.045,
+                focal_plane,
+                reticle_reference_zoom: 1.0,
+                resolution: 512,
+            },
+            lens_radius: 0.0175,
+            reticle: ReticleKind::MilCrosshair,
+            reticle_texture: None,
+            reticle_color: [3.0, 0.05, 0.02],
+            reticle_angular_size: 0.055,
+            active: true,
+        };
+        spawn_lens(
+            &mut world,
+            Vec3::new(0.0, 0.0, -0.080),
+            Quat::IDENTITY,
+            optic,
+        );
+        render(ctx, &world, w, h, dark.clone())
+    };
+
+    let measure = |img: &RgbaImage| {
+        let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+        let mut red_count = 0usize;
+        let mut red_max_r = 0.0f32;
+        let mut etched_count = 0usize;
+        for (x, y, p) in img.enumerate_pixels() {
+            let r = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            if r > 58.0 {
+                continue;
+            }
+            if p.0[0] > 200 && p.0[0] > p.0[1].saturating_add(70) {
+                red_count += 1;
+                red_max_r = red_max_r.max(r);
+            } else if p.0[0] < 110 && p.0[1] < 110 && p.0[2] < 110 {
+                etched_count += 1;
+            }
+        }
+        // Horizontal crosshair vertical thickness sampled along a clear column
+        // away from the center dot and mil tick marks.
+        let sample_x = w / 2 + 12;
+        let cross_thickness = (h / 2 - 6..=h / 2 + 6)
+            .filter(|&y| {
+                let p = img.get_pixel(sample_x, y).0;
+                p[0] < 105 && p[1] < 105 && p[2] < 105
+            })
+            .count();
+        (red_count, red_max_r, etched_count, cross_thickness)
+    };
+
+    let sfp_1x = measure(&shot(&mut ctx, FocalPlane::Second, 1.0));
+    let sfp_6x = measure(&shot(&mut ctx, FocalPlane::Second, 6.0));
+    let ffp_1x = measure(&shot(&mut ctx, FocalPlane::First, 1.0));
+    let ffp_6x = measure(&shot(&mut ctx, FocalPlane::First, 6.0));
+
+    // SFP reticle must remain virtually identical in size between 1x and 6x.
+    assert_eq!(
+        sfp_1x.0, sfp_6x.0,
+        "SFP illuminated dot changed between 1x ({sfp_1x:?}) and 6x ({sfp_6x:?})"
+    );
+    assert!(
+        sfp_1x.2.abs_diff(sfp_6x.2) <= 12,
+        "SFP etched reticle changed between 1x ({sfp_1x:?}) and 6x ({sfp_6x:?})"
+    );
+
+    // Every config (including FFP 6x!) must stay pinpoint and hair-thin.
+    for (label, (red_n, red_r, etched_n, thickness)) in [
+        ("SFP 1x", sfp_1x),
+        ("SFP 6x", sfp_6x),
+        ("FFP 1x", ffp_1x),
+        ("FFP 6x", ffp_6x),
+    ] {
+        assert!(
+            (4..=40).contains(&red_n) && red_r <= 5.5,
+            "{label}: illuminated center dot should be crisp & pinpoint (got count={red_n}, max_r={red_r:.2})"
+        );
+        assert!(
+            etched_n > 60,
+            "{label}: etched crosshair missing or too faint (etched_n={etched_n})"
+        );
+        assert!(
+            (1..=3).contains(&thickness),
+            "{label}: central etched crosshair should be hair-thin 1..=3 px (got {thickness} px)"
+        );
+    }
+}
+
 /// Renders visual verification PNGs into `$ORCA_CHAT_SCRATCH_DIR` (when set) for
-/// collimated reflex, PiP 1x/3x/6x scopes, and off-axis eye-relief scope shadow.
+/// collimated reflex, PiP scopes (LPVO SFP 1x/6x, FFP 6x, 3x prism), scope shadow,
+/// and an active PiP scope during a foreground `over_view_models` muzzle flash.
 #[test]
 fn visual_verification_renders_and_timing() {
     let out_dir = std::env::var_os("ORCA_CHAT_SCRATCH_DIR").map(std::path::PathBuf::from);
@@ -712,12 +974,72 @@ fn visual_verification_renders_and_timing() {
             },
         ),
         (
-            "weft_optic_pip_1x.png",
+            "weft_optic_lpvo_sfp_1x.png",
             Vec3::new(0.0, 0.0, -0.08),
             Optic {
-                reticle_color: [6.0, 0.22, 0.06],
+                kind: OpticKind::Magnified {
+                    magnification: 1.0,
+                    mode: OpticMode::PictureInPicture,
+                    eye_relief: 0.08,
+                    exit_pupil: 0.0055,
+                    relief_tolerance: 0.048,
+                    distortion: 0.045,
+                    focal_plane: FocalPlane::Second,
+                    reticle_reference_zoom: 1.0,
+                    resolution: 512,
+                },
+                lens_radius: 0.0175,
+                reticle: ReticleKind::MilCrosshair,
+                reticle_texture: None,
+                reticle_color: [6.5, 0.22, 0.06],
                 reticle_angular_size: 0.055,
-                ..Optic::magnified(0.021, 1.0, 0.08, ReticleKind::MilCrosshair)
+                active: true,
+            },
+        ),
+        (
+            "weft_optic_lpvo_sfp_6x.png",
+            Vec3::new(0.0, 0.0, -0.08),
+            Optic {
+                kind: OpticKind::Magnified {
+                    magnification: 6.0,
+                    mode: OpticMode::PictureInPicture,
+                    eye_relief: 0.08,
+                    exit_pupil: 0.0055,
+                    relief_tolerance: 0.048,
+                    distortion: 0.045,
+                    focal_plane: FocalPlane::Second,
+                    reticle_reference_zoom: 1.0,
+                    resolution: 512,
+                },
+                lens_radius: 0.0175,
+                reticle: ReticleKind::MilCrosshair,
+                reticle_texture: None,
+                reticle_color: [6.5, 0.22, 0.06],
+                reticle_angular_size: 0.055,
+                active: true,
+            },
+        ),
+        (
+            "weft_optic_lpvo_ffp_6x.png",
+            Vec3::new(0.0, 0.0, -0.08),
+            Optic {
+                kind: OpticKind::Magnified {
+                    magnification: 6.0,
+                    mode: OpticMode::PictureInPicture,
+                    eye_relief: 0.08,
+                    exit_pupil: 0.0055,
+                    relief_tolerance: 0.048,
+                    distortion: 0.045,
+                    focal_plane: FocalPlane::First,
+                    reticle_reference_zoom: 1.0,
+                    resolution: 512,
+                },
+                lens_radius: 0.0175,
+                reticle: ReticleKind::MilCrosshair,
+                reticle_texture: None,
+                reticle_color: [6.5, 0.22, 0.06],
+                reticle_angular_size: 0.055,
+                active: true,
             },
         ),
         (
@@ -727,29 +1049,6 @@ fn visual_verification_renders_and_timing() {
                 reticle_color: [7.0, 0.30, 0.05],
                 reticle_angular_size: 0.055,
                 ..Optic::magnified(0.021, 3.0, 0.08, ReticleKind::ChevronBdc)
-            },
-        ),
-        (
-            "weft_optic_pip_6x.png",
-            Vec3::new(0.0, 0.0, -0.08),
-            Optic {
-                kind: OpticKind::Magnified {
-                    magnification: 6.0,
-                    mode: OpticMode::PictureInPicture,
-                    eye_relief: 0.08,
-                    exit_pupil: 0.005,
-                    relief_tolerance: 0.045,
-                    distortion: 0.05,
-                    focal_plane: FocalPlane::First,
-                    reticle_reference_zoom: 2.0,
-                    resolution: 512,
-                },
-                lens_radius: 0.021,
-                reticle: ReticleKind::MilCrosshair,
-                reticle_texture: None,
-                reticle_color: [6.5, 0.2, 0.06],
-                reticle_angular_size: 0.055,
-                active: true,
             },
         ),
         (
@@ -787,5 +1086,54 @@ fn visual_verification_renders_and_timing() {
                 );
             }
         }
+    }
+
+    // Active PiP scope (with hollow narrower tube behind ocular lens) while a
+    // foreground `over_view_models = true` muzzle flash fires straight ahead:
+    // proves zero center-circle bleed on the glass while flash bursts outside.
+    let mut flash_world = make_range();
+    let lens_pos = Vec3::new(0.0, 0.0, -0.08);
+    let radius = 0.0175;
+    spawn_hollow_scope_tube(&mut flash_world, lens_pos, Quat::IDENTITY, radius);
+    spawn_lens(
+        &mut flash_world,
+        lens_pos,
+        Quat::IDENTITY,
+        Optic {
+            kind: OpticKind::Magnified {
+                magnification: 6.0,
+                mode: OpticMode::PictureInPicture,
+                eye_relief: 0.08,
+                exit_pupil: 0.0055,
+                relief_tolerance: 0.048,
+                distortion: 0.045,
+                focal_plane: FocalPlane::Second,
+                reticle_reference_zoom: 1.0,
+                resolution: 512,
+            },
+            lens_radius: radius,
+            reticle: ReticleKind::MilCrosshair,
+            reticle_texture: None,
+            reticle_color: [6.5, 0.22, 0.06],
+            reticle_angular_size: 0.055,
+            active: true,
+        },
+    );
+    let mut muzzle = MuzzleFlash::BRAKED_RIFLE.combustion();
+    muzzle.over_view_models = true;
+    muzzle.fire();
+    flash_world.spawn((
+        Transform::from_position(Vec3::new(0.0, 1.66, -0.52)),
+        muzzle,
+        CombustionTrack::default(),
+    ));
+    advance_combustion(&mut flash_world, 0);
+    advance_combustion(&mut flash_world, 1);
+    ctx.set_sim_time(2.0 / 60.0);
+    let flash_img = render(&mut ctx, &flash_world, w, h, env);
+    if let Some(dir) = &out_dir {
+        flash_img
+            .save(dir.join("weft_optic_pip_muzzle_flash.png"))
+            .unwrap();
     }
 }

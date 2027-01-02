@@ -351,7 +351,8 @@ impl RenderContext {
         );
 
         if scene.fires.is_empty() && !scene.asleep_fires.is_empty() {
-            let held = scene.view_models.is_some() && !tables.view_models.is_empty();
+            let held = scene.view_models.is_some()
+                && (!tables.view_models.is_empty() || !scene.optics.is_empty());
             self.see_through.warm(
                 device,
                 &self.shared,

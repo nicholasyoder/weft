@@ -315,7 +315,9 @@ impl SeeThroughList {
         // Without a view model in view, one that goes over them is like any
         // other. In a secondary view (e.g. a PiP scope), skip view-model
         // foreground fires altogether.
-        let held = !secondary && scene.view_models.is_some() && !tables.view_models.is_empty();
+        let held = !secondary
+            && scene.view_models.is_some()
+            && (!tables.view_models.is_empty() || !scene.optics.is_empty());
         let mut foreground = Vec::new();
         for (index, fire) in scene.fires.iter().enumerate() {
             if secondary && fire.it.over_view_models {

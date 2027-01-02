@@ -109,64 +109,73 @@ fn eval_analytical_reticle(c: vec2<f32>, kind: u32, px: f32) -> vec2<f32> {
         d = min(d, sd_segment(c, vec2<f32>(-ring_r + 0.07, 0.0), vec2<f32>(-ring_r - 0.13, 0.0)) - tick_w);
         illum = aa_fill(d, px);
     } else if (kind == 2u) {
-        // ChevronBdc: ACOG-style illuminated chevron apex at (0,0) + etched BDC stadia.
-        let chev_w = max(0.017, px * 0.85);
-        let left_arm = sd_segment(c, vec2<f32>(0.0, 0.0), vec2<f32>(-0.15, -0.15)) - chev_w;
-        let right_arm = sd_segment(c, vec2<f32>(0.0, 0.0), vec2<f32>(0.15, -0.15)) - chev_w;
+        // ChevronBdc: ACOG-style illuminated chevron apex at (0,0) + crisp etched BDC stadia.
+        // Stroke widths are fwidth-clamped so zoom never bloats lines or chevron arms.
+        let chev_w = clamp(0.011, px * 0.75, px * 1.45);
+        let left_arm = sd_segment(c, vec2<f32>(0.0, 0.0), vec2<f32>(-0.13, -0.13)) - chev_w;
+        let right_arm = sd_segment(c, vec2<f32>(0.0, 0.0), vec2<f32>(0.13, -0.13)) - chev_w;
         illum = aa_fill(min(left_arm, right_arm), px);
 
-        let fine = max(0.009, px * 0.7);
-        let heavy = max(0.022, px * 1.1);
-        var de = sd_segment(c, vec2<f32>(0.0, -0.19), vec2<f32>(0.0, -1.35)) - fine;
+        let fine = clamp(0.0035, px * 0.48, px * 0.75);
+        let heavy = clamp(0.016, px * 1.20, px * 2.0);
+        var de = sd_segment(c, vec2<f32>(0.0, -0.17), vec2<f32>(0.0, -1.35)) - fine;
         // Horizontal range-finding BDC ticks narrowing with distance.
         de = min(de, sd_segment(c, vec2<f32>(-0.18, -0.34), vec2<f32>(0.18, -0.34)) - fine);
         de = min(de, sd_segment(c, vec2<f32>(-0.14, -0.52), vec2<f32>(0.14, -0.52)) - fine);
         de = min(de, sd_segment(c, vec2<f32>(-0.11, -0.72), vec2<f32>(0.11, -0.72)) - fine);
         de = min(de, sd_segment(c, vec2<f32>(-0.085, -0.94), vec2<f32>(0.085, -0.94)) - fine);
-        // Outer horizontal stadia wings.
-        de = min(de, sd_segment(c, vec2<f32>(-1.6, 0.0), vec2<f32>(-0.34, 0.0)) - fine);
-        de = min(de, sd_segment(c, vec2<f32>(0.34, 0.0), vec2<f32>(1.6, 0.0)) - fine);
-        de = min(de, sd_segment(c, vec2<f32>(-3.5, 0.0), vec2<f32>(-1.2, 0.0)) - heavy);
-        de = min(de, sd_segment(c, vec2<f32>(1.2, 0.0), vec2<f32>(3.5, 0.0)) - heavy);
+        // Outer horizontal stadia wings with tapered heavy outer bars extending to the rim.
+        let wing_w = mix(fine, heavy, clamp((abs(c.x) - 1.25) / 0.20, 0.0, 1.0));
+        de = min(de, sd_segment(c, vec2<f32>(-100.0, 0.0), vec2<f32>(-0.32, 0.0)) - wing_w);
+        de = min(de, sd_segment(c, vec2<f32>(0.32, 0.0), vec2<f32>(100.0, 0.0)) - wing_w);
         etched = aa_fill(de, px);
     } else if (kind == 3u) {
-        // MilCrosshair: precision FFP/SFP etched crosshair + mil hash marks + illuminated center.
-        let fine = max(0.008, px * 0.65);
-        let heavy = max(0.028, px * 1.15);
-        // Main thin crosshairs with a tiny center gap for the glowing dot.
-        var de = sd_segment(c, vec2<f32>(-4.5, 0.0), vec2<f32>(-0.055, 0.0)) - fine;
-        de = min(de, sd_segment(c, vec2<f32>(0.055, 0.0), vec2<f32>(4.5, 0.0)) - fine);
-        de = min(de, sd_segment(c, vec2<f32>(0.0, -4.5), vec2<f32>(0.0, -0.055)) - fine);
-        de = min(de, sd_segment(c, vec2<f32>(0.0, 0.055), vec2<f32>(0.0, 4.5)) - fine);
-        // Heavy outer duplex posts.
-        de = min(de, sd_segment(c, vec2<f32>(-4.5, 0.0), vec2<f32>(-0.95, 0.0)) - heavy);
-        de = min(de, sd_segment(c, vec2<f32>(0.95, 0.0), vec2<f32>(4.5, 0.0)) - heavy);
-        de = min(de, sd_segment(c, vec2<f32>(0.0, -4.5), vec2<f32>(0.0, -0.95)) - heavy);
-        // Mil hash ticks along both axes at 0.22 spacing.
-        let step = 0.22;
-        if (abs(c.x) >= 0.14 && abs(c.x) <= 0.92 && abs(c.y) <= 0.10) {
-            let k = round(c.x / step);
-            let odd = abs(k - 2.0 * floor(k * 0.5)) > 0.25;
-            let h = select(0.065, 0.038, odd);
-            de = min(de, sd_segment(c, vec2<f32>(k * step, -h), vec2<f32>(k * step, h)) - fine);
+        // MilCrosshair: precision FFP/SFP etched crosshair + mil hash marks +
+        // tapered outer duplex posts + crisp illuminated pinpoint center dot.
+        // All etched stroke widths and the pinpoint center dot are fwidth-clamped
+        // so high magnification (6x FFP or SFP) stays razor-sharp and never bloats.
+        let fine = clamp(0.0032, px * 0.48, px * 0.72);
+        let heavy = clamp(0.016, px * 1.25, px * 2.1);
+        let dot_r = clamp(0.014, px * 1.20, px * 1.95);
+        let gap = max(dot_r * 2.15, px * 2.8);
+
+        // Full-span thin crosshairs reaching cleanly into the dark scope bezel,
+        // with tapered heavy outer duplex posts on left, right, and bottom
+        // (upper stadia stays hair-thin for an unobstructed upper field of view).
+        let post_start = 2.20;
+        let post_taper = 0.25;
+        let h_w = mix(fine, heavy, clamp((abs(c.x) - post_start) / post_taper, 0.0, 1.0));
+        let v_w = mix(fine, heavy, clamp((-c.y - post_start) / post_taper, 0.0, 1.0));
+        var de = sd_segment(c, vec2<f32>(-100.0, 0.0), vec2<f32>(-gap, 0.0)) - h_w;
+        de = min(de, sd_segment(c, vec2<f32>(gap, 0.0), vec2<f32>(100.0, 0.0)) - h_w);
+        de = min(de, sd_segment(c, vec2<f32>(0.0, -100.0), vec2<f32>(0.0, -gap)) - v_w);
+        de = min(de, sd_segment(c, vec2<f32>(0.0, gap), vec2<f32>(0.0, 100.0)) - fine);
+
+        // Fine alternating half-mil / full-mil hash marks along both axes.
+        let step = 0.25;
+        let tick_max = 2.00;
+        let h_minor = max(0.042, min(px * 2.0, 0.08));
+        let h_major = max(0.075, min(px * 3.5, 0.13));
+        if (abs(c.x) >= 0.16 && abs(c.x) <= tick_max + 0.08 && abs(c.y) <= h_major + px * 2.0) {
+            let k = clamp(round(c.x / step), -8.0, 8.0);
+            if (k != 0.0) {
+                let odd = abs(k - 2.0 * floor(k * 0.5)) > 0.25;
+                let h = select(h_major, h_minor, odd);
+                de = min(de, sd_segment(c, vec2<f32>(k * step, -h), vec2<f32>(k * step, h)) - fine);
+            }
         }
-        if (abs(c.y) >= 0.14 && abs(c.y) <= 0.92 && abs(c.x) <= 0.10) {
-            let k = round(c.y / step);
-            let odd = abs(k - 2.0 * floor(k * 0.5)) > 0.25;
-            let w = select(0.065, 0.038, odd);
-            de = min(de, sd_segment(c, vec2<f32>(-w, k * step), vec2<f32>(w, k * step)) - fine);
+        if (abs(c.y) >= 0.16 && abs(c.y) <= tick_max + 0.08 && abs(c.x) <= h_major + px * 2.0) {
+            let k = clamp(round(c.y / step), -8.0, 8.0);
+            if (k != 0.0) {
+                let odd = abs(k - 2.0 * floor(k * 0.5)) > 0.25;
+                let w = select(h_major, h_minor, odd);
+                de = min(de, sd_segment(c, vec2<f32>(-w, k * step), vec2<f32>(w, k * step)) - fine);
+            }
         }
         etched = aa_fill(de, px);
 
-        // Illuminated center dot + segmented speed horseshoe (open at top).
-        let dot_r = max(0.026, px * 1.1);
-        var di = r - dot_r;
-        let arc_r = 0.22;
-        let arc_w = max(0.014, px * 0.8);
-        if (c.y < 0.08) {
-            di = min(di, abs(r - arc_r) - arc_w);
-        }
-        illum = aa_fill(di, px);
+        // Crisp daylight-bright illuminated pinpoint center aiming dot.
+        illum = aa_fill(r - dot_r, px);
     }
 
     return vec2<f32>(etched, illum);

@@ -97,9 +97,14 @@ impl ExtractedOpticPip {
         let up = (optic_rot_world * Vec3::Y).normalize();
         let right = (optic_rot_world * Vec3::X).normalize();
 
+        // Raise the PiP near plane slightly (at least 0.25 m, still well inside
+        // a player's capsule radius so nearby cover is never near-clipped) to
+        // keep sub-decimetre near-eye geometry out of the scope and improve
+        // PiP depth precision.
+        let pip_near = near_far[0].max(0.25).min(near_far[1] * 0.5);
         let pip_view = glam::camera::rh::view::look_to_mat4(camera_pos, forward, up);
         let pip_proj =
-            glam::camera::rh::proj::directx::perspective(pip_fov_y, 1.0, near_far[0], near_far[1]);
+            glam::camera::rh::proj::directx::perspective(pip_fov_y, 1.0, pip_near, near_far[1]);
         let view_proj = pip_proj * pip_view;
 
         let sky = main_sky.map(|s| {
@@ -128,7 +133,7 @@ impl ExtractedOpticPip {
             cluster_view: ClusterView {
                 view: pip_view,
                 eye: camera_pos,
-                near: near_far[0],
+                near: pip_near,
                 tan_half: [tan_half_pip, tan_half_pip],
             },
             sky,
@@ -189,8 +194,8 @@ pub(super) struct OpticResources {
     shader: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    /// Keyed by `(samples, double_sided)`.
-    pipelines: HashMap<(u32, bool), wgpu::RenderPipeline>,
+    /// Keyed by `(samples, double_sided, depth_write)`.
+    pipelines: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     sampler: wgpu::Sampler,
     /// 1x1 black HDR placeholder bound when no PiP pass ran this frame.
     placeholder_pip: wgpu::TextureView,
@@ -335,9 +340,10 @@ impl OpticResources {
         device: &wgpu::Device,
         samples: u32,
         double_sided: bool,
+        depth_write: bool,
     ) -> wgpu::RenderPipeline {
         self.pipelines
-            .entry((samples, double_sided))
+            .entry((samples, double_sided, depth_write))
             .or_insert_with(|| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("weft-optic-pipeline"),
@@ -366,7 +372,7 @@ impl OpticResources {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(false),
+                        depth_write_enabled: Some(depth_write),
                         depth_compare: Some(wgpu::CompareFunction::LessEqual),
                         stencil: wgpu::StencilState::default(),
                         bias: wgpu::DepthBiasState::default(),
@@ -605,7 +611,14 @@ impl OpticResources {
                 ],
             });
 
-            let pipeline = self.pipeline(device, scene.msaa, entry.double_sided);
+            // Magnified ocular lenses write their aperture depth (discarding outside
+            // `r_norm > 1.0`) so foreground `over_view_models` combustion behind the
+            // lens never paints a bore-clipped circle onto the center of the glass,
+            // while still bursting naturally outside the scope housing. Collimated 1x
+            // open glass stays non-depth-writing so flashes remain visible uniformly
+            // through the entire clear window.
+            let depth_write = matches!(entry.optic.kind, OpticKind::Magnified { .. });
+            let pipeline = self.pipeline(device, scene.msaa, entry.double_sided, depth_write);
             draws.push(OpticDraw {
                 pipeline,
                 bind_group,
