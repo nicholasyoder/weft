@@ -3,7 +3,7 @@
 //! they ask for, and a look at the ground under a body before it moves.
 
 use engine_core::{Input, KeyCode, Transform};
-use engine_physics::{CastShape, Collider, ColliderShape, PhysicsState, Waters};
+use engine_physics::{CastShape, Collider, ColliderShape, PhysicsState, QueryFilter, Waters};
 use glam::{Vec2, Vec3};
 
 /// What the player is asking for this tick, read from the live loop's
@@ -105,6 +105,16 @@ pub(crate) fn body_shape(
     Some((shape, centre, transform.rotation))
 }
 
+/// What `body`'s own sweeps see: what would stop it in `move_character`,
+/// so nothing its collision groups pass through, and not itself.
+pub(crate) fn body_filter<'a>(world: &hecs::World, body: &'a hecs::Entity) -> QueryFilter<'a> {
+    let filter = QueryFilter::new().exclude(std::slice::from_ref(body));
+    match world.get::<&Collider>(*body) {
+        Ok(own) => filter.mask(own.filter).membership(own.membership),
+        Err(_) => filter,
+    }
+}
+
 /// Whether something walkable (no steeper than 45°, rapier's default
 /// climb) is within [`GROUND_REACH`] under `body`'s collider: a body
 /// placed a centimetre or two over the ground stands on it from its first
@@ -119,13 +129,13 @@ pub(crate) fn ground_under(
     let Some((shape, centre, rotation)) = body_shape(world, body) else {
         return Ok(false);
     };
-    let hit = physics.cast_shape(
+    let hit = physics.cast_shape_filtered(
         shape,
         centre,
         rotation,
         Vec3::NEG_Y,
         GROUND_REACH,
-        Some(body),
+        &body_filter(world, &body),
     )?;
     Ok(hit.is_some_and(|h| h.normal.y >= std::f32::consts::FRAC_PI_4.cos()))
 }

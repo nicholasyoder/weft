@@ -183,6 +183,30 @@ fn it_runs_in_any_direction() {
     }
 }
 
+/// Another's hitbox with `filter = 0` isn't in the way: the body walks
+/// through it at full speed, never blocked.
+#[test]
+fn a_hitbox_that_touches_nothing_doesnt_block_the_way() {
+    let mut world = World::plain();
+    let hitbox = fixed(
+        &mut world.sim,
+        ColliderShape::Box {
+            half_extents: Vec3::new(5.0, 2.0, 0.5),
+        },
+        Vec3::new(0.0, 2.0, -1.5),
+    );
+    {
+        let mut collider = world.sim.world.get::<&mut Collider>(hitbox).unwrap();
+        (collider.membership, collider.filter) = (8, 0);
+    }
+    world.hold(&[KeyCode::W]);
+    for tick in 0..120 {
+        world.run(1);
+        assert!(!world.tp().blocked, "tick {tick}: {:?}", world.at());
+    }
+    assert!(world.at().position.z < -2.5, "{:?}", world.at());
+}
+
 /// hiker P14: `velocity` is what got through. Walking into a wall it's
 /// zero, and the way is blocked; along it at a glance, it slides and
 /// isn't.

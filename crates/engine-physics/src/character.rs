@@ -633,6 +633,10 @@ impl PhysicsState {
     /// same mechanism `set_kinematic_translation` uses, so `physics_step`'s
     /// pose write-back needs no changes to pick it up next tick.
     ///
+    /// It's stopped, carried and held up by what its collider would collide
+    /// with: no sensor, and nothing whose `membership` and `filter` leave
+    /// the two apart, so a hitbox with `filter = 0` isn't in its way.
+    ///
     /// Fails (ADR-0080) with `PHYSICS_UNKNOWN_BODY` if `entity` has no
     /// registered body, `PHYSICS_BODY_NOT_KINEMATIC` if its body isn't
     /// `kinematic_position_based`, and `PHYSICS_POSE_CONFLICT` if it was
@@ -701,6 +705,10 @@ impl PhysicsState {
             let filter = rp::QueryFilter::default()
                 .exclude_rigid_body(body_handle)
                 .exclude_sensors()
+                // Only what the solver would let it touch: each one's
+                // `membership` in the other's `filter`, both ways. Every
+                // sweep below asks through this one filter.
+                .groups(collider.collision_groups())
                 // What it carries goes with it (ADR-0125).
                 .predicate(&not_carried);
             let query_pipeline = self.world.query_pipeline_with_filter(filter);

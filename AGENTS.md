@@ -1125,7 +1125,7 @@ physics.cast_shape_filtered(shape, origin, rotation, direction, 200.0, &shot)?; 
 physics.overlap_shape(CastShape::Sphere { radius: 4.0 }, center, Quat::IDENTITY, &shot)?;  // Vec<Overlap { entity, distance, point }>
 ```
 
-- `.with_sensors()` sees sensors too. `.membership(groups)` also respects each collider's own `filter`, as a body in those groups would meet it. Without it that `filter` isn't asked, so a weak point can be `{ membership = 8, filter = 0 }`: nothing touches it, and a shot with 8 in its mask hits it, inside the robot's capsule or not.
+- `.with_sensors()` sees sensors too. `.membership(groups)` also respects each collider's own `filter`, as a body in those groups would meet it. Without it that `filter` isn't asked, so a weak point can be `{ membership = 8, filter = 0 }`: nothing touches it, no character is stopped by it, and a shot with 8 in its mask hits it, inside the robot's capsule or not.
 - `overlap_shape` is for blasts: in id order, each entity's nearest `point` to the centre and its `distance` (0 inside it). Walls don't shelter: cast a ray to `point` for that.
 - Bad questions are `PHYSICS_INVALID_QUERY`, as for `cast_shape`.
 

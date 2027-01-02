@@ -41,7 +41,7 @@ use engine_physics::{water_time, PhysicsError, PhysicsState, Waters};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{body_shape, ground_under, steer, wading, Controls, Rates};
+use crate::common::{body_filter, body_shape, ground_under, steer, wading, Controls, Rates};
 use crate::PITCH_LIMIT;
 
 /// Which way a model faces before it's turned.
@@ -1011,13 +1011,13 @@ fn way_blocked(
     let Some((shape, centre, rotation)) = body_shape(world, body) else {
         return Ok(false);
     };
-    let Some(hit) = physics.cast_shape(
+    let Some(hit) = physics.cast_shape_filtered(
         shape,
         centre + Vec3::Y * lift,
         rotation,
         direction,
         PROBE,
-        Some(body),
+        &body_filter(world, &body),
     )?
     else {
         return Ok(false);

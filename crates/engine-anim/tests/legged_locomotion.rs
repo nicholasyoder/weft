@@ -680,3 +680,80 @@ fn attached_query_only_kinematic_hitbox_tracks_moving_limb_for_same_tick_raycast
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A robot moved by `move_character` walks as far with a hitbox
+/// `AttachedTo` a joint inside or ahead of its body as with none.
+#[test]
+fn a_robot_moved_as_a_character_isnt_stopped_by_its_own_attached_hitboxes() {
+    let dir = scratch_dir("attached_hitbox_walk");
+    let skeleton = spot_quadruped_skeleton();
+    let skel_hash = AssetStore::new(&dir)
+        .put(&engine_assets::skeleton::encode(&skeleton).unwrap())
+        .unwrap();
+    let kinematic = || RigidBody {
+        body_type: BodyType::KinematicPositionBased,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+    };
+    let walked = |hitboxes: &[(&str, Vec3)]| {
+        let mut sim = Sim::new(11, 1.0 / 60.0);
+        sim.resources.insert(AssetsDir(dir.clone()));
+        let scheduler = sim.scheduler_mut();
+        scheduler.add_tick_start("physics", engine_physics::physics_sync);
+        scheduler.add_system("walk", |args| {
+            let bot = args.world.query::<&Animator>().iter().next().unwrap().0;
+            let step = Vec3::new(0.0, -0.05, -2.0 * args.dt);
+            let physics = args
+                .resources
+                .get_mut::<engine_physics::PhysicsState>()
+                .unwrap();
+            physics.move_character(bot, step)?;
+            Ok(())
+        });
+        scheduler.add_system("physics", physics_step);
+        scheduler.add_system("animation", animation_step);
+        add_flat_ground(&mut sim, None);
+        let mut capsule = Collider::new(ColliderShape::Capsule {
+            half_height: 0.1,
+            radius: 0.3,
+        });
+        capsule.offset = Vec3::new(0.0, 0.42, 0.0);
+        let bot = sim.world.spawn((
+            SceneName("scout".into()),
+            Transform::default(),
+            Animator::rest_pose(skel_hash.clone()),
+            spot_quadruped_locomotion(),
+            kinematic(),
+            capsule,
+        ));
+        for (joint, offset) in hitboxes {
+            let mut weak = Collider::new(ColliderShape::Sphere { radius: 0.12 });
+            weak.membership = 8;
+            weak.filter = 0;
+            sim.world.spawn((
+                Transform::default(),
+                kinematic(),
+                weak,
+                engine_anim::AttachedTo {
+                    animator: "scout".into(),
+                    joint: (*joint).into(),
+                    offset: Transform::from_position(*offset),
+                },
+            ));
+        }
+        sim.run(120).unwrap();
+        let at = sim.world.get::<&Transform>(bot).unwrap().position;
+        at
+    };
+
+    let alone = walked(&[]);
+    assert!((alone.z + 4.0).abs() < 0.1, "{alone}");
+    let armed = walked(&[
+        ("lower_fl", Vec3::ZERO),
+        ("lower_fr", Vec3::ZERO),
+        ("hip_fl", Vec3::new(0.0, 0.0, -0.1)),
+    ]);
+    assert_eq!(armed, alone);
+
+    std::fs::remove_dir_all(&dir).ok();
+}

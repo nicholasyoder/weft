@@ -226,4 +226,3 @@ Not scheduled. Revisit only when the stated trigger happens.
 Places where the code doesn't do what its own docs, tests or design claim, or debt that's cheap now and expensive later. Fix these before building new things on top of them, and remove each item once it's fixed (`git log` is the record).
 
 - [ ] **A fall's picture isn't the same every run on an NVIDIA GPU.** `engine-render`'s `a_fall_and_its_spray_are_the_same_every_run` fails on most runs on an RTX 5000 ("the picture differs", or its measured water does, in the last bit), since phase 118. It passes on lavapipe, so CI doesn't see it.
-- [ ] **A walking character ignores collision groups.** `PhysicsState::move_character` stops at any solid collider but its own children's, so another entity's weak point with `{ membership = 8, filter = 0 }` stops a player, though AGENTS.md says nothing touches it ([ADR-0119](docs/decisions/0119-queries-that-choose-what-they-see-and-bodies-that-start-moving.md)).
