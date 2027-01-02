@@ -247,7 +247,7 @@ impl ColliderShape {
 /// collider at the origin. `physics_step` re-checks [`Collider::validate`]
 /// when it registers a body, which covers colliders built in Rust
 /// (`PHYSICS_INVALID_COLLIDER`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ColliderFields")]
 pub struct Collider {
     pub shape: ColliderShape,
@@ -285,6 +285,11 @@ pub struct Collider {
     /// `Collider` interacts with everything, identical to pre-Phase-2
     /// behavior.
     pub filter: u32,
+    /// Optional free-text material/surface tag (e.g. `"wood"`, `"concrete"`,
+    /// `"metal"`), matching `TerrainLayer.surface` (ADR-0101). Read by
+    /// `surface_of` for footsteps, impacts, and surface-aware foley.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 /// [`Collider`]'s fields exactly as a scene file spells them, before
@@ -305,6 +310,8 @@ struct ColliderFields {
     membership: u32,
     #[serde(default = "default_filter")]
     filter: u32,
+    #[serde(default)]
+    surface: Option<String>,
 }
 
 impl TryFrom<ColliderFields> for Collider {
@@ -319,6 +326,7 @@ impl TryFrom<ColliderFields> for Collider {
             sensor: f.sensor,
             membership: f.membership,
             filter: f.filter,
+            surface: f.surface,
         };
         collider.validate()?;
         Ok(collider)
@@ -328,7 +336,7 @@ impl TryFrom<ColliderFields> for Collider {
 impl Collider {
     /// A collider with `shape` centered on its entity's origin and every
     /// other field at its scene-file default (friction 0.5, no
-    /// restitution, solid, group 1, collides with everything).
+    /// restitution, solid, group 1, collides with everything, no surface tag).
     pub fn new(shape: ColliderShape) -> Self {
         Self {
             shape,
@@ -338,7 +346,14 @@ impl Collider {
             sensor: false,
             membership: default_membership(),
             filter: default_filter(),
+            surface: None,
         }
+    }
+
+    /// Tags this collider with a surface material name (e.g. `"wood"`).
+    pub fn with_surface(mut self, surface: impl Into<String>) -> Self {
+        self.surface = Some(surface.into());
+        self
     }
 
     /// Checks every value rapier would otherwise accept silently and then
@@ -410,6 +425,11 @@ impl Collider {
                 return Err(format!(
                     "collider {name} must be a finite, non-negative number (got {value})"
                 ));
+            }
+        }
+        if let Some(surface) = &self.surface {
+            if surface.trim().is_empty() {
+                return Err("collider surface must be a non-empty name".to_string());
             }
         }
         Ok(())
@@ -517,7 +537,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(collider.offset, Vec3::new(0.0, 0.5, -0.25));
-        let dumped = serde_json::to_value(collider).unwrap();
+        let dumped = serde_json::to_value(&collider).unwrap();
         assert_eq!(dumped["offset"], serde_json::json!([0.0, 0.5, -0.25]));
         assert_eq!(parse(dumped).unwrap().offset, collider.offset);
 
@@ -645,5 +665,25 @@ mod tests {
             serde_json::to_value(parsed).unwrap(),
             serde_json::to_value(built).unwrap()
         );
+    }
+
+    #[test]
+    fn collider_surface_tag_round_trips_omits_when_none_and_rejects_empty() {
+        let plain = Collider::new(ColliderShape::Sphere { radius: 0.5 });
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("surface").is_none());
+
+        let wood = Collider::new(ColliderShape::Sphere { radius: 0.5 }).with_surface("wood");
+        let wood_json = serde_json::to_value(&wood).unwrap();
+        assert_eq!(wood_json["surface"], "wood");
+        let back: Collider = serde_json::from_value(wood_json).unwrap();
+        assert_eq!(back.surface.as_deref(), Some("wood"));
+
+        let err = parse(serde_json::json!({
+            "shape": { "kind": "sphere", "radius": 0.5 },
+            "surface": "   ",
+        }))
+        .unwrap_err();
+        assert!(err.contains("surface"), "{err}");
     }
 }

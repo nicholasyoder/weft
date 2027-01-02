@@ -32,6 +32,7 @@ pub fn build(seed: u64) -> Sim {
             membership: 1,
             filter: u32::MAX,
             offset: Vec3::ZERO,
+            surface: None,
         },
     ));
     sim.world.spawn((
@@ -49,6 +50,7 @@ pub fn build(seed: u64) -> Sim {
             membership: 1,
             filter: u32::MAX,
             offset: Vec3::ZERO,
+            surface: None,
         },
     ));
     sim.scheduler_mut()

@@ -447,13 +447,11 @@ pub fn rat_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             args.resources
                 .get_or_insert_with(SoundEventQueue::default)
                 .0
-                .push(SoundEvent {
-                    entity,
-                    clip: clip.clone(),
-                    volume: rat.squeak_volume,
-                    position: Some(transform.position),
-                    speed: 1.0,
-                });
+                .push(
+                    SoundEvent::new(entity, clip.clone())
+                        .with_volume(rat.squeak_volume)
+                        .at(transform.position),
+                );
         }
         transform.rotation = Quat::from_rotation_y(rat.heading.unwrap_or(0.0));
 

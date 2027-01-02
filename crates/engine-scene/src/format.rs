@@ -40,6 +40,8 @@ pub(crate) struct AudioMeta {
     pub music: f32,
     #[serde(default = "default_volume")]
     pub sfx: f32,
+    #[serde(default = "default_volume")]
+    pub ambience: f32,
     /// ADR-0115.
     #[serde(default, deserialize_with = "share")]
     pub muffled: f32,
@@ -47,6 +49,12 @@ pub(crate) struct AudioMeta {
     pub muffled_cutoff: f32,
     #[serde(default = "default_muffled_volume", deserialize_with = "share")]
     pub muffled_volume: f32,
+    #[serde(default, deserialize_with = "share")]
+    pub reverb: f32,
+    #[serde(default = "default_reverb_room", deserialize_with = "reverb_room")]
+    pub reverb_room: f32,
+    #[serde(default = "default_reverb_damping", deserialize_with = "share")]
+    pub reverb_damping: f32,
 }
 
 fn default_muffled_cutoff() -> f32 {
@@ -55,14 +63,21 @@ fn default_muffled_cutoff() -> f32 {
 fn default_muffled_volume() -> f32 {
     engine_core::DEFAULT_MUFFLED_VOLUME
 }
+fn default_reverb_room() -> f32 {
+    engine_core::DEFAULT_REVERB_ROOM
+}
+fn default_reverb_damping() -> f32 {
+    engine_core::DEFAULT_REVERB_DAMPING
+}
 
 fn within<'de, D: serde::Deserializer<'de>>(d: D, [lo, hi]: [f32; 2]) -> Result<f32, D::Error> {
     let v = f32::deserialize(d)?;
     match v.is_finite() && (lo..=hi).contains(&v) {
         true => Ok(v),
         false => Err(serde::de::Error::custom(format!(
-            "[audio] muffled and muffled_volume must be from 0 to 1, and muffled_cutoff from 20 \
-             to 20000 (got {v}, for one from {lo} to {hi})"
+            "[audio] muffled, muffled_volume, reverb and reverb_damping must be from 0 to 1, \
+             reverb_room from 0 to 0.98, and muffled_cutoff from 20 to 20000 (got {v}, for one \
+             from {lo} to {hi})"
         ))),
     }
 }
@@ -72,6 +87,9 @@ fn share<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
 fn cutoff<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     within(d, engine_core::MUFFLED_CUTOFFS)
 }
+fn reverb_room<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    within(d, engine_core::REVERB_ROOMS)
+}
 
 impl Default for AudioMeta {
     fn default() -> Self {
@@ -79,9 +97,13 @@ impl Default for AudioMeta {
             master: default_volume(),
             music: default_volume(),
             sfx: default_volume(),
+            ambience: default_volume(),
             muffled: 0.0,
             muffled_cutoff: default_muffled_cutoff(),
             muffled_volume: default_muffled_volume(),
+            reverb: 0.0,
+            reverb_room: default_reverb_room(),
+            reverb_damping: default_reverb_damping(),
         }
     }
 }

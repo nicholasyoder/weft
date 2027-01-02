@@ -181,13 +181,10 @@ pub fn birdsong_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             }
             None => None,
         };
-        events.push(SoundEvent {
-            entity: *entity,
-            clip: call.clip.clone(),
-            volume: call.volume * quieter,
-            position,
-            speed: 1.0,
-        });
+        let mut event =
+            SoundEvent::new(*entity, call.clip.clone()).with_volume(call.volume * quieter);
+        event.position = position;
+        events.push(event);
         song.next_call = Some(args.tick + ticks(args.rng.gen_range(song.min_gap..=song.max_gap)));
     }
 

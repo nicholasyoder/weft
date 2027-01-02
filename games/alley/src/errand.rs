@@ -511,13 +511,7 @@ fn play_at(resources: &mut Resources, player: hecs::Entity, clip: &str, volume: 
     resources
         .get_or_insert_with(SoundEventQueue::default)
         .0
-        .push(SoundEvent {
-            entity: player,
-            clip: clip.to_owned(),
-            volume,
-            position: Some(at),
-            speed: 1.0,
-        });
+        .push(SoundEvent::new(player, clip).with_volume(volume).at(at));
 }
 
 /// Takes a key, tries a door, or does nothing, on a fresh click at

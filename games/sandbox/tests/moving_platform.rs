@@ -26,6 +26,7 @@ fn spawn_platform(sim: &mut Sim, origin: Vec3) -> hecs::Entity {
             membership: 1,
             filter: u32::MAX,
             offset: Vec3::ZERO,
+            surface: None,
         },
         engine_core::Transform::from_position(origin),
         MovingPlatform {

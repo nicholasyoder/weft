@@ -115,7 +115,7 @@ fn the_scene_has_four_logs_and_a_counter_from_the_first_tick() {
 fn logs_lie_on_the_ground_around_the_clearing() {
     let (sim, _) = load();
     for (entity, centre) in logs(&sim) {
-        let collider = *sim.world.get::<&Collider>(entity).unwrap();
+        let collider = sim.world.get::<&Collider>(entity).unwrap().clone();
         assert!(collider.sensor, "log at {centre} isn't a sensor");
         // Lying on its side, the 20 cm-thick log's box is centred 10 cm up.
         assert!((centre.y - 0.1).abs() < 0.01, "log centre at {centre}");

@@ -114,12 +114,11 @@ pub(crate) fn play(world: &hecs::World, heard: Vec<Heard>, queue: &mut SoundEven
         let stray = (n >> 32) as f32 / u32::MAX as f32 * 2.0 - 1.0;
         // Larger things sound lower.
         let low = (0.6 / h.size.max(0.05)).powf(0.2).clamp(0.75, 1.3);
-        queue.0.push(SoundEvent {
-            entity: h.water,
-            clip: clips[(n as u32) as usize % clips.len()].clone(),
-            volume: h.loud * sounds.volume,
-            position: Some(h.position),
-            speed: low * (1.0 + stray * sounds.vary),
-        });
+        queue.0.push(
+            SoundEvent::new(h.water, clips[(n as u32) as usize % clips.len()].clone())
+                .with_volume(h.loud * sounds.volume)
+                .at(h.position)
+                .with_speed(low * (1.0 + stray * sounds.vary)),
+        );
     }
 }

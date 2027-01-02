@@ -17,6 +17,32 @@ struct Placement {
     to_pan: f32,
 }
 
+const OPEN_CUTOFF: f32 = 20_000.0;
+
+/// Per-voice Simper state-variable low-pass filter (12 dB/oct), matching
+/// `kira::effect::filter::Filter`.
+#[derive(Clone, Copy)]
+struct LowPass {
+    from: f32,
+    to: f32,
+    low: [Frame; 2],
+}
+
+impl LowPass {
+    fn pass(&mut self, frame: Frame, t: f32, sample_rate: u32) -> Frame {
+        let cutoff = f64::from(self.from + (self.to - self.from) * t);
+        let share = (cutoff / f64::from(sample_rate)).clamp(0.0001, 0.4999);
+        let g = (std::f64::consts::PI * share).tan();
+        let a1 = 1.0 / (1.0 + g * (g + 2.0));
+        let (a2, a3) = (g * a1, g * g * a1);
+        let v3 = frame - self.low[1];
+        let v1 = self.low[0] * (a1 as f32) + v3 * (a2 as f32);
+        let v2 = self.low[1] + self.low[0] * (a2 as f32) + v3 * (a3 as f32);
+        self.low = [v1 * 2.0 - self.low[0], v2 * 2.0 - self.low[1]];
+        v2
+    }
+}
+
 struct Voice {
     id: u64,
     frames: Arc<[Frame]>,
@@ -26,8 +52,10 @@ struct Voice {
     /// this a linear-interpolation resampler rather than requiring every
     /// clip to already match the mixdown's output rate.
     pos: f64,
-    /// How much faster than recorded it plays.
+    /// How much faster than recorded it plays, ramped from `speed_from`
+    /// across the next rendered tick.
     speed: f64,
+    speed_from: f64,
     /// The volume at the end of the next rendered tick, ramped to from
     /// `volume_from` across its samples (ADR-0080), as the live backend's
     /// tween does.
@@ -37,6 +65,121 @@ struct Voice {
     /// `Some` for a placed voice (ADR-0062), whose clip `audio_step` has
     /// already mixed down to mono.
     placement: Option<Placement>,
+    /// Optional per-voice low-pass filter (occlusion / muffling). `None` when
+    /// unfiltered so dry voices incur zero filter cost or phase change.
+    low_pass: Option<LowPass>,
+}
+
+const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
+const REVERB_GAIN: f32 = 0.015;
+const STEREO_SPREAD: usize = 23;
+const ALLPASS_FEEDBACK: f32 = 0.5;
+
+struct CombFilter {
+    filter_store: f32,
+    buffer: Vec<f32>,
+    current_index: usize,
+}
+
+impl CombFilter {
+    fn new(buffer_size: usize) -> Self {
+        Self {
+            filter_store: 0.0,
+            buffer: vec![0.0; buffer_size.max(1)],
+            current_index: 0,
+        }
+    }
+
+    fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
+        let output = self.buffer[self.current_index];
+        self.filter_store = output * (1.0 - damp) + self.filter_store * damp;
+        self.buffer[self.current_index] = input + self.filter_store * feedback;
+        self.current_index += 1;
+        if self.current_index >= self.buffer.len() {
+            self.current_index = 0;
+        }
+        output
+    }
+}
+
+struct AllPassFilter {
+    buffer: Vec<f32>,
+    current_index: usize,
+}
+
+impl AllPassFilter {
+    fn new(buffer_size: usize) -> Self {
+        Self {
+            buffer: vec![0.0; buffer_size.max(1)],
+            current_index: 0,
+        }
+    }
+
+    fn process(&mut self, input: f32) -> f32 {
+        let buffer_output = self.buffer[self.current_index];
+        let output = -input + buffer_output;
+        self.buffer[self.current_index] = input + buffer_output * ALLPASS_FEEDBACK;
+        self.current_index += 1;
+        if self.current_index >= self.buffer.len() {
+            self.current_index = 0;
+        }
+        output
+    }
+}
+
+/// Freeverb room reverb matching `kira::effect::reverb::Reverb`, so `mix`
+/// reproduces the live room acoustics identically.
+struct Reverb {
+    /// `(mix, room_feedback, damping)` at the start and end of the next tick.
+    from: (f32, f32, f32),
+    to: (f32, f32, f32),
+    comb_filters: [(CombFilter, CombFilter); 8],
+    all_pass_filters: [(AllPassFilter, AllPassFilter); 4],
+}
+
+impl Reverb {
+    fn new(sample_rate: u32, initial: (f32, f32, f32)) -> Self {
+        const REF_RATE: f64 = 44_100.0;
+        let scale = f64::from(sample_rate) / REF_RATE;
+        let size = |n: usize| ((n as f64) * scale) as usize;
+        let comb_filters = COMB_TUNING.map(|n| {
+            (
+                CombFilter::new(size(n)),
+                CombFilter::new(size(n + STEREO_SPREAD)),
+            )
+        });
+        let all_pass_filters = ALLPASS_TUNING.map(|n| {
+            (
+                AllPassFilter::new(size(n)),
+                AllPassFilter::new(size(n + STEREO_SPREAD)),
+            )
+        });
+        Self {
+            from: initial,
+            to: initial,
+            comb_filters,
+            all_pass_filters,
+        }
+    }
+
+    fn pass(&mut self, frame: Frame, t: f32) -> Frame {
+        let mix_val = |a: f32, b: f32| a + (b - a) * t;
+        let mix = mix_val(self.from.0, self.to.0).clamp(0.0, 1.0);
+        let feedback = mix_val(self.from.1, self.to.1);
+        let damping = mix_val(self.from.2, self.to.2);
+        let mono_input = (frame.left + frame.right) * REVERB_GAIN;
+        let mut wet = Frame::ZERO;
+        for (l, r) in &mut self.comb_filters {
+            wet.left += l.process(mono_input, feedback, damping);
+            wet.right += r.process(mono_input, feedback, damping);
+        }
+        for (l, r) in &mut self.all_pass_filters {
+            wet.left = l.process(wet.left);
+            wet.right = r.process(wet.right);
+        }
+        wet * mix.sqrt() + frame * (1.0 - mix).sqrt()
+    }
 }
 
 /// A low-pass over everything (ADR-0115): kira's `Filter`, over again, so
@@ -94,6 +237,7 @@ pub struct Mixdown {
     /// doesn't evenly divide the tick rate (true of this crate's own
     /// golden-WAV fixture, 8000Hz @ 60Hz).
     frame_accum: f64,
+    reverb: Option<Box<Reverb>>,
     muffler: Option<Muffler>,
 }
 
@@ -105,6 +249,7 @@ impl Mixdown {
             voices: Vec::new(),
             next_voice_id: 0,
             frame_accum: 0.0,
+            reverb: None,
             muffler: None,
         }
     }
@@ -129,10 +274,12 @@ impl Mixdown {
             clip_rate,
             pos: 0.0,
             speed: 1.0,
+            speed_from: 1.0,
             volume,
             volume_from: volume,
             looping,
             placement: None,
+            low_pass: None,
         });
         id
     }
@@ -184,12 +331,92 @@ impl Mixdown {
         }
     }
 
-    /// Sets how fast a voice plays, 1 as recorded (ADR-0101): twice as
-    /// fast is an octave up, as kira's playback rate. A no-op for a
+    /// Sets how fast a voice plays from its first sample (no ramp in).
+    pub fn init_speed(&mut self, id: u64, speed: f32) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            let s = f64::from(speed);
+            voice.speed = s;
+            voice.speed_from = s;
+        }
+    }
+
+    /// Sets how fast a voice plays by the end of the next rendered tick, 1 as
+    /// recorded (ADR-0101): twice as fast is an octave up, as kira's playback
+    /// rate. Ramped smoothly across the tick's samples. A no-op for a
     /// finished voice.
     pub fn set_speed(&mut self, id: u64, speed: f32) {
         if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
             voice.speed = f64::from(speed);
+        }
+    }
+
+    /// Sets a newly-started voice's initial playback position in seconds
+    /// (wrapping modulo clip length for looping voices).
+    pub fn set_start_position(&mut self, id: u64, seconds: f32) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            let len = voice.frames.len() as f64;
+            if len > 0.0 && seconds > 0.0 {
+                let offset = f64::from(seconds) * f64::from(voice.clip_rate);
+                voice.pos = if voice.looping {
+                    offset.rem_euclid(len)
+                } else {
+                    offset
+                };
+            }
+        }
+    }
+
+    /// Initializes a per-voice low-pass filter at `cutoff_hz` from its first
+    /// sample (no ramp-in from open).
+    pub fn init_low_pass(&mut self, id: u64, cutoff_hz: f32) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            let hz = cutoff_hz.clamp(20.0, OPEN_CUTOFF);
+            voice.low_pass = Some(LowPass {
+                from: hz,
+                to: hz,
+                low: [Frame::ZERO; 2],
+            });
+        }
+    }
+
+    /// Ramps a voice's per-voice low-pass cutoff to `cutoff` (`None` opens it
+    /// back up to unfiltered playback) over the next rendered tick.
+    pub fn set_low_pass(&mut self, id: u64, cutoff: Option<f32>) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) {
+            match (&mut voice.low_pass, cutoff) {
+                (Some(lp), Some(hz)) => lp.to = hz.clamp(20.0, OPEN_CUTOFF),
+                (Some(lp), None) => lp.to = OPEN_CUTOFF,
+                (None, None) => {}
+                (None, Some(hz)) => {
+                    voice.low_pass = Some(LowPass {
+                        from: OPEN_CUTOFF,
+                        to: hz.clamp(20.0, OPEN_CUTOFF),
+                        low: [Frame::ZERO; 2],
+                    });
+                }
+            }
+            if cutoff.is_none() && voice.low_pass.is_some_and(|lp| lp.from == OPEN_CUTOFF) {
+                voice.low_pass = None;
+            }
+        }
+    }
+
+    /// Sets global Freeverb room reverb `(mix, room, damping)` by the end of
+    /// the next rendered tick; `None` ramps to dry (`mix = 0`) and bypasses
+    /// once dry.
+    pub fn set_reverb(&mut self, settings: Option<(f32, f32, f32)>) {
+        match (&mut self.reverb, settings) {
+            (Some(r), Some(to)) => r.to = to,
+            (Some(r), None) => r.to.0 = 0.0,
+            (None, None) => {}
+            (None, Some(to)) => {
+                let mut r = Box::new(Reverb::new(self.sample_rate, (0.0, to.1, to.2)));
+                r.to = to;
+                self.reverb = Some(r);
+            }
+        }
+        if settings.is_none() && self.reverb.as_ref().is_some_and(|r| r.from.0 == 0.0) {
+            self.reverb = None;
         }
     }
 
@@ -258,6 +485,9 @@ impl Mixdown {
             let mut mixed = Frame::ZERO;
             self.voices.retain_mut(|voice| {
                 let mut sample = sample_at(&voice.frames, voice.pos);
+                if let Some(lp) = &mut voice.low_pass {
+                    sample = lp.pass(sample, t, self.sample_rate);
+                }
                 // Exactly `volume` when it hasn't changed.
                 let mut volume = voice.volume_from + (voice.volume - voice.volume_from) * t;
                 if let Some(p) = voice.placement {
@@ -269,7 +499,8 @@ impl Mixdown {
                 mixed.left += sample.left * volume;
                 mixed.right += sample.right * volume;
 
-                voice.pos += voice.speed * voice.clip_rate as f64 / self.sample_rate as f64;
+                let speed = voice.speed_from + (voice.speed - voice.speed_from) * f64::from(t);
+                voice.pos += speed * voice.clip_rate as f64 / self.sample_rate as f64;
                 let len = voice.frames.len() as f64;
                 if len <= 0.0 {
                     return false;
@@ -285,6 +516,9 @@ impl Mixdown {
                     true
                 }
             });
+            if let Some(reverb) = &mut self.reverb {
+                mixed = reverb.pass(mixed, t);
+            }
             if let Some(muffler) = &mut self.muffler {
                 mixed = muffler.pass(mixed, t, self.sample_rate);
             }
@@ -294,11 +528,18 @@ impl Mixdown {
             ));
         }
         if frame_count > 0 {
+            if let Some(reverb) = &mut self.reverb {
+                reverb.from = reverb.to;
+            }
             if let Some(muffler) = &mut self.muffler {
                 muffler.from = muffler.to;
             }
             for voice in &mut self.voices {
                 voice.volume_from = voice.volume;
+                voice.speed_from = voice.speed;
+                if let Some(lp) = voice.low_pass.as_mut() {
+                    lp.from = lp.to;
+                }
                 if let Some(p) = voice.placement.as_mut() {
                     p.from_db = p.to_db;
                     p.from_pan = p.to_pan;
@@ -396,7 +637,7 @@ mod tests {
         let mut mix = Mixdown::new(1000);
         let ramp: Vec<Frame> = (0..8).map(|i| Frame::from_mono(i as f32 / 10.0)).collect();
         let id = mix.play(ramp.into(), 1000, 1.0, false);
-        mix.set_speed(id, 2.0);
+        mix.init_speed(id, 2.0);
         mix.render(0.006);
         let heard: Vec<f32> = mix.samples().iter().map(|s| s.left).collect();
         for (got, want) in heard.iter().zip([0.0, 0.2, 0.4, 0.6, 0.0, 0.0]) {
@@ -592,5 +833,113 @@ mod tests {
                 .fold(0.0_f32, f32::max)
         };
         assert!(jump(&dipped) <= jump(&dry) * 1.05);
+    }
+
+    #[test]
+    fn per_voice_low_pass_muffles_one_voice_without_affecting_another() {
+        let rate = 44_100;
+        let tone = |hz: f32| -> Arc<[Frame]> {
+            (0..rate)
+                .map(|i| {
+                    Frame::from_mono((i as f32 * hz * std::f32::consts::TAU / rate as f32).sin())
+                })
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let rms = |samples: &[Frame]| {
+            (samples.iter().map(|f| f.left * f.left).sum::<f32>() / samples.len() as f32).sqrt()
+        };
+
+        // High-frequency voice filtered at 480 Hz drops sharply; low-frequency stays loud.
+        let run_voice = |hz: f32, cutoff: Option<f32>| {
+            let mut mix = Mixdown::new(rate);
+            let id = mix.play(tone(hz), rate, 0.5, true);
+            if let Some(c) = cutoff {
+                mix.init_low_pass(id, c);
+            }
+            for _ in 0..30 {
+                mix.render(1.0 / 60.0);
+            }
+            rms(&mix.samples()[10_000..20_000])
+        };
+        let high_dry = run_voice(4000.0, None);
+        let high_lp = run_voice(4000.0, Some(480.0));
+        let low_lp = run_voice(100.0, Some(480.0));
+        assert!(high_lp < high_dry * 0.03, "{high_lp} vs {high_dry}");
+        assert!(low_lp > 0.3, "{low_lp}");
+
+        // Simultaneous: a filtered voice and an unfiltered high tone in the same mix.
+        let mut mix = Mixdown::new(rate);
+        let muffled = mix.play(tone(4000.0), rate, 0.5, true);
+        mix.init_low_pass(muffled, 480.0);
+        mix.play(tone(4000.0), rate, 0.5, true);
+        for _ in 0..30 {
+            mix.render(1.0 / 60.0);
+        }
+        let combined = rms(&mix.samples()[10_000..20_000]);
+        assert!(
+            combined > high_dry * 0.9,
+            "unfiltered voice should stay bright: {combined} vs {high_dry}"
+        );
+    }
+
+    #[test]
+    fn start_position_offsets_a_looping_voice_and_wraps() {
+        let mut mix = Mixdown::new(1000);
+        let ramp: Arc<[Frame]> = (0..10)
+            .map(|i| Frame::from_mono(i as f32 / 10.0))
+            .collect::<Vec<_>>()
+            .into();
+        let id = mix.play(ramp, 1000, 1.0, true);
+        // 0.013 s at 1000 Hz = 13 frames -> wraps modulo 10 to frame 3 (0.3).
+        mix.set_start_position(id, 0.013);
+        mix.render(0.004);
+        let got: Vec<f32> = mix.samples().iter().map(|f| f.left).collect();
+        for (a, b) in got.iter().zip([0.3, 0.4, 0.5, 0.6]) {
+            assert!((a - b).abs() < 1e-6, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn reverb_adds_a_decaying_tail_and_is_bit_identical_when_dry() {
+        let rate = 44_100;
+        // Short 10 ms impulse burst followed by silence.
+        let mut burst = vec![Frame::ZERO; 441];
+        for (i, frame) in burst.iter_mut().enumerate() {
+            let v = (i as f32 * 800.0 * std::f32::consts::TAU / rate as f32).sin() * 0.8;
+            *frame = Frame::from_mono(v);
+        }
+        let clip: Arc<[Frame]> = burst.into();
+
+        let run = |reverb: Option<(f32, f32, f32)>| {
+            let mut mix = Mixdown::new(rate);
+            mix.play(clip.clone(), rate, 1.0, false);
+            for _ in 0..30 {
+                mix.set_reverb(reverb);
+                mix.render(1.0 / 60.0);
+            }
+            mix.samples().to_vec()
+        };
+
+        let dry = run(None);
+        let mut plain = Mixdown::new(rate);
+        plain.play(clip.clone(), rate, 1.0, false);
+        for _ in 0..30 {
+            plain.render(1.0 / 60.0);
+        }
+        assert_eq!(dry, plain.samples(), "dry reverb must be bit-identical");
+
+        let wet = run(Some((0.4, 0.75, 0.3)));
+        // After the 10 ms clip ends (sample 441), dry is pure silence while wet has a tail.
+        let dry_tail: f32 = dry[2000..15000]
+            .iter()
+            .map(|f| f.left.abs() + f.right.abs())
+            .sum();
+        let wet_tail: f32 = wet[2000..15000]
+            .iter()
+            .map(|f| f.left.abs() + f.right.abs())
+            .sum();
+        assert_eq!(dry_tail, 0.0);
+        assert!(wet_tail > 10.0, "expected reverb tail, got {wet_tail}");
     }
 }

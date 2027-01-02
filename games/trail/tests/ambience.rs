@@ -247,15 +247,7 @@ fn the_wind_is_as_loud_as_it_blows() {
     let mut env = EnvironmentSettings::default();
     env.wind.strength = 0.3;
     sim.resources.insert(env);
-    let wind = sim.world.spawn((
-        breeze,
-        AudioSource {
-            clip: "wind".into(),
-            playing: true,
-            looping: true,
-            volume: 1.0,
-        },
-    ));
+    let wind = sim.world.spawn((breeze, AudioSource::new("wind")));
     let volume = |sim: &Sim| sim.world.get::<&AudioSource>(wind).unwrap().volume;
     sim.step().unwrap();
     assert!((volume(&sim) - 0.785).abs() < 1e-6, "{}", volume(&sim));

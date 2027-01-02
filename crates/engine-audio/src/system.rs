@@ -5,7 +5,9 @@ use std::num::NonZeroUsize;
 use engine_assets::{AssetError, AssetStore};
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
-use engine_core::{AssetsDir, AudioSettings, Camera, SoundEventQueue, Transform};
+use engine_core::{
+    AssetsDir, AudioGroup, AudioSettings, Camera, SoundEventQueue, Transform, MUFFLED_CUTOFFS,
+};
 use glam::Vec3;
 use kira::sound::static_sound::StaticSoundData;
 use kira::Frame;
@@ -18,7 +20,9 @@ use lru::LruCache;
 const CLIP_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 use crate::backend::{AudioBackend, VoiceHandle};
-use crate::components::{AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
+use crate::components::{
+    AudioHeard, AudioSource, AudioSpatial, SoundsPlayed, MAX_SPEED, MIN_SPEED,
+};
 use crate::error::AudioError;
 use crate::spatial::{hear, Listener};
 
@@ -44,11 +48,27 @@ struct Started {
     /// `AudioSource.volume` times its groups. A placed voice keeps it while
     /// its gain changes (ADR-0062).
     volume: f32,
+    speed: f32,
+    low_pass: Option<f32>,
+    group: AudioGroup,
     clip: String,
     looping: bool,
     /// Whether it has an `AudioSpatial`: a placed voice plays a mono
     /// mixdown of the clip, so it can't become unplaced in place.
     placed: bool,
+}
+
+fn sanitize_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(MIN_SPEED, MAX_SPEED)
+    } else {
+        1.0
+    }
+}
+
+fn sanitize_low_pass(cutoff: Option<f32>) -> Option<f32> {
+    let [lo, hi] = MUFFLED_CUTOFFS;
+    cutoff.and_then(|hz| hz.is_finite().then(|| hz.clamp(lo, hi)))
 }
 
 /// A placed one-shot still sounding: it stays where it fired, and is
@@ -335,9 +355,11 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                 .cache
                 .clip(store, &event.clip, heard.is_some())
                 .map_err(|e| e.with_entity(entity_label(args.world, event.entity)))?;
-            let volume = event.volume * settings.sfx * settings.master;
+            let volume = event.volume * settings.group_volume(event.group) * settings.master;
+            let speed = sanitize_speed(event.speed);
+            let low_pass = sanitize_low_pass(event.low_pass);
             let voice = backend
-                .play_one_shot(&clip, volume, event.speed, heard)
+                .play_one_shot(&clip, volume, speed, low_pass, event.group, heard)
                 .unwrap_or_else(|why| {
                     drop_sound(&mut state.dropped, &why);
                     None
@@ -362,14 +384,22 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     sources.sort_by_key(|(e, _, _)| e.to_bits());
     for (entity, source, spatial) in sources {
         let placed = spatial.is_some();
-        let volume = source.volume * settings.music * settings.master;
-        // Stopped, or now a different sound (ADR-0080): the voice ends, and
-        // one with the new clip or placement starts below.
-        let restart = state
-            .cache
-            .started
-            .get(&entity)
-            .is_some_and(|s| !source.playing || s.clip != source.clip || s.placed != placed);
+        let volume = source.volume * settings.group_volume(source.group) * settings.master;
+        let speed = sanitize_speed(source.speed);
+        let low_pass = sanitize_low_pass(source.low_pass);
+        let start_position = if source.start_position.is_finite() {
+            source.start_position.max(0.0)
+        } else {
+            0.0
+        };
+        // Stopped, or now a different sound/bus/placement (ADR-0080): the
+        // voice ends, and one with the new settings starts below.
+        let restart = state.cache.started.get(&entity).is_some_and(|s| {
+            !source.playing
+                || s.clip != source.clip
+                || s.placed != placed
+                || s.group != source.group
+        });
         if restart {
             state
                 .cache
@@ -395,9 +425,15 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             let entry = state.cache.started.get_mut(&entity).expect("checked above");
             let backend = playing.as_mut().map(|(backend, _)| &mut **backend);
             if let (Some(voice), Some(backend)) = (&mut entry.voice, backend) {
-                // A new volume or loop applies to the playing voice.
+                // Volume, speed, low-pass, and loop update the playing voice in place.
                 if entry.volume.to_bits() != volume.to_bits() {
                     backend.set_volume(voice, volume, placed, args.dt);
+                }
+                if entry.speed.to_bits() != speed.to_bits() {
+                    backend.set_speed(voice, speed, args.dt);
+                }
+                if entry.low_pass.map(f32::to_bits) != low_pass.map(f32::to_bits) {
+                    backend.set_low_pass(voice, low_pass, args.dt);
                 }
                 if entry.looping != source.looping {
                     backend.set_looping(voice, source.looping);
@@ -407,6 +443,8 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                 }
             }
             entry.volume = volume;
+            entry.speed = speed;
+            entry.low_pass = low_pass;
             entry.looping = source.looping;
             continue;
         }
@@ -416,7 +454,16 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
                     .cache
                     .clip(store, &source.clip, heard.is_some())
                     .map_err(|e| e.with_entity(entity_label(args.world, entity)))?;
-                match backend.play_source(&clip, volume, source.looping, heard) {
+                match backend.play_source(
+                    &clip,
+                    volume,
+                    speed,
+                    low_pass,
+                    start_position,
+                    source.group,
+                    source.looping,
+                    heard,
+                ) {
                     Ok(voice) => Some(voice),
                     // Not recorded as started, so it's tried again.
                     Err(why) => {
@@ -434,6 +481,9 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             Started {
                 voice,
                 volume,
+                speed,
+                low_pass,
+                group: source.group,
                 clip: source.clip.clone(),
                 looping: source.looping,
                 placed,
@@ -449,6 +499,7 @@ pub fn audio_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     }
 
     if let Some(backend) = &mut state.backend {
+        backend.set_reverb(settings.reverb_settings(), args.dt);
         backend.muffle(settings.muffling(), args.dt);
     }
     if let Some(AudioBackend::Mix(mixdown)) = &mut state.backend {
@@ -494,12 +545,7 @@ mod tests {
     #[test]
     fn a_sound_the_device_refuses_is_counted_and_a_source_is_tried_again() {
         let mut world = hecs::World::new();
-        let source = world.spawn((AudioSource {
-            clip: CLIP.to_string(),
-            looping: true,
-            volume: 1.0,
-            playing: true,
-        },));
+        let source = world.spawn((AudioSource::new(CLIP),));
         let mut resources = engine_core::Resources::new();
         resources.insert(AssetsDir("../engine-cli/tests/fixtures/assets".into()));
         resources.insert(AudioState::with_backend(AudioBackend::Full));
@@ -508,13 +554,7 @@ mod tests {
             resources
                 .get_or_insert_with(SoundEventQueue::default)
                 .0
-                .push(engine_core::SoundEvent {
-                    entity: source,
-                    clip: CLIP.to_string(),
-                    volume: 1.0,
-                    position: None,
-                    speed: 1.0,
-                });
+                .push(engine_core::SoundEvent::new(source, CLIP));
             audio_step(&mut SystemArgs {
                 world: &mut world,
                 rng: &mut rng,
@@ -610,12 +650,7 @@ mod tests {
     }
 
     fn looping_source() -> AudioSource {
-        AudioSource {
-            clip: CLIP.to_string(),
-            looping: true,
-            volume: 1.0,
-            playing: true,
-        }
+        AudioSource::new(CLIP)
     }
 
     /// `playing = false` stops the voice and drops `AudioHeard`; `true`
@@ -700,5 +735,78 @@ mod tests {
         // Finished, it stays finished while nothing changes.
         mix.step();
         assert_eq!(mix.voice(source), Some(voice));
+    }
+
+    #[test]
+    fn speed_and_low_pass_update_a_playing_source_in_place() {
+        let (mut mix, source) = Mixing::new(looping_source(), false);
+        mix.step();
+        let voice = mix.voice(source).unwrap();
+
+        mix.source(source).speed = 1.5;
+        mix.source(source).low_pass = Some(500.0);
+        mix.step();
+        assert_eq!(
+            mix.voice(source),
+            Some(voice),
+            "speed and low_pass must update the playing voice without restarting"
+        );
+        mix.source(source).low_pass = None;
+        mix.step();
+        assert_eq!(mix.voice(source), Some(voice));
+    }
+
+    #[test]
+    fn ambience_group_respects_audio_settings_independently_of_music_and_sfx() {
+        let mut src = looping_source();
+        src.group = AudioGroup::Ambience;
+        let (mut mix, _source) = Mixing::new(src, false);
+        mix.resources.required_mut::<AudioSettings>().music = 0.0;
+        mix.resources.required_mut::<AudioSettings>().sfx = 0.0;
+        mix.resources.required_mut::<AudioSettings>().ambience = 1.0;
+        for _ in 0..4 {
+            mix.step();
+        }
+        assert!(
+            mix.last_tick_peak() > 0.0,
+            "ambience source should play even when music and sfx are muted"
+        );
+        mix.resources.required_mut::<AudioSettings>().ambience = 0.0;
+        mix.step();
+        mix.step();
+        assert_eq!(mix.last_tick_peak(), 0.0);
+    }
+
+    #[test]
+    fn audio_source_default_json_omits_optional_fields_and_validates_ranges() {
+        let src: AudioSource = serde_json::from_value(serde_json::json!({
+            "clip": CLIP,
+        }))
+        .unwrap();
+        let dumped = serde_json::to_value(&src).unwrap();
+        assert_eq!(
+            dumped,
+            serde_json::json!({
+                "clip": CLIP,
+                "playing": true,
+                "looping": true,
+                "volume": 1.0,
+            })
+        );
+        assert!(serde_json::from_value::<AudioSource>(serde_json::json!({
+            "clip": CLIP,
+            "speed": 0.0,
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<AudioSource>(serde_json::json!({
+            "clip": CLIP,
+            "low_pass": 5.0,
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<AudioSource>(serde_json::json!({
+            "clip": CLIP,
+            "start_position": -1.0,
+        }))
+        .is_err());
     }
 }

@@ -45,13 +45,7 @@ fn sound_event_queue_drains_via_mem_take_leaving_an_empty_queue_behind() {
     resources
         .get_or_insert_with(SoundEventQueue::default)
         .0
-        .push(SoundEvent {
-            entity,
-            clip: "abc".to_string(),
-            volume: 1.0,
-            position: None,
-            speed: 1.0,
-        });
+        .push(SoundEvent::new(entity, "abc"));
 
     let drained = std::mem::take(&mut resources.get_mut::<SoundEventQueue>().unwrap().0);
     assert_eq!(drained.len(), 1);

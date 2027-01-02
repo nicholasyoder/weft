@@ -34,7 +34,8 @@ pub mod water;
 pub use assets_dir::AssetsDir;
 pub use audio_events::{SoundEvent, SoundEventQueue};
 pub use audio_settings::{
-    AudioSettings, DEFAULT_MUFFLED_CUTOFF, DEFAULT_MUFFLED_VOLUME, MUFFLED_CUTOFFS,
+    AudioGroup, AudioSettings, DEFAULT_MUFFLED_CUTOFF, DEFAULT_MUFFLED_VOLUME,
+    DEFAULT_REVERB_DAMPING, DEFAULT_REVERB_ROOM, MUFFLED_CUTOFFS, REVERB_ROOMS,
 };
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
 pub use combustion::{

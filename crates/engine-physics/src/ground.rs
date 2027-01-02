@@ -9,6 +9,7 @@ use engine_assets::{AssetStore, TerrainGrid};
 use engine_core::{entity_label, AssetsDir, Resources, Terrain, Transform};
 use glam::Vec3;
 
+use crate::components::Collider;
 use crate::error::PhysicsError;
 use crate::system::terrain_grid;
 
@@ -166,4 +167,29 @@ pub fn ground_at(
         layer,
         surface,
     }))
+}
+
+/// Resolves the surface material name of `entity` at world `point`.
+///
+/// If `entity`'s [`Collider`] carries a `surface` tag, that tag is returned
+/// directly. Otherwise, if `entity` is a `Terrain`, the dominant painted
+/// layer's `surface` at `(point.x, point.z)` is returned via [`ground_at`].
+/// Works uniformly on entities reported by [`crate::PhysicsState::ground_entity`],
+/// [`crate::CharacterMoveResult::ground`], [`crate::RaycastHit::entity`], and
+/// [`crate::ShapeHit::entity`].
+pub fn surface_of(
+    world: &hecs::World,
+    resources: &mut Resources,
+    entity: hecs::Entity,
+    point: Vec3,
+) -> Result<Option<String>, PhysicsError> {
+    if let Ok(collider) = world.get::<&Collider>(entity) {
+        if let Some(surface) = &collider.surface {
+            return Ok(Some(surface.clone()));
+        }
+    }
+    if world.satisfies::<&Terrain>(entity).unwrap_or(false) {
+        return Ok(ground_at(world, resources, point.x, point.z)?.and_then(|g| g.surface));
+    }
+    Ok(None)
 }

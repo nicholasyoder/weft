@@ -88,7 +88,7 @@ pub(crate) fn body_shape(
     world: &hecs::World,
     body: hecs::Entity,
 ) -> Option<(CastShape, Vec3, glam::Quat)> {
-    let collider = *world.get::<&Collider>(body).ok()?;
+    let collider = world.get::<&Collider>(body).ok()?;
     let transform = *world.get::<&Transform>(body).ok()?;
     let shape = match collider.shape {
         ColliderShape::Sphere { radius } => CastShape::Sphere { radius },

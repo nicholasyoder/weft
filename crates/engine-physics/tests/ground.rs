@@ -285,3 +285,218 @@ fn a_terrains_triangles_near_a_fire_are_on_it() {
         .fixed_solids(Vec3::splat(80.0), Vec3::splat(90.0))
         .is_empty());
 }
+
+#[test]
+fn surface_of_reads_tagged_colliders_and_falls_back_to_terrain_layers() {
+    let mut rig = Rig::new();
+    let terrain_entity = rig.world.spawn((
+        rig.terrain(),
+        Transform::default(),
+        engine_physics::RigidBody {
+            body_type: engine_physics::BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        engine_physics::Collider::new(engine_physics::ColliderShape::Terrain {}),
+    ));
+    let wood_floor = rig.world.spawn((
+        Transform::default(),
+        engine_physics::RigidBody {
+            body_type: engine_physics::BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        engine_physics::Collider::new(engine_physics::ColliderShape::Box {
+            half_extents: Vec3::new(2.0, 0.1, 2.0),
+        })
+        .with_surface("wood"),
+    ));
+    let untagged = rig.world.spawn((
+        Transform::default(),
+        engine_physics::RigidBody {
+            body_type: engine_physics::BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        engine_physics::Collider::new(engine_physics::ColliderShape::Box {
+            half_extents: Vec3::new(1.0, 1.0, 1.0),
+        }),
+    ));
+
+    assert_eq!(
+        engine_physics::surface_of(&rig.world, &mut rig.resources, wood_floor, Vec3::ZERO)
+            .unwrap()
+            .as_deref(),
+        Some("wood")
+    );
+    assert_eq!(
+        engine_physics::surface_of(&rig.world, &mut rig.resources, untagged, Vec3::ZERO).unwrap(),
+        None
+    );
+    assert_eq!(
+        engine_physics::surface_of(
+            &rig.world,
+            &mut rig.resources,
+            terrain_entity,
+            Vec3::new(10.0, 0.0, -5.0),
+        )
+        .unwrap()
+        .as_deref(),
+        Some("grass")
+    );
+    assert_eq!(
+        engine_physics::surface_of(
+            &rig.world,
+            &mut rig.resources,
+            terrain_entity,
+            Vec3::new(-5.0, 0.0, 5.0),
+        )
+        .unwrap()
+        .as_deref(),
+        Some("soil")
+    );
+}
+
+#[test]
+fn character_move_reports_ground_entity_across_surfaces_steps_jumps_and_despawn() {
+    use engine_core::sim::Sim;
+    use engine_physics::{
+        physics_step, physics_sync, surface_of, BodyType, CharacterSettings, Collider,
+        ColliderShape, PhysicsState, RigidBody,
+    };
+
+    let mut sim = Sim::new(1, 1.0 / 60.0);
+    sim.scheduler_mut()
+        .add_tick_start("physics", physics_sync)
+        .add_system("physics", physics_step);
+
+    let fixed = RigidBody {
+        body_type: BodyType::Fixed,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+    };
+    let concrete = sim.world.spawn((
+        Transform::from_position(Vec3::new(0.0, -0.5, 0.0)),
+        fixed,
+        Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(3.0, 0.5, 3.0),
+        })
+        .with_surface("concrete"),
+    ));
+    let wood_porch = sim.world.spawn((
+        Transform::from_position(Vec3::new(6.0, -0.35, 0.0)),
+        fixed,
+        Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(3.0, 0.5, 3.0),
+        })
+        .with_surface("wood"),
+    ));
+    let player = sim.world.spawn((
+        Transform::from_position(Vec3::new(0.0, 0.95, 0.0)),
+        RigidBody {
+            body_type: BodyType::KinematicPositionBased,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        Collider::new(ColliderShape::Capsule {
+            half_height: 0.6,
+            radius: 0.3,
+        }),
+        CharacterSettings {
+            step_height: 0.3,
+            ..CharacterSettings::default()
+        },
+    ));
+    sim.step().unwrap();
+
+    // Settle onto the concrete pad, then rest on it (rests_on_ground branch).
+    let mut last = None;
+    for _ in 0..10 {
+        last = Some(
+            sim.resources
+                .get_mut::<PhysicsState>()
+                .unwrap()
+                .move_character(player, Vec3::new(0.0, -0.05, 0.0))
+                .unwrap(),
+        );
+        sim.step().unwrap();
+    }
+    let settled = last.unwrap();
+    assert!(settled.grounded);
+    assert_eq!(settled.ground, Some(concrete));
+    assert_eq!(
+        sim.resources
+            .get::<PhysicsState>()
+            .unwrap()
+            .ground_entity(player),
+        Some(concrete)
+    );
+    let pos = sim.world.get::<&Transform>(player).unwrap().position;
+    assert_eq!(
+        surface_of(&sim.world, &mut sim.resources, concrete, pos)
+            .unwrap()
+            .as_deref(),
+        Some("concrete")
+    );
+
+    // Walk across and step up 0.15 m onto the wooden porch.
+    for _ in 0..90 {
+        sim.resources
+            .get_mut::<PhysicsState>()
+            .unwrap()
+            .move_character(player, Vec3::new(0.06, -0.03, 0.0))
+            .unwrap();
+        sim.step().unwrap();
+    }
+    assert_eq!(
+        sim.resources
+            .get::<PhysicsState>()
+            .unwrap()
+            .ground_entity(player),
+        Some(wood_porch)
+    );
+
+    // Jump straight up: airborne has no ground entity.
+    let jump = sim
+        .resources
+        .get_mut::<PhysicsState>()
+        .unwrap()
+        .move_character(player, Vec3::new(0.0, 0.5, 0.0))
+        .unwrap();
+    assert!(!jump.grounded);
+    assert_eq!(jump.ground, None);
+    assert_eq!(
+        sim.resources
+            .get::<PhysicsState>()
+            .unwrap()
+            .ground_entity(player),
+        None
+    );
+    sim.step().unwrap();
+
+    // Land back on the wood porch, then despawn the porch: ground_entity clears.
+    for _ in 0..25 {
+        sim.resources
+            .get_mut::<PhysicsState>()
+            .unwrap()
+            .move_character(player, Vec3::new(0.0, -0.05, 0.0))
+            .unwrap();
+        sim.step().unwrap();
+    }
+    assert_eq!(
+        sim.resources
+            .get::<PhysicsState>()
+            .unwrap()
+            .ground_entity(player),
+        Some(wood_porch)
+    );
+    sim.world.despawn(wood_porch).unwrap();
+    sim.step().unwrap();
+    assert_eq!(
+        sim.resources
+            .get::<PhysicsState>()
+            .unwrap()
+            .ground_entity(player),
+        None
+    );
+}

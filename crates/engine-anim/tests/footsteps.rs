@@ -186,6 +186,39 @@ fn what_isnt_a_known_ground_sounds_as_the_default() {
 }
 
 #[test]
+fn a_step_on_a_tagged_collider_hears_its_surface() {
+    use engine_physics::{
+        physics_step, physics_sync, BodyType, Collider, ColliderShape, RigidBody,
+    };
+
+    let mut s = steps();
+    s.surfaces.insert("metal".into(), vec!["m1".into()]);
+    let mut rig = rig(1, s);
+    rig.sim
+        .scheduler_mut()
+        .add_tick_start("physics", physics_sync)
+        .add_system("physics", physics_step);
+    // A metal platform sitting 0.4 m above the y=2.0 terrain.
+    rig.sim.world.spawn((
+        Transform::from_position(Vec3::new(0.0, 2.35, 0.0)),
+        RigidBody {
+            body_type: BodyType::Fixed,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        Collider::new(ColliderShape::Box {
+            half_extents: Vec3::new(2.0, 0.05, 2.0),
+        })
+        .with_surface("metal"),
+    ));
+    rig.move_to(Vec3::new(0.0, 2.4, 0.0));
+    let heard = rig.tick(&["down_left"]);
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0].clip, "m1");
+    assert_eq!(rig.steps().last.unwrap().surface, "metal");
+}
+
+#[test]
 fn a_surfaces_clips_all_play_and_never_one_twice_running() {
     let mut rig = rig(3, steps());
     let heard: Vec<String> = (0..200)

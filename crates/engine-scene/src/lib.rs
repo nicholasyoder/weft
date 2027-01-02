@@ -203,9 +203,13 @@ pub fn load_reaching(
         master: scene.audio.master,
         music: scene.audio.music,
         sfx: scene.audio.sfx,
+        ambience: scene.audio.ambience,
         muffled: scene.audio.muffled,
         muffled_cutoff: scene.audio.muffled_cutoff,
         muffled_volume: scene.audio.muffled_volume,
+        reverb: scene.audio.reverb,
+        reverb_room: scene.audio.reverb_room,
+        reverb_damping: scene.audio.reverb_damping,
     });
     sim.resources.insert(engine_core::EnvironmentSettings {
         sky_color: scene.environment.sky_color,

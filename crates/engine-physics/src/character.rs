@@ -24,6 +24,8 @@ use crate::system::PhysicsState;
 pub struct CharacterMoveResult {
     pub translation: glam::Vec3,
     pub grounded: bool,
+    /// The collider entity the character is standing on, if grounded.
+    pub ground: Option<hecs::Entity>,
 }
 
 /// Physics tuning for a kinematic character body (`PhysicsState::move_character`,
@@ -212,7 +214,7 @@ fn try_step_up(
     shape_pos: &rp::Pose,
     desired_translation: glam::Vec3,
     plain: &EffectiveCharacterMovement,
-) -> Option<EffectiveCharacterMovement> {
+) -> Option<(EffectiveCharacterMovement, rp::ColliderHandle)> {
     let max_step = settings.step_height;
     if max_step <= 0.0 {
         return None;
@@ -299,7 +301,7 @@ fn try_step_up(
     );
     let drop_budget =
         lift + across.translation.dot(up).max(0.0) + (-desired_vert).max(0.0) + GROUND_PREDICTION;
-    let (_, land_hit) = queries.cast_shape(
+    let (land_collider, land_hit) = queries.cast_shape(
         &top_pos,
         -up,
         shape,
@@ -350,11 +352,14 @@ fn try_step_up(
         return None;
     }
 
-    Some(EffectiveCharacterMovement {
-        translation: total_translation,
-        grounded: true,
-        is_sliding_down_slope: false,
-    })
+    Some((
+        EffectiveCharacterMovement {
+            translation: total_translation,
+            grounded: true,
+            is_sliding_down_slope: false,
+        },
+        land_collider,
+    ))
 }
 
 /// How far past a step's edge its tread is looked for.
@@ -550,11 +555,11 @@ fn rests_on_ground(
     shape: &dyn rp::Shape,
     position: &rp::Pose,
     desired: glam::Vec3,
-) -> bool {
+) -> Option<rp::ColliderHandle> {
     let up = controller.up;
     let along = desired.dot(up);
     if along >= 0.0 || !along.is_finite() || desired - up * along != glam::Vec3::ZERO {
-        return false;
+        return None;
     }
     // The skin rapier keeps between the shape and what it touches, as it
     // computes it.
@@ -580,12 +585,12 @@ fn rests_on_ground(
         });
     // Nor overlapping anything, which rapier's move would push it out of.
     if !still || queries.intersect_shape(*position, shape).next().is_some() {
-        return false;
+        return None;
     }
     // Cast to touching, not to the skin: a cast to the skin from inside it
     // (where rapier's own snap can leave the shape) finds nothing.
     let reach = skin + REST_TOLERANCE;
-    let Some((_, hit)) = queries.cast_shape(
+    let (handle, hit) = queries.cast_shape(
         position,
         -up,
         shape,
@@ -595,13 +600,12 @@ fn rests_on_ground(
             max_time_of_impact: reach / controller.min_slope_slide_angle.cos(),
             compute_impact_geometry_on_penetration: true,
         },
-    ) else {
-        return false;
-    };
+    )?;
     // A drop of `toi` straight down onto a plane is `toi · cos(slope)`
     // along its normal.
     let slope = hit.normal1.angle_between(up);
-    slope <= controller.min_slope_slide_angle && hit.time_of_impact * slope.cos() <= reach
+    (slope <= controller.min_slope_slide_angle && hit.time_of_impact * slope.cos() <= reach)
+        .then_some(handle)
 }
 
 impl PhysicsState {
@@ -612,6 +616,12 @@ impl PhysicsState {
             .get(&entity)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The collider entity `entity` was last standing on during
+    /// [`Self::move_character`], or `None` when airborne or never moved.
+    pub fn ground_entity(&self, entity: hecs::Entity) -> Option<hecs::Entity> {
+        self.character_ground.get(&entity).copied()
     }
 
     /// Resolves `entity`'s desired movement against the world using rapier's
@@ -698,24 +708,31 @@ impl PhysicsState {
             let controller = settings.controller();
             // Resting on ground it can stand on, a pull straight down is
             // no move at all.
-            let effective = if rests_on_ground(
+            let (effective, ground_handle) = if let Some(handle) = rests_on_ground(
                 &controller,
                 &query_pipeline,
                 shape,
                 &shape_pos,
                 desired_translation,
             ) {
-                EffectiveCharacterMovement {
-                    translation: rp::Vector::ZERO,
-                    grounded: true,
-                    is_sliding_down_slope: false,
-                }
+                (
+                    EffectiveCharacterMovement {
+                        translation: rp::Vector::ZERO,
+                        grounded: true,
+                        is_sliding_down_slope: false,
+                    },
+                    Some(handle),
+                )
             } else {
                 let desired_horiz =
                     desired_translation - controller.up * desired_translation.dot(controller.up);
                 let mut hit_steep_obstacle = false;
+                let mut ground_handle: Option<rp::ColliderHandle> = None;
                 let mut touch = |collision: &CharacterCollision| {
                     let normal = collision.hit.normal1;
+                    if normal.angle_between(controller.up) <= settings.max_slope_climb {
+                        ground_handle = Some(collision.handle);
+                    }
                     if normal.angle_between(controller.up) > settings.max_slope_climb
                         && normal.dot(desired_horiz) < 0.0
                     {
@@ -764,7 +781,7 @@ impl PhysicsState {
                     desired_translation,
                     &mut plain,
                 );
-                if hit_steep_obstacle {
+                let (effective, mut ground_handle) = if hit_steep_obstacle {
                     try_step_up(
                         dt,
                         &controller,
@@ -775,10 +792,43 @@ impl PhysicsState {
                         desired_translation,
                         &plain,
                     )
-                    .unwrap_or(plain)
+                    .map_or((plain, ground_handle), |(stepped, handle)| {
+                        (stepped, Some(handle))
+                    })
                 } else {
-                    plain
+                    (plain, ground_handle)
+                };
+                // When grounded via rapier's `snap_to_ground`, no contact callback
+                // fires for the snapped surface; probe down from the settled pose
+                // to identify the exact collider underfoot.
+                if effective.grounded && ground_handle.is_none() {
+                    let skin = controller_skin(&controller, shape);
+                    let settled = rp::Pose::from_parts(
+                        shape_pos.translation + effective.translation,
+                        shape_pos.rotation,
+                    );
+                    ground_handle = query_pipeline
+                        .cast_shape(
+                            &settled,
+                            -controller.up,
+                            shape,
+                            ShapeCastOptions {
+                                target_distance: 0.0,
+                                stop_at_penetration: false,
+                                max_time_of_impact: (skin + GROUND_PREDICTION + REST_TOLERANCE)
+                                    / settings.max_slope_climb.cos().max(0.1),
+                                compute_impact_geometry_on_penetration: true,
+                            },
+                        )
+                        .map(|(handle, _)| handle);
                 }
+                (effective, ground_handle)
+            };
+
+            let ground = if effective.grounded {
+                ground_handle.and_then(|h| self.entity_by_collider.get(&h).copied())
+            } else {
+                None
             };
 
             (
@@ -786,9 +836,16 @@ impl PhysicsState {
                 CharacterMoveResult {
                     translation: effective.translation,
                     grounded: effective.grounded,
+                    ground,
                 },
             )
         };
+
+        if let Some(ground) = move_result.ground {
+            self.character_ground.insert(entity, ground);
+        } else {
+            self.character_ground.remove(&entity);
+        }
 
         self.world.bodies[body_handle].set_next_kinematic_translation(next_translation);
         for (handle, into) in met {
@@ -922,6 +979,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -944,6 +1002,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(x, 0.0, 0.0)),
         ));
@@ -966,6 +1025,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(x, 0.0, 0.0)),
         ))
@@ -989,6 +1049,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(position),
         ))

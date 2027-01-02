@@ -534,6 +534,7 @@ fn engine_overlapping_with_no_args_reports_sensor_overlaps_for_the_calling_entit
             membership: 1,
             filter: u32::MAX,
             offset: glam::Vec3::ZERO,
+            surface: None,
         },
         engine_core::Transform::from_position(glam::Vec3::ZERO),
     ));
@@ -553,6 +554,7 @@ fn engine_overlapping_with_no_args_reports_sensor_overlaps_for_the_calling_entit
             membership: 1,
             filter: u32::MAX,
             offset: glam::Vec3::ZERO,
+            surface: None,
         },
         engine_core::Transform::from_position(glam::Vec3::new(1.0, 0.0, 0.0)),
     ));
@@ -636,6 +638,7 @@ fn engine_raycast_reports_a_hit_and_always_excludes_the_caller() {
             membership: 1,
             filter: u32::MAX,
             offset: glam::Vec3::ZERO,
+            surface: None,
         },
         engine_core::Transform::from_position(glam::Vec3::ZERO),
     ));

@@ -399,7 +399,7 @@ pub fn float_bodies(
     let mut floating: Vec<_> = world
         .query::<(&Buoyancy, &Collider, &RigidBody)>()
         .iter()
-        .map(|(e, (b, c, r))| (e, b.clone(), *c, r.body_type))
+        .map(|(e, (b, c, r))| (e, b.clone(), c.clone(), r.body_type))
         .collect();
     floating.sort_by_key(|(e, ..)| e.to_bits());
     for (entity, buoyancy, collider, body_type) in floating {

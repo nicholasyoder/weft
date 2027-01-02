@@ -60,6 +60,9 @@ pub struct PhysicsState {
     /// Synced per-body [`CharacterSettings`] (ADR-0094), read by
     /// `move_character` and updated on every `physics_sync` / `physics_step`.
     pub(crate) character_settings: HashMap<hecs::Entity, CharacterSettings>,
+    /// The collider entity each kinematic character last stood on during
+    /// `move_character`.
+    pub(crate) character_ground: HashMap<hecs::Entity, hecs::Entity>,
     /// Living entities taken out of physics by removing their `RigidBody`
     /// or `Collider` (ADR-0124). What's left of the pair, and their
     /// `CharacterSettings`, wait there for the rest to come back; on an
@@ -581,7 +584,7 @@ impl PhysicsState {
                             || built.mesh_scale.is_some_and(|s| s != transform.scale)
                             || matches!(col.shape, ColliderShape::Terrain {})
                         {
-                            let now = Built::of(world, entity, *rb, *col, transform);
+                            let now = Built::of(world, entity, *rb, col.clone(), transform);
                             if *built != now {
                                 changed.push((entity, now));
                             }
@@ -589,7 +592,7 @@ impl PhysicsState {
                     }
                     None => new_entities.push((
                         entity,
-                        Built::of(world, entity, *rb, *col, transform),
+                        Built::of(world, entity, *rb, col.clone(), transform),
                         *transform,
                     )),
                 }
@@ -1275,6 +1278,8 @@ fn evict(state: &mut PhysicsState, entity: hecs::Entity) {
     state.unstepped.remove(&entity);
     state.staged.remove(&entity);
     state.character_settings.remove(&entity);
+    state.character_ground.remove(&entity);
+    state.character_ground.retain(|_, ground| *ground != entity);
 }
 
 /// Fails on the first entity, in id order, that physics would otherwise
@@ -1609,6 +1614,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -1629,6 +1635,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(0.0, height, 0.0)),
         ))
@@ -1652,6 +1659,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(position),
         ))
@@ -1827,6 +1835,7 @@ mod tests {
             membership: 1,
             filter: u32::MAX,
             offset: Vec3::ZERO,
+            surface: None,
         };
         let built = build_collider(&collider, None).build();
         let capsule = built
@@ -2114,6 +2123,7 @@ mod tests {
             membership: 4,
             filter: 8,
             offset: Vec3::ZERO,
+            surface: None,
         };
         let built = build_collider(&collider, None).build();
         assert!(built.is_sensor());
@@ -2142,6 +2152,7 @@ mod tests {
                 membership: 2, // GROUP_2
                 filter: 2,     // only interacts with GROUP_2
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -2159,6 +2170,7 @@ mod tests {
                 membership: 1, // GROUP_1 — not in ground's filter (2)
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(0.0, 3.0, 0.0)),
         ));
@@ -2192,6 +2204,7 @@ mod tests {
                 membership: 2, // GROUP_2
                 filter: 1,     // interacts with GROUP_1
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -2209,6 +2222,7 @@ mod tests {
                 membership: 1, // GROUP_1 — in ground's filter (1)
                 filter: 2,     // GROUP_2 — in ground's membership (2)
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(0.0, 3.0, 0.0)),
         ));
@@ -2332,6 +2346,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(0.0, 100.0, 0.0)),
         ));
@@ -2372,6 +2387,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::ZERO),
         ));
@@ -2413,6 +2429,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(0.0, 100.0, 0.0)),
         ));
@@ -2470,6 +2487,7 @@ mod tests {
                 membership: 1,
                 filter: u32::MAX,
                 offset: Vec3::ZERO,
+                surface: None,
             },
             Transform::from_position(Vec3::new(0.0, 50.0, 0.0)),
         ));

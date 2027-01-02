@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use engine_assets::AssetStore;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{entity_label, AssetsDir, JointPalette, SoundEvent, SoundEventQueue, Transform};
-use engine_physics::ground_at;
+use engine_physics::{ground_at, surface_of, PhysicsState, QueryFilter};
 use glam::{Mat4, Vec3};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -261,12 +261,34 @@ pub fn footsteps_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             let Some(position) = joints_at(args, entity, &figure, &joints)? else {
                 continue;
             };
-            let ground = ground_at(args.world, args.resources, position.x, position.z)?;
-            let surface = ground
-                .filter(|g| (g.height - position.y).abs() < OFF_TERRAIN)
-                .and_then(|g| g.surface)
-                .filter(|s| steps.surfaces.contains_key(s))
-                .unwrap_or_else(|| steps.default.clone());
+            let hit = args.resources.get::<PhysicsState>().and_then(|physics| {
+                let exclude = physics.has_body(entity).then_some(entity);
+                let filter = QueryFilter::new().exclude(exclude.as_slice());
+                physics
+                    .cast_ray_filtered(
+                        position + Vec3::Y * 0.25,
+                        Vec3::NEG_Y,
+                        0.25 + OFF_TERRAIN,
+                        &filter,
+                    )
+                    .ok()
+                    .flatten()
+            });
+            let tagged = match hit {
+                Some(hit) => surface_of(args.world, args.resources, hit.entity, hit.point)?,
+                None => None,
+            };
+            let surface = match tagged.filter(|s| steps.surfaces.contains_key(s)) {
+                Some(s) => s,
+                None => {
+                    let ground = ground_at(args.world, args.resources, position.x, position.z)?;
+                    ground
+                        .filter(|g| (g.height - position.y).abs() < OFF_TERRAIN)
+                        .and_then(|g| g.surface)
+                        .filter(|s| steps.surfaces.contains_key(s))
+                        .unwrap_or_else(|| steps.default.clone())
+                }
+            };
             let clips = &steps.surfaces[&surface];
             // Any but the one just heard.
             let last = steps.last.as_ref().map(|l| l.clip.as_str());
@@ -288,13 +310,12 @@ pub fn footsteps_step(args: &mut SystemArgs) -> Result<(), SystemError> {
             args.resources
                 .get_or_insert_with(SoundEventQueue::default)
                 .0
-                .push(SoundEvent {
-                    entity,
-                    clip: clip.clone(),
-                    volume,
-                    position: Some(position),
-                    speed: pitch,
-                });
+                .push(
+                    SoundEvent::new(entity, clip.clone())
+                        .with_volume(volume)
+                        .at(position)
+                        .with_speed(pitch),
+                );
             steps.last = Some(Footstep {
                 tick: args.tick,
                 event,

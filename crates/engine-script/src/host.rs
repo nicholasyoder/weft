@@ -470,13 +470,7 @@ impl ScriptHost {
                         .borrow_mut()
                         .get_or_insert_with(SoundEventQueue::default)
                         .0
-                        .push(SoundEvent {
-                            entity,
-                            clip,
-                            volume: volume as f32,
-                            position: None,
-                            speed: 1.0,
-                        });
+                        .push(SoundEvent::new(entity, clip).with_volume(volume as f32));
                     Ok(())
                 })?;
             engine_table.set("play_sound", play_sound_fn)?;

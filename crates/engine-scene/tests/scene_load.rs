@@ -142,3 +142,51 @@ fn unknown_system_is_a_structured_error_not_a_panic() {
     };
     assert_eq!(err.code(), "SCENE_UNKNOWN_SYSTEM");
 }
+
+#[test]
+fn audio_table_loads_ambience_and_reverb_and_rejects_bad_ranges() {
+    let dir = std::env::temp_dir().join(format!("weft-scene-audio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ok_path = dir.join("ok.toml");
+    std::fs::write(
+        &ok_path,
+        r#"
+[audio]
+master = 0.8
+music = 0.5
+sfx = 0.9
+ambience = 0.7
+reverb = 0.25
+reverb_room = 0.6
+reverb_damping = 0.4
+"#,
+    )
+    .unwrap();
+    let (sim, _) = engine_scene::load(
+        &ok_path,
+        1,
+        &ComponentRegistry::new(),
+        &SystemRegistry::new(),
+    )
+    .unwrap();
+    let audio = sim.resources.get::<engine_core::AudioSettings>().unwrap();
+    assert_eq!(audio.ambience, 0.7);
+    assert_eq!(audio.reverb, 0.25);
+    assert_eq!(audio.reverb_room, 0.6);
+    assert_eq!(audio.reverb_damping, 0.4);
+    assert_eq!(audio.reverb_settings(), Some((0.25, 0.6, 0.4)));
+
+    let bad_path = dir.join("bad.toml");
+    std::fs::write(&bad_path, "[audio]\nreverb_room = 1.5\n").unwrap();
+    let err = match engine_scene::load(
+        &bad_path,
+        1,
+        &ComponentRegistry::new(),
+        &SystemRegistry::new(),
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("expected parse error for reverb_room > 0.98"),
+    };
+    assert_eq!(err.code(), "SCENE_PARSE_ERROR");
+    let _ = std::fs::remove_dir_all(&dir);
+}

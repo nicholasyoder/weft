@@ -1,30 +1,148 @@
+use engine_core::{AudioGroup, MUFFLED_CUTOFFS};
 use serde::{Deserialize, Serialize};
+
+pub const MIN_SPEED: f32 = 0.05;
+pub const MAX_SPEED: f32 = 8.0;
 
 fn default_true() -> bool {
     true
 }
 
-fn default_volume() -> f32 {
+fn default_one() -> f32 {
     1.0
 }
 
-/// Scene-authored, steady-state looping audio — typically background
-/// music. Started by `audio_step` (tracked internally, keyed by entity)
-/// and followed every tick (ADR-0080): `playing = false`, removing it or
-/// despawning stops it, and setting `playing` back starts it from the
-/// beginning; a new `clip` (or an `AudioSpatial` added or removed) starts
-/// the new sound; `volume` and `looping` change the playing voice. One-shot SFX use
-/// `engine.play_sound` instead (see ADR-0016) — this component is
-/// deliberately not used for one-shots.
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Scene-authored, steady-state looping audio — background music, ambient
+/// beds, or looping machinery/drones. Started by `audio_step` (tracked
+/// internally, keyed by entity) and followed every tick (ADR-0080):
+/// `playing = false`, removing it or despawning stops it, and setting
+/// `playing` back starts it from `start_position`; a new `clip` (or adding/
+/// removing `AudioSpatial`, or changing `group`) restarts the voice;
+/// `volume`, `speed`, `low_pass`, and `looping` update the playing voice
+/// smoothly in place. One-shot SFX use `SoundEventQueue` / `engine.play_sound`
+/// instead (see ADR-0016).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "AudioSourceFields")]
 pub struct AudioSource {
     pub clip: String,
     #[serde(default = "default_true")]
     pub playing: bool,
     #[serde(default = "default_true")]
     pub looping: bool,
-    #[serde(default = "default_volume")]
+    #[serde(default = "default_one")]
     pub volume: f32,
+    /// Playback speed / pitch multiplier: `1.0` as recorded, `2.0` an octave
+    /// up. Live-editable every tick with smooth ramping.
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub speed: f32,
+    /// Optional per-source low-pass cutoff in Hz (`20..=20_000`), `None` for
+    /// unfiltered playback. Live-editable every tick (e.g. occlusion behind
+    /// walls or outdoor wind muffled indoors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_pass: Option<f32>,
+    /// Start offset in seconds when playback begins (wraps modulo clip length
+    /// for looping clips), preventing identical loops started together from
+    /// phase-locking.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub start_position: f32,
+    /// Mixer bus (`music` by default; `ambience` or `sfx` for ambient beds
+    /// and looping sound effects).
+    #[serde(default, skip_serializing_if = "AudioGroup::is_music")]
+    pub group: AudioGroup,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioSourceFields {
+    clip: String,
+    #[serde(default = "default_true")]
+    playing: bool,
+    #[serde(default = "default_true")]
+    looping: bool,
+    #[serde(default = "default_one")]
+    volume: f32,
+    #[serde(default = "default_one")]
+    speed: f32,
+    #[serde(default)]
+    low_pass: Option<f32>,
+    #[serde(default)]
+    start_position: f32,
+    #[serde(default)]
+    group: AudioGroup,
+}
+
+impl TryFrom<AudioSourceFields> for AudioSource {
+    type Error = String;
+
+    fn try_from(f: AudioSourceFields) -> Result<Self, String> {
+        let source = Self {
+            clip: f.clip,
+            playing: f.playing,
+            looping: f.looping,
+            volume: f.volume,
+            speed: f.speed,
+            low_pass: f.low_pass,
+            start_position: f.start_position,
+            group: f.group,
+        };
+        source.validate()?;
+        Ok(source)
+    }
+}
+
+impl AudioSource {
+    /// A looping, playing `AudioSource` at full volume and recorded speed.
+    pub fn new(clip: impl Into<String>) -> Self {
+        Self {
+            clip: clip.into(),
+            playing: true,
+            looping: true,
+            volume: 1.0,
+            speed: 1.0,
+            low_pass: None,
+            start_position: 0.0,
+            group: AudioGroup::Music,
+        }
+    }
+
+    /// Validates numeric fields for scene deserialization.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.volume.is_finite() && self.volume >= 0.0) {
+            return Err(format!(
+                "AudioSource volume must be finite and non-negative (got {})",
+                self.volume
+            ));
+        }
+        if !(self.speed.is_finite() && (MIN_SPEED..=MAX_SPEED).contains(&self.speed)) {
+            return Err(format!(
+                "AudioSource speed must be from {MIN_SPEED} to {MAX_SPEED} (got {})",
+                self.speed
+            ));
+        }
+        if let Some(hz) = self.low_pass {
+            let [lo, hi] = MUFFLED_CUTOFFS;
+            if !(hz.is_finite() && (lo..=hi).contains(&hz)) {
+                return Err(format!(
+                    "AudioSource low_pass must be from {lo} to {hi} Hz (got {hz})"
+                ));
+            }
+        }
+        if !(self.start_position.is_finite() && self.start_position >= 0.0) {
+            return Err(format!(
+                "AudioSource start_position must be finite and non-negative seconds (got {})",
+                self.start_position
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Which clips fired via `engine.play_sound` on this entity *this tick*

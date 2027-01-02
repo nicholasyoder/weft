@@ -293,13 +293,11 @@ pub fn birdsong_system(args: &mut SystemArgs) -> Result<(), SystemError> {
             position: position.to_array(),
             heard: hear(&listener, position, spatial),
         });
-        events.push(SoundEvent {
-            entity: *entity,
-            clip: call.clip,
-            volume: call.volume * quieter,
-            position: Some(position),
-            speed: 1.0,
-        });
+        events.push(
+            SoundEvent::new(*entity, call.clip)
+                .with_volume(call.volume * quieter)
+                .at(position),
+        );
     }
 
     args.resources
