@@ -7,7 +7,7 @@ use engine_assets::{animation, skeleton, AssetError, AssetStore};
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
 use engine_core::{AssetsDir, JointPalette, Resources, Transform};
-use engine_physics::PhysicsState;
+use engine_physics::{BodyType, Collider, PhysicsState, RigidBody};
 use glam::Vec3;
 
 use crate::attachment::{self, AttachedTo};
@@ -633,6 +633,35 @@ fn sample_all(
                 was.unwrap_or_default().rotation,
             );
             set(world, *held, placed);
+            // If this attached entity carries a physics hitbox, verify it is a
+            // query-only kinematic collider (`filter == 0`) and immediately
+            // refresh its Rapier pose so raycasts see the posed joint on this
+            // same tick (ADR-0098 revisit).
+            let rb = world.get::<&RigidBody>(*held).ok().map(|b| *b);
+            let col = world.get::<&Collider>(*held).ok().map(|c| c.filter);
+            if rb.is_some() || col.is_some() {
+                let valid = rb.is_some_and(|b| b.body_type == BodyType::KinematicPositionBased)
+                    && col == Some(0);
+                if !valid {
+                    let label = entity_label(world, *held);
+                    return Err(SystemError::new(
+                        "ANIMATION_ATTACHED_BODY_INVALID",
+                        format!(
+                            "entity {label}'s AttachedTo carries a physics body that is not a \
+                             query-only kinematic hitbox (requires body_type = \
+                             \"kinematic_position_based\" and Collider filter = 0)"
+                        ),
+                    )
+                    .with_entity(label));
+                }
+                if let Some(physics) = resources.get_mut::<PhysicsState>() {
+                    if physics.has_body(*held) {
+                        physics
+                            .sync_attached_hitbox(*held, placed.position, placed.rotation)
+                            .map_err(|e| SystemError::from(e.named(world, *held)))?;
+                    }
+                }
+            }
         }
 
         let matrices = sampling::with_inverse_binds(&skeleton, model_matrices);

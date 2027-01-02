@@ -88,7 +88,7 @@ pub(crate) fn build(
     // A component with one it can't be combined with (ADR-0078), after
     // what's missing, by name.
     if let Some((component, conflicts)) =
-        components.first_conflict(|name| names.iter().any(|n| n == name))
+        components.first_conflict_in(|name| names.iter().any(|n| n == name), &builder)
     {
         return Err(SceneError::ComponentConflict {
             path: path_str.to_string(),

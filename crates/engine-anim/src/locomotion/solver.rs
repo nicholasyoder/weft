@@ -268,7 +268,7 @@ fn probe_ground(
     x: f32,
     z: f32,
     loco: &LeggedLocomotion,
-    exclude: Option<hecs::Entity>,
+    exclude: &[hecs::Entity],
 ) -> Result<Option<GroundSample>, SystemError> {
     let Some(physics) = physics else {
         return Ok(Some(GroundSample {
@@ -286,10 +286,9 @@ fn probe_ground(
     let max_dist = probe_up_w + max_drop_w + 0.35 * scale_y;
     let min_normal_y = loco.grounding.max_walkable_slope.cos().max(0.1);
 
-    let exclude_slice = exclude.as_slice();
     let filter = QueryFilter::new()
         .mask(loco.ground_mask)
-        .exclude(exclude_slice);
+        .exclude(exclude);
 
     let start = Vec3::new(x, origin_y + probe_up_w, z);
     let hit = physics
@@ -690,10 +689,22 @@ fn solve_locomotion_core(
 
     let n_legs = loco.legs.len();
     let (gaits, hysteresis, blend_time) = loco.gaits.resolve(n_legs);
-    let exclude = match resources.get::<PhysicsState>() {
-        Some(physics) => resolve_exclude_body(world, physics, entity, loco.body.as_deref())?,
-        None => None,
-    };
+    // Excludes self (or `loco.body`) plus any `AttachedTo` hitboxes hanging
+    // off this entity so ground probes never stand on the robot's own limb
+    // weak points even with default `ground_mask = u32::MAX`.
+    let mut exclude_list: Vec<hecs::Entity> = Vec::new();
+    if let Some(physics) = resources.get::<PhysicsState>() {
+        if let Some(ex) = resolve_exclude_body(world, physics, entity, loco.body.as_deref())? {
+            exclude_list.push(ex);
+        }
+        let self_label = entity_label(world, entity);
+        for (e, att) in world.query::<&crate::AttachedTo>().iter() {
+            if att.animator == self_label && physics.has_body(e) {
+                exclude_list.push(e);
+            }
+        }
+    }
+    let exclude = exclude_list.as_slice();
 
     // 1. Initialize runtime state cleanly on tick 0 (or after leg-count change).
     let needs_init = !loco.runtime.initialized || loco.runtime.legs.len() != n_legs;

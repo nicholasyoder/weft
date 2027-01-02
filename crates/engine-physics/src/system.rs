@@ -466,6 +466,53 @@ impl PhysicsState {
         Ok(())
     }
 
+    /// Immediately places a kinematic, query-only (`filter == 0`) collider
+    /// entity at `(position, rotation)` and refreshes its query pipeline index
+    /// so raycasts and shape casts see the exact posed joint on the same tick
+    /// (ADR-0098 revisit for `AttachedTo` hitboxes).
+    pub fn sync_attached_hitbox(
+        &mut self,
+        entity: hecs::Entity,
+        position: glam::Vec3,
+        rotation: glam::Quat,
+    ) -> Result<(), PhysicsError> {
+        let (handle, collider_handle) = self.body(entity)?;
+        if !position.is_finite() || !rotation.is_finite() || rotation.length_squared() < 1e-12 {
+            return Err(PhysicsError::InvalidQuery {
+                reason: format!("attached hitbox pose must be finite (pos={position}, rot={rotation})"),
+            });
+        }
+        let body = &self.world.bodies[handle];
+        if !body.is_kinematic() {
+            return Err(PhysicsError::BodyNotKinematic {
+                entity: format!("{entity:?}"),
+                body_type: body_type_name(body).to_string(),
+                action: "an AttachedTo hitbox must be kinematic_position_based".to_string(),
+            });
+        }
+        let filter_bits = self.world.colliders[collider_handle]
+            .collision_groups()
+            .filter
+            .bits();
+        if filter_bits != 0 {
+            return Err(PhysicsError::InvalidCollider {
+                entity: format!("{entity:?}"),
+                reason: format!(
+                    "an AttachedTo hitbox collider must have filter = 0 (query-only), got {filter_bits}"
+                ),
+            });
+        }
+        let pose = rp::Pose::from_parts(position, rotation.normalize());
+        let body = &mut self.world.bodies[handle];
+        body.set_position(pose, true);
+        self.staged.remove(&entity);
+        self.world
+            .bodies
+            .propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
+        self.index_for_queries(collider_handle);
+        Ok(())
+    }
+
     /// `entity`'s body and `Transform` at `to`'s place, at rest.
     fn put(&mut self, world: &hecs::World, entity: hecs::Entity, to: Transform) {
         let (handle, collider) = (self.bodies[&entity], self.colliders[&entity]);

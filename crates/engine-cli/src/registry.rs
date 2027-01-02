@@ -22,7 +22,8 @@ use engine_core::{
 };
 use engine_fluids::{combustion_step, fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
-    physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, InitialVelocity, RigidBody,
+    physics_step, physics_sync, BodyType, Buoyancy, CharacterSettings, Collider, InitialVelocity,
+    RigidBody,
 };
 use engine_render::{
     beams_step, particles_step, Beam, Camera, EmitterTrack, Light, LightProbe, Material, MeshRef,
@@ -503,15 +504,15 @@ pub fn components() -> ComponentRegistry {
         ],
     );
     // An attached entity is placed on its joint every tick (ADR-0098), after
-    // physics and the sampling it follows: a body, a controller's camera
-    // or a pose of its own would each place it too.
+    // physics and the sampling it follows. Query-only kinematic hitboxes
+    // (`KinematicPositionBased` + `Collider { filter = 0 }`) are permitted so
+    // limb/head weak points track animated bones on the same tick; any other
+    // RigidBody/Collider conflicts.
     registry.exclude(
         "AttachedTo",
         &[
             "Animator",
             "PosedBy",
-            "RigidBody",
-            "Collider",
             "CharacterSettings",
             "FirstPersonCamera",
             "ThirdPersonCamera",
@@ -519,6 +520,13 @@ pub fn components() -> ComponentRegistry {
             "Grounded",
         ],
     );
+    registry.exclude_when("AttachedTo", &["RigidBody", "Collider"], |b| {
+        let is_kinematic = b
+            .get::<&RigidBody>()
+            .is_some_and(|rb| rb.body_type == BodyType::KinematicPositionBased);
+        let is_query_only = b.get::<&Collider>().is_some_and(|c| c.filter == 0);
+        !(is_kinematic && is_query_only)
+    });
     // A child is placed on its parent after every system (ADR-0125): what
     // places an entity too would be undone. A body has to be kinematic (or
     // fixed, on what stays), which physics checks.

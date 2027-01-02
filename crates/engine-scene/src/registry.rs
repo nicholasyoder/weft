@@ -7,6 +7,10 @@ use engine_core::scheduler::System;
 pub type ComponentLoader =
     fn(serde_json::Value, &mut hecs::EntityBuilder) -> Result<(), serde_json::Error>;
 
+/// Predicate evaluated on a built entity to decide whether a conditional
+/// component conflict applies (returns `true` if the combination is forbidden).
+pub type ConflictPredicate = fn(&hecs::EntityBuilder) -> bool;
+
 #[derive(Default, Clone)]
 pub struct ComponentRegistry {
     entries: Vec<(&'static str, ComponentLoader, ComponentDumper)>,
@@ -14,8 +18,8 @@ pub struct ComponentRegistry {
     /// (ADR-0064), in declaration order.
     requires: Vec<(&'static str, &'static [&'static str])>,
     /// Component -> the components an entity with it must not also have
-    /// (ADR-0078), in declaration order.
-    excludes: Vec<(&'static str, &'static [&'static str])>,
+    /// (ADR-0078), in declaration order, with an optional conditional predicate.
+    excludes: Vec<(&'static str, &'static [&'static str], Option<ConflictPredicate>)>,
     /// Components a script's write replaces whole instead of merging over
     /// (ADR-0080): their dump isn't what their loader reads.
     written_whole: Vec<&'static str>,
@@ -90,7 +94,19 @@ impl ComponentRegistry {
         component: &'static str,
         others: &'static [&'static str],
     ) -> &mut Self {
-        self.excludes.push((component, others));
+        self.excludes.push((component, others, None));
+        self
+    }
+
+    /// Like [`Self::exclude`], but the conflict applies only when `predicate`
+    /// returns `true` for the loaded entity.
+    pub fn exclude_when(
+        &mut self,
+        component: &'static str,
+        others: &'static [&'static str],
+        predicate: ConflictPredicate,
+    ) -> &mut Self {
+        self.excludes.push((component, others, Some(predicate)));
         self
     }
 
@@ -101,14 +117,39 @@ impl ComponentRegistry {
         &self,
         has: impl Fn(&str) -> bool,
     ) -> Option<(&'static str, Vec<&'static str>)> {
+        self.first_conflict_with(has, None)
+    }
+
+    /// Like [`Self::first_conflict`], also evaluating conditional predicates
+    /// registered via [`Self::exclude_when`] against `builder`.
+    pub fn first_conflict_in(
+        &self,
+        has: impl Fn(&str) -> bool,
+        builder: &hecs::EntityBuilder,
+    ) -> Option<(&'static str, Vec<&'static str>)> {
+        self.first_conflict_with(has, Some(builder))
+    }
+
+    fn first_conflict_with(
+        &self,
+        has: impl Fn(&str) -> bool,
+        builder: Option<&hecs::EntityBuilder>,
+    ) -> Option<(&'static str, Vec<&'static str>)> {
         let mut seen: Vec<&'static str> = Vec::new();
-        for &(component, _) in &self.excludes {
+        for &(component, _, _) in &self.excludes {
             if seen.contains(&component) || !has(component) {
                 continue;
             }
             seen.push(component);
             let mut found: Vec<&'static str> = Vec::new();
-            for &(_, others) in self.excludes.iter().filter(|(c, _)| *c == component) {
+            for &(_, others, pred) in self.excludes.iter().filter(|(c, _, _)| *c == component) {
+                if let Some(p) = pred {
+                    if let Some(b) = builder {
+                        if !p(b) {
+                            continue;
+                        }
+                    }
+                }
                 for &other in others {
                     if has(other) && !found.contains(&other) {
                         found.push(other);

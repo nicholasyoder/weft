@@ -552,3 +552,80 @@ fn articulated_child_of_backend_drives_biped_without_animator_or_assets() {
     }
     assert!(steps >= 2, "expected articulated biped to take alternating steps, got {steps}");
 }
+
+#[test]
+fn attached_query_only_kinematic_hitbox_tracks_moving_limb_for_same_tick_raycast() {
+    let dir = scratch_dir("attached_hitbox");
+    let store = AssetStore::new(&dir);
+    let skeleton = spot_quadruped_skeleton();
+    let skel_hash = store
+        .put(&engine_assets::skeleton::encode(&skeleton).unwrap())
+        .unwrap();
+
+    let mut sim = Sim::new(11, 1.0 / 60.0);
+    sim.resources.insert(AssetsDir(dir.clone()));
+    sim.scheduler_mut().add_tick_start("physics", engine_physics::physics_sync);
+    sim.scheduler_mut().add_system("physics", physics_step);
+    sim.scheduler_mut().add_system("animation", animation_step);
+    add_flat_ground(&mut sim, None);
+
+    let bot = sim.world.spawn((
+        SceneName("scout".into()),
+        Transform::default(),
+        Animator::rest_pose(skel_hash),
+        spot_quadruped_locomotion(),
+    ));
+
+    // Weak-point hitbox attached to front-left knee (`lower_fl`), kinematic + filter = 0.
+    let mut weak_col = Collider::new(ColliderShape::Sphere { radius: 0.10 });
+    weak_col.membership = 8;
+    weak_col.filter = 0;
+    let hitbox = sim.world.spawn((
+        SceneName("scout/weak_fl".into()),
+        Transform::default(),
+        RigidBody {
+            body_type: BodyType::KinematicPositionBased,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        },
+        weak_col,
+        engine_anim::AttachedTo {
+            animator: "scout".into(),
+            joint: "lower_fl".into(),
+            offset: Transform::default(),
+        },
+    ));
+
+    // Walk forward 2 metres over 60 ticks.
+    for _ in 0..60 {
+        sim.world.get::<&mut Transform>(bot).unwrap().position.z -= 2.0 * sim.dt;
+        sim.step().unwrap();
+    }
+
+    // Raycast directly at the knee joint's world position on the SAME tick:
+    // the attached hitbox collider must be hit at that exact position!
+    let t = *sim.world.get::<&Transform>(bot).unwrap();
+    let palette = JointPalette::clone(&sim.world.get::<&JointPalette>(bot).unwrap());
+    let knee_world = joint_world(&skeleton, t, &palette, "lower_fl");
+
+    let physics = sim.resources.get::<engine_physics::PhysicsState>().unwrap();
+    let filter = engine_physics::QueryFilter::new().mask(8);
+    let hit = physics
+        .cast_ray_filtered(
+            knee_world + Vec3::new(-1.5, 0.0, 0.0),
+            Vec3::X,
+            3.0,
+            &filter,
+        )
+        .unwrap()
+        .expect("raycast must hit query-only kinematic AttachedTo hitbox on the same tick");
+    assert_eq!(hit.entity, hitbox);
+    assert!(
+        (hit.point.y - knee_world.y).abs() < 0.12 && (hit.point.z - knee_world.z).abs() < 0.12,
+        "hitbox drifted from knee: hit={:?} vs knee={:?}",
+        hit.point,
+        knee_world
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
