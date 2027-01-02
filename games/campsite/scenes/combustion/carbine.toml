@@ -1,0 +1,104 @@
+# Combustion (ADR-0130) in the hand: a carbine that's a view model, firing
+# full auto at a wall. Its flash is a `Combustion` where its muzzle is seen
+# (`Camera::view_model_point`), drawn over the gun and hidden by it, and
+# auto.lua fires it again and again into the smoke that's already there.
+
+[environment]
+sky_color = [0.30, 0.38, 0.52]
+ground_color = [0.12, 0.11, 0.10]
+intensity = 1.0
+
+[environment.ambient_occlusion]
+strength = 1.0
+
+[[system]]
+name = "physics"
+[[system]]
+name = "combustion"
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.5, -0.7, -0.35], color = [1.0, 0.94, 0.85], intensity = 2.0, casts_shadow = true }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.0, 1.6, 0.0] }
+components.Camera = { target = [0.0, 1.6, -1.0], fov_y_degrees = 75.0, view_model_fov_y_degrees = 55.0, far = 100.0, bloom = 0.06, tonemap = "aces", exposure = 0.0 }
+
+[[entity]]
+name = "floor"
+components.Transform = { position = [0.0, -0.1, 0.0], scale = [20.0, 0.2, 20.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.20, 0.19, 0.18], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [10.0, 0.1, 10.0] } }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [-1.5, 1.5, -4.0], scale = [5.0, 3.0, 0.3] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.33, 0.30, 0.27], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [2.5, 1.5, 0.15] } }
+
+[[entity]]
+name = "corner"
+components.Transform = { position = [0.75, 1.5, -1.9], scale = [0.3, 3.0, 1.6] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.30, 0.20, 0.15], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.15, 1.5, 0.8] } }
+
+# In the camera's space: its muzzle is at [0.12, -0.11, -0.75].
+[prefab.carbine.components]
+MeshRef = { mesh = "cube" }
+Material = { color = [0.045, 0.045, 0.05], roughness = 0.45, metallic = 0.5 }
+ViewModel = {}
+[[prefab.carbine.part]]
+name = "barrel"
+components.Transform = { position = [0.0, 0.0, 0.12], scale = [0.016, 0.016, 0.24] }
+[[prefab.carbine.part]]
+name = "hider"
+components.Transform = { position = [0.0, 0.0, 0.022], scale = [0.023, 0.023, 0.044] }
+[[prefab.carbine.part]]
+name = "handguard"
+components.Transform = { position = [0.0, 0.0, 0.31], scale = [0.045, 0.05, 0.22] }
+[[prefab.carbine.part]]
+name = "sight"
+components.Transform = { position = [0.0, 0.045, 0.21], scale = [0.008, 0.05, 0.012] }
+[[prefab.carbine.part]]
+name = "receiver"
+components.Transform = { position = [0.0, -0.015, 0.50], scale = [0.045, 0.085, 0.20] }
+
+[[entity]]
+name = "gun"
+prefab = "carbine"
+components.Transform = { position = [0.12, -0.11, -0.75] }
+
+[[entity]]
+name = "flash"
+components.Transform = { position = [0.1769, 1.4379, -0.75] }
+components.Script = { path = "games/campsite/scenes/combustion/auto.lua", function = "on_tick" }
+[entity.components.Combustion]
+over_view_models = true
+ahead = 0.306
+anchor = [0.5, 0.5, 0.5]
+brightness = 8.0
+cells = 64
+detail = 0.5
+floor = false
+fuel = "propellant"
+iterations = 12
+light = { at = [0.0, 0.0, -0.135], gain = 10.0, range = 9.0 }
+linger = 1.2
+size = [0.9, 0.9, 0.9]
+sources = [
+  { duration = 0.014, fuel = 0.9, radius = 0.012, temperature = 2500.0, to = [0.0, 0.0, -0.018], uneven = 0.5, velocity = [0.0, 0.0, -62.0] },
+  { at = [0.012, 0.0012, 0.014], duration = 0.014, fuel = 0.9, radius = 0.0096, temperature = 2500.0, to = [0.024, 0.0024, 0.008], uneven = 0.5, velocity = [19.0, 1.9, -9.5] },
+  { at = [-0.012, 0.0012, 0.014], duration = 0.014, fuel = 0.9, radius = 0.0096, temperature = 2500.0, to = [-0.024, 0.0024, 0.008], uneven = 0.5, velocity = [-19.0, 1.9, -9.5] },
+  { at = [0.0, 0.012, 0.014], duration = 0.014, fuel = 0.9, radius = 0.0096, temperature = 2500.0, to = [0.0, 0.024, 0.008], uneven = 0.5, velocity = [0.0, 19.0, -9.5] },
+  { duration = 0.5, fuel = 0.0, radius = 0.012, smoke = 0.95, temperature = 900.0, uneven = 0.3, velocity = [0.0, 0.1, -0.3] },
+]
+substeps = 6
+triggered = true

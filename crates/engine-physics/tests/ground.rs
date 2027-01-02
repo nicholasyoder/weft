@@ -239,3 +239,49 @@ fn a_terrain_that_cant_be_read_fails_naming_it() {
     let error = ground_at(&rig.world, &mut Resources::default(), 0.0, 0.0).unwrap_err();
     assert_eq!(error.code(), "PHYSICS_NO_ASSET_STORE");
 }
+
+/// What fire goes round (ADR-0130) of a terrain: its triangles in the box
+/// asked about, where they are in the world.
+#[test]
+fn a_terrains_triangles_near_a_fire_are_on_it() {
+    let mut rig = Rig::new();
+    let turn = Quat::from_rotation_y(0.5);
+    let middle = Vec3::new(3.0, 1.0, -2.0);
+    let body = json!({ "body_type": "fixed" });
+    let collider = json!({ "shape": { "kind": "terrain" } });
+    rig.world.spawn((
+        Transform {
+            position: middle,
+            rotation: turn,
+            ..Transform::default()
+        },
+        rig.terrain(),
+        serde_json::from_value::<engine_physics::RigidBody>(body).unwrap(),
+        serde_json::from_value::<engine_physics::Collider>(collider).unwrap(),
+    ));
+    let mut rng = engine_core::rng::seeded(1);
+    engine_physics::physics_sync(&mut engine_core::scheduler::SystemArgs {
+        world: &mut rig.world,
+        rng: &mut rng,
+        resources: &mut rig.resources,
+        dt: 1.0 / 60.0,
+        tick: 0,
+    })
+    .unwrap();
+    let physics = rig.resources.get::<engine_physics::PhysicsState>().unwrap();
+    let (low, high) = (middle - 2.0, middle + 5.0);
+    let found = physics.fixed_solids(low, high);
+    assert!(!found.is_empty() && found.len() < 32, "{}", found.len());
+    for solid in found {
+        let engine_core::FireSolid::Triangle(corners) = solid else {
+            panic!("{solid:?}");
+        };
+        for p in corners {
+            let q = turn.inverse() * (p - middle);
+            assert!((q.y - (q.x + 20.0) / 10.0).abs() < 1e-3, "{p} {q}");
+        }
+    }
+    assert!(physics
+        .fixed_solids(Vec3::splat(80.0), Vec3::splat(90.0))
+        .is_empty());
+}

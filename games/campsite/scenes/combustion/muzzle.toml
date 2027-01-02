@@ -13,6 +13,9 @@ intensity = 3.0
 strength = 1.0
 radius = 0.1
 
+[[system]]
+name = "combustion"
+
 [[entity]]
 name = "sun"
 components.Transform = {}

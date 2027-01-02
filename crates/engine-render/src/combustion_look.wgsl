@@ -14,7 +14,7 @@ struct FireLook {
     // What a metre of glowing soot and of smoke hides, how white the smoke
     // is, and how bright it all glows.
     hides: vec4<f32>,
-    // Ignition (1,000 K), premixed, blue, _.
+    // Ignition (1,000 K), premixed, blue; drawn, whether its box has a floor.
     burns: vec4<f32>,
 };
 

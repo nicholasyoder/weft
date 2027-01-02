@@ -45,12 +45,24 @@ struct Sim {
     low: vec4<f32>,
     // Toward the sun; w 0 without one.
     sun: vec4<f32>,
-    // Which light is its own, how many sparks, whether it stays put.
+    // Which light is its own, how many sparks, whether it stays put, and
+    // `WALLS`, `FRESH` and `SETS_OFF`.
     own: vec4<i32>,
-    // Sparks' speed and life.
+    // Sparks' speed and life; what share of its gas a step leaves.
     sparks: vec4<f32>,
     sources: array<Source, MAX_SOURCES>,
 };
+
+// Something in the box is solid.
+const WALLS: i32 = 1;
+// What the box holds is another fire's: this one starts from nothing.
+const FRESH: i32 = 2;
+// A burst of sparks begins.
+const SETS_OFF: i32 = 4;
+
+fn has(what: i32) -> bool {
+    return (sim.own.w & what) != 0;
+}
 
 struct Spark {
     // Metres from the box's low corner, and 1,000 K.
@@ -63,6 +75,9 @@ struct Spark {
 @group(0) @binding(1) var clamped: sampler;
 @group(0) @binding(2) var wrapped: sampler;
 @group(0) @binding(3) var noise: texture_3d<f32>;
+// x: 1 in a solid cell. y: which of its neighbours are, in 255ths: bit 0 to
+// 5 for -x, +x, -y, +y, -z, +z (gpu/fire_solids.rs).
+@group(0) @binding(4) var solid: texture_3d<f32>;
 
 @group(0) @binding(10) var vel_a: texture_3d<f32>;
 @group(0) @binding(11) var vel_b: texture_3d<f32>;
@@ -123,6 +138,44 @@ fn inside(p: vec3<f32>) -> f32 {
     return select(0.0, 1.0, all(p >= low) && all(p <= n));
 }
 
+// Its neighbours that are solid, and bit 6 for the cell itself.
+fn walls_at(c: vec3<i32>) -> i32 {
+    if (!has(WALLS)) {
+        return 0;
+    }
+    let s = textureLoad(solid, clamp(c, vec3<i32>(0), sim.n.xyz - 1), 0).xy;
+    return i32(s.y * 255.0 + 0.5) + select(0, 64, s.x > 0.5);
+}
+
+fn is_solid(c: vec3<i32>) -> bool {
+    if (any(c < vec3<i32>(0)) || any(c >= sim.n.xyz)) {
+        return false;
+    }
+    return textureLoad(solid, c, 0).x > 0.5;
+}
+
+// How much of what's looked up at `p` comes from cells that hold gas.
+fn open_at(p: vec3<f32>) -> f32 {
+    return 1.0 - textureSampleLevel(solid, clamped, p / size(), 0.0).x;
+}
+
+// No flow goes through a side of something solid.
+fn hold(v: vec3<f32>, walls: i32) -> vec3<f32> {
+    let shut = vec3<bool>((walls & 65) != 0, (walls & 68) != 0, (walls & 80) != 0);
+    return select(v, vec3<f32>(0.0), shut);
+}
+
+// `way` from `p`, in cells, as far as the last place before anything solid.
+fn until_solid(p: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
+    let count = clamp(ceil(length(way) * 1.5), 1.0, 60.0);
+    for (var i = 1.0; i <= count; i += 1.0) {
+        if (is_solid(vec3<i32>(floor(p + way * (i / count))))) {
+            return way * ((i - 1.0) / count);
+        }
+    }
+    return way;
+}
+
 const FACES = array<vec3<f32>, 3>(
     vec3<f32>(0.5, 0.0, 0.0), vec3<f32>(0.0, 0.5, 0.0), vec3<f32>(0.0, 0.0, 0.5),
 );
@@ -135,6 +188,11 @@ fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(c >= sim.n.xyz)) {
         return;
     }
+    if (has(FRESH)) {
+        textureStore(vel_t_out, c, vec4<f32>(0.0));
+        textureStore(gas_t_out, c, vec4<f32>(0.0));
+        return;
+    }
     let n = size();
     let p = vec3<f32>(c + sim.shift.xyz) + 0.5;
     var v = vec3<f32>(0.0);
@@ -145,8 +203,17 @@ fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
         let at = from_ - came(from_);
         v[a] = mix(sim.wind[a], flow(at)[a], inside(at));
     }
-    let from_ = p - came(p);
-    let gas = textureSampleLevel(gas_a, clamped, from_ / n, 0.0) * inside(from_);
+    var way = came(p);
+    var open = 1.0;
+    if (has(WALLS)) {
+        let here = vec3<f32>(c) + 0.5;
+        way = -until_solid(here, -way);
+        open = select(open_at(here - way), 0.0, is_solid(c));
+    }
+    let from_ = p - way;
+    // What's solid holds no gas, and thins none beside it.
+    let gas = textureSampleLevel(gas_a, clamped, from_ / n, 0.0)
+        * (inside(from_) * select(0.0, 1.0 / max(open, 0.1), open > 0.02));
     textureStore(vel_t_out, c, vec4<f32>(v, 0.0));
     textureStore(gas_t_out, c, gas);
 }
@@ -165,6 +232,11 @@ fn load_gas(c: vec3<i32>) -> vec4<f32> {
 fn correct(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = vec3<i32>(id);
     if (any(c >= sim.n.xyz)) {
+        return;
+    }
+    if (has(FRESH)) {
+        textureStore(vel_b_out, c, vec4<f32>(0.0));
+        textureStore(gas_b_out, c, vec4<f32>(0.0));
         return;
     }
     let n = size();
@@ -194,7 +266,10 @@ fn correct(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let way = came(p);
     var gas = textureLoad(gas_t, c, 0);
-    if (inside(p - way) > 0.5) {
+    // Beside something solid there's less to go by, and it's left as it is.
+    let clear = !has(WALLS) || (open_at(here - way) > 0.999 && open_at(here + way) > 0.999
+        && dot(until_solid(here, -way) + way, way) < 1e-6);
+    if (inside(p - way) > 0.5 && clear) {
         let back = textureSampleLevel(gas_t, clamped, (here + way) / n, 0.0);
         let fixed = gas + sharp * (load_gas(old) - back);
         let corner = vec3<i32>(floor(p - way - 0.5));
@@ -257,6 +332,25 @@ fn source_at(s: Source, p: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(wide - edge, wide + edge, length(off));
 }
 
+// Whether nothing solid is between a place in a source and one it reaches.
+// What holds the source itself doesn't count.
+fn reaches(s: Source, p: vec3<f32>) -> bool {
+    let along = s.to.xyz - s.from_.xyz;
+    let t = clamp(dot(p - s.from_.xyz, along) / max(dot(along, along), 1e-9), 0.0, 1.0);
+    let from_ = (s.from_.xyz + along * t) / sim.step.x;
+    let way = p / sim.step.x - from_;
+    let count = clamp(ceil(length(way) * 1.5), 1.0, 90.0);
+    var out = false;
+    for (var i = 0.0; i < count; i += 1.0) {
+        let shut = is_solid(vec3<i32>(floor(from_ + way * (i / count))));
+        if (shut && out) {
+            return false;
+        }
+        out = out || !shut;
+    }
+    return true;
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn burn(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = vec3<i32>(id);
@@ -265,6 +359,12 @@ fn burn(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let dx = sim.step.x;
     let dt = sim.step.y;
+    let walls = walls_at(c);
+    if ((walls & 64) != 0) {
+        textureStore(vel_t_out, c, vec4<f32>(0.0));
+        textureStore(gas_a_out, c, vec4<f32>(0.0));
+        return;
+    }
     var v = vel_at(c);
     var gas = gas_at(c);
 
@@ -273,8 +373,10 @@ fn burn(@builtin(global_invocation_id) id: vec3<u32>) {
     let thick = 1.5e-5 * pow((gas.x + AIR) / AIR, 1.7);
     let spread = min(thick * dt / (dx * dx), 0.15);
     if (spread > 1e-4) {
-        let around = gas_at(c + X) + gas_at(c - X) + gas_at(c + Y) + gas_at(c - Y)
+        var around = gas_at(c + X) + gas_at(c - X) + gas_at(c + Y) + gas_at(c - Y)
             + gas_at(c + Z) + gas_at(c - Z) - 6.0 * gas;
+        // Nothing goes into what's solid.
+        around += gas * f32(countOneBits(walls));
         gas += spread * around;
         v += spread * (vel_at(c + X) + vel_at(c - X) + vel_at(c + Y) + vel_at(c - Y)
             + vel_at(c + Z) + vel_at(c - Z) - 6.0 * v);
@@ -285,7 +387,7 @@ fn burn(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = 0; i < sim.n.w; i++) {
         let s = sim.sources[i];
         var much = source_at(s, p);
-        if (much <= 0.0) {
+        if (much <= 0.0 || (has(WALLS) && !reaches(s, p))) {
             continue;
         }
         var kick = 1.0;
@@ -394,8 +496,8 @@ fn burn(@builtin(global_invocation_id) id: vec3<u32>) {
     if (sim.step.w > 0.5 && c.y == 0) {
         v.y = 0.0;
     }
-    textureStore(vel_t_out, c, vec4<f32>(v, grows * sim.burn.z / dt));
-    textureStore(gas_a_out, c, max(gas, vec4<f32>(0.0)));
+    textureStore(vel_t_out, c, vec4<f32>(hold(v, walls), grows * sim.burn.z / dt));
+    textureStore(gas_a_out, c, max(gas * sim.sparks.z, vec4<f32>(0.0)));
 }
 
 // --- The pressure -----------------------------------------------------------------
@@ -414,7 +516,7 @@ fn diverge(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var d = 0.0;
-    if (held(c)) {
+    if (held(c) && (walls_at(c) & 64) == 0) {
         let v = textureLoad(vel_t, c, 0);
         d = textureLoad(vel_t, c + X, 0).x + textureLoad(vel_t, c + Y, 0).y
             + textureLoad(vel_t, c + Z, 0).z - v.x - v.y - v.z - v.w * sim.step.x;
@@ -429,17 +531,43 @@ fn relax(id: vec3<u32>, color: i32) {
     if (!held(c)) {
         return;
     }
-    var around = textureLoad(pressure_out, c + X).r + textureLoad(pressure_out, c - X).r
-        + textureLoad(pressure_out, c + Y).r
-        + textureLoad(pressure_out, c + Z).r + textureLoad(pressure_out, c - Z).r;
+    var around = 0.0;
     var sides = 5.0;
-    if (c.y > 0) {
-        around += textureLoad(pressure_out, c - Y).r;
-        sides = 6.0;
+    let walls = walls_at(c);
+    if (walls == 0) {
+        around = textureLoad(pressure_out, c + X).r + textureLoad(pressure_out, c - X).r
+            + textureLoad(pressure_out, c + Y).r
+            + textureLoad(pressure_out, c + Z).r + textureLoad(pressure_out, c - Z).r;
+        if (c.y > 0) {
+            around += textureLoad(pressure_out, c - Y).r;
+            sides = 6.0;
+        }
+    } else {
+        if ((walls & 64) != 0) {
+            return;
+        }
+        sides = 0.0;
+        for (var i = 0; i < 6; i++) {
+            var b = c;
+            b[i >> 1u] += 2 * (i & 1) - 1;
+            if (((walls >> u32(i)) & 1) == 0 && b.y >= 0) {
+                around += textureLoad(pressure_out, b).r;
+                sides += 1.0;
+            }
+        }
+        if (sides == 0.0) {
+            return;
+        }
     }
     let found = (around - textureLoad(growth, c, 0).r) / sides;
     let old = textureLoad(pressure_out, c).r;
     textureStore(pressure_out, c, vec4<f32>(mix(old, found, sim.wind.w), 0.0, 0.0, 0.0));
+}
+
+// No pressure, for a fire that starts from nothing.
+@compute @workgroup_size(4, 4, 4)
+fn rest(@builtin(global_invocation_id) id: vec3<u32>) {
+    textureStore(pressure_out, vec3<i32>(id), vec4<f32>(0.0));
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -468,7 +596,7 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
             slope[a] = here - textureLoad(pressure, b, 0).r;
         }
     }
-    textureStore(vel_a_out, c, vec4<f32>(v.xyz - slope, 0.0));
+    textureStore(vel_a_out, c, vec4<f32>(hold(v.xyz - slope, walls_at(c)), 0.0));
 }
 
 // --- Its light ----------------------------------------------------------------------
@@ -635,13 +763,19 @@ fn spark(@builtin(global_invocation_id) id: vec3<u32>) {
     var s = sparks[i];
     s.going.w -= dt;
     let burst = sim.swirl.w > 0.5;
-    let first = sim.shift.w == 0;
-    let seed = i * 8u + u32(sim.shift.w) * 65537u;
-    // One that's over sets off again, unless they all go at once.
-    let again = select(s.going.w <= 0.0 && random(seed + 7u) < dt / sim.sparks.y * 3.0, false, burst);
-    if (first && !burst) {
+    if (has(FRESH)) {
         s.going.w = 0.0;
-    } else if ((first || again) && sim.n.w > 0) {
+    }
+    let seed = i * 8u + u32(sim.shift.w) * 65537u;
+    // One that's over sets off again, unless they all go at once; then half
+    // of those still in the air are left to the burst before.
+    let over = s.going.w <= 0.0;
+    let again = select(
+        over && random(seed + 7u) < dt / sim.sparks.y * 3.0 && !has(FRESH),
+        has(SETS_OFF) && (over || random(seed + 7u) < 0.5),
+        burst,
+    );
+    if (again && sim.n.w > 0) {
         let from_ = sim.sources[0];
         let y = select(1.0 - 2.0 * random(seed), 0.35 + 0.65 * random(seed), !burst);
         let a = 6.2831853 * random(seed + 1u);
@@ -666,6 +800,10 @@ fn spark(@builtin(global_invocation_id) id: vec3<u32>) {
         if (sim.step.w > 0.5 && at.y < 0.0) {
             at.y = -at.y;
             v = v * vec3<f32>(0.5, -0.3, 0.5);
+        }
+        if (has(WALLS) && is_solid(vec3<i32>(floor(at / dx)))) {
+            at = s.at.xyz;
+            v *= -0.3;
         }
         s = Spark(vec4<f32>(at, s.at.w - dt * 0.55 / sim.sparks.y * s.at.w), vec4<f32>(v, s.going.w));
     }

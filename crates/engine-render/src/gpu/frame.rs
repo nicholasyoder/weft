@@ -331,6 +331,17 @@ impl RenderContext {
             &self.timer,
         );
 
+        if scene.fires.is_empty() && !scene.asleep_fires.is_empty() {
+            let held = scene.view_models.is_some() && !tables.view_models.is_empty();
+            self.see_through.warm(
+                device,
+                &self.shared,
+                &self.particles.bind_group_layout,
+                &mut self.fires,
+                (main_pass, held),
+            );
+        }
+
         if see_through.is_some() {
             let live = self.rivers.advance(
                 (device, queue),
@@ -465,7 +476,19 @@ impl RenderContext {
         // View models over the whole world, with a depth of their own
         // (ADR-0122).
         if let Some(draws) = &view_models {
-            draws.encode(encoder, self.post.targets(), lights_bind_group, &self.timer);
+            let over = see_through.as_ref().filter(|s| s.has_foreground());
+            draws.encode(
+                encoder,
+                self.post.targets(),
+                lights_bind_group,
+                over.is_some(),
+                &self.timer,
+            );
+            // What burns at a held gun's muzzle, over the gun.
+            if let Some(over) = over {
+                self.see_through
+                    .encode_foreground(encoder, self.post.targets(), over, &self.timer);
+            }
         }
         cpu.main += lap(since);
 

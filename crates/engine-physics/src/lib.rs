@@ -3,6 +3,7 @@ pub mod components;
 pub mod error;
 pub mod ground;
 pub mod queries;
+mod solids;
 pub mod system;
 mod terrain_ray;
 pub mod water;

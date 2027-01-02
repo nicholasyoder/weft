@@ -11,6 +11,9 @@ ground_albedo = [0.10, 0.06, 0.03]
 [environment.ambient_occlusion]
 strength = 1.0
 
+[[system]]
+name = "combustion"
+
 [[entity]]
 name = "sun"
 components.Transform = {}

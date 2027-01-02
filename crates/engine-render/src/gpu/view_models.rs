@@ -102,12 +102,14 @@ impl ViewModelDraws {
         stats
     }
 
-    /// Records their pass over `targets`' finished world.
+    /// Records their pass over `targets`' finished world. Their depth is
+    /// kept when something is `drawn_over` them.
     pub(super) fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         targets: &FrameTargets,
         lights: &wgpu::BindGroup,
+        drawn_over: bool,
         timer: &GpuTimer,
     ) {
         // The samples aren't read again once resolved.
@@ -125,7 +127,13 @@ impl ViewModelDraws {
             encoder,
             "weft-view-model-pass",
             &[(view, resolve_target, ops)],
-            Some((&targets.depth_view, wgpu::StoreOp::Discard)),
+            Some((
+                &targets.depth_view,
+                match drawn_over {
+                    true => wgpu::StoreOp::Store,
+                    false => wgpu::StoreOp::Discard,
+                },
+            )),
             timer.pass(Mark::ViewModels),
         );
         let mut state = PassState::default();

@@ -15,6 +15,8 @@ radius = 0.05
 
 [[system]]
 name = "particles"
+[[system]]
+name = "combustion"
 
 [[entity]]
 name = "moon"

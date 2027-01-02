@@ -79,6 +79,19 @@ What playing its first slice (Apex Lost) asked for:
 - [x] **A respawn in one tick** (phase 129): `teleport`, or a `Teleport` on the body, puts a player somewhere at rest and looking its way, camera and all; `PhysicsState::teleport` any body. → [ADR-0128](docs/decisions/0128-a-body-put-somewhere-else-within-a-tick.md)
 - [x] **A run's frames, and text beyond ASCII** (phase 130): `render --every` draws a run to numbered PNGs or an `.mp4` in one go, and HUD text has any character its font, or the engine's, has. → [ADR-0129](docs/decisions/0129-a-runs-frames-in-one-render-and-text-beyond-ascii.md)
 - [x] **A town** (phase 131): stairs and porches with real treads climbed, terrain rays without cracks, mesh and texture caches that grow with the scene, and thousands of fixed bodies for next to no tick time. → ADR [0131](docs/decisions/0131-stairs-as-steep-as-people-build-and-terrain-rays-without-cracks.md), [0132](docs/decisions/0132-a-tick-and-a-frame-that-dont-pay-for-what-stands-still.md)
+- [x] **Combustion** (phase 132): `Combustion`, one gas solver for muzzle flashes, explosions and fires. Aimed and fired again into its own smoke, over a held gun, round walls and floors, asleep when it's out; guns and explosions by name. → [ADR-0130](docs/decisions/0130-combustion-one-gas-solver-for-every-fire.md)
+
+### Combustion
+
+The first phase is done (phase 132, above). Next:
+
+- [ ] **Liquid fuel: a Molotov.** Petrol from the liquid solver (position-based MPM, [ADR-0117](docs/decisions/0117-liquids-in-three-dimensions-one-solver-for-any-fluid.md)) that splashes, runs and pools, and gives off the fuel a `Combustion` burns where it lies; the fire uses it up.
+
+Later, each when a game asks for it:
+
+- [ ] A budget shared by all the fires awake: fewer cells and steps for those far off or out of view.
+- [ ] Smoke that goes round what moves: characters, doors, crates.
+- [ ] Fire that does something: scorch marks, things that catch, harm to who stands in it.
 
 ### Fluids
 

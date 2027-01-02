@@ -15,10 +15,11 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{
-    ChildOf, Combustion, Decal, DropletBurst, FluidVolume, Grounded, HudQuad, LiquidBox, LiveWater,
-    Ribbon, RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
+    ChildOf, Combustion, CombustionTrack, Decal, DropletBurst, FluidVolume, Grounded, HudQuad,
+    LiquidBox, LiveWater, Ribbon, RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain,
+    Transform, WaterRipples,
 };
-use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
+use engine_fluids::{combustion_step, fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
     physics_step, physics_sync, Buoyancy, CharacterSettings, Collider, InitialVelocity, RigidBody,
 };
@@ -254,6 +255,10 @@ impl Named for LiquidBox {
 impl Named for Combustion {
     const NAME: &'static str = "Combustion";
 }
+/// Its clock: the `combustion` system's.
+impl Named for CombustionTrack {
+    const NAME: &'static str = "CombustionTrack";
+}
 /// What floats in one (ADR-0112).
 impl Named for Buoyancy {
     const NAME: &'static str = "Buoyancy";
@@ -351,6 +356,11 @@ pub fn components() -> ComponentRegistry {
     registry.register("LiveWater", load::<LiveWater>, dump::<LiveWater>);
     registry.register("LiquidBox", load::<LiquidBox>, dump::<LiquidBox>);
     registry.register("Combustion", load::<Combustion>, dump::<Combustion>);
+    registry.register(
+        "CombustionTrack",
+        load::<CombustionTrack>,
+        dump::<CombustionTrack>,
+    );
     registry.register("WaterRipples", load::<WaterRipples>, dump::<WaterRipples>);
     registry.register("Buoyancy", load::<Buoyancy>, dump::<Buoyancy>);
     registry.register("Stream", load::<Stream>, dump::<Stream>);
@@ -377,6 +387,7 @@ pub fn components() -> ComponentRegistry {
     // And of a strip's points (ADR-0114).
     registry.written_whole("RibbonTrail");
     registry.written_whole("EmitterTrack");
+    registry.written_whole("CombustionTrack");
 
     registry.require("RigidBody", &["Transform", "Collider"]);
     registry.require("Collider", &["Transform", "RigidBody"]);
@@ -396,6 +407,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("LiveWater", &["FluidVolume"]);
     registry.require("LiquidBox", &["Transform"]);
     registry.require("Combustion", &["Transform"]);
+    registry.require("CombustionTrack", &["Combustion"]);
     registry.require("WaterRipples", &["FluidVolume"]);
     registry.require("Stream", &["Transform"]);
     registry.require("StreamBodies", &["Stream"]);
@@ -566,6 +578,7 @@ pub fn systems() -> SystemRegistry {
     registry.register("fluids", fluids_step);
     registry.register("ribbons", ribbons_step);
     registry.register("beams", beams_step);
+    registry.register("combustion", combustion_step);
     registry.register("first_person", first_person_system);
     registry.register("first_person_camera", first_person_camera_system);
     registry.register("third_person", third_person_system);

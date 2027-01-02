@@ -4,7 +4,7 @@
 //! without depending on the renderer; `engine-render` re-exports it, so
 //! `engine_render::Camera` is unchanged.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// A camera looks from its entity's `Transform.position` toward `target`.
@@ -82,6 +82,13 @@ impl Camera {
             Vec3::X
         };
         glam::camera::rh::view::look_at_mat4(position, self.target, up)
+    }
+
+    /// What turns this camera's space to the world's, looking from
+    /// `position`: where a gun that's a view model is aimed, for its
+    /// flash's [`crate::Combustion::aim`].
+    pub fn view_rotation(&self, position: Vec3) -> Quat {
+        Quat::from_mat4(&self.view_matrix(position)).inverse()
     }
 
     /// The field of view view models are drawn with, in degrees.
@@ -166,6 +173,9 @@ mod tests {
         let world = camera.view_model_point(position, point);
         let seen = camera.view_matrix(position).transform_point3(world);
         assert!((seen.z - point.z).abs() < 1e-5, "as far ahead: {seen}");
+        let ahead = camera.view_rotation(position) * Vec3::NEG_Z;
+        let to_target = (camera.target - position).normalize();
+        assert!(ahead.abs_diff_eq(to_target, 1e-5), "{ahead}");
         let on_screen = |p: Vec3, fov: f32| p.y / (-p.z * (fov.to_radians() * 0.5).tan());
         assert!((on_screen(seen, 90.0) - on_screen(point, 50.0)).abs() < 1e-5);
 

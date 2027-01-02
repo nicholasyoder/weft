@@ -115,6 +115,8 @@ pub(super) struct ExtractedScene {
     pub(super) boxes: Vec<super::liquid::ExtractedBox>,
     /// What burns (ADR-0130).
     pub(super) fires: Vec<super::combustion::ExtractedFire>,
+    /// What those asleep will need when they wake.
+    pub(super) asleep_fires: Vec<super::combustion::Shape>,
     /// Running water (ADR-0113), and strips (ADR-0114): from there too,
     /// after the beams (ADR-0127).
     pub(super) streams: Vec<super::streams::ExtractedStream>,
@@ -135,6 +137,8 @@ pub(super) struct ViewModelView {
     pub(super) to_world: Mat4,
     /// The world to clip space, with their field of view and near plane.
     pub(super) view_proj: Mat4,
+    /// Its planes, metres.
+    pub(super) near_far: [f32; 2],
 }
 
 /// View models' near plane, metres, when the camera's isn't nearer: a
@@ -797,12 +801,16 @@ fn extract_by_id(
     scene_lights.sort_by_key(|(e, _, _)| e.to_bits());
     // A fire's own light (ADR-0130), dark until the GPU has found how
     // bright it is.
-    let mut fires = Vec::new();
-    for (entity, mut fire) in super::combustion::extract(world)? {
+    let super::combustion::Extracted {
+        awake: mut fires,
+        asleep: asleep_fires,
+        unlit,
+    } = super::combustion::extract(world)?;
+    for fire in &mut fires {
         if let Some((at, light)) = fire.light_at() {
             fire.light = Some(scene_lights.len());
             scene_lights.push((
-                entity,
+                fire.entity,
                 Transform::from_position(at),
                 Light {
                     kind: LightKind::Point { range: light.range },
@@ -812,8 +820,18 @@ fn extract_by_id(
                 },
             ));
         }
-        fires.push(fire);
     }
+    // One that's asleep keeps its place among them, reaching nothing, so
+    // that waking it doesn't change what the scene is drawn with.
+    scene_lights.extend(unlit.into_iter().map(|(entity, at)| {
+        let light = Light {
+            kind: LightKind::Point { range: 1e-3 },
+            color: [1.0; 3],
+            intensity: 0.0,
+            casts_shadow: false,
+        };
+        (entity, Transform::from_position(at), light)
+    }));
     if scene_lights.len() > MAX_LIGHTS {
         return Err(RenderError::TooManyLights(scene_lights.len()));
     }
@@ -1083,6 +1101,7 @@ fn extract_by_id(
         live: None,
         boxes: Vec::new(),
         fires,
+        asleep_fires,
         streams: Vec::new(),
         ribbons: beams,
         cluster_view: ClusterView {
@@ -1103,6 +1122,7 @@ fn extract_by_id(
                 camera.near.min(VIEW_MODEL_NEAR),
                 camera.far,
             ) * view,
+            near_far: [camera.near.min(VIEW_MODEL_NEAR), camera.far],
         }),
     })
 }

@@ -5,10 +5,12 @@
 //! (ADR-0112).
 
 mod burst;
+mod combustion;
 mod ribbons;
 mod ripples;
 mod sounds;
 
+pub use combustion::combustion_step;
 pub use ribbons::ribbons_step;
 pub use sounds::WaterSounds;
 

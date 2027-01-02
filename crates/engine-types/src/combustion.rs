@@ -1,10 +1,12 @@
 //! Fire, smoke, muzzle flashes and explosions as one thing: a box of
 //! burning gas moved on the GPU (ADR-0130). A candle and a bomb differ by
 //! their [`Fuel`], their size and where the fuel comes in. Only drawn, and
-//! it lights the scene: nothing collides with it or is burnt by it.
+//! it lights the scene: nothing is pushed or burnt by it. What's fixed in
+//! the scene is solid to it, and its clock is a [`CombustionTrack`].
 
 use std::collections::BTreeMap;
 
+use glam::{IVec3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// The most places fuel comes in, debris included.
@@ -165,6 +167,19 @@ impl Fuel {
         })
     }
 
+    /// Seconds what's left of it takes to be gone once its sources are
+    /// over ([`Combustion::linger`]).
+    fn lingers(name: &str) -> f32 {
+        match name {
+            "wax" => 0.6,
+            "gas" => 2.0,
+            "propellant" => 2.0,
+            "wood" => 6.0,
+            "petrol" => 9.0,
+            _ => 12.0,
+        }
+    }
+
     fn fields(&mut self) -> [(&'static str, &mut f32); 19] {
         [
             ("ignition", &mut self.ignition),
@@ -191,7 +206,8 @@ impl Fuel {
 }
 
 /// Where fuel, heat or smoke comes in: everything within `radius` of the
-/// line from `at` to `to`, metres from the `Transform`.
+/// line from `at` to `to`, metres from the `Transform` and turned with it
+/// and with [`Combustion::aim`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct FireSource {
@@ -211,9 +227,10 @@ pub struct FireSource {
     pub blast: f32,
     /// How uneven it is, 0 to 1.
     pub uneven: f32,
-    /// When, in seconds of the fire's own time: from `start`, for
-    /// `duration` (one step at 0, forever when left out), `count` times
-    /// `every` seconds.
+    /// When, in seconds of the fire's own time since it was lit or last
+    /// fired: from `start`, for `duration` (one step at 0), `count` times
+    /// `every` seconds. Without a `duration` it goes on for good, from when
+    /// it's lit, fired or not.
     pub start: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f32>,
@@ -243,6 +260,16 @@ impl Default for FireSource {
 }
 
 impl FireSource {
+    /// Seconds from when it's fired to when the last of it has come in;
+    /// `None` for one that goes on.
+    pub fn lasts(&self) -> Option<f32> {
+        let again = match self.every > 0.0 {
+            true => (self.count - 1) as f32 * self.every,
+            false => 0.0,
+        };
+        self.duration.map(|d| self.start + again + d)
+    }
+
     /// Whether any of it comes in from `t` for `dt` seconds.
     pub fn active(&self, t: f32, dt: f32) -> bool {
         // A little early, so that rounding never has what's due just as a
@@ -311,8 +338,10 @@ fn one() -> f32 {
     1.0
 }
 
-/// A box of burning gas. Its `Transform` is the middle of its bottom; the
-/// gas stays where it is in the world when that moves.
+/// A box of burning gas. Its `Transform` is the middle of its bottom unless
+/// `anchor` or `ahead` say otherwise; the box's sides stay along the world's
+/// axes, and the gas where it is in the world, however that moves or turns.
+/// The system `combustion` keeps its time: without it, nothing burns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "CombustionFields")]
 pub struct Combustion {
@@ -324,7 +353,30 @@ pub struct Combustion {
     pub size: [f32; 3],
     /// Cells along the longest of them.
     pub cells: u32,
+    /// Where in the box the `Transform` is, as shares of its sides.
+    pub anchor: [f32; 3],
+    /// Metres the box is moved on from there the way it's aimed.
+    pub ahead: f32,
+    /// What turns its sources, light and way ahead, which is -z, on top of
+    /// its `Transform`'s rotation: a camera's rotation for a gun's.
+    pub aim: Quat,
     pub sources: Vec<FireSource>,
+    /// Waits for [`Combustion::fire`], rather than being lit at `start`.
+    pub triggered: bool,
+    /// Fires it: the `combustion` system takes it up, and sets it back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fire: bool,
+    /// Seconds from when its sources are over to when the last of its gas
+    /// has thinned away, and it sleeps; by its `fuel` when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linger: Option<f32>,
+    /// Whether its entity goes once it's burnt out.
+    pub despawn: bool,
+    /// Whether the scene's fixed colliders are solid to it.
+    pub solids: bool,
+    /// Drawn with the view models, over the world and hidden by them alone:
+    /// the flash of a gun that is one.
+    pub over_view_models: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debris: Option<Debris>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,7 +388,7 @@ pub struct Combustion {
     /// m/s along x and z, and how much of it comes and goes.
     pub wind: [f32; 2],
     pub gusts: f32,
-    /// Seconds into the sim it's lit at.
+    /// Seconds from when it's in the sim to when it's lit.
     pub start: f32,
     /// Its seconds to the sim's: under 1 is slow motion.
     pub rate: f32,
@@ -359,7 +411,16 @@ struct CombustionFields {
     with: BTreeMap<String, f32>,
     size: [f32; 3],
     cells: u32,
+    anchor: [f32; 3],
+    ahead: f32,
+    aim: Quat,
     sources: Vec<FireSource>,
+    triggered: bool,
+    fire: bool,
+    linger: Option<f32>,
+    despawn: bool,
+    solids: bool,
+    over_view_models: bool,
     debris: Option<Debris>,
     sparks: Option<Sparks>,
     light: Option<FireLight>,
@@ -383,7 +444,16 @@ impl Default for CombustionFields {
             with: BTreeMap::new(),
             size: [1.5, 3.0, 1.5],
             cells: 64,
+            anchor: [0.5, 0.0, 0.5],
+            ahead: 0.0,
+            aim: Quat::IDENTITY,
             sources: Vec::new(),
+            triggered: false,
+            fire: false,
+            linger: None,
+            despawn: false,
+            solids: true,
+            over_view_models: false,
             debris: None,
             sparks: None,
             light: None,
@@ -402,16 +472,24 @@ impl Default for CombustionFields {
     }
 }
 
-impl TryFrom<CombustionFields> for Combustion {
-    type Error = String;
-
-    fn try_from(f: CombustionFields) -> Result<Self, String> {
-        let it = Self {
+impl CombustionFields {
+    fn unchecked(self) -> Combustion {
+        let f = self;
+        Combustion {
             fuel: f.fuel,
             with: f.with,
             size: f.size,
             cells: f.cells,
+            anchor: f.anchor,
+            ahead: f.ahead,
+            aim: f.aim,
             sources: f.sources,
+            triggered: f.triggered,
+            fire: f.fire,
+            linger: f.linger,
+            despawn: f.despawn,
+            solids: f.solids,
+            over_view_models: f.over_view_models,
             debris: f.debris,
             sparks: f.sparks,
             light: f.light,
@@ -426,13 +504,80 @@ impl TryFrom<CombustionFields> for Combustion {
             detail: f.detail,
             brightness: f.brightness,
             seed: f.seed,
-        };
+        }
+    }
+}
+
+/// What a scene's has for what it leaves out, and no source: not valid
+/// until it has one.
+impl Default for Combustion {
+    fn default() -> Self {
+        CombustionFields::default().unchecked()
+    }
+}
+
+impl TryFrom<CombustionFields> for Combustion {
+    type Error = String;
+
+    fn try_from(f: CombustionFields) -> Result<Self, String> {
+        let it = f.unchecked();
         it.validate()?;
         Ok(it)
     }
 }
 
 impl Combustion {
+    /// Fires it in this tick, or in the next after the `combustion` system:
+    /// its sources with a `duration` come in again from their `start`, into
+    /// whatever gas is still there. One asleep wakes.
+    pub fn fire(&mut self) {
+        self.fire = true;
+    }
+
+    /// Aims it along `direction` in the world, for a `Transform` that isn't
+    /// turned: a muzzle whose gun isn't a view model.
+    pub fn aim_along(&mut self, direction: Vec3) {
+        let way = direction.normalize_or(Vec3::NEG_Z);
+        // Yaw and then pitch, so its top stays up.
+        let flat = way.x.hypot(way.z);
+        let yaw = match flat > 1e-6 {
+            true => (-way.x).atan2(-way.z),
+            false => 0.0,
+        };
+        self.aim = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(way.y.atan2(flat));
+    }
+
+    /// Seconds its gas takes to be gone once its sources are over.
+    pub fn lingers(&self) -> f32 {
+        self.linger.unwrap_or_else(|| Fuel::lingers(&self.fuel))
+    }
+
+    /// Its low corner for a `Transform` at `at` turned by `turn`, `aim`
+    /// included, in cells of the world's grid: what moves it moves it by
+    /// whole cells.
+    pub fn corner(&self, at: Vec3, turn: Quat) -> IVec3 {
+        let sides = Vec3::from(self.grid().map(|n| n as f32));
+        let middle = at + turn * Vec3::NEG_Z * self.ahead;
+        (middle / self.cell() - sides * Vec3::from(self.anchor))
+            .round()
+            .as_ivec3()
+    }
+
+    /// The same in metres. A floor is the ground's, wherever that is.
+    pub fn low(&self, at: Vec3, turn: Quat) -> Vec3 {
+        let mut low = self.corner(at, turn).as_vec3() * self.cell();
+        if self.floor {
+            let middle = at + turn * Vec3::NEG_Z * self.ahead;
+            low.y = middle.y - self.anchor[1] * self.extent().y;
+        }
+        low
+    }
+
+    /// Metres along its sides, of whole cells.
+    pub fn extent(&self) -> Vec3 {
+        Vec3::from(self.grid().map(|n| n as f32)) * self.cell()
+    }
+
     /// Its fuel, with what's different about this one.
     pub fn burns(&self) -> Result<Fuel, String> {
         let mut fuel = Fuel::named(&self.fuel).ok_or_else(|| {
@@ -477,6 +622,21 @@ impl Combustion {
         }
         if !(32..=FIRE_CELLS.1).contains(&self.cells) {
             return Err(format!("`cells` must be 32 to {}", FIRE_CELLS.1));
+        }
+        if !self.anchor.iter().all(|a| (0.0..=1.0).contains(a)) {
+            return Err("`anchor` must be three shares, 0 to 1".to_string());
+        }
+        if !(self.ahead.is_finite() && self.ahead.abs() <= 200.0) {
+            return Err("`ahead` must be at most 200 m".to_string());
+        }
+        if !(self.aim.is_finite() && (self.aim.length() - 1.0).abs() < 1e-2) {
+            return Err(format!(
+                "`aim` must be a rotation, a quaternion of length 1 (got {})",
+                self.aim
+            ));
+        }
+        if !self.linger.is_none_or(|l| (0.0..=600.0).contains(&l)) {
+            return Err("`linger` must be 0 to 600 s".to_string());
         }
         let debris = self.debris.map_or(0, |d| d.count);
         if debris > MAX_DEBRIS {
@@ -578,6 +738,9 @@ mod tests {
                 r#", "debris": {"count": 90, "speed": [1, 2], "radius": 1, "life": 1}"#,
                 "`debris",
             ),
+            (r#", "anchor": [0, 2, 0]"#, "`anchor`"),
+            (r#", "aim": [0, 0, 0, 0]"#, "`aim`"),
+            (r#", "linger": -1"#, "`linger`"),
             (
                 r#", "sparks": {"count": 0, "speed": 1, "life": 1, "size": 1}"#,
                 "`sparks`",

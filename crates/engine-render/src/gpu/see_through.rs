@@ -100,6 +100,8 @@ pub(super) struct SeeThroughList {
     items: Vec<Item>,
     /// The items before which the scene's color is copied.
     copies: Vec<usize>,
+    /// The fires that go over the view models, farthest first.
+    foreground: Vec<usize>,
     pub(super) reads: SceneReads,
     /// What the meshes add to the camera's counts.
     stats: PassStats,
@@ -306,8 +308,16 @@ impl SeeThroughList {
                 what: What::Liquid(Liquid::Box { index }),
             });
         }
+        // Without a view model in view, one that goes over them is like any
+        // other.
+        let held = scene.view_models.is_some() && !tables.view_models.is_empty();
+        let mut foreground = Vec::new();
         for (index, fire) in scene.fires.iter().enumerate() {
             reads.depth = true;
+            if held && fire.it.over_view_models {
+                foreground.push((eye.depth(fire.sphere().0), index));
+                continue;
+            }
             let sphere = fire.sphere();
             items.push(Item {
                 depth: eye.depth(sphere.0),
@@ -316,6 +326,7 @@ impl SeeThroughList {
                 what: What::Fire { index },
             });
         }
+        foreground.sort_by(|a, b| b.0.total_cmp(&a.0));
         // Farthest first; what's as far as another stays in entity order.
         items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         // A surface of water lies between what's over it and what's under,
@@ -390,6 +401,7 @@ impl SeeThroughList {
         Some(Self {
             items,
             copies,
+            foreground: foreground.into_iter().map(|(_, i)| i).collect(),
             reads,
             stats: PassStats {
                 instances: seen.len() as u32,
@@ -497,6 +509,16 @@ pub(super) struct SeeThroughDraws {
     particles: Option<(wgpu::Buffer, Vec<wgpu::BindGroup>, wgpu::RenderPipeline)>,
     ribbons: Option<(wgpu::Buffer, wgpu::BindGroup, wgpu::RenderPipeline)>,
     reads: SceneReads,
+    /// The fires that go over the view models, and the lighting group with
+    /// those's depth.
+    foreground: Option<(Vec<FireDraw>, wgpu::BindGroup)>,
+}
+
+impl SeeThroughDraws {
+    /// Whether anything goes over the view models.
+    pub(super) fn has_foreground(&self) -> bool {
+        self.foreground.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -522,6 +544,9 @@ struct SceneCopies {
     with_water: Option<wgpu::TextureView>,
     /// The bind group the depth is made with, and the depth buffer it's of.
     depth_source: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// The view models' depth, and the bind group it's made with, where a
+    /// fire goes over them.
+    held: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 /// What the pass draws with, built by the first frame that has one.
@@ -541,6 +566,8 @@ struct Built {
     /// The depth pass's, by whether the depth buffer is multisampled.
     scene_depth: [(wgpu::BindGroupLayout, wgpu::RenderPipeline); 2],
     near_far: wgpu::Buffer,
+    /// The same of the view models.
+    held_near_far: wgpu::Buffer,
     copies: Option<SceneCopies>,
     /// Once there's water.
     water: Option<WaterRenderer>,
@@ -687,6 +714,14 @@ impl Built {
             );
             (bind_layout, pipeline)
         });
+        let near_far = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("weft-scene-depth-near-far"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         Self {
             shader,
             skinned_shader,
@@ -707,12 +742,8 @@ impl Built {
             particles: HashMap::new(),
             ribbons: HashMap::new(),
             scene_depth,
-            near_far: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("weft-scene-depth-near-far"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            near_far: near_far(),
+            held_near_far: near_far(),
             copies: None,
             water: None,
             liquid: None,
@@ -830,20 +861,22 @@ impl Built {
     /// A second depth for the copies, with water's surface in it.
     fn ensure_with_water(&mut self, device: &wgpu::Device) {
         let copies = self.copies.as_mut().expect("ensured");
-        copies.with_water.get_or_insert_with(|| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("weft-scene-depth-with-water"),
-                    size: copies.depth.texture().size(),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: SCENE_DEPTH_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+        let depth = &copies.depth;
+        copies
+            .with_water
+            .get_or_insert_with(|| another_depth(device, "weft-scene-depth-with-water", depth));
+    }
+
+    /// One for the view models', made from `targets`' once they're drawn.
+    fn ensure_held(&mut self, device: &wgpu::Device, targets: &FrameTargets) {
+        let (near_far, copies) = (&self.held_near_far, self.copies.as_mut().expect("ensured"));
+        let layout = &self.scene_depth[usize::from(targets.msaa_view.is_some())].0;
+        let depth = &copies.depth;
+        copies.held.get_or_insert_with(|| {
+            (
+                another_depth(device, "weft-view-model-depth", depth),
+                depth_source(device, layout, near_far, &targets.depth_view),
+            )
         });
     }
 
@@ -882,6 +915,7 @@ impl Built {
                 reads,
                 with_water: None,
                 depth_source: None,
+                held: None,
             });
         }
         let copies = self.copies.as_mut().expect("made above");
@@ -891,26 +925,73 @@ impl Built {
             .is_none_or(|(of, _)| *of != targets.depth_view);
         if reads.depth && stale {
             let layout = &self.scene_depth[usize::from(targets.msaa_view.is_some())].0;
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("weft-scene-depth-bind-group"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.near_far.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&targets.depth_view),
-                    },
-                ],
-            });
+            let group = depth_source(device, layout, &self.near_far, &targets.depth_view);
+            copies.held = None;
             copies.depth_source = Some((targets.depth_view.clone(), group));
         }
     }
 }
 
+/// Another texture like the scene's `depth` in metres.
+fn another_depth(
+    device: &wgpu::Device,
+    label: &str,
+    depth: &wgpu::TextureView,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: depth.texture().size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SCENE_DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// What a depth buffer is turned into metres with.
+fn depth_source(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    near_far: &wgpu::Buffer,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("weft-scene-depth-bind-group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: near_far.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+        ],
+    })
+}
+
 impl SeeThrough {
+    /// Makes what the scene's fires will be drawn with when the first of
+    /// them wakes.
+    pub(super) fn warm(
+        &mut self,
+        device: &wgpu::Device,
+        shared: &SharedResources,
+        particle_layout: &wgpu::BindGroupLayout,
+        fires: &mut Fires,
+        (main_pass, held): (MainPass, bool),
+    ) {
+        let built = self
+            .built
+            .get_or_insert_with(|| Built::new(device, shared, particle_layout));
+        fires.warm(device, &built.lights_layout, main_pass, held);
+    }
+
     /// Readies `list` to be recorded over a frame of `targets`: its
     /// pipelines, copies and buffers. `particles` are the frame's sprites'
     /// bind groups, by batch. The meshes' counts go into `stats`.
@@ -927,7 +1008,7 @@ impl SeeThrough {
         cache: &DrawableCache,
         (scene, main_pass, wind): (&ExtractedScene, MainPass, WindFrame),
         targets: &FrameTargets,
-        lights: impl FnOnce(&wgpu::BindGroupLayout, [&wgpu::TextureView; 2]) -> wgpu::BindGroup,
+        lights: impl Fn(&wgpu::BindGroupLayout, [&wgpu::TextureView; 2]) -> wgpu::BindGroup,
         (list, fires): (SeeThroughList, &mut Fires),
     ) -> (SeeThroughDraws, PassStats) {
         let built = self
@@ -1091,7 +1172,9 @@ impl SeeThrough {
                     let layout = &built.lights_layout;
                     let gpu = (device, queue);
                     let height = targets.size().1;
-                    let draw = fires.prepare(gpu, layout, scene, index, main_pass, height);
+                    let behind = &built.copies.as_ref().expect("ensured above").depth;
+                    let how = (height, behind, false);
+                    let draw = fires.prepare(gpu, layout, scene, index, main_pass, how);
                     if let Some(draw) = draw {
                         draws.push((copy, Draw::Fire(Box::new(draw))));
                     }
@@ -1160,11 +1243,31 @@ impl SeeThrough {
             self.ribbons = Some(buffer.clone());
             (buffer, group, built.ribbon_pipeline(device, main_pass))
         });
+        let over = match &scene.view_models {
+            Some(seen) if !list.foreground.is_empty() => {
+                let [near, far] = seen.near_far;
+                let planes = [near, far, 0.0, 0.0];
+                queue.write_buffer(&built.held_near_far, 0, bytemuck::cast_slice(&planes));
+                built.ensure_held(device, targets);
+                let behind = &built.copies.as_ref().expect("ensured above").depth;
+                let how = (targets.size().1, behind, true);
+                let (gpu, layout) = ((device, queue), &built.lights_layout);
+                let draw = |&i: &usize| fires.prepare(gpu, layout, scene, i, main_pass, how);
+                list.foreground.iter().filter_map(draw).collect()
+            }
+            _ => Vec::new(),
+        };
         let copies = built.copies.as_ref().expect("ensured above");
         let color = copies
             .color
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let foreground = copies
+            .held
+            .as_ref()
+            .filter(|_| !over.is_empty())
+            .map(|(depth, _)| (over, lights(&built.lights_layout, [&color, depth])));
         let draws = SeeThroughDraws {
+            foreground,
             draws,
             bind_group,
             view,
@@ -1236,6 +1339,48 @@ impl SeeThrough {
             let last = after.is_empty() && !drawn_over;
             self.encode_stretch(encoder, targets, draws, stretch, last, timer);
             rest = after;
+        }
+    }
+
+    /// Records the fires that go over the view models, which `targets`
+    /// hold the depth and the resolved picture of.
+    pub(super) fn encode_foreground(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &FrameTargets,
+        draws: &SeeThroughDraws,
+        timer: &GpuTimer,
+    ) {
+        let built = self.built.as_ref().expect("prepared");
+        let held = built.copies.as_ref().and_then(|c| c.held.as_ref());
+        let (Some((fires, lights)), Some((depth, source))) = (&draws.foreground, held) else {
+            return;
+        };
+        let ops = |load| wgpu::Operations {
+            load,
+            store: wgpu::StoreOp::Store,
+        };
+        {
+            let mut pass = super::frame::color_pass(
+                encoder,
+                "weft-view-model-depth-pass",
+                &[(depth, None, ops(wgpu::LoadOp::Clear(wgpu::Color::BLACK)))],
+                None,
+                timer.pass(Mark::CombustionDraw),
+            );
+            pass.set_pipeline(&built.scene_depth[usize::from(targets.msaa_view.is_some())].1);
+            pass.set_bind_group(0, source, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let mut pass = super::frame::color_pass(
+            encoder,
+            "weft-foreground-fire-pass",
+            &[(&targets.hdr_view, None, ops(wgpu::LoadOp::Load))],
+            None,
+            timer.pass(Mark::CombustionDraw),
+        );
+        for fire in fires {
+            fire.encode(&mut pass, lights, None);
         }
     }
 
@@ -1315,7 +1460,7 @@ impl SeeThrough {
                 }
                 Draw::Fire(draw) => {
                     state = PassState::default();
-                    draw.encode(&mut pass, &draws.lights, timer);
+                    draw.encode(&mut pass, &draws.lights, Some(timer));
                 }
                 Draw::Ribbon(vertices) => {
                     let (buffer, group, pipeline) =
@@ -1390,7 +1535,7 @@ pub(super) fn lights_group<'a>(
     shadows: &'a super::shadows::ShadowResources,
     ibl: &'a super::lighting::IblResources,
     probes: &'a super::probes::ProbeResources,
-) -> impl FnOnce(&wgpu::BindGroupLayout, [&wgpu::TextureView; 2]) -> wgpu::BindGroup + 'a {
+) -> impl Fn(&wgpu::BindGroupLayout, [&wgpu::TextureView; 2]) -> wgpu::BindGroup + 'a {
     move |layout, [color, depth]| {
         let extra = [(12, color), (13, depth)].map(|(binding, view)| wgpu::BindGroupEntry {
             binding,

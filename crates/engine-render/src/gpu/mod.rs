@@ -5,6 +5,7 @@ mod core;
 mod cull;
 mod extract;
 mod faults;
+mod fire_solids;
 mod fluids;
 mod frame;
 mod lighting;
@@ -412,6 +413,7 @@ impl RenderContext {
         self.drawable_cache.views.clear();
         self.shadows.forget_layers();
         self.rivers.again = true;
+        self.fires.again = true;
     }
 
     /// What the last frame's liquids in three dimensions held, the foot of
@@ -424,10 +426,22 @@ impl RenderContext {
         Ok(out)
     }
 
-    /// What the last frame's fires held, by entity (ADR-0130): read back
+    /// What the last frame's fires held that were awake, by entity (ADR-0130): read back
     /// from the GPU and waited for.
     pub fn measure_fires(&self) -> Result<Vec<FireStats>, RenderError> {
-        self.fires.measure(&self.core.device, &self.core.queue)
+        self.fires
+            .measure(&self.core.device, &self.core.queue, None)
+    }
+
+    /// The same of the part of each that's from `low` to `high` in the
+    /// world.
+    pub fn measure_fires_in(
+        &self,
+        low: glam::Vec3,
+        high: glam::Vec3,
+    ) -> Result<Vec<FireStats>, RenderError> {
+        self.fires
+            .measure(&self.core.device, &self.core.queue, Some([low, high]))
     }
 
     /// The coarsest grid of the last frame's live water, with what the finer

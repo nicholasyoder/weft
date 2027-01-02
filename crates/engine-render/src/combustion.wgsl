@@ -10,6 +10,7 @@ struct FireDraw {
     view_proj: mat4x4<f32>,
     // The camera, and metres a pixel a metre off. Its axes; w of the last two half the view's width
     // and height over its depth.
+    // `forward.w` is 1 for one that goes over the view models.
     eye: vec4<f32>,
     forward: vec4<f32>,
     right: vec4<f32>,
@@ -22,6 +23,9 @@ struct FireDraw {
     // detail, seconds since it was lit, sparks' size, seconds a shutter is
     // open.
     more: vec4<f32>,
+    // Where it comes from, and how far from there the world doesn't hide
+    // one that goes over the view models.
+    muzzle: vec4<f32>,
 };
 
 struct FireSpark {
@@ -40,6 +44,18 @@ struct FireSpark {
 @group(0) @binding(48) var fire_noise: texture_3d<f32>;
 @group(0) @binding(49) var<storage, read> fire_sparks: array<FireSpark>;
 @group(0) @binding(50) var<storage, read> fire_blue: array<f32>;
+// The world's depth, where `scene_depth` is the view models'.
+@group(0) @binding(51) var fire_world: texture_2d<f32>;
+
+// How much of what's at `p`, `depth` metres off, the world hides from one
+// that goes over the view models: nothing near the muzzle, which may be
+// poked into a wall, and all that's behind something farther from it.
+fn fire_hidden(p: vec3<f32>, depth: f32, world: f32) -> f32 {
+    if (depth <= world) {
+        return 0.0;
+    }
+    return smoothstep(0.7, 1.0, distance(p, fire.muzzle.xyz) / fire.muzzle.w);
+}
 
 const BOX = array<u32, 36>(
     0u, 2u, 1u, 1u, 2u, 3u, 4u, 5u, 6u, 5u, 7u, 6u,
@@ -93,6 +109,13 @@ fn fire_jitter(pixel: vec2<f32>) -> f32 {
     return fract(fire_blue[at.y * 64u + at.x] + 0.618034 * f32(fire.n.w & 63));
 }
 
+// Smoke thins toward the box's open sides, or they'd be seen.
+fn fire_ends(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let up = select(min(p.y, n.y - p.y), n.y - p.y, fire.look.burns.w > 0.5);
+    let off = min(min(p.x, n.x - p.x), min(p.z, n.z - p.z));
+    return smoothstep(0.02, 0.16, min(off / min(n.x, n.z), up / n.y));
+}
+
 @fragment
 fn fs_fire(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let n = vec3<f32>(fire.n.xyz);
@@ -111,6 +134,8 @@ fn fs_fire(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let first = min(a, b);
     let last = max(a, b);
     let behind = textureLoad(scene_depth, vec2<i32>(position.xy), 0).r;
+    let over = fire.forward.w > 0.5;
+    let world = textureLoad(fire_world, vec2<i32>(position.xy), 0).r;
     let near = max(max(first.x, max(first.y, first.z)), 0.02);
     let far = min(min(last.x, min(last.y, last.z)), behind);
     if (far <= near) {
@@ -157,6 +182,11 @@ fn fs_fire(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         gas.z *= max(1.0 + 1.3 * bumps, 0.0);
         gas.w *= max(1.0 + 1.3 * bumps, 0.0);
         gas.x *= 1.0 + 0.22 * bumps;
+        gas.z *= fire_ends(p, n);
+        gas.w *= fire_ends(p, n);
+        if (over && here > world) {
+            gas *= 1.0 - fire_hidden(fire.eye.xyz + ray * here, here, world);
+        }
         let hides = fire_hides(gas, fire.look);
         var gives = fire_glows(gas, fire.look);
         if (hides <= 1e-4 && gives.b <= 1e-5) {
@@ -191,6 +221,8 @@ struct SparkOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) at: vec2<f32>,
     @location(1) @interpolate(flat) color: vec3<f32>,
+    // Its middle, and how far off that is.
+    @location(2) @interpolate(flat) middle: vec4<f32>,
 };
 
 // A spark, drawn out as far as it goes while a shutter is open, and as
@@ -240,6 +272,7 @@ fn vs_spark(
     let fades = smoothstep(0.0, 0.25, s.going.w);
     out.position = fire.view_proj * vec4<f32>(p, 1.0);
     out.at = c;
+    out.middle = vec4<f32>(world, depth);
     out.color = planck(s.at.w) * (fire.look.hides.w * 14.0 * pow(share, 0.6) * fades
         * exp(-hides * 2.0 * fire.low.w));
     return out;
@@ -248,5 +281,13 @@ fn vs_spark(
 @fragment
 fn fs_spark(in: SparkOutput) -> @location(0) vec4<f32> {
     let edge = max(1.0 - in.at.x * in.at.x, 0.0) * max(1.0 - in.at.y * in.at.y, 0.0);
+    if (fire.forward.w > 0.5) {
+        let pixel = vec2<i32>(in.position.xy);
+        let world = textureLoad(fire_world, pixel, 0).r;
+        if (textureLoad(scene_depth, pixel, 0).r < in.middle.w) {
+            discard;
+        }
+        return vec4<f32>(in.color * (edge * (1.0 - fire_hidden(in.middle.xyz, in.middle.w, world))), 0.0);
+    }
     return vec4<f32>(in.color * edge, 0.0);
 }

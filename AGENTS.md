@@ -219,7 +219,7 @@ Every failure, on both surfaces, is `{"code": "STABLE_UPPER_SNAKE_CODE", "messag
 
 **A bug still answers in the envelope** ([ADR-0072](docs/decisions/0072-backstops-for-panics-gpu-faults-and-runaway-scripts.md)): a panic is `INTERNAL_PANIC` (`context.location`; set `RUST_BACKTRACE=1` for the trace), exit code 1 on the CLI, and an MCP tool call answers with it and the server carries on. `run --watch` reports it and keeps watching.
 
-**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `ViewModel` without a `Transform` and a `MeshRef`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `LiveWater` without a `FluidVolume`, a `LiquidBox` without a `Transform`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` or `ChildOf` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `InitialVelocity`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` or `Teleport` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
+**A component without what it needs fails the load** ([ADR-0064](docs/decisions/0064-components-declare-what-they-need.md)). No system skips an entity for lacking part of a set: a scene entity with `RigidBody` or `Collider` but not both plus a `Transform`, a `MeshRef` without a `Transform` and a `Material`, a `ViewModel` without a `Transform` and a `MeshRef`, a `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `Stream`, `Ribbon`, `Combustion` or `AudioSpatial` without a `Transform`, a `WaterSounds` without a `FluidVolume` or a `Stream`, a `LiveWater` without a `FluidVolume`, a `LiquidBox` without a `Transform`, a `Buoyancy` without a `Transform`, `RigidBody` and `Collider`, an `Animator` without a `MeshRef`, a `FootIk` or `Footsteps` without an `Animator` and a `Transform`, a `PosedBy` without a `Transform` and a `MeshRef`, an `AttachedTo` or `ChildOf` without a `Transform`, a `StateMachine` without an `Animator`, a `Terrain` or `Grounded` without a `Transform`, a `CharacterSettings`, `InitialVelocity`, `FirstPerson` or `ThirdPerson` without a `Transform`, `RigidBody` and `Collider`, a `MovedBy` or `Teleport` without a `FirstPerson` or a `ThirdPerson`, a `FirstPersonCamera` or `ThirdPersonCamera` without a `Transform` and a `Camera`, or a `Locomotion` without an `Animator` fails with `SCENE_MISSING_COMPONENT` (`context.entity`, `prefab`, `component`, `missing`). Nothing is defaulted: a prefab instance whose layers write no `Transform` has none, so place it with `components.Transform = {}` for the origin. A game declares its own components' needs with `ComponentRegistry::require("Door", &["Transform"])`; a need written `"A|B"` is met by either.
 
 A request that can't be satisfied always fails loudly with one of these — no command silently no-ops on bad input (this is a first-class design goal, not incidental; see `research/03 §7`). If you hit a failure mode that *doesn't* produce a structured `{code, message, context}` error on either surface, that's a bug worth filing/fixing, not a case to work around.
 
@@ -671,7 +671,7 @@ components.ViewModel = {}
 - It goes with the camera by itself. Move its `Transform` for sway, recoil and aiming, and `MeshRef.visible` to put it away.
 - It's drawn over the whole world, see-through things too, with the scene's lights, shadows, environment and probes on it where it is. It casts no shadow, and ambient occlusion, light probes and decals don't see it. Keep it at least 1 cm away.
 - Skinned meshes work, with an `Animator` and `PosedBy`. Otherwise make the others [`ChildOf`](#parents-and-children) one, and move that. Levels of detail aren't used.
-- **A muzzle flash or tracer** goes where the muzzle is seen, which with two fields of view isn't where it is: `camera.view_model_point(camera_position, muzzle)` in Rust gives the world point, `muzzle` in the camera's space.
+- **A muzzle flash or tracer** goes where the muzzle is seen, which with two fields of view isn't where it is: `camera.view_model_point(camera_position, muzzle)` in Rust gives the world point, `muzzle` in the camera's space, and `camera.view_rotation(camera_position)` the way the camera is turned. For a flash of burning gas see [muzzle flashes](#muzzle-flashes-and-explosions).
 - `render --camera` from a position leaves it out; the scene's own camera, or one by name, has it. In `stats` it counts in `main`.
 - Failures: `SCENE_COMPONENT_ERROR` for a key in it (it has none), `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT` with what acts at a place in the world (`RigidBody`, `Collider`, `CharacterSettings`, `Buoyancy`, `FirstPerson`, `ThirdPerson`, `FootIk`, `Footsteps`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `Combustion`, `AudioSpatial`, `Terrain`, `Grounded`, `Scatter`, `Sway`); at render `RENDER_INVALID_VIEW_MODEL` (`context.entity`) for an `alpha_mode = "blend"` material, or a `Scatter` or `Sway` added in Rust, and `RENDER_INVALID_CAMERA` for a `view_model_fov_y_degrees` outside (0, 180).
 
@@ -720,7 +720,7 @@ components.ParticleEmitter = { rate = 9.0, lifetime = 5.0, shape = "disc", radiu
 
 ## Fire, smoke and blasts
 
-A prototype. A `Combustion` is a box of burning gas, solved on the GPU: a candle, a campfire, a muzzle flash or an explosion, by its `fuel` and `sources` ([ADR-0130](docs/decisions/0130-combustion-one-gas-solver-for-every-fire.md)):
+A `Combustion` is a box of burning gas, solved on the GPU: a candle, a campfire, a muzzle flash or an explosion, by its `fuel` and `sources` ([ADR-0130](docs/decisions/0130-combustion-one-gas-solver-for-every-fire.md)). The system `combustion` keeps its time, and without it nothing burns: list it after `physics` and after what moves, aims and fires them.
 
 ```toml
 components.Transform = { position = [0.0, 0.1, 0.0] }     # the middle of its bottom; what burns stays behind when it moves
@@ -729,13 +729,21 @@ fuel = "wood"                        # or "wax", "petrol", "gas", "propellant", 
 with = { smoke = 0.5 }               # the fuel's own numbers, changed for this one; none by default
 size = [1.5, 3.0, 1.5]               # metres along x, y and z
 cells = 64                           # along the longest of them, 32-192: cost goes with its cube
+anchor = [0.5, 0.0, 0.5]             # where in the box the Transform is, 0-1 along each side
+ahead = 0.0                          # metres the box is moved on the way it's aimed: room for a jet
+aim = [0.0, 0.0, 0.0, 1.0]           # turns sources, light and `ahead`, after the Transform's rotation; the box stays along the world's axes
 sources = [{ at = [0.0, 0.1, 0.0],   # metres from the Transform; also to = [..], the other end of a line
   radius = 0.2, fuel = 1.0, temperature = 1100.0, smoke = 0.0,   # kelvin
   velocity = [0.0, 0.0, 0.0], blast = 0.0,   # m/s, and m/s outward
   uneven = 0.5,                      # 0-1
-  start = 0.0, duration = 0.01,      # seconds from when it's lit; without a duration it goes on
+  start = 0.0, duration = 0.01,      # seconds from when it's lit or fired; without a duration it goes on for good
   every = 0.1, count = 3 }]          # again and again
-debris = { count = 14, speed = [9.0, 20.0], radius = 0.16, life = 1.5 }   # burning bits thrown out; none by default
+triggered = false                    # true: waits to be fired
+linger = 6.0                         # seconds its gas takes to thin away once its sources are over; by default its fuel's (below)
+despawn = false                      # true: takes its entity with it when it has burnt out
+solids = true                        # fixed colliders are solid to it
+over_view_models = false             # true: a held gun's flash (below)
+debris = { count = 14, speed = [9.0, 20.0], radius = 0.16, life = 1.5 }   # burning bits thrown out; none by default, at most 20
 sparks = { count = 160, speed = 1.2, life = 2.2, size = 0.006, burst = false }   # none by default
 light = { at = [0.0, 0.7, 0.0], range = 14.0, shadows = true, gain = 1.0 }       # what it casts on the scene; none by default
 floor = true                         # false: open below
@@ -748,11 +756,47 @@ detail = 0.5                         # 0-1: folds finer than a cell, only drawn;
 brightness = 1.0
 ```
 
-- It's only drawn: nothing is burnt or pushed by it, it goes through walls, and it isn't in a dump beyond its fields. A `render` at a tick steps every tick since it was lit.
-- `stats.timing.gpu_ms` has `combustion_sim`, `combustion_light` and `combustion_draw` in a frame with one.
-- Failures: `SCENE_COMPONENT_ERROR` at load (a range, an unknown key or fuel), `SCENE_MISSING_COMPONENT` without a `Transform`, and `RENDER_INVALID_COMBUSTION` (`context.entity`) for one built in Rust.
+- **It's only drawn**: nothing is burnt or pushed by it. The dump has its fields and the system's `CombustionTrack`, `{awake, shots, solids, digest}`. A `render` at a tick steps every tick since it was lit, 3,600 at most.
+- **Firing**: `combustion.fire()` in Rust, or `return { Combustion = { fire = true } }` from a script (taken up the tick after), starts the sources that have a `duration` again. What's still in the box stays, so a burst's smoke builds up. Firing one that isn't `triggered` does the same.
+- **Sleep**: once its sources are over and `linger` has passed, it costs the GPU nothing until it's fired again. `linger` is 0.6 s for wax, 2 for gas and propellant, 6 for wood, 9 for petrol and 12 for explosive. A source without a `duration` keeps it awake for good: to put a fire out, give its sources one.
+- **What's solid**: `fixed` colliders, terrain and meshes included, but no sensor and nothing with `filter = 0`. Each is at least a cell thick. Gas and sparks go round them; a door that's taken away is open in the next tick. What a source itself is inside of doesn't count, and nothing that moves does.
+- At most 32 are awake at once. Asleep, any number.
+- `stats.timing.gpu_ms` has `combustion_sim`, `combustion_light` and `combustion_draw` in a frame with one awake. `render --frames N` steps a tick again for each frame only with `--moving`: measure with that.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a range, an unknown key or fuel, an `aim` that isn't a unit quaternion) and `SCRIPT_COMPONENT_ERROR` from a script, `SCENE_MISSING_COMPONENT` without a `Transform`, `SCENE_COMPONENT_CONFLICT` with a `ViewModel` or `Scatter`; `COMBUSTION_INVALID` from the system and `RENDER_INVALID_COMBUSTION` at render for a bad one from Rust, or a 33rd awake, all with `context.entity`.
 
-`games/campsite/scenes/combustion` has one of each: `cargo run --release -p campsite -- play games/campsite/scenes/combustion/campfire.toml`.
+### Muzzle flashes and explosions
+
+In Rust, by name:
+
+| | |
+|---|---|
+| `MuzzleFlash::CARBINE` | an M4A1: a jet and a small star |
+| `MuzzleFlash::BRAKED_RIFLE` | an AK-74: as much to its sides as ahead |
+| `MuzzleFlash::SHOTGUN` | a Benelli M4: long, wide and smoky |
+| `MuzzleFlash::PISTOL` | a Glock 19: short and round |
+| `MuzzleFlash::DRONE_GUN` | a drone's: a star of four |
+| `Combustion::explosion(radius)` | a fireball about `radius` metres from its middle, lit as it's spawned, with `despawn`; 2 is a drone's, 4 a car's |
+
+```rust
+let blast = Combustion::explosion(2.0);
+args.world.spawn((Transform { position: at, ..Default::default() }, blast));
+
+// A held gun: one flash entity, kept as long as the gun.
+let mut flash = MuzzleFlash::CARBINE.combustion();
+flash.over_view_models = true;
+args.world.spawn((Transform::default(), flash));
+// Every tick, before `combustion`:
+transform.position = camera.view_model_point(eye, muzzle);   // the barrel's tip, in the camera's space
+flash.aim = camera.view_rotation(eye) * gun.rotation;        // gun: the view model's Transform
+if shot { flash.fire(); }
+```
+
+- **`over_view_models`** draws it after the [view models](#view-models), hidden by them and by no wall near the muzzle. Leave it off for everyone else's guns. It's another entity than the gun's: a `ViewModel` can't have a `Combustion`.
+- -z is ahead. On a drone make the flash a [`ChildOf`](#parents-and-children) of its gun, whose rotation turns it, or use `flash.aim_along(direction)`.
+- A `MuzzleFlash`'s fields (`size`, `jet`, `bore`, `ports`, `side`, `lasts`, `burns`, `smoke`, `brightness`, `gain`, `range`) make other guns: `MuzzleFlash { smoke: 2.0, ..MuzzleFlash::CARBINE }`.
+- **Cost** on a Quadro RTX 5000: a flash awake takes 2.6 to 2.8 ms of GPU to step, whatever the picture's size, and up to 0.7 to draw at 960×540; an `explosion(2.0)` 2.4 to 2.7 and up to 0.9. A flash is awake about 1.8 s after a shot. Lower `substeps` and `cells` for guns far away.
+
+`games/campsite/scenes/combustion` has one of each, a held carbine on full auto (`carbine.toml`) and a blast between a wall and a roof (`cover.toml`): `cargo run --release -p campsite -- play games/campsite/scenes/combustion/carbine.toml`.
 
 ## Fluids
 

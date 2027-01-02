@@ -13,6 +13,8 @@ pub mod audio_events;
 pub mod audio_settings;
 pub mod camera;
 mod combustion;
+mod combustion_kinds;
+mod combustion_track;
 pub mod environment_settings;
 pub mod fluid;
 pub mod ground;
@@ -39,6 +41,8 @@ pub use combustion::{
     Combustion, Debris, FireLight, FireSource, Fuel, Sparks, FUELS, MAX_DEBRIS, MAX_FIRE_SOURCES,
     MAX_SPARKS,
 };
+pub use combustion_kinds::MuzzleFlash;
+pub use combustion_track::{CombustionTrack, CombustionTrackSummary, FireSolid, FIRE_HISTORY};
 pub use environment_settings::{
     AmbientOcclusion, AmbientOcclusionQuality, EnvironmentSettings, Haze, HazeColor, Wind,
 };

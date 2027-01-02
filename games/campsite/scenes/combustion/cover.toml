@@ -1,0 +1,65 @@
+# Combustion (ADR-0130) against what's fixed: a drone's charge going off
+# between a wall and a roof. What has a fixed collider is solid to it, so
+# its fire rolls out from under the one and up the other.
+
+[environment]
+sky_color = [0.35, 0.45, 0.62]
+ground_color = [0.2, 0.18, 0.16]
+[[system]]
+name = "physics"
+[[system]]
+name = "combustion"
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.6, -0.6, -0.5], color = [1.0, 0.95, 0.88], intensity = 3.0, casts_shadow = true }
+[[entity]]
+name = "camera"
+components.Transform = { position = [1.0, 2.2, 13.0] }
+components.Camera = { target = [0.0, 2.4, 0.0], fov_y_degrees = 45.0, far = 200.0, bloom = 0.06, tonemap = "aces", exposure = -0.3 }
+
+[[entity]]
+name = "floor"
+components.Transform = { position = [0, -0.25, 0], scale = [40, 0.5, 40] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.28, 0.25], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [20.0, 0.25, 20.0] } }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [1.6, 1.7, 0], scale = [0.3, 3.4, 6.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.45, 0.4, 0.36], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [0.15, 1.7, 3.0] } }
+
+[[entity]]
+name = "roof"
+components.Transform = { position = [-1.0, 3.5, -1.5], scale = [5.0, 0.2, 3.0] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.35, 0.37, 0.4], roughness = 0.9 }
+components.RigidBody = { body_type = "fixed" }
+components.Collider = { shape = { kind = "box", half_extents = [2.5, 0.1, 1.5] } }
+
+[[entity]]
+name = "blast"
+components.Transform = { position = [0.0, 1.5, 0.0] }
+[entity.components.Combustion]
+anchor = [0.5, 0.36, 0.5]
+brightness = 1.7
+cells = 80
+debris = { count = 12, life = 1.2, radius = 0.1, speed = [7.0711, 15.5563] }
+despawn = true
+detail = 0.7
+floor = false
+fuel = "explosive"
+iterations = 20
+light = { at = [0.0, 0.6, 0.0], gain = 6.0, range = 30.0 }
+linger = 5.0
+size = [10.0, 10.0, 10.0]
+sources = [
+  { duration = 0.05, fuel = 1.0, radius = 0.84, blast = 21.0, temperature = 2600.0, uneven = 0.8 },
+]
+sparks = { burst = true, count = 500, life = 2.0, size = 0.02, speed = 18.3848 }
+substeps = 2

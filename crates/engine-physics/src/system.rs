@@ -40,6 +40,9 @@ pub struct PhysicsState {
     /// A change stamp taken as `follow_written_transforms` last finished:
     /// a fixed body's `Transform` written since has a newer one.
     followed_at: u64,
+    /// Goes up whenever a fixed body comes, goes or changes
+    /// ([`Self::fixed_revision`]).
+    pub(crate) fixed_revision: u64,
     /// Bodies registered since the last step. A `Transform` written before
     /// a body's first step is where it starts, whatever its type
     /// (ADR-0080), as it was when bodies were only registered inside
@@ -708,6 +711,7 @@ impl PhysicsState {
             self.colliders.insert(entity, collider_handle);
             self.entity_by_collider.insert(collider_handle, entity);
             self.sort_out(entity, &now);
+            self.fixed_revision += u64::from(now.body.body_type == BodyType::Fixed);
             self.built.insert(entity, now);
             self.unstepped.insert(entity);
             self.released.remove(&entity);
@@ -768,6 +772,8 @@ impl PhysicsState {
             .expect("only registered bodies are rebuilt");
         let (body_handle, collider_handle) = (self.bodies[&entity], self.colliders[&entity]);
         self.sort_out(entity, &now);
+        let fixed = |b: &Built| b.body.body_type == BodyType::Fixed;
+        self.fixed_revision += u64::from(fixed(&old) || fixed(&now));
 
         if old.body != now.body {
             let body = &mut self.world.bodies[body_handle];
@@ -1261,9 +1267,11 @@ fn evict(state: &mut PhysicsState, entity: hecs::Entity) {
     if let Some(collider_handle) = state.colliders.remove(&entity) {
         state.entity_by_collider.remove(&collider_handle);
     }
-    state.built.remove(&entity);
     state.moving.remove(&entity.to_bits().get());
     state.terrains.remove(&entity.to_bits().get());
+    if let Some(built) = state.built.remove(&entity) {
+        state.fixed_revision += u64::from(built.body.body_type == BodyType::Fixed);
+    }
     state.unstepped.remove(&entity);
     state.staged.remove(&entity);
     state.character_settings.remove(&entity);
