@@ -1,0 +1,90 @@
+# Combustion (ADR-0130), three of four: a rifle's muzzle flash, three
+# rounds at 600 a minute. Each is powder gas let out of the bore and four
+# ports of a brake for two milliseconds; the rest is the solver's.
+
+prefab_files = ["round.toml"]
+
+[environment]
+sky_color = [0.10, 0.12, 0.17]
+ground_color = [0.05, 0.045, 0.04]
+intensity = 3.0
+
+[environment.ambient_occlusion]
+strength = 1.0
+radius = 0.1
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.4, -0.65, 0.55], color = [0.75, 0.85, 1.0], intensity = 5.0, casts_shadow = true }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.24, 0.16, 1.08] }
+components.Camera = { target = [0.18, 0.06, 0.0], fov_y_degrees = 40.0, near = 0.05, far = 60.0, bloom = 0.08, tonemap = "aces" }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [0.5, 0.4, -0.9], scale = [6.0, 3.0, 0.1] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.16, 0.16, 0.17], roughness = 0.9 }
+
+[[entity]]
+name = "ground"
+components.Transform = { position = [0.0, -0.5, 0.0], scale = [3.0, 1.0, 3.0] }
+components.MeshRef = { mesh = "plane" }
+components.Material = { texture = "2bcfe6e3de263e50c236b1e7db09b674a4385e79f8906c94dce4c9d10afa7e18", normal_texture = "73d28252b149b46c9274b3da84d2ffb6b7749ad9e2cf1c73906811dd90643822", color = [1.0, 1.0, 1.0], roughness = 0.95, uv_scale = [3.0, 3.0] }
+
+# The rifle: +x is downrange, its muzzle at the origin.
+[prefab.rifle.components]
+MeshRef = { mesh = "cube" }
+Material = { color = [0.045, 0.045, 0.05], roughness = 0.42, metallic = 0.6 }
+[[prefab.rifle.part]]
+name = "barrel"
+prefab = "barrel_rod"
+components.Transform = { position = [-0.22, 0.0, 0.0] }
+[[prefab.rifle.part]]
+name = "brake"
+prefab = "brake_rod"
+components.Transform = { position = [-0.03, 0.0, 0.0] }
+[[prefab.rifle.part]]
+name = "handguard"
+components.Transform = { position = [-0.35, 0.0, 0.0], scale = [0.34, 0.05, 0.045] }
+[[prefab.rifle.part]]
+name = "rail"
+components.Transform = { position = [-0.37, 0.031, 0.0], scale = [0.36, 0.012, 0.022] }
+[[prefab.rifle.part]]
+name = "sight"
+components.Transform = { position = [-0.215, 0.05, 0.0], scale = [0.012, 0.035, 0.010] }
+[[prefab.rifle.part]]
+name = "receiver"
+components.Transform = { position = [-0.62, -0.015, 0.0], scale = [0.24, 0.085, 0.05] }
+
+[[entity]]
+name = "rifle"
+prefab = "rifle"
+components.Transform = {}
+
+[[entity]]
+name = "flash"
+components.Transform = { position = [0.40, -0.4, 0.0] }
+[entity.components.Combustion]
+fuel = "propellant"
+size = [1.1, 0.8, 0.55]
+cells = 128
+substeps = 12
+iterations = 14
+floor = false
+wind = [0.05, 0.03]
+start = 0.5
+brightness = 8.0
+detail = 0.35
+sources = [
+  { at = [-0.392, 0.4, 0.0], to = [-0.37, 0.4, 0.0], radius = 0.011, fuel = 1.0, temperature = 2500.0, velocity = [78.0, 0.0, 0.0], uneven = 0.5, duration = 0.014, every = 0.1, count = 3 },
+  { at = [-0.430, 0.4, 0.018], to = [-0.435, 0.4, 0.03], radius = 0.009, fuel = 1.0, temperature = 2500.0, velocity = [-16.0, 0.0, 28.0], uneven = 0.5, duration = 0.014, every = 0.1, count = 3 },
+  { at = [-0.430, 0.4, -0.018], to = [-0.435, 0.4, -0.03], radius = 0.009, fuel = 1.0, temperature = 2500.0, velocity = [-16.0, 0.0, -28.0], uneven = 0.5, duration = 0.014, every = 0.1, count = 3 },
+  { at = [-0.430, 0.418, 0.0], to = [-0.435, 0.43, 0.0], radius = 0.009, fuel = 1.0, temperature = 2500.0, velocity = [-16.0, 28.0, 0.0], uneven = 0.5, duration = 0.014, every = 0.1, count = 3 },
+  # What's left in the bore trickles out.
+  { at = [-0.398, 0.4, 0.0], radius = 0.009, temperature = 950.0, fuel = 0.0, smoke = 1.6, velocity = [0.25, 0.0, 0.0], uneven = 0.3, start = 0.4, duration = 2.2 },
+]
+light = { at = [-0.3, 0.4, 0.0], range = 8.0, gain = 10.0 }

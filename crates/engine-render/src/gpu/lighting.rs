@@ -113,7 +113,8 @@ pub(super) struct LightingBindings {
     lights_buffer: wgpu::Buffer,
     /// The light list (binding 3, ADR-0030), allocated once at
     /// `MAX_LIGHTS` (64 KiB) so it never has to grow.
-    light_list_buffer: wgpu::Buffer,
+    /// A fire's own light is written by the GPU (ADR-0130).
+    pub(super) light_list_buffer: wgpu::Buffer,
     /// Lights and decals by cluster, and the decals (bindings 14 and 15,
     /// ADR-0109).
     clusters: Clusters,

@@ -1,0 +1,77 @@
+# Combustion (ADR-0130), two of four: a campfire, in the campsite's own pit
+# at dusk. Compare `campsite`'s, which is sprites.
+
+prefab_files = ["../props.toml"]
+
+[environment]
+map = "4740687056bea3de83f31b30c26a1093fd555ed11996a4277870060d95352f25"
+map_intensity = 0.18
+ground_albedo = [0.10, 0.06, 0.03]
+
+[environment.ambient_occlusion]
+strength = 1.0
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.705, -0.20, -0.517], color = [1.0, 0.5, 0.25], intensity = 0.25, casts_shadow = true }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.9, 1.35, 5.2] }
+components.Camera = { target = [0.0, 1.45, 0.0], fov_y_degrees = 45.0, far = 300.0, bloom = 0.06, tonemap = "aces", exposure = 0.2 }
+
+[[entity]]
+name = "ground"
+components.Transform = { scale = [100.0, 1.0, 100.0] }
+components.MeshRef = { mesh = "plane" }
+[entity.components.Material]
+texture = "2bcfe6e3de263e50c236b1e7db09b674a4385e79f8906c94dce4c9d10afa7e18"
+metallic_roughness_texture = "5e2f5aa8199c1b8979701be2c472ee733280b338e3b12fc54e75d131496fe02c"
+occlusion_texture = "5e2f5aa8199c1b8979701be2c472ee733280b338e3b12fc54e75d131496fe02c"
+normal_texture = "73d28252b149b46c9274b3da84d2ffb6b7749ad9e2cf1c73906811dd90643822"
+color = [1.0, 1.0, 1.0]
+roughness = 1.0
+uv_scale = [200.0, 200.0]
+
+[[entity]]
+name = "fire_pit"
+prefab = "fire_pit"
+components.Transform = { position = [0.0, 0.12, 0.0] }
+
+[[entity]]
+name = "bench"
+prefab = "bench"
+components.Transform = { position = [-1.9, 0.0, -0.4], rotation = [0.0, 0.7071068, 0.0, 0.7071068] }
+
+[[entity]]
+name = "crate"
+prefab = "crate"
+components.Transform = { position = [1.9, 0.0, -1.3], rotation = [0.0, 0.38268, 0.0, 0.92388] }
+
+[[entity]]
+name = "boulder"
+prefab = "boulder"
+components.Transform = { position = [-1.6, 0.0, -3.4], rotation = [0.0, 0.5, 0.0, 0.8660254], scale = [8.0, 8.0, 8.0] }
+components.Collider = { shape = { kind = "box", half_extents = [0.6, 0.575, 1.15] } }
+
+[[entity]]
+name = "fire"
+components.Transform = { position = [0.0, 0.1, 0.0] }
+[entity.components.Combustion]
+fuel = "wood"
+size = [2.8, 4.2, 2.8]
+cells = 144
+substeps = 2
+iterations = 16
+wind = [0.25, 0.1]
+gusts = 0.8
+brightness = 1.7
+detail = 0.5
+sources = [
+  { at = [-0.25, 0.14, 0.14], to = [0.25, 0.14, 0.14], radius = 0.10, fuel = 0.8, temperature = 1000.0, uneven = 1.0, velocity = [0.0, 0.4, 0.0] },
+  { at = [-0.25, 0.14, -0.14], to = [0.25, 0.14, -0.14], radius = 0.10, fuel = 0.8, temperature = 1000.0, uneven = 1.0, velocity = [0.0, 0.4, 0.0] },
+  { at = [0.0, 0.26, -0.2], to = [0.0, 0.26, 0.2], radius = 0.11, fuel = 0.8, temperature = 1000.0, uneven = 1.0, velocity = [0.0, 0.4, 0.0] },
+]
+sparks = { count = 160, speed = 1.2, life = 2.2, size = 0.006 }
+light = { at = [0.0, 0.75, 0.0], range = 14.0, shadows = true, gain = 18.0 }

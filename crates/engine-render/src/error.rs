@@ -108,6 +108,8 @@ pub enum RenderError {
     InvalidLiveWater { entity: String, reason: String },
     #[error("entity {entity} has an invalid LiquidBox: {reason}")]
     InvalidLiquidBox { entity: String, reason: String },
+    #[error("entity {entity} has an invalid Combustion: {reason}")]
+    InvalidCombustion { entity: String, reason: String },
     #[error("entity {entity} has an invalid Ribbon: {reason}")]
     InvalidRibbon { entity: String, reason: String },
     /// A `Beam` built in Rust that a scene file refuses (ADR-0127).
@@ -261,6 +263,7 @@ impl RenderError {
             | Self::InvalidStream { entity, .. }
             | Self::InvalidLiveWater { entity, .. }
             | Self::InvalidLiquidBox { entity, .. }
+            | Self::InvalidCombustion { entity, .. }
             | Self::InvalidRibbon { entity, .. }
             | Self::InvalidBeam { entity, .. }
             | Self::UnknownFluid { entity, .. }
@@ -305,6 +308,7 @@ impl RenderError {
             Self::InvalidStream { .. } => "RENDER_INVALID_STREAM",
             Self::InvalidLiveWater { .. } => "RENDER_INVALID_LIVE_WATER",
             Self::InvalidLiquidBox { .. } => "RENDER_INVALID_LIQUID_BOX",
+            Self::InvalidCombustion { .. } => "RENDER_INVALID_COMBUSTION",
             Self::InvalidRibbon { .. } => "RENDER_INVALID_RIBBON",
             Self::InvalidBeam { .. } => "RENDER_INVALID_BEAM",
             Self::UnknownFluid { .. } => "RENDER_UNKNOWN_FLUID",

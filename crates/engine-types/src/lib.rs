@@ -12,6 +12,7 @@ pub mod assets_dir;
 pub mod audio_events;
 pub mod audio_settings;
 pub mod camera;
+mod combustion;
 pub mod environment_settings;
 pub mod fluid;
 pub mod ground;
@@ -34,6 +35,10 @@ pub use audio_settings::{
     AudioSettings, DEFAULT_MUFFLED_CUTOFF, DEFAULT_MUFFLED_VOLUME, MUFFLED_CUTOFFS,
 };
 pub use camera::{Camera, Tonemap, DEFAULT_MSAA, DEFAULT_SHADOW_DISTANCE};
+pub use combustion::{
+    Combustion, Debris, FireLight, FireSource, Fuel, Sparks, FUELS, MAX_DEBRIS, MAX_FIRE_SOURCES,
+    MAX_SPARKS,
+};
 pub use environment_settings::{
     AmbientOcclusion, AmbientOcclusionQuality, EnvironmentSettings, Haze, HazeColor, Wind,
 };

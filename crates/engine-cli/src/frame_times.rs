@@ -148,6 +148,11 @@ impl FrameTimeLog {
                 let surface = g.liquid_surface.unwrap_or_default();
                 line += &format!(", liquid {sim:.2} (sort {sort:.2}, surface {surface:.2})");
             }
+            if let Some(sim) = g.combustion_sim {
+                let light = g.combustion_light.unwrap_or_default();
+                let draw = g.combustion_draw.unwrap_or_default();
+                line += &format!(", fire {sim:.2} (light {light:.2}, drawn {draw:.2})");
+            }
             if let Some(surface) = g.water_surface {
                 line += &format!(", water surface {surface:.2}");
             }

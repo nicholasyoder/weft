@@ -15,8 +15,8 @@ use engine_controller::{
     ThirdPersonCamera,
 };
 use engine_core::{
-    ChildOf, Decal, DropletBurst, FluidVolume, Grounded, HudQuad, LiquidBox, LiveWater, Ribbon,
-    RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
+    ChildOf, Combustion, Decal, DropletBurst, FluidVolume, Grounded, HudQuad, LiquidBox, LiveWater,
+    Ribbon, RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain, Transform, WaterRipples,
 };
 use engine_fluids::{fluids_step, ribbons_step, WaterSounds};
 use engine_physics::{
@@ -250,6 +250,10 @@ impl Named for LiveWater {
 impl Named for LiquidBox {
     const NAME: &'static str = "LiquidBox";
 }
+/// Fire, smoke and explosions (ADR-0130).
+impl Named for Combustion {
+    const NAME: &'static str = "Combustion";
+}
 /// What floats in one (ADR-0112).
 impl Named for Buoyancy {
     const NAME: &'static str = "Buoyancy";
@@ -346,6 +350,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("FluidVolume", load::<FluidVolume>, dump::<FluidVolume>);
     registry.register("LiveWater", load::<LiveWater>, dump::<LiveWater>);
     registry.register("LiquidBox", load::<LiquidBox>, dump::<LiquidBox>);
+    registry.register("Combustion", load::<Combustion>, dump::<Combustion>);
     registry.register("WaterRipples", load::<WaterRipples>, dump::<WaterRipples>);
     registry.register("Buoyancy", load::<Buoyancy>, dump::<Buoyancy>);
     registry.register("Stream", load::<Stream>, dump::<Stream>);
@@ -390,6 +395,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("FluidVolume", &["Transform"]);
     registry.require("LiveWater", &["FluidVolume"]);
     registry.require("LiquidBox", &["Transform"]);
+    registry.require("Combustion", &["Transform"]);
     registry.require("WaterRipples", &["FluidVolume"]);
     registry.require("Stream", &["Transform"]);
     registry.require("StreamBodies", &["Stream"]);
@@ -497,6 +503,7 @@ pub fn components() -> ComponentRegistry {
             "FluidVolume",
             "LiveWater",
             "LiquidBox",
+            "Combustion",
             "Stream",
             "Ribbon",
             "Beam",
@@ -533,6 +540,7 @@ pub fn components() -> ComponentRegistry {
             "DropletBurst",
             "FluidVolume",
             "LiquidBox",
+            "Combustion",
             "Stream",
             "Ribbon",
             "Beam",

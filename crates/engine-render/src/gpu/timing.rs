@@ -57,6 +57,11 @@ pub(super) enum Mark {
     LiquidSort,
     /// Drawing them, but for the last of it, which is `SeeThrough`'s.
     LiquidSurface,
+    /// Fires' steps, their light, and drawing them, the last inside a
+    /// see-through pass (ADR-0130).
+    CombustionSim,
+    CombustionLight,
+    CombustionDraw,
     /// Live water's surface, inside a see-through pass.
     WaterSurface,
     Bloom,
@@ -423,6 +428,9 @@ fn frame_times(layout: &Layout, stamps: &[u64], period: f64, inside_passes: bool
             Mark::Liquid => *times.liquid_sim.get_or_insert(0.0) += t,
             Mark::LiquidSort => *times.liquid_sort.get_or_insert(0.0) += t,
             Mark::LiquidSurface => *times.liquid_surface.get_or_insert(0.0) += t,
+            Mark::CombustionSim => *times.combustion_sim.get_or_insert(0.0) += t,
+            Mark::CombustionLight => *times.combustion_light.get_or_insert(0.0) += t,
+            Mark::CombustionDraw => *times.combustion_draw.get_or_insert(0.0) += t,
             Mark::WaterSurface => *times.water_surface.get_or_insert(0.0) += t,
             Mark::Bloom => *times.bloom.get_or_insert(0.0) += t,
             Mark::Tonemap => times.tonemap = t,

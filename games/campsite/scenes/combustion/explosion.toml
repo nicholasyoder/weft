@@ -1,0 +1,76 @@
+# Combustion (ADR-0130), four of four: a drone's charge going off in
+# daylight, two metres up. Fuel that carries some of its own air, lit all at once.
+
+prefab_files = ["../props.toml"]
+
+[environment]
+map = "3ef41df6e38f40f345d147ffebdbf728bfc0b4241f96fcfd74f52a5ab34e392e"
+ground_albedo = [0.10, 0.06, 0.03]
+
+[environment.ambient_occlusion]
+strength = 1.0
+
+[[entity]]
+name = "sun"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.705, -0.486, -0.517], color = [1.0, 0.95, 0.88], intensity = 5.0, casts_shadow = true }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [3.0, 2.2, 18.0] }
+components.Camera = { target = [0.0, 5.0, 0.0], fov_y_degrees = 45.0, far = 400.0, bloom = 0.06, tonemap = "aces", exposure = -0.6 }
+
+[[entity]]
+name = "ground"
+components.Transform = { scale = [100.0, 1.0, 100.0] }
+components.MeshRef = { mesh = "plane" }
+[entity.components.Material]
+texture = "2bcfe6e3de263e50c236b1e7db09b674a4385e79f8906c94dce4c9d10afa7e18"
+metallic_roughness_texture = "5e2f5aa8199c1b8979701be2c472ee733280b338e3b12fc54e75d131496fe02c"
+occlusion_texture = "5e2f5aa8199c1b8979701be2c472ee733280b338e3b12fc54e75d131496fe02c"
+normal_texture = "73d28252b149b46c9274b3da84d2ffb6b7749ad9e2cf1c73906811dd90643822"
+color = [1.0, 1.0, 1.0]
+roughness = 1.0
+uv_scale = [200.0, 200.0]
+
+[[entity]]
+name = "wall_left"
+components.Transform = { position = [-7.5, 1.5, -3.0], rotation = [0.0, 0.2588, 0.0, 0.9659], scale = [5.0, 3.0, 0.4] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.42, 0.40, 0.37], roughness = 0.9 }
+
+[[entity]]
+name = "wall_right"
+components.Transform = { position = [8.0, 1.2, -2.0], rotation = [0.0, -0.2588, 0.0, 0.9659], scale = [4.0, 2.4, 0.4] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.42, 0.40, 0.37], roughness = 0.9 }
+
+[[entity]]
+name = "crate"
+prefab = "crate"
+components.Transform = { position = [5.0, 0.0, 3.0], rotation = [0.0, 0.38268, 0.0, 0.92388] }
+
+[[entity]]
+name = "barrel"
+prefab = "barrel"
+components.Transform = { position = [-4.6, 0.0, 3.5] }
+
+[[entity]]
+name = "blast"
+components.Transform = {}
+[entity.components.Combustion]
+fuel = "explosive"
+size = [14.0, 14.0, 14.0]
+cells = 128
+substeps = 2
+iterations = 24
+wind = [0.4, 0.1]
+start = 0.5
+brightness = 1.7
+detail = 0.7
+sources = [
+  { at = [0.0, 1.9, 0.0], radius = 1.25, fuel = 1.0, temperature = 2600.0, blast = 26.0, uneven = 0.8, duration = 0.05 },
+]
+debris = { count = 14, speed = [9.0, 20.0], radius = 0.16, life = 1.5 }
+sparks = { count = 900, speed = 24.0, life = 3.0, size = 0.03, burst = true }
+light = { at = [0.0, 3.0, 0.0], range = 45.0, gain = 6.0 }

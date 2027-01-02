@@ -105,6 +105,14 @@ pub struct GpuTimes {
     pub liquid_sort: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liquid_surface: Option<f64>,
+    /// Fires' steps, finding their light, and drawing them (ADR-0130), the
+    /// last part of `see_through` too; left out of a frame without any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combustion_sim: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combustion_light: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combustion_draw: Option<f64>,
     /// `None` when bloom is off.
     pub bloom: Option<f64>,
     pub tonemap: f64,
@@ -270,6 +278,9 @@ impl GpuTimes {
             liquid_sim: median_of(frames, |g| g.liquid_sim),
             liquid_sort: median_of(frames, |g| g.liquid_sort),
             liquid_surface: median_of(frames, |g| g.liquid_surface),
+            combustion_sim: median_of(frames, |g| g.combustion_sim),
+            combustion_light: median_of(frames, |g| g.combustion_light),
+            combustion_draw: median_of(frames, |g| g.combustion_draw),
             bloom: median_of(frames, |g| g.bloom),
             tonemap: m(|g| g.tonemap),
             ui: median_of(frames, |g| g.ui),

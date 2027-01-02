@@ -582,7 +582,7 @@ components.Scatter = { cell = 64.0, placements = [
 - With `Grounded` on the same entity, each placement is settled on the terrain at load ([above](#things-on-the-ground)): its feet are in the placement's space, and its height and (with `align`) tilt become the settled ones. The entity's own `Transform` isn't settled.
 - In a prefab, `Scatter` is a placement, like `Transform` and `Grounded`: on an instance or on a part that places a prefab, it reaches every entity the placement spawns, so a multi-part module is scattered whole (one scatter per part). A part override can't set it.
 - `inspect` and every world dump show a summary, not the rows: `{placements, cell, bounds: {min, max}, digest}`, `bounds` around the positions and `digest` a 64-bit FNV-1a (16 hex digits) of every placement's bits and the cell, so `engine test` diffs every placement. A script sees the summary; it can replace a scatter by returning one with `placements`, not edit it.
-- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiveWater`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `HudQuad`, `ViewModel`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
+- Failures: `SCENE_COMPONENT_ERROR` at load (no placements or more than 1,000,000, a row that isn't 3–5 finite numbers, a scale that isn't positive, a `cell` out of range, an unknown key), `SCENE_MISSING_COMPONENT` without a `Transform` or `MeshRef`, `SCENE_COMPONENT_CONFLICT` (`context.entity`, `component`, `conflicts`) with a `RigidBody`, `Collider`, `CharacterSettings`, `Animator`, `FootIk`, `PosedBy`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiveWater`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `Combustion`, `Buoyancy`, `AudioSource`, `AudioSpatial`, `Text`, `HudQuad`, `ViewModel`, `Terrain`, `FirstPerson`, `FirstPersonCamera`, `ThirdPerson` or `ThirdPersonCamera`, which would act once at the entity rather than at every placement; `SCENE_GROUND_OFF_TERRAIN` with `context.placement`, the row's index; and at render `RENDER_INVALID_SCATTER` (`context.entity`: a scatter built in Rust that fails the same checks, or a skinned mesh) and `RENDER_TOO_MANY_INSTANCES` (`context.instances`, `max`: drawables and placements past 16,777,216). A game declares its own components' conflicts with `ComponentRegistry::exclude("Scatter", &["Door"])`.
 
 ## Distance haze
 
@@ -673,7 +673,7 @@ components.ViewModel = {}
 - Skinned meshes work, with an `Animator` and `PosedBy`. Otherwise make the others [`ChildOf`](#parents-and-children) one, and move that. Levels of detail aren't used.
 - **A muzzle flash or tracer** goes where the muzzle is seen, which with two fields of view isn't where it is: `camera.view_model_point(camera_position, muzzle)` in Rust gives the world point, `muzzle` in the camera's space.
 - `render --camera` from a position leaves it out; the scene's own camera, or one by name, has it. In `stats` it counts in `main`.
-- Failures: `SCENE_COMPONENT_ERROR` for a key in it (it has none), `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT` with what acts at a place in the world (`RigidBody`, `Collider`, `CharacterSettings`, `Buoyancy`, `FirstPerson`, `ThirdPerson`, `FootIk`, `Footsteps`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `AudioSpatial`, `Terrain`, `Grounded`, `Scatter`, `Sway`); at render `RENDER_INVALID_VIEW_MODEL` (`context.entity`) for an `alpha_mode = "blend"` material, or a `Scatter` or `Sway` added in Rust, and `RENDER_INVALID_CAMERA` for a `view_model_fov_y_degrees` outside (0, 180).
+- Failures: `SCENE_COMPONENT_ERROR` for a key in it (it has none), `SCENE_MISSING_COMPONENT`, `SCENE_COMPONENT_CONFLICT` with what acts at a place in the world (`RigidBody`, `Collider`, `CharacterSettings`, `Buoyancy`, `FirstPerson`, `ThirdPerson`, `FootIk`, `Footsteps`, `Camera`, `Light`, `LightProbe`, `ParticleEmitter`, `Decal`, `DropletBurst`, `FluidVolume`, `LiquidBox`, `Stream`, `Ribbon`, `Beam`, `Combustion`, `AudioSpatial`, `Terrain`, `Grounded`, `Scatter`, `Sway`); at render `RENDER_INVALID_VIEW_MODEL` (`context.entity`) for an `alpha_mode = "blend"` material, or a `Scatter` or `Sway` added in Rust, and `RENDER_INVALID_CAMERA` for a `view_model_fov_y_degrees` outside (0, 180).
 
 ## HUD
 
@@ -717,6 +717,42 @@ components.ParticleEmitter = { rate = 9.0, lifetime = 5.0, shape = "disc", radiu
 - `despawn` with a `rate` takes the entity away once it's switched off (`emitting = false`) and the last particle has died.
 - Smoke casts no shadow, and light probes don't see it.
 - Failures: `RENDER_INVALID_PARTICLE_EMITTER` (`context.entity`; the message names the field) for an opacity or `fade_in` outside 0–1 or a negative `soft_distance`, `SCENE_COMPONENT_ERROR` at load for an unknown `blend` or key, and `RENDER_TOO_MANY_PARTICLES` past 65,536 alive.
+
+## Fire, smoke and blasts
+
+A prototype. A `Combustion` is a box of burning gas, solved on the GPU: a candle, a campfire, a muzzle flash or an explosion, by its `fuel` and `sources` ([ADR-0130](docs/decisions/0130-combustion-one-gas-solver-for-every-fire.md)):
+
+```toml
+components.Transform = { position = [0.0, 0.1, 0.0] }     # the middle of its bottom; what burns stays behind when it moves
+[entity.components.Combustion]
+fuel = "wood"                        # or "wax", "petrol", "gas", "propellant", "explosive"
+with = { smoke = 0.5 }               # the fuel's own numbers, changed for this one; none by default
+size = [1.5, 3.0, 1.5]               # metres along x, y and z
+cells = 64                           # along the longest of them, 32-192: cost goes with its cube
+sources = [{ at = [0.0, 0.1, 0.0],   # metres from the Transform; also to = [..], the other end of a line
+  radius = 0.2, fuel = 1.0, temperature = 1100.0, smoke = 0.0,   # kelvin
+  velocity = [0.0, 0.0, 0.0], blast = 0.0,   # m/s, and m/s outward
+  uneven = 0.5,                      # 0-1
+  start = 0.0, duration = 0.01,      # seconds from when it's lit; without a duration it goes on
+  every = 0.1, count = 3 }]          # again and again
+debris = { count = 14, speed = [9.0, 20.0], radius = 0.16, life = 1.5 }   # burning bits thrown out; none by default
+sparks = { count = 160, speed = 1.2, life = 2.2, size = 0.006, burst = false }   # none by default
+light = { at = [0.0, 0.7, 0.0], range = 14.0, shadows = true, gain = 1.0 }       # what it casts on the scene; none by default
+floor = true                         # false: open below
+wind = [0.0, 0.0]                    # m/s along x and z; gusts (0.5) is how much of it comes and goes
+start = 0.0                          # seconds into the sim it's lit at
+rate = 1.0                           # under 1 is slow motion
+substeps = 1                         # 1-16: more for what's fast
+iterations = 16                      # 2-100, of its pressure
+detail = 0.5                         # 0-1: folds finer than a cell, only drawn; 0 for a candle
+brightness = 1.0
+```
+
+- It's only drawn: nothing is burnt or pushed by it, it goes through walls, and it isn't in a dump beyond its fields. A `render` at a tick steps every tick since it was lit.
+- `stats.timing.gpu_ms` has `combustion_sim`, `combustion_light` and `combustion_draw` in a frame with one.
+- Failures: `SCENE_COMPONENT_ERROR` at load (a range, an unknown key or fuel), `SCENE_MISSING_COMPONENT` without a `Transform`, and `RENDER_INVALID_COMBUSTION` (`context.entity`) for one built in Rust.
+
+`games/campsite/scenes/combustion` has one of each: `cargo run --release -p campsite -- play games/campsite/scenes/combustion/campfire.toml`.
 
 ## Fluids
 

@@ -113,6 +113,8 @@ pub(super) struct ExtractedScene {
     pub(super) live: Option<super::rivers::ExtractedLive>,
     /// The scene's `LiquidBox`es (ADR-0117).
     pub(super) boxes: Vec<super::liquid::ExtractedBox>,
+    /// What burns (ADR-0130).
+    pub(super) fires: Vec<super::combustion::ExtractedFire>,
     /// Running water (ADR-0113), and strips (ADR-0114): from there too,
     /// after the beams (ADR-0127).
     pub(super) streams: Vec<super::streams::ExtractedStream>,
@@ -793,6 +795,25 @@ fn extract_by_id(
         .map(|(e, (t, l))| (e, *t, *l))
         .collect();
     scene_lights.sort_by_key(|(e, _, _)| e.to_bits());
+    // A fire's own light (ADR-0130), dark until the GPU has found how
+    // bright it is.
+    let mut fires = Vec::new();
+    for (entity, mut fire) in super::combustion::extract(world)? {
+        if let Some((at, light)) = fire.light_at() {
+            fire.light = Some(scene_lights.len());
+            scene_lights.push((
+                entity,
+                Transform::from_position(at),
+                Light {
+                    kind: LightKind::Point { range: light.range },
+                    color: [1.0; 3],
+                    intensity: 0.0,
+                    casts_shadow: light.shadows,
+                },
+            ));
+        }
+        fires.push(fire);
+    }
     if scene_lights.len() > MAX_LIGHTS {
         return Err(RenderError::TooManyLights(scene_lights.len()));
     }
@@ -1061,6 +1082,7 @@ fn extract_by_id(
         waters: Vec::new(),
         live: None,
         boxes: Vec::new(),
+        fires,
         streams: Vec::new(),
         ribbons: beams,
         cluster_view: ClusterView {

@@ -1,5 +1,6 @@
 mod ambient_occlusion;
 mod clusters;
+mod combustion;
 mod core;
 mod cull;
 mod extract;
@@ -35,6 +36,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
 
+pub use self::combustion::FireStats;
 use self::core::supported_msaa_counts;
 use self::extract::extract_scene;
 pub(crate) use self::faults::GpuFaults;
@@ -158,6 +160,8 @@ pub struct RenderContext {
     /// Live water (ADR-0116), and boxes of liquid (ADR-0117).
     rivers: rivers::Rivers,
     liquids: liquid::Liquids,
+    /// What burns (ADR-0130).
+    fires: combustion::Fires,
     /// What's drawn over the opaque scene (ADR-0107).
     see_through: see_through::SeeThrough,
     /// The view models' draw buffers (ADR-0122).
@@ -228,6 +232,7 @@ impl RenderContext {
             particles,
             rivers: rivers::Rivers::default(),
             liquids: liquid::Liquids::default(),
+            fires: combustion::Fires::default(),
             see_through: see_through::SeeThrough::default(),
             view_model_draws: None,
             apart_stats: crate::batch::PassStats::default(),
@@ -417,6 +422,12 @@ impl RenderContext {
         let mut out: Vec<_> = self.rivers.measure(gpu.0, gpu.1)?.into_iter().collect();
         out.extend(self.liquids.measure(gpu.0, gpu.1)?);
         Ok(out)
+    }
+
+    /// What the last frame's fires held, by entity (ADR-0130): read back
+    /// from the GPU and waited for.
+    pub fn measure_fires(&self) -> Result<Vec<FireStats>, RenderError> {
+        self.fires.measure(&self.core.device, &self.core.queue)
     }
 
     /// The coarsest grid of the last frame's live water, with what the finer

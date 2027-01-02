@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 
+use super::combustion::{FireDraw, Fires};
 use super::extract::{ExtractedParticles, ExtractedScene};
 use super::frame::{bind_mesh_draw, lod_select, PassState};
 use super::lighting::LightingBindings;
@@ -76,6 +77,8 @@ enum What {
     Ribbon { index: usize },
     /// A liquid in three dimensions: its water's fall, or a box of it.
     Liquid(Liquid),
+    /// A box of burning gas (ADR-0130).
+    Fire { index: usize },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -188,7 +191,8 @@ impl SeeThroughList {
         let others = !(waters.is_empty()
             && streams.is_empty()
             && scene.ribbons.is_empty()
-            && scene.boxes.is_empty());
+            && scene.boxes.is_empty()
+            && scene.fires.is_empty());
         if tables.see_through.is_empty() && !particles_need && !others {
             return None;
         }
@@ -300,6 +304,16 @@ impl SeeThroughList {
                 way: center - eye.position,
                 rect: eye.rect((center, radius)),
                 what: What::Liquid(Liquid::Box { index }),
+            });
+        }
+        for (index, fire) in scene.fires.iter().enumerate() {
+            reads.depth = true;
+            let sphere = fire.sphere();
+            items.push(Item {
+                depth: eye.depth(sphere.0),
+                way: sphere.0 - eye.position,
+                rect: eye.rect(sphere),
+                what: What::Fire { index },
             });
         }
         // Farthest first; what's as far as another stays in entity order.
@@ -466,6 +480,7 @@ enum Draw {
     Water(WaterDraw),
     Stream(StreamDraw),
     Liquid(Box<LiquidDraw>),
+    Fire(Box<FireDraw>),
     /// Vertices of the frame's ribbons.
     Ribbon(std::ops::Range<u32>),
 }
@@ -913,7 +928,7 @@ impl SeeThrough {
         (scene, main_pass, wind): (&ExtractedScene, MainPass, WindFrame),
         targets: &FrameTargets,
         lights: impl FnOnce(&wgpu::BindGroupLayout, [&wgpu::TextureView; 2]) -> wgpu::BindGroup,
-        list: SeeThroughList,
+        (list, fires): (SeeThroughList, &mut Fires),
     ) -> (SeeThroughDraws, PassStats) {
         let built = self
             .built
@@ -1071,6 +1086,15 @@ impl SeeThrough {
                         [with_water, &copies.depth],
                     );
                     draws.push((true, Draw::Liquid(Box::new(draw))));
+                }
+                What::Fire { index } => {
+                    let layout = &built.lights_layout;
+                    let gpu = (device, queue);
+                    let height = targets.size().1;
+                    let draw = fires.prepare(gpu, layout, scene, index, main_pass, height);
+                    if let Some(draw) = draw {
+                        draws.push((copy, Draw::Fire(Box::new(draw))));
+                    }
                 }
                 What::Stream { index } => {
                     let layout = &built.lights_layout;
@@ -1288,6 +1312,10 @@ impl SeeThrough {
                 Draw::Liquid(draw) => {
                     state = PassState::default();
                     LiquidRenderer::shade(&mut pass, draw, &draws.lights);
+                }
+                Draw::Fire(draw) => {
+                    state = PassState::default();
+                    draw.encode(&mut pass, &draws.lights, timer);
                 }
                 Draw::Ribbon(vertices) => {
                     let (buffer, group, pipeline) =

@@ -37,7 +37,7 @@ pub use engine_core::{
 };
 pub use error::RenderError;
 pub use gpu::{
-    render_scene, render_scene_with_context, LiquidStats, LiveWaterGrid, RenderContext,
+    render_scene, render_scene_with_context, FireStats, LiquidStats, LiveWaterGrid, RenderContext,
     LOCAL_SHADOW_SIZE, MAX_DECALS, MAX_LIGHT_PROBES, MAX_LOCAL_SHADOW_VIEWS,
     MAX_SINGLE_VIEW_CONE_DEGREES,
 };

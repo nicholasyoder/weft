@@ -1,0 +1,115 @@
+# Combustion (ADR-0130), one of four: a candle. The same solver and the
+# same march as campfire.toml, muzzle.toml and explosion.toml; only its
+# fuel, its size and its source are a candle's.
+
+prefab_files = ["round.toml"]
+
+[environment]
+sky_color = [0.05, 0.07, 0.12]
+ground_color = [0.02, 0.015, 0.01]
+intensity = 1.0
+
+[environment.ambient_occlusion]
+strength = 1.0
+radius = 0.05
+
+[[system]]
+name = "particles"
+
+[[entity]]
+name = "moon"
+components.Transform = {}
+components.Light = { type = "directional", direction = [-0.5, -0.6, -0.5], color = [0.5, 0.65, 1.0], intensity = 0.05, casts_shadow = true }
+
+[[entity]]
+name = "camera"
+components.Transform = { position = [0.05, 0.165, 0.25] }
+components.Camera = { target = [0.0, 0.098, 0.0], fov_y_degrees = 36.0, near = 0.02, far = 20.0, bloom = 0.06, tonemap = "aces", exposure = 0.0, shadow_distance = 3.0 }
+
+[[entity]]
+name = "board_1"
+components.Transform = { position = [-0.040, 0.02, -0.270], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.146, 0.108, 0.076], roughness = 0.45 }
+
+[[entity]]
+name = "board_2"
+components.Transform = { position = [-0.043, 0.02, -0.198], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.139, 0.103, 0.072], roughness = 0.45 }
+
+[[entity]]
+name = "board_3"
+components.Transform = { position = [0.030, 0.02, -0.126], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.198, 0.147, 0.103], roughness = 0.51 }
+
+[[entity]]
+name = "board_4"
+components.Transform = { position = [0.004, 0.02, -0.054], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.144, 0.107, 0.075], roughness = 0.43 }
+
+[[entity]]
+name = "board_5"
+components.Transform = { position = [-0.039, 0.02, 0.018], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.141, 0.104, 0.073], roughness = 0.42 }
+
+[[entity]]
+name = "board_6"
+components.Transform = { position = [0.033, 0.02, 0.090], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.198, 0.147, 0.103], roughness = 0.52 }
+
+[[entity]]
+name = "board_7"
+components.Transform = { position = [-0.031, 0.02, 0.162], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.189, 0.140, 0.098], roughness = 0.43 }
+
+[[entity]]
+name = "board_8"
+components.Transform = { position = [0.023, 0.02, 0.234], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.175, 0.130, 0.091], roughness = 0.53 }
+
+[[entity]]
+name = "board_9"
+components.Transform = { position = [-0.041, 0.02, 0.306], scale = [1.6, 0.04, 0.0705] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.195, 0.144, 0.101], roughness = 0.48 }
+
+[[entity]]
+name = "wall"
+components.Transform = { position = [0.0, 0.5, -0.3], scale = [3.0, 1.4, 0.05] }
+components.MeshRef = { mesh = "cube" }
+components.Material = { color = [0.3, 0.22, 0.17], roughness = 0.9 }
+
+[[entity]]
+name = "wax"
+prefab = "wax"
+components.Transform = { position = [0.0, 0.045, 0.0] }
+
+[[entity]]
+name = "wick"
+prefab = "wick"
+components.Transform = { position = [0.0, 0.0955, 0.0] }
+
+[[entity]]
+name = "flame"
+components.Transform = { position = [0.0, 0.0905, 0.0] }
+[entity.components.Combustion]
+fuel = "wax"
+size = [0.045, 0.09, 0.045]
+cells = 96
+substeps = 4
+iterations = 12
+sharpness = 0.6
+detail = 0.0
+floor = false
+wind = [0.018, 0.008]
+gusts = 1.0
+brightness = 2.2
+sources = [{ at = [0.0, 0.0085, 0.0], to = [0.0, 0.012, 0.0], radius = 0.0048, fuel = 0.65, temperature = 900.0 }]
+light = { at = [0.0, 0.035, 0.0], range = 3.0, shadows = true, gain = 70.0 }

@@ -669,6 +669,7 @@ impl CliError {
             | engine_render::RenderError::InvalidStream { entity, .. }
             | engine_render::RenderError::InvalidLiveWater { entity, .. }
             | engine_render::RenderError::InvalidLiquidBox { entity, .. }
+            | engine_render::RenderError::InvalidCombustion { entity, .. }
             | engine_render::RenderError::InvalidRibbon { entity, .. }
             | engine_render::RenderError::InvalidBeam { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))

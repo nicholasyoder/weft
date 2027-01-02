@@ -322,6 +322,15 @@ impl RenderContext {
             )
         });
 
+        self.fires.advance(
+            (device, queue),
+            encoder,
+            scene,
+            self.sim_time,
+            &self.lighting.light_list_buffer,
+            &self.timer,
+        );
+
         if see_through.is_some() {
             let live = self.rivers.advance(
                 (device, queue),
@@ -365,7 +374,7 @@ impl RenderContext {
                         &self.ibl,
                         &self.probes,
                     ),
-                    list,
+                    (list, &mut self.fires),
                 );
                 self.apart_stats.add(&stats);
                 self.stats.main.add(&stats);

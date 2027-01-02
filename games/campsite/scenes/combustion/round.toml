@@ -1,0 +1,138 @@
+# Rods of 24 sides, each out of 12 boxes: the engine has no cylinder of its
+# own, and these scenes need no asset for one.
+
+[prefab.wax.components]
+MeshRef = { mesh = "cube" }
+Material = { color = [0.9, 0.82, 0.66], roughness = 0.45, emissive = [0.10, 0.042, 0.012] }
+[[prefab.wax.part]]
+name = "side0"
+components.Transform = { rotation = [0.000000, 0.000000, 0.000000, 1.000000], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side1"
+components.Transform = { rotation = [0.000000, 0.130526, 0.000000, 0.991445], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side2"
+components.Transform = { rotation = [0.000000, 0.258819, 0.000000, 0.965926], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side3"
+components.Transform = { rotation = [0.000000, 0.382683, 0.000000, 0.923880], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side4"
+components.Transform = { rotation = [0.000000, 0.500000, 0.000000, 0.866025], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side5"
+components.Transform = { rotation = [0.000000, 0.608761, 0.000000, 0.793353], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side6"
+components.Transform = { rotation = [0.000000, 0.707107, 0.000000, 0.707107], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side7"
+components.Transform = { rotation = [0.000000, 0.793353, 0.000000, 0.608761], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side8"
+components.Transform = { rotation = [0.000000, 0.866025, 0.000000, 0.500000], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side9"
+components.Transform = { rotation = [0.000000, 0.923880, 0.000000, 0.382683], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side10"
+components.Transform = { rotation = [0.000000, 0.965926, 0.000000, 0.258819], scale = [0.036000, 0.090000, 0.004739] }
+[[prefab.wax.part]]
+name = "side11"
+components.Transform = { rotation = [0.000000, 0.991445, 0.000000, 0.130526], scale = [0.036000, 0.090000, 0.004739] }
+
+[prefab.wick.components]
+MeshRef = { mesh = "cube", casts_shadow = false }
+Material = { color = [0.02, 0.015, 0.01], roughness = 1.0 }
+[[prefab.wick.part]]
+name = "side0"
+components.Transform = { rotation = [0.000000, 0.000000, 0.000000, 1.000000], scale = [0.001800, 0.011000, 0.000746] }
+[[prefab.wick.part]]
+name = "side1"
+components.Transform = { rotation = [0.000000, 0.382683, 0.000000, 0.923880], scale = [0.001800, 0.011000, 0.000746] }
+[[prefab.wick.part]]
+name = "side2"
+components.Transform = { rotation = [0.000000, 0.707107, 0.000000, 0.707107], scale = [0.001800, 0.011000, 0.000746] }
+[[prefab.wick.part]]
+name = "side3"
+components.Transform = { rotation = [0.000000, 0.923880, 0.000000, 0.382683], scale = [0.001800, 0.011000, 0.000746] }
+
+[prefab.barrel_rod.components]
+MeshRef = { mesh = "cube" }
+Material = { color = [0.045, 0.045, 0.05], roughness = 0.42, metallic = 0.6 }
+[[prefab.barrel_rod.part]]
+name = "side0"
+components.Transform = { rotation = [0.000000, 0.000000, 0.000000, 1.000000], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side1"
+components.Transform = { rotation = [0.130526, 0.000000, 0.000000, 0.991445], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side2"
+components.Transform = { rotation = [0.258819, 0.000000, 0.000000, 0.965926], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side3"
+components.Transform = { rotation = [0.382683, 0.000000, 0.000000, 0.923880], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side4"
+components.Transform = { rotation = [0.500000, 0.000000, 0.000000, 0.866025], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side5"
+components.Transform = { rotation = [0.608761, 0.000000, 0.000000, 0.793353], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side6"
+components.Transform = { rotation = [0.707107, 0.000000, 0.000000, 0.707107], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side7"
+components.Transform = { rotation = [0.793353, 0.000000, 0.000000, 0.608761], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side8"
+components.Transform = { rotation = [0.866025, 0.000000, 0.000000, 0.500000], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side9"
+components.Transform = { rotation = [0.923880, 0.000000, 0.000000, 0.382683], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side10"
+components.Transform = { rotation = [0.965926, 0.000000, 0.000000, 0.258819], scale = [0.360000, 0.019000, 0.002501] }
+[[prefab.barrel_rod.part]]
+name = "side11"
+components.Transform = { rotation = [0.991445, 0.000000, 0.000000, 0.130526], scale = [0.360000, 0.019000, 0.002501] }
+
+[prefab.brake_rod.components]
+MeshRef = { mesh = "cube" }
+Material = { color = [0.045, 0.045, 0.05], roughness = 0.42, metallic = 0.6 }
+[[prefab.brake_rod.part]]
+name = "side0"
+components.Transform = { rotation = [0.000000, 0.000000, 0.000000, 1.000000], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side1"
+components.Transform = { rotation = [0.130526, 0.000000, 0.000000, 0.991445], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side2"
+components.Transform = { rotation = [0.258819, 0.000000, 0.000000, 0.965926], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side3"
+components.Transform = { rotation = [0.382683, 0.000000, 0.000000, 0.923880], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side4"
+components.Transform = { rotation = [0.500000, 0.000000, 0.000000, 0.866025], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side5"
+components.Transform = { rotation = [0.608761, 0.000000, 0.000000, 0.793353], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side6"
+components.Transform = { rotation = [0.707107, 0.000000, 0.000000, 0.707107], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side7"
+components.Transform = { rotation = [0.793353, 0.000000, 0.000000, 0.608761], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side8"
+components.Transform = { rotation = [0.866025, 0.000000, 0.000000, 0.500000], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side9"
+components.Transform = { rotation = [0.923880, 0.000000, 0.000000, 0.382683], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side10"
+components.Transform = { rotation = [0.965926, 0.000000, 0.000000, 0.258819], scale = [0.060000, 0.027000, 0.003555] }
+[[prefab.brake_rod.part]]
+name = "side11"
+components.Transform = { rotation = [0.991445, 0.000000, 0.000000, 0.130526], scale = [0.060000, 0.027000, 0.003555] }
