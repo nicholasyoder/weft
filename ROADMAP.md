@@ -78,6 +78,7 @@ What playing its first slice (Apex Lost) asked for:
 - [x] **Beams** (phase 128): `Beam`, a strip of light between two points, that fades and despawns by itself or is the game's to hold. → [ADR-0127](docs/decisions/0127-beams-from-one-point-to-another.md)
 - [x] **A respawn in one tick** (phase 129): `teleport`, or a `Teleport` on the body, puts a player somewhere at rest and looking its way, camera and all; `PhysicsState::teleport` any body. → [ADR-0128](docs/decisions/0128-a-body-put-somewhere-else-within-a-tick.md)
 - [x] **A run's frames, and text beyond ASCII** (phase 130): `render --every` draws a run to numbered PNGs or an `.mp4` in one go, and HUD text has any character its font, or the engine's, has. → [ADR-0129](docs/decisions/0129-a-runs-frames-in-one-render-and-text-beyond-ascii.md)
+- [x] **A town** (phase 131): stairs and porches with real treads climbed, terrain rays without cracks, mesh and texture caches that grow with the scene, and thousands of fixed bodies for next to no tick time. → ADR [0131](docs/decisions/0131-stairs-as-steep-as-people-build-and-terrain-rays-without-cracks.md), [0132](docs/decisions/0132-a-tick-and-a-frame-that-dont-pay-for-what-stands-still.md)
 
 ### Fluids
 
@@ -211,5 +212,5 @@ Not scheduled. Revisit only when the stated trigger happens.
 
 Places where the code doesn't do what its own docs, tests or design claim, or debt that's cheap now and expensive later. Fix these before building new things on top of them, and remove each item once it's fixed (`git log` is the record).
 
-- [ ] **A fall's picture isn't the same every run on an NVIDIA GPU.** `engine-render`'s `a_fall_and_its_spray_are_the_same_every_run` fails on most runs on an RTX 5000 ("the picture differs": its measured water agrees), since phase 118. It passes on lavapipe, so CI doesn't see it.
+- [ ] **A fall's picture isn't the same every run on an NVIDIA GPU.** `engine-render`'s `a_fall_and_its_spray_are_the_same_every_run` fails on most runs on an RTX 5000 ("the picture differs", or its measured water does, in the last bit), since phase 118. It passes on lavapipe, so CI doesn't see it.
 - [ ] **A walking character ignores collision groups.** `PhysicsState::move_character` stops at any solid collider but its own children's, so another entity's weak point with `{ membership = 8, filter = 0 }` stops a player, though AGENTS.md says nothing touches it ([ADR-0119](docs/decisions/0119-queries-that-choose-what-they-see-and-bodies-that-start-moving.md)).

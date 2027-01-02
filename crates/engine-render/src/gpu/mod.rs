@@ -9,6 +9,7 @@ mod frame;
 mod lighting;
 mod liquid;
 mod liquid_draw;
+mod live_cache;
 mod particles_gpu;
 mod pipelines;
 mod post;
@@ -77,11 +78,10 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Fixed capacity for the mesh/texture/skin/font caches below — bounds
-/// long-running `engine play`/`--watch` sessions with hot-reloaded assets
-/// (previously unbounded `HashMap`s, a real leak risk). Revisit if a real
-/// workload needs tuning; no fixture today approaches this many distinct
-/// live assets, so eviction never triggers in tests.
+/// Fixed capacity for the font and particle-texture caches, of which a
+/// scene has a handful: it bounds long-running `engine play`/`--watch`
+/// sessions with hot-reloaded assets. Meshes' and materials' caches grow
+/// with the scene instead (`live_cache`, ADR-0132).
 const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 /// Everything device-dependent, built once and reused across frames:
 /// shaders, layouts and pipelines, size-keyed frame targets, and every

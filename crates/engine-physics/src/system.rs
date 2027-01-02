@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use engine_core::entity_label;
 use engine_core::scheduler::{SystemArgs, SystemError};
@@ -28,6 +28,18 @@ pub struct PhysicsState {
     /// entity's components at every sync: a difference is rebuilt in
     /// place (ADR-0080).
     built: HashMap<hecs::Entity, Built>,
+    /// The terrain colliders among `colliders`, by entity id
+    /// (`Entity::to_bits`): rays ask them apart (ADR-0131).
+    pub(crate) terrains: BTreeMap<u64, rp::ColliderHandle>,
+    /// Every registered body that isn't fixed, by entity id, which is the
+    /// order a step goes through them in. The fixed ones, a town's worth,
+    /// are only looked at when something writes them (ADR-0132).
+    moving: BTreeMap<u64, rp::RigidBodyHandle>,
+    /// What the last complete sync read of the world.
+    synced: Synced,
+    /// A change stamp taken as `follow_written_transforms` last finished:
+    /// a fixed body's `Transform` written since has a newer one.
+    followed_at: u64,
     /// Bodies registered since the last step. A `Transform` written before
     /// a body's first step is where it starts, whatever its type
     /// (ADR-0080), as it was when bodies were only registered inside
@@ -53,6 +65,67 @@ pub struct PhysicsState {
     released: HashSet<hecs::Entity>,
     /// Each `ChildOf` entity's parent (ADR-0125), as of the last sync.
     parents: HashMap<hecs::Entity, hecs::Entity>,
+}
+
+/// An archetype's change stamps (ADR-0077): equal ones mean the same
+/// entities with the same components, as far as physics reads them.
+#[derive(Clone, Copy, PartialEq)]
+struct ArchetypeStamps {
+    /// Which entities it holds.
+    structure: u64,
+    /// Its `RigidBody`, `Collider`, `Transform` and `Terrain` (0 for one
+    /// it lacks).
+    columns: [u64; 4],
+}
+
+impl ArchetypeStamps {
+    fn of(a: &hecs::Archetype) -> Self {
+        fn stamp<T: hecs::Component>(a: &hecs::Archetype) -> u64 {
+            a.change_stamp::<T>().unwrap_or(0)
+        }
+        Self {
+            structure: a.structure_stamp(),
+            columns: [
+                stamp::<RigidBody>(a),
+                stamp::<Collider>(a),
+                stamp::<Transform>(a),
+                stamp::<engine_core::Terrain>(a),
+            ],
+        }
+    }
+}
+
+/// What the last complete sync read: every archetype's stamps, in the
+/// world's order, and a stamp taken as it began, which a row written since
+/// is newer than.
+#[derive(Default)]
+struct Synced {
+    archetypes: Vec<ArchetypeStamps>,
+    at: u64,
+}
+
+/// What a sync has to do with one entity of an archetype.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    /// Nothing wrote it since the last sync.
+    Untouched,
+    /// Registered, and maybe written since.
+    Written,
+    /// Its archetype gained, lost or moved entities since: it may be new.
+    Unknown,
+}
+
+/// Marks the rows of `archetype` that may have had a `T` written since
+/// `since`, in `rows`, one for each. Only means anything while its entities
+/// are the same.
+fn mark_written<T: hecs::Component>(archetype: &hecs::Archetype, since: u64, rows: &mut [Row]) {
+    if let Some(stamps) = archetype.row_change_stamps::<T>() {
+        for (row, stamp) in rows.iter_mut().zip(stamps) {
+            if stamp > since {
+                *row = Row::Written;
+            }
+        }
+    }
 }
 
 /// Which parts of a kinematic body's next pose were set this tick.
@@ -436,7 +509,19 @@ impl PhysicsState {
         world: &hecs::World,
         assets_dir: Option<&std::path::Path>,
     ) -> Result<Vec<hecs::Entity>, PhysicsError> {
-        evict_despawned(self, world);
+        // What's as the last sync left it needn't be looked at (ADR-0132):
+        // archetypes nothing wrote, and in the others the rows nothing
+        // wrote.
+        let began = hecs::fresh_change_stamp();
+        let stamps: Vec<ArchetypeStamps> = world.archetypes().map(ArchetypeStamps::of).collect();
+        let same_entities = stamps.len() == self.synced.archetypes.len()
+            && stamps
+                .iter()
+                .zip(&self.synced.archetypes)
+                .all(|(now, then)| now.structure == then.structure);
+        if !same_entities {
+            evict_despawned(self, world);
+        }
         self.parents.clear();
         let mut children = world.query::<&ChildOf>();
         self.parents.extend(
@@ -451,32 +536,60 @@ impl PhysicsState {
         // were). The changed ones are then put in id order.
         let mut changed: Vec<(hecs::Entity, Built)> = Vec::new();
         let mut new_entities = Vec::new();
-        let mut complete = 0;
         let mut registered = 0;
-        for (entity, (rb, col, transform)) in
-            world.query::<(&RigidBody, &Collider, &Transform)>().iter()
-        {
-            complete += 1;
-            match self.built.get(&entity) {
-                Some(built) => {
-                    registered += 1;
-                    if built.body != *rb
-                        || built.collider != *col
-                        || built.terrain.is_some()
-                        || built.mesh_scale.is_some_and(|s| s != transform.scale)
-                        || matches!(col.shape, ColliderShape::Terrain {})
-                    {
-                        let now = Built::of(world, entity, *rb, *col, transform);
-                        if *built != now {
-                            changed.push((entity, now));
-                        }
+        // Each complete body's, in the order the query below goes through
+        // them.
+        let mut rows: Vec<Row> = Vec::new();
+        for (index, archetype) in world.archetypes().enumerate() {
+            if !archetype.satisfies::<(&RigidBody, &Collider, &Transform)>() {
+                continue;
+            }
+            let start = rows.len();
+            let end = start + archetype.len() as usize;
+            let now = &stamps[index];
+            match self.synced.archetypes.get(index) {
+                Some(then) if then.structure == now.structure => {
+                    registered += archetype.len() as usize;
+                    rows.resize(end, Row::Untouched);
+                    if then != now {
+                        let (rows, since) = (&mut rows[start..], self.synced.at);
+                        mark_written::<RigidBody>(archetype, since, rows);
+                        mark_written::<Collider>(archetype, since, rows);
+                        mark_written::<Transform>(archetype, since, rows);
+                        mark_written::<engine_core::Terrain>(archetype, since, rows);
                     }
                 }
-                None => new_entities.push((
-                    entity,
-                    Built::of(world, entity, *rb, *col, transform),
-                    *transform,
-                )),
+                _ => rows.resize(end, Row::Unknown),
+            }
+        }
+        let complete = rows.len();
+        if rows.iter().any(|row| *row != Row::Untouched) {
+            let mut bodies = world.query::<(&RigidBody, &Collider, &Transform)>();
+            for (row, (entity, (rb, col, transform))) in rows.iter().zip(bodies.iter()) {
+                if *row == Row::Untouched {
+                    continue;
+                }
+                match self.built.get(&entity) {
+                    Some(built) => {
+                        registered += usize::from(*row == Row::Unknown);
+                        if built.body != *rb
+                            || built.collider != *col
+                            || built.terrain.is_some()
+                            || built.mesh_scale.is_some_and(|s| s != transform.scale)
+                            || matches!(col.shape, ColliderShape::Terrain {})
+                        {
+                            let now = Built::of(world, entity, *rb, *col, transform);
+                            if *built != now {
+                                changed.push((entity, now));
+                            }
+                        }
+                    }
+                    None => new_entities.push((
+                        entity,
+                        Built::of(world, entity, *rb, *col, transform),
+                        *transform,
+                    )),
+                }
             }
         }
         // A registered body that isn't complete any more: one whose
@@ -486,10 +599,11 @@ impl PhysicsState {
         }
         // Every entity with a RigidBody or a Collider has all three:
         // nothing to report. Otherwise find the first, in id order.
-        let partial = world
-            .query::<hecs::Or<&RigidBody, &Collider>>()
-            .iter()
-            .count();
+        let partial: usize = world
+            .archetypes()
+            .filter(|a| a.has::<RigidBody>() || a.has::<Collider>())
+            .map(|a| a.len() as usize)
+            .sum();
         if partial != complete {
             check_complete_bodies(self, world)?;
         }
@@ -593,6 +707,7 @@ impl PhysicsState {
             self.bodies.insert(entity, body_handle);
             self.colliders.insert(entity, collider_handle);
             self.entity_by_collider.insert(collider_handle, entity);
+            self.sort_out(entity, &now);
             self.built.insert(entity, now);
             self.unstepped.insert(entity);
             self.released.remove(&entity);
@@ -607,7 +722,27 @@ impl PhysicsState {
             body.set_linvel(velocity.linear, true);
             body.set_angvel(velocity.angular, true);
         }
+        self.synced = Synced {
+            archetypes: stamps,
+            at: began,
+        };
         Ok(launched.into_iter().map(|(entity, _)| entity).collect())
+    }
+
+    /// Keeps `moving` and `terrains` in step with what `entity`'s registered
+    /// body is built from.
+    fn sort_out(&mut self, entity: hecs::Entity, built: &Built) {
+        let id = entity.to_bits().get();
+        if built.body.body_type == BodyType::Fixed {
+            self.moving.remove(&id);
+        } else {
+            self.moving.insert(id, self.bodies[&entity]);
+        }
+        if matches!(built.collider.shape, ColliderShape::Terrain {}) {
+            self.terrains.insert(id, self.colliders[&entity]);
+        } else {
+            self.terrains.remove(&id);
+        }
     }
 
     /// Puts a collider's current bounds into the broad phase's tree now,
@@ -632,6 +767,7 @@ impl PhysicsState {
             .insert(entity, now.clone())
             .expect("only registered bodies are rebuilt");
         let (body_handle, collider_handle) = (self.bodies[&entity], self.colliders[&entity]);
+        self.sort_out(entity, &now);
 
         if old.body != now.body {
             let body = &mut self.world.bodies[body_handle];
@@ -1126,6 +1262,8 @@ fn evict(state: &mut PhysicsState, entity: hecs::Entity) {
         state.entity_by_collider.remove(&collider_handle);
     }
     state.built.remove(&entity);
+    state.moving.remove(&entity.to_bits().get());
+    state.terrains.remove(&entity.to_bits().get());
     state.unstepped.remove(&entity);
     state.staged.remove(&entity);
     state.character_settings.remove(&entity);
@@ -1230,12 +1368,37 @@ fn follow_written_transforms(
     state: &mut PhysicsState,
     world: &hecs::World,
 ) -> Result<(), PhysicsError> {
-    let mut bodies: Vec<(hecs::Entity, rp::RigidBodyHandle)> =
-        state.bodies.iter().map(|(&e, &h)| (e, h)).collect();
-    bodies.sort_by_key(|(e, _)| e.to_bits());
+    // Every body that moves, and of the fixed ones those whose `Transform`
+    // may have been written since this last looked (ADR-0132).
+    let now = hecs::fresh_change_stamp();
+    let mut bodies: Vec<(u64, rp::RigidBodyHandle)> =
+        state.moving.iter().map(|(&id, &h)| (id, h)).collect();
+    let mut rows: Vec<Row> = Vec::new();
+    for archetype in world.archetypes() {
+        if archetype.satisfies::<(&RigidBody, &Transform)>() {
+            let start = rows.len();
+            rows.resize(start + archetype.len() as usize, Row::Untouched);
+            if archetype.change_stamp::<Transform>() > Some(state.followed_at) {
+                mark_written::<Transform>(archetype, state.followed_at, &mut rows[start..]);
+            }
+        }
+    }
+    if rows.contains(&Row::Written) {
+        let mut all = world.query::<(&RigidBody, &Transform)>();
+        for (row, (entity, _)) in rows.iter().zip(all.iter()) {
+            if *row == Row::Written {
+                if let Some(&handle) = state.bodies.get(&entity) {
+                    bodies.push((entity.to_bits().get(), handle));
+                }
+            }
+        }
+    }
+    bodies.sort_unstable_by_key(|(id, _)| *id);
+    bodies.dedup_by_key(|(id, _)| *id);
 
     let mut targets = Vec::new();
-    for (entity, handle) in bodies {
+    for (id, handle) in bodies {
+        let entity = hecs::Entity::from_bits(id).expect("an entity's own id");
         let Some(body) = state.world.bodies.get(handle) else {
             continue;
         };
@@ -1289,6 +1452,7 @@ fn follow_written_transforms(
             }
         }
     }
+    state.followed_at = now;
     Ok(())
 }
 
@@ -1385,10 +1549,8 @@ pub fn physics_step(args: &mut SystemArgs) -> Result<(), SystemError> {
     state.world.integration_parameters.dt = args.dt;
     state.world.step();
 
-    let mut poses: Vec<(hecs::Entity, rp::RigidBodyHandle)> =
-        state.bodies.iter().map(|(&e, &h)| (e, h)).collect();
-    poses.sort_by_key(|(e, _)| e.to_bits());
-    for (entity, handle) in poses {
+    for (&id, &handle) in &state.moving {
+        let entity = hecs::Entity::from_bits(id).expect("an entity's own id");
         let Some(body) = state.world.bodies.get_mut(handle) else {
             continue;
         };

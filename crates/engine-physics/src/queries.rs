@@ -417,20 +417,49 @@ impl PhysicsState {
             Some(not) => !self.is_on(self.entity_by_collider[&handle], not),
             None => true,
         };
-        let filter = rp::QueryFilter::default().predicate(&sees);
-        let Some((collider_handle, hit)) = self
-            .world
-            .cast_ray_and_get_normal(&ray, max_toi, true, filter)
-        else {
-            return Ok(None);
+        Ok(self.first_hit(&ray, max_toi, &sees))
+    }
+
+    /// The first collider `sees` lets through along `ray`, at most `max`
+    /// of its `dir`s away. Terrains are asked apart from the rest: between
+    /// two triangles of one, rapier's own ray could miss it (ADR-0131).
+    fn first_hit(
+        &self,
+        ray: &rp::Ray,
+        max: f32,
+        sees: &dyn Fn(rp::ColliderHandle, &rp::Collider) -> bool,
+    ) -> Option<RaycastHit> {
+        let solid = |handle, collider: &rp::Collider| {
+            collider.shape().as_heightfield().is_none() && sees(handle, collider)
         };
-        let entity = self.entity_by_collider[&collider_handle];
-        Ok(Some(RaycastHit {
-            entity,
-            distance: hit.time_of_impact,
-            point: ray.point_at(hit.time_of_impact),
-            normal: hit.normal,
-        }))
+        let filter = rp::QueryFilter::default().predicate(&solid);
+        let mut first = self
+            .world
+            .cast_ray_and_get_normal(ray, max, true, filter)
+            .map(|(collider, hit)| (collider, hit.time_of_impact, hit.normal));
+        for &handle in self.terrains.values() {
+            let collider = &self.world.colliders[handle];
+            let Some(field) = collider.shape().as_heightfield() else {
+                continue;
+            };
+            if !collider.is_enabled() || !sees(handle, collider) {
+                continue;
+            }
+            let max = first.map_or(max, |(_, distance, _)| distance);
+            if let Some((distance, normal)) =
+                crate::terrain_ray::cast(field, collider.position(), ray, max)
+            {
+                if first.is_none_or(|(_, nearest, _)| distance < nearest) {
+                    first = Some((handle, distance, normal));
+                }
+            }
+        }
+        first.map(|(collider, distance, normal)| RaycastHit {
+            entity: self.entity_by_collider[&collider],
+            distance,
+            point: ray.point_at(distance),
+            normal,
+        })
     }
 
     /// The first collider `filter` sees along `direction` (normalized here;
@@ -456,16 +485,7 @@ impl PhysicsState {
         let unit = check_query_way("a ray", direction, max_distance)?;
         let ray = rp::Ray::new(origin, unit);
         let sees = |handle, collider: &rp::Collider| filter.sees(self, handle, collider);
-        let filter = rp::QueryFilter::default().predicate(&sees);
-        Ok(self
-            .world
-            .cast_ray_and_get_normal(&ray, max_distance, true, filter)
-            .map(|(collider, hit)| RaycastHit {
-                entity: self.entity_by_collider[&collider],
-                distance: hit.time_of_impact,
-                point: ray.point_at(hit.time_of_impact),
-                normal: hit.normal,
-            }))
+        Ok(self.first_hit(&ray, max_distance, &sees))
     }
 }
 

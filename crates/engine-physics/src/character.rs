@@ -42,6 +42,13 @@ pub struct CharacterSettings {
     /// step-up: a capsule still rides up over bumps low enough for its
     /// rounded bottom to treat as a climbable slope.
     pub step_height: f32,
+    /// Narrowest tread, in metres, it steps up onto: a step whose next
+    /// riser (or wall) is nearer to its edge than this stops the character
+    /// as a wall does (ADR-0131). `0.2` by default, narrower than any stair
+    /// people build (0.25-0.35). A lone kerb or root has no next riser, so
+    /// it's climbed however narrow it is.
+    #[serde(skip_serializing_if = "is_default_step_width")]
+    pub min_step_width: f32,
     /// Steepest slope the character can walk up, in radians from horizontal,
     /// in `[0, π/2)`. Default `π/4` (45°).
     pub max_slope_climb: f32,
@@ -60,11 +67,23 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+const DEFAULT_MIN_STEP_WIDTH: f32 = 0.2;
+
+fn default_step_width() -> f32 {
+    DEFAULT_MIN_STEP_WIDTH
+}
+
+fn is_default_step_width(value: &f32) -> bool {
+    *value == DEFAULT_MIN_STEP_WIDTH
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CharacterSettingsFields {
     #[serde(default)]
     step_height: f32,
+    #[serde(default = "default_step_width")]
+    min_step_width: f32,
     #[serde(default = "default_slope_angle")]
     max_slope_climb: f32,
     #[serde(default = "default_slope_angle")]
@@ -83,6 +102,7 @@ impl TryFrom<CharacterSettingsFields> for CharacterSettings {
     fn try_from(f: CharacterSettingsFields) -> Result<Self, String> {
         let settings = Self {
             step_height: f.step_height,
+            min_step_width: f.min_step_width,
             max_slope_climb: f.max_slope_climb,
             min_slope_slide: f.min_slope_slide,
             push: f.push,
@@ -97,6 +117,7 @@ impl Default for CharacterSettings {
         let rapier = KinematicCharacterController::default();
         Self {
             step_height: 0.0,
+            min_step_width: DEFAULT_MIN_STEP_WIDTH,
             max_slope_climb: rapier.max_slope_climb_angle,
             min_slope_slide: rapier.min_slope_slide_angle,
             push: 0.0,
@@ -105,13 +126,19 @@ impl Default for CharacterSettings {
 }
 
 impl CharacterSettings {
-    /// Checks that `step_height` and `push` are finite and non-negative, and both slope
+    /// Checks that `step_height`, `min_step_width` and `push` are finite and non-negative, and both slope
     /// angles are finite and in `[0, π/2)`.
     pub fn validate(&self) -> Result<(), String> {
         if !(self.step_height.is_finite() && self.step_height >= 0.0) {
             return Err(format!(
                 "CharacterSettings step_height must be a finite, non-negative number of meters (got {})",
                 self.step_height
+            ));
+        }
+        if !(self.min_step_width.is_finite() && self.min_step_width >= 0.0) {
+            return Err(format!(
+                "CharacterSettings min_step_width must be a finite, non-negative number of meters (got {})",
+                self.min_step_width
             ));
         }
         if !(self.push.is_finite() && self.push >= 0.0) {
@@ -304,54 +331,23 @@ fn try_step_up(
         return None;
     }
 
-    // 4. Verify the step clears an actual walkable landing within `max_step`.
-    //    When the capsule rises (`net_rise > 1e-3`) or its rounded bottom
-    //    rests on a steep ledge edge (`land_angle > max_slope_climb`), probe
-    //    ahead from `raised_pos` by the shape's horizontal radius so the
-    //    bottom centre reaches past the riser: any obstacle taller than
-    //    `max_step` (even by a centimetre, like campsite's 28.9 cm stone
-    //    under a 25 cm step) blocks this cast, while a real step (`<= max_step`)
-    //    clears it and lands on a walkable surface (`<= max_slope_climb`).
+    // 4. Verify there's a tread to stand on past the edge it met. Only when
+    //    it rises, or rests on a steep ledge edge.
     let land_angle = land_hit.normal1.angle_between(up);
-    if net_rise > 1e-3 || land_angle > settings.max_slope_climb {
-        let lookahead = shape_horizontal_radius(shape, up) + skin;
-        if queries
-            .cast_shape(
-                &raised_pos,
-                horiz_dir,
-                shape,
-                ShapeCastOptions {
-                    target_distance: skin,
-                    stop_at_penetration: false,
-                    max_time_of_impact: lookahead,
-                    compute_impact_geometry_on_penetration: true,
-                },
-            )
-            .is_some()
-        {
-            return None;
-        }
-        let probe_pos = rp::Pose::from_parts(
-            raised_pos.translation + horiz_dir * lookahead,
-            shape_pos.rotation,
-        );
-        let (_, probe_hit) = queries.cast_shape(
-            &probe_pos,
-            -up,
+    if (net_rise > 1e-3 || land_angle > settings.max_slope_climb)
+        && !has_a_tread(
+            settings,
+            queries,
             shape,
-            ShapeCastOptions {
-                target_distance: skin,
-                stop_at_penetration: false,
-                max_time_of_impact: lift + GROUND_PREDICTION,
-                compute_impact_geometry_on_penetration: true,
-            },
-        )?;
-        if probe_hit.normal1.angle_between(up) > settings.max_slope_climb {
-            return None;
-        }
-        if lift - probe_hit.time_of_impact > max_step + 1e-3 {
-            return None;
-        }
+            &raised_pos,
+            lift,
+            horiz_dir,
+            up,
+            skin,
+            (land_hit.witness1, land_hit.normal1),
+        )
+    {
+        return None;
     }
 
     Some(EffectiveCharacterMovement {
@@ -359,6 +355,106 @@ fn try_step_up(
         grounded: true,
         is_sliding_down_slope: false,
     })
+}
+
+/// How far past a step's edge its tread is looked for.
+const PAST_THE_EDGE: f32 = 0.02;
+
+/// The ball a tread is felt for with. A ray would slip between two triangles
+/// of a mesh.
+const FEELER: f32 = 0.01;
+
+/// How far over a tread something has to stand to be its next riser. What's
+/// lower is a bump in it.
+const RISER: f32 = 0.05;
+
+/// Whether the step whose edge a character met can be stood on (ADR-0131).
+/// `raised` is its pose lifted by `lift`, `dir` its way, and `edge` where it
+/// met it, with the normal there.
+///
+/// - Lifted, it fits with its middle past the edge. Something too tall to
+///   step onto, or a wall right behind the edge, is in its way there.
+/// - Straight under its middle there's ground no steeper than it can climb
+///   and no higher than `step_height`.
+/// - The next riser is at least `min_step_width` from the edge.
+///
+/// The ground is felt for with a small ball, not the shape itself: a
+/// capsule put down on a 0.33 m tread rests on the edge of the next one,
+/// which says nothing of this one.
+#[allow(clippy::too_many_arguments)]
+fn has_a_tread(
+    settings: &CharacterSettings,
+    queries: &rp::QueryPipeline,
+    shape: &dyn rp::Shape,
+    raised: &rp::Pose,
+    lift: f32,
+    dir: glam::Vec3,
+    up: glam::Vec3,
+    skin: f32,
+    (edge, normal): (glam::Vec3, glam::Vec3),
+) -> bool {
+    // Square to the edge, however it's walked at: the way the tread runs.
+    let onto = -(normal - up * normal.dot(up));
+    let dir = if onto.length() > 1e-3 && onto.dot(dir) > 0.0 {
+        onto.normalize()
+    } else {
+        dir
+    };
+    let cast = |from: &rp::Pose, way, shape: &dyn rp::Shape, skin, far| {
+        queries
+            .cast_shape(
+                from,
+                way,
+                shape,
+                ShapeCastOptions {
+                    target_distance: skin,
+                    stop_at_penetration: false,
+                    max_time_of_impact: far,
+                    compute_impact_geometry_on_penetration: true,
+                },
+            )
+            .map(|(_, hit)| hit)
+    };
+    let half_up = 0.5 * shape.compute_local_aabb().extents().dot(up.abs());
+    let to_edge = (edge - raised.translation)
+        .dot(dir)
+        .clamp(0.0, shape_horizontal_radius(shape, up) + skin);
+    let reach = to_edge + PAST_THE_EDGE;
+    let blocked = |from: &rp::Pose| cast(from, dir, shape, skin, reach).is_some();
+    if blocked(raised) {
+        // By the next riser of a stair, perhaps, whose edge is over its
+        // lowest point already: it fits once it has stepped onto this one
+        // and lifted again.
+        let climbed = (edge - raised.translation).dot(up) + half_up + skin + lift;
+        let again = rp::Pose::from_parts(raised.translation + up * climbed, raised.rotation);
+        if climbed <= 1e-3 || cast(raised, up, shape, 0.0, climbed).is_some() || blocked(&again) {
+            return false;
+        }
+    }
+
+    let feeler = rp::Ball::new(FEELER);
+    // Where the character's lowest point would be, lifted and past the edge.
+    let over = raised.translation + dir * reach - up * (half_up - FEELER);
+    let down = lift + skin + GROUND_PREDICTION;
+    let Some(tread) = cast(&rp::Pose::from_translation(over), -up, &feeler, 0.0, down) else {
+        return false;
+    };
+    let rise = lift + skin - tread.time_of_impact;
+    if tread.normal1.angle_between(up) > settings.max_slope_climb
+        || rise > settings.step_height + 1e-3
+    {
+        return false;
+    }
+
+    let along = over - up * (tread.time_of_impact - RISER);
+    let next = cast(
+        &rp::Pose::from_translation(along),
+        dir,
+        &feeler,
+        0.0,
+        settings.min_step_width - PAST_THE_EDGE - FEELER - 1e-3,
+    );
+    next.is_none_or(|riser| riser.normal1.angle_between(up) <= settings.max_slope_climb)
 }
 
 /// What's left of a move along flat ground that rapier's controller dropped
@@ -382,6 +478,46 @@ fn dropped_on_the_flat(
     let after = level(moved.translation - last.translation_applied);
     let flat = last.hit.normal1.angle_between(up) < 1e-3;
     (flat && rest.length() > 1e-4 && after.length() < 1e-5).then_some(rest)
+}
+
+/// Undoes a snap to the ground that went through the ground (ADR-0131).
+///
+/// Rapier snaps a walking character down with a cast that stops a skin's
+/// width short of what it meets. From within that width, as on the lip of a
+/// stair it has just arced onto, the cast finds nothing there and carries on
+/// to the step below, leaving the character inside the one it stood on.
+fn keep_on_what_it_stands_on(
+    controller: &KinematicCharacterController,
+    queries: &rp::QueryPipeline,
+    shape: &dyn rp::Shape,
+    shape_pos: &rp::Pose,
+    desired: glam::Vec3,
+    moved: &mut EffectiveCharacterMovement,
+) {
+    let up = controller.up;
+    let skin = controller_skin(controller, shape);
+    let (asked, went) = (desired.dot(up).min(0.0), moved.translation.dot(up));
+    let snapped = asked - went;
+    if !moved.grounded || snapped <= skin {
+        return;
+    }
+    let before = moved.translation + up * snapped;
+    let hit = queries.cast_shape(
+        &rp::Pose::from_parts(shape_pos.translation + before, shape_pos.rotation),
+        -up,
+        shape,
+        ShapeCastOptions {
+            target_distance: 0.0,
+            stop_at_penetration: false,
+            max_time_of_impact: snapped,
+            compute_impact_geometry_on_penetration: true,
+        },
+    );
+    if let Some((_, hit)) = hit.filter(|(_, hit)| hit.time_of_impact < snapped - REST_TOLERANCE) {
+        // Onto it, a skin's width over, and no higher than it was.
+        let height = (asked - (hit.time_of_impact - skin)).clamp(asked.min(went), 0.0);
+        moved.translation = before + up * (height - asked);
+    }
 }
 
 /// How far past rapier's skin a character still counts as resting on the
@@ -620,6 +756,14 @@ impl PhysicsState {
                     plain.translation += more.translation;
                     plain.grounded = more.grounded;
                 }
+                keep_on_what_it_stands_on(
+                    &controller,
+                    &query_pipeline,
+                    shape,
+                    &shape_pos,
+                    desired_translation,
+                    &mut plain,
+                );
                 if hit_steep_obstacle {
                     try_step_up(
                         dt,

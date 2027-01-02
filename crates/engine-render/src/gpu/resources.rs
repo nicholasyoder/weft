@@ -3,9 +3,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
-use lru::LruCache;
 
-use super::CACHE_CAPACITY;
+use super::live_cache::LiveCache;
 use crate::batch::{draw_bind_group_layout, MaterialUniform, ViewUniform};
 use crate::batch::{Aabb, SkinBounds, WorldBounds};
 use crate::components::{AlphaMode, MeshKind};
@@ -252,26 +251,23 @@ pub(super) struct AssetCaches {
     /// reference an independent tangent-data asset, so the bare mesh hash no
     /// longer uniquely identifies the vertex buffer a drawable needs (same
     /// reasoning `texture_cache`/`skin_cache` already apply).
-    mesh_cache: LruCache<(String, Option<String>), MeshBuffers>,
+    mesh_cache: LiveCache<(String, Option<String>), MeshBuffers>,
     /// Keyed by every texture slot a material can fill (`MaterialTextures`):
     /// since Phase 2 a material references several independent textures, so
     /// no one hash alone identifies the bind group a drawable needs.
-    texture_cache: LruCache<MaterialTextures, wgpu::BindGroup>,
+    texture_cache: LiveCache<MaterialTextures, wgpu::BindGroup>,
     /// Keyed by (mesh_hash, skin_hash) — a mesh could in principle be
     /// referenced with different skins, though `engine import` never
     /// produces that today.
-    skin_cache: LruCache<(String, String, Option<String>), SkinnedBuffers>,
+    skin_cache: LiveCache<(String, String, Option<String>), SkinnedBuffers>,
     /// A swaying mesh's pieces (ADR-0083), by mesh and pivot: the second
     /// vertex buffer of its swaying pipelines.
-    sway_cache: LruCache<(MeshKind, engine_core::SwayPivot), wgpu::Buffer>,
+    sway_cache: LiveCache<(MeshKind, engine_core::SwayPivot), wgpu::Buffer>,
     /// The skinned meshes' joint matrices, one buffer per entity (Phase 6),
     /// updated in place each frame and evicted at the end of `draw()` once
     /// its entity is gone. Shared by the main, shadow and capture passes,
     /// which all fill it from the same `JointPalette` matrices.
     joint_pool: HashMap<hecs::Entity, (wgpu::Buffer, wgpu::BindGroup)>,
-    /// Set by the mesh and texture caches when they evict an entry, which a
-    /// cached drawable may still hold (`prepare_cached`).
-    pub(super) evicted: bool,
 }
 
 impl AssetCaches {
@@ -285,12 +281,11 @@ impl AssetCaches {
             impostor_buffers,
             plane_buffers,
             sphere_buffers,
-            mesh_cache: LruCache::new(CACHE_CAPACITY),
-            texture_cache: LruCache::new(CACHE_CAPACITY),
-            skin_cache: LruCache::new(CACHE_CAPACITY),
-            sway_cache: LruCache::new(CACHE_CAPACITY),
+            mesh_cache: LiveCache::new(),
+            texture_cache: LiveCache::new(),
+            skin_cache: LiveCache::new(),
+            sway_cache: LiveCache::new(),
             joint_pool: HashMap::new(),
-            evicted: false,
         }
     }
 
@@ -353,7 +348,6 @@ impl AssetCaches {
         let textures = material_bind_group(
             drawable,
             &mut self.texture_cache,
-            &mut self.evicted,
             device,
             queue,
             asset_store,
@@ -417,13 +411,9 @@ impl AssetCaches {
         drawable: &Drawable,
         asset_store: &engine_assets::AssetStore,
     ) -> Result<Option<wgpu::Buffer>, RenderError> {
-        let Some(sway) = &drawable.sway else {
+        let Some(key) = sway_key(drawable) else {
             return Ok(None);
         };
-        if drawable.impostor.is_some() || drawable.skin.is_some() {
-            return Ok(None);
-        }
-        let key = (drawable.mesh.clone(), sway.sway.pivot);
         if let Some(buffer) = self.sway_cache.get(&key) {
             return Ok(Some(buffer.clone()));
         }
@@ -444,21 +434,21 @@ impl AssetCaches {
                 )
             }
         };
-        let data = crate::sway::sway_vertices(&positions, &indices, sway.sway.pivot);
+        let data = crate::sway::sway_vertices(&positions, &indices, key.1);
         let buffer = queue.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("weft-mesh-sway"),
             contents: bytemuck::cast_slice(&data),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        self.evicted |= self.sway_cache.push(key, buffer.clone()).is_some();
+        self.sway_cache.insert(key, buffer.clone());
         Ok(Some(buffer))
     }
 
     /// Fills in the GPU state of every drawable in `cache` that has none
-    /// (ADR-0058): those new or changed since the last frame. If that (or
-    /// this frame's probe capture, `draw_with`) evicted a mesh or textures from these caches, which a kept
-    /// drawable may still hold, every drawable is prepared again, in
-    /// order, as every frame did before the cache.
+    /// (ADR-0058): those new or changed since the last frame. Then drops
+    /// what nothing draws any more, if the caches hold too much of it
+    /// (ADR-0132). `cache` may have numbered some of that (`ids`), so every
+    /// drawable is then prepared again, in order, from what was kept.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_cached(
         &mut self,
@@ -486,7 +476,7 @@ impl AssetCaches {
                 )?);
             }
         }
-        if self.evicted {
+        if self.trim(&cache.drawables) {
             cache.forget_prepared();
             for i in 0..cache.drawables.len() {
                 cache.prepared[i] = Some(self.prepare_one(
@@ -501,6 +491,27 @@ impl AssetCaches {
         }
         cache.unprepared = Some(Vec::new());
         Ok(())
+    }
+
+    /// Drops meshes and textures none of `drawables` uses, if there are too
+    /// many of them (`LiveCache::trim`), and returns whether it did.
+    fn trim(&mut self, drawables: &[Drawable]) -> bool {
+        let mut dropped = self.texture_cache.trim(|| {
+            drawables
+                .iter()
+                .filter(|d| d.terrain.is_none())
+                .map(MaterialTextures::of)
+        });
+        dropped |= self
+            .mesh_cache
+            .trim(|| drawables.iter().filter_map(mesh_key));
+        dropped |= self
+            .skin_cache
+            .trim(|| drawables.iter().filter_map(skin_key));
+        dropped |= self
+            .sway_cache
+            .trim(|| drawables.iter().filter_map(sway_key));
+        dropped
     }
 
     /// Drops the joint buffers of entities no longer in `drawables`
@@ -545,7 +556,7 @@ impl AssetCaches {
                         skin_hash.clone(),
                         drawable.tangent.clone(),
                     );
-                    if !self.skin_cache.contains(&key) {
+                    if self.skin_cache.get(&key).is_none() {
                         let buffers = load_skinned_mesh_buffers(
                             &key.0,
                             &key.1,
@@ -553,7 +564,7 @@ impl AssetCaches {
                             queue,
                             asset_store,
                         )?;
-                        self.evicted |= self.skin_cache.push(key.clone(), buffers).is_some();
+                        self.skin_cache.insert(key.clone(), buffers);
                     }
                     let (vb, ib, count, skin_bounds) = self.skin_cache.get(&key).unwrap().clone();
                     // The box this pose fills (ADR-0065), or none (never
@@ -587,15 +598,14 @@ impl AssetCaches {
                         MeshKind::Sphere => self.sphere_buffers.clone(),
                         MeshKind::Asset(hash) => {
                             let key = (hash.clone(), drawable.tangent.clone());
-                            if !self.mesh_cache.contains(&key) {
+                            if self.mesh_cache.get(&key).is_none() {
                                 let buffers = load_mesh_buffers(
                                     hash,
                                     drawable.tangent.as_deref(),
                                     queue,
                                     asset_store,
                                 )?;
-                                self.evicted |=
-                                    self.mesh_cache.push(key.clone(), buffers).is_some();
+                                self.mesh_cache.insert(key.clone(), buffers);
                             }
                             self.mesh_cache.get(&key).unwrap().clone()
                         }
@@ -605,6 +615,33 @@ impl AssetCaches {
             },
         )
     }
+}
+
+/// What `drawable`'s mesh is cached by, if it's an imported one.
+fn mesh_key(drawable: &Drawable) -> Option<(String, Option<String>)> {
+    match &drawable.mesh {
+        MeshKind::Asset(hash) => Some((hash.clone(), drawable.tangent.clone())),
+        _ => None,
+    }
+}
+
+/// What `drawable`'s skinned mesh is cached by, if it's one.
+fn skin_key(drawable: &Drawable) -> Option<(String, String, Option<String>)> {
+    match (&drawable.mesh, &drawable.skin) {
+        (MeshKind::Asset(mesh), Some(skin)) => {
+            Some((mesh.clone(), skin.clone(), drawable.tangent.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// What `drawable`'s pieces are cached by, if it sways and has any.
+fn sway_key(drawable: &Drawable) -> Option<(MeshKind, engine_core::SwayPivot)> {
+    if drawable.impostor.is_some() || drawable.skin.is_some() {
+        return None;
+    }
+    let sway = drawable.sway.as_ref()?;
+    Some((drawable.mesh.clone(), sway.sway.pivot))
 }
 
 /// Each scatter placement's bounds in the world (ADR-0078): the mesh's
@@ -733,6 +770,25 @@ pub(super) struct MaterialTextures {
 }
 
 impl MaterialTextures {
+    /// What `drawable`'s material reads.
+    fn of(drawable: &Drawable) -> Self {
+        Self {
+            base_color: drawable.texture.clone(),
+            metallic_roughness: drawable.metallic_roughness_texture.clone(),
+            normal: drawable.normal_texture.clone(),
+            emissive: drawable.emissive_texture.clone(),
+            occlusion: drawable.occlusion_texture.clone(),
+            // An impostor's alpha is a coverage to average, not a cutout's
+            // (ADR-0069).
+            coverage_cutoff: match (drawable.alpha_mode, &drawable.texture) {
+                (AlphaMode::Mask, Some(_)) if drawable.impostor.is_none() => {
+                    Some(drawable.alpha_cutoff.to_bits())
+                }
+                _ => None,
+            },
+        }
+    }
+
     fn is_untextured(&self) -> bool {
         self.base_color.is_none()
             && self.metallic_roughness.is_none()
@@ -1175,8 +1231,7 @@ fn load_texture_bind_group(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn material_bind_group(
     drawable: &Drawable,
-    cache: &mut LruCache<MaterialTextures, wgpu::BindGroup>,
-    evicted: &mut bool,
+    cache: &mut LiveCache<MaterialTextures, wgpu::BindGroup>,
     device: &wgpu::Device,
     queue: &GpuQueue,
     store: &engine_assets::AssetStore,
@@ -1186,21 +1241,7 @@ pub(super) fn material_bind_group(
     flat_normal_view: &wgpu::TextureView,
     white_bind_group: &wgpu::BindGroup,
 ) -> Result<wgpu::BindGroup, RenderError> {
-    let key = MaterialTextures {
-        base_color: drawable.texture.clone(),
-        metallic_roughness: drawable.metallic_roughness_texture.clone(),
-        normal: drawable.normal_texture.clone(),
-        emissive: drawable.emissive_texture.clone(),
-        occlusion: drawable.occlusion_texture.clone(),
-        // An impostor's alpha is a coverage to average, not a cutout's
-        // (ADR-0069).
-        coverage_cutoff: match (drawable.alpha_mode, &drawable.texture) {
-            (AlphaMode::Mask, Some(_)) if drawable.impostor.is_none() => {
-                Some(drawable.alpha_cutoff.to_bits())
-            }
-            _ => None,
-        },
-    };
+    let key = MaterialTextures::of(drawable);
     if key.is_untextured() {
         return Ok(white_bind_group.clone());
     }
@@ -1217,9 +1258,7 @@ pub(super) fn material_bind_group(
         white_view,
         flat_normal_view,
     )?;
-    // Only pushed when missing, so anything returned was evicted
-    // (`AssetCaches::prepare_cached`).
-    *evicted |= cache.push(key, bind_group.clone()).is_some();
+    cache.insert(key, bind_group.clone());
     Ok(bind_group)
 }
 

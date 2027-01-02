@@ -2,6 +2,7 @@
 
 - **Status**: accepted
 - **Date**: 2026-12-30
+- **Amended by**: [ADR-0131](0131-stairs-as-steep-as-people-build-and-terrain-rays-without-cracks.md) (the landing check, and `min_step_width`)
 
 ## Context
 

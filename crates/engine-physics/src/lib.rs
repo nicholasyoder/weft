@@ -4,6 +4,7 @@ pub mod error;
 pub mod ground;
 pub mod queries;
 pub mod system;
+mod terrain_ray;
 pub mod water;
 
 pub use character::{CharacterMoveResult, CharacterSettings};

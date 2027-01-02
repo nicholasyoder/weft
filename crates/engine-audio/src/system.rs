@@ -11,7 +11,7 @@ use kira::sound::static_sound::StaticSoundData;
 use kira::Frame;
 use lru::LruCache;
 
-/// Fixed capacity for `AudioCache::clips`, mirroring
+/// Fixed capacity for `AudioCache::clips`, like
 /// `engine-render`'s `CACHE_CAPACITY` — bounds a long-running `engine
 /// play`/`--watch` session against unbounded growth from hot-reloaded
 /// clips (previously an unbounded `HashMap`).

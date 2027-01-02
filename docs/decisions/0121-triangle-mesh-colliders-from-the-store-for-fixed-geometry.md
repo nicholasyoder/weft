@@ -31,7 +31,7 @@ A collider was a box, a ball, a capsule, a cylinder, a half-space or a terrain. 
 ## Consequences
 
 - A wall that's a single sheet stops a grenade from one side only. Give it thickness, or a box.
-- Steps are the character's to climb, as with boxes: `step_height` gets it up 0.2 m risers with 0.4 m treads, and not with treads of 0.35 m or less, whose next riser is in the way of the landing it checks for. Put an invisible ramp over a steeper stair.
+- Steps are the character's to climb, as with boxes: `step_height` gets it up 0.2 m risers with 0.4 m treads, and not with treads of 0.35 m or less, whose next riser is in the way of the landing it checks for. Put an invisible ramp over a steeper stair. (Since [ADR-0131](0131-stairs-as-steep-as-people-build-and-terrain-rays-without-cracks.md), treads down to 0.2 m are climbed.)
 - A detailed mesh costs memory and time at registration. Import with `--lod` and name a coarser level.
 
 ## Revisit when

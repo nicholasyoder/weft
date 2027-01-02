@@ -105,10 +105,6 @@ impl RenderContext {
             scatter_cells,
             ..RenderStats::default()
         };
-        // Reset here, not in `prepare_cached`: a probe capture below
-        // prepares drawables too, and an eviction it causes must reach
-        // `prepare_cached`.
-        self.assets.evicted = false;
         self.apart_stats = Default::default();
         // Light probes first (ADR-0054): a capture renders with this
         // context's shadow maps and lighting buffers, which the frame
