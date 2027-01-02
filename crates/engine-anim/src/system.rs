@@ -14,9 +14,7 @@ use crate::attachment::{self, AttachedTo};
 use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 use crate::events::{AnimationEvents, Pass};
 use crate::foot_ik::{self, FootIk};
-use crate::locomotion::{
-    self, LeggedLocomotion, LocomotionCommand, LocomotionEvents, RigBackend,
-};
+use crate::locomotion::{self, LeggedLocomotion, LocomotionCommand, LocomotionEvents, RigBackend};
 use crate::overrides::{self, JointOverrides};
 use crate::sampling::{self, Part};
 use crate::state_machine::{Clock, Source, StateMachine};
@@ -246,9 +244,8 @@ fn step_articulated_rigs(
         .collect();
     rigs.sort_by_key(|e| e.to_bits());
     for entity in rigs {
-        let events = locomotion::solver::step_articulated_locomotion(
-            world, resources, entity, tick, dt,
-        )?;
+        let events =
+            locomotion::solver::step_articulated_locomotion(world, resources, entity, tick, dt)?;
         set(world, entity, events);
     }
     Ok(())
@@ -413,7 +410,8 @@ fn sample_all(
                             playing_for: f32::INFINITY,
                         }
                     };
-                    let mut passes = vec![went(&animator.clip, clip.duration, before, animator.time)];
+                    let mut passes =
+                        vec![went(&animator.clip, clip.duration, before, animator.time)];
 
                     let mut outgoing = None;
                     if let Some(fading) = &animator.fading {

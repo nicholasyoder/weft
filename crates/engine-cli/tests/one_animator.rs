@@ -450,7 +450,10 @@ fn a_part_is_held_by_a_joint_by_name() {
         scene("joint = \"forearm\"", query_hitbox)
     );
     let hb_world = ok_json(inspect(&dir, &hitbox_scene, "10"));
-    assert_eq!(named(&hb_world, "rig/lamp")["AttachedTo"]["joint"], "forearm");
+    assert_eq!(
+        named(&hb_world, "rig/lamp")["AttachedTo"]["joint"],
+        "forearm"
+    );
 
     // A script moving it to a joint there isn't.
     std::fs::write(
@@ -711,8 +714,7 @@ fn footsteps_are_heard_and_bad_ones_fail_loudly() {
     let error = error_of(&inspect(&dir, &bare, "1"));
     assert_eq!(error["code"], "SCENE_MISSING_COMPONENT", "{error}");
     assert_eq!(
-        error["context"]["missing"][0],
-        "Animator|LeggedLocomotion",
+        error["context"]["missing"][0], "Animator|LeggedLocomotion",
         "{error}"
     );
     std::fs::remove_dir_all(&dir).ok();

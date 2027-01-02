@@ -460,7 +460,10 @@ pub fn components() -> ComponentRegistry {
     registry.require("Buoyancy", &["Transform", "RigidBody", "Collider"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
-    registry.require("JointOverrides", &["Animator|LeggedLocomotion", "Transform"]);
+    registry.require(
+        "JointOverrides",
+        &["Animator|LeggedLocomotion", "Transform"],
+    );
     registry.require("LeggedLocomotion", &["Transform"]);
     registry.require("LocomotionCommand", &["LeggedLocomotion"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
@@ -476,7 +479,10 @@ pub fn components() -> ComponentRegistry {
     registry.require("Locomotion", &["Animator"]);
     registry.require("StateMachine", &["Animator"]);
     registry.require("Footsteps", &["Animator|LeggedLocomotion", "Transform"]);
-    registry.exclude("LeggedLocomotion", &["FootIk", "PosedBy", "Scatter", "ViewModel"]);
+    registry.exclude(
+        "LeggedLocomotion",
+        &["FootIk", "PosedBy", "Scatter", "ViewModel"],
+    );
     // Both would choose the Animator's clip (ADR-0100).
     registry.exclude("StateMachine", &["Locomotion", "Scatter"]);
     // Two controllers on one body would both move it (PHYSICS_POSE_CONFLICT

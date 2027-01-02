@@ -102,12 +102,16 @@ impl LocomotionCommand {
     pub fn validate(&self) -> Result<(), String> {
         if let Some(v) = self.velocity {
             if !v.is_finite() {
-                return Err(format!("LocomotionCommand velocity must be finite (got {v})"));
+                return Err(format!(
+                    "LocomotionCommand velocity must be finite (got {v})"
+                ));
             }
         }
         if let Some(w) = self.yaw_rate {
             if !w.is_finite() {
-                return Err(format!("LocomotionCommand yaw_rate must be finite (got {w})"));
+                return Err(format!(
+                    "LocomotionCommand yaw_rate must be finite (got {w})"
+                ));
             }
         }
         if !self.crouch.is_finite() {

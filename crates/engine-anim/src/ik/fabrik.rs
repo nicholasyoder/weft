@@ -219,11 +219,11 @@ mod tests {
         // 3-segment digitigrade leg: femur -> tibia -> metatarsus -> paw.
         let skel = Skeleton {
             joints: vec![
-                j(None, [0.0, 0.0, 0.0]),         // 0: root
-                j(Some(0), [0.0, 0.90, 0.0]),     // 1: femur
-                j(Some(1), [0.0, -0.32, -0.10]),  // 2: tibia
-                j(Some(2), [0.0, -0.33, 0.14]),   // 3: metatarsus
-                j(Some(3), [0.0, -0.25, -0.04]),  // 4: paw at (0, 0, 0)
+                j(None, [0.0, 0.0, 0.0]),        // 0: root
+                j(Some(0), [0.0, 0.90, 0.0]),    // 1: femur
+                j(Some(1), [0.0, -0.32, -0.10]), // 2: tibia
+                j(Some(2), [0.0, -0.33, 0.14]),  // 3: metatarsus
+                j(Some(3), [0.0, -0.25, -0.04]), // 4: paw at (0, 0, 0)
             ],
         };
         let rest = sampling::rest_model_poses(&skel);
@@ -253,7 +253,10 @@ mod tests {
         let p2 = posed[2].w_axis.truncate();
         let p3 = posed[3].w_axis.truncate();
         let p4 = posed[4].w_axis.truncate();
-        assert!((p4 - target).length() < 2e-3, "paw missed: {p4} vs {target}");
+        assert!(
+            (p4 - target).length() < 2e-3,
+            "paw missed: {p4} vs {target}"
+        );
         assert!(((p2 - p1).length() - l1).abs() < 1e-4);
         assert!(((p3 - p2).length() - l2).abs() < 1e-4);
         assert!(((p4 - p3).length() - l3).abs() < 1e-4);

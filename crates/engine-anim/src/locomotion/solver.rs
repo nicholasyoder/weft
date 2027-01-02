@@ -286,9 +286,7 @@ fn probe_ground(
     let max_dist = probe_up_w + max_drop_w + 0.35 * scale_y;
     let min_normal_y = loco.grounding.max_walkable_slope.cos().max(0.1);
 
-    let filter = QueryFilter::new()
-        .mask(loco.ground_mask)
-        .exclude(exclude);
+    let filter = QueryFilter::new().mask(loco.ground_mask).exclude(exclude);
 
     let start = Vec3::new(x, origin_y + probe_up_w, z);
     let hit = physics
@@ -345,8 +343,7 @@ fn is_support_stable(remaining_xz: &[Vec2], stance_radius: f32) -> bool {
         }
         _ => {
             // Check centroid distance + point-in-hull margin for 3+ feet.
-            let centroid =
-                remaining_xz.iter().copied().sum::<Vec2>() / (remaining_xz.len() as f32);
+            let centroid = remaining_xz.iter().copied().sum::<Vec2>() / (remaining_xz.len() as f32);
             if centroid.length() <= 0.45 * stance_radius {
                 return true;
             }
@@ -524,7 +521,10 @@ pub(crate) fn step_articulated_locomotion(
     )?;
 
     // Also apply JointOverrides if present on the articulated root entity.
-    if let Ok(overrides) = world.get::<&crate::JointOverrides>(entity).map(|o| (*o).clone()) {
+    if let Ok(overrides) = world
+        .get::<&crate::JointOverrides>(entity)
+        .map(|o| (*o).clone())
+    {
         crate::overrides::apply_joint_overrides(
             world,
             entity,
@@ -597,7 +597,10 @@ fn build_articulated_skeleton(
     let mut by_parent: HashMap<hecs::Entity, Vec<(hecs::Entity, Option<Transform>, String)>> =
         HashMap::new();
     for (child, parent, offset, name) in all_children {
-        by_parent.entry(parent).or_default().push((child, offset, name));
+        by_parent
+            .entry(parent)
+            .or_default()
+            .push((child, offset, name));
     }
 
     let root_bits = root_entity.to_bits().get();
@@ -818,7 +821,8 @@ fn solve_locomotion_core(
     };
     let target_duty = (gait.duty_factor + limp_duty_boost).clamp(0.20, 0.92);
     loco.runtime.active_duty_factor += (target_duty - loco.runtime.active_duty_factor) * blend_a;
-    loco.runtime.active_step_height += (gait.step_height - loco.runtime.active_step_height) * blend_a;
+    loco.runtime.active_step_height +=
+        (gait.step_height - loco.runtime.active_step_height) * blend_a;
     loco.runtime.active_body_bob += (gait.body_bob - loco.runtime.active_body_bob) * blend_a;
 
     for (i, leg_rt) in loco.runtime.legs.iter_mut().enumerate().take(n_legs) {
@@ -937,8 +941,10 @@ fn solve_locomotion_core(
             loco.runtime.legs[*i].swinging = false;
             loco.runtime.legs[*i].foot_world =
                 loco.runtime.legs[*i].foot_world.lerp(tuck_world, tuck_a);
-            loco.runtime.legs[*i].foot_normal =
-                loco.runtime.legs[*i].foot_normal.lerp(Vec3::Y, tuck_a).normalize_or(Vec3::Y);
+            loco.runtime.legs[*i].foot_normal = loco.runtime.legs[*i]
+                .foot_normal
+                .lerp(Vec3::Y, tuck_a)
+                .normalize_or(Vec3::Y);
         }
     } else if was_airborne {
         // Touchdown from jump/fall: inject landing compression impulse and plant feet.
@@ -973,7 +979,9 @@ fn solve_locomotion_core(
 
     // 7. Advance gait clock, swing trajectories, and trigger new steps (when grounded & not collapsed).
     let moving = speed_eff > 0.06;
-    let any_swinging = active_indices.iter().any(|&i| loco.runtime.legs[i].swinging);
+    let any_swinging = active_indices
+        .iter()
+        .any(|&i| loco.runtime.legs[i].swinging);
     let any_unsettled = active_indices.iter().any(|&i| {
         let d = (loco.runtime.legs[i].foot_world - home_worlds[i])
             .with_y(0.0)
@@ -983,7 +991,11 @@ fn solve_locomotion_core(
 
     if !is_airborne && !collapsed {
         if moving || any_swinging || any_unsettled {
-            let clock_freq = if moving { cycle_freq } else { cycle_freq * 0.85 };
+            let clock_freq = if moving {
+                cycle_freq
+            } else {
+                cycle_freq * 0.85
+            };
             loco.runtime.cycle_phase = (loco.runtime.cycle_phase + dt * clock_freq).rem_euclid(1.0);
         }
 
@@ -1002,9 +1014,8 @@ fn solve_locomotion_core(
                 if let Some(s) = target_samples[i] {
                     loco.runtime.legs[i].swing_target = s.point;
                     let step_h = loco.runtime.active_step_height * scale_y;
-                    loco.runtime.legs[i].swing_apex_y = loco.runtime.legs[i]
-                        .swing_apex_y
-                        .max(s.point.y + step_h);
+                    loco.runtime.legs[i].swing_apex_y =
+                        loco.runtime.legs[i].swing_apex_y.max(s.point.y + step_h);
                 }
             }
 
@@ -1037,8 +1048,7 @@ fn solve_locomotion_core(
                 loco.runtime.legs[i].stance_time = 0.0;
 
                 // Subtle physical weight impulse on touchdown.
-                loco.runtime.suspension.height_vel -=
-                    (impact_speed * 0.04).clamp(0.0, 0.12);
+                loco.runtime.suspension.height_vel -= (impact_speed * 0.04).clamp(0.0, 0.12);
 
                 let surface = match hit_entity {
                     Some(he) => surface_of(world, resources, he, pos).ok().flatten(),
@@ -1092,7 +1102,8 @@ fn solve_locomotion_core(
 
             let error = (foot_xz - target_xz).length();
             let home_dist = (foot_xz - home_xz).length();
-            let emergency_dist = geom.legs[i].reach * loco.grounding.emergency_stretch_ratio * scale_y;
+            let emergency_dist =
+                geom.legs[i].reach * loco.grounding.emergency_stretch_ratio * scale_y;
             let emergency = home_dist > emergency_dist;
 
             if !emergency && loco.runtime.legs[i].stance_time < loco.grounding.min_stance_time {
@@ -1120,9 +1131,7 @@ fn solve_locomotion_core(
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let base_min_grounded = gait
-            .min_grounded
-            .min(active_count.saturating_sub(1));
+        let base_min_grounded = gait.min_grounded.min(active_count.saturating_sub(1));
 
         for (i, emergency, _) in requests {
             let grounded_others: Vec<usize> = active_indices
@@ -1307,8 +1316,9 @@ fn solve_locomotion_core(
         mean_foot_y + crouch + bob + limp_drop
     };
 
-    // 3D reach-ceiling clamp: lower chassis if any grounded active leg would
-    // otherwise over-extend past its soft reach envelope.
+    // 3D reach-ceiling clamp: lower chassis whenever a grounded leg standing on
+    // lower terrain (slope/stairs/drop) would otherwise over-extend past its
+    // reach envelope, without collapsing ride height on flat-ground sprints.
     if !is_airborne && !collapsed {
         let mut reach_ceiling = f32::INFINITY;
         for &i in &active_indices {
@@ -1318,12 +1328,15 @@ fn solve_locomotion_core(
             let foot_m = m_inv.transform_point3(loco.runtime.legs[i].foot_world)
                 + Vec3::new(0.0, geom.legs[i].sole_offset, 0.0);
             let hip_at_zero = geom.chassis_rest_pos + geom.legs[i].hip_from_chassis;
-            let horiz_sq =
-                (foot_m.x - hip_at_zero.x).powi(2) + (foot_m.z - hip_at_zero.z).powi(2);
+            let horiz_sq = (foot_m.x - hip_at_zero.x).powi(2) + (foot_m.z - hip_at_zero.z).powi(2);
             let max_r = geom.legs[i].reach * loco.legs[i].limits.max_extension * 0.985;
             let max_dy = (max_r * max_r - horiz_sq).max(0.0).sqrt();
-            let needed = foot_m.y + max_dy - hip_at_zero.y;
-            reach_ceiling = reach_ceiling.min(needed);
+            let raw_needed = foot_m.y + max_dy - hip_at_zero.y;
+            // Limit flat-ground stride drop to a subtle athletic crouch (5 cm),
+            // while allowing full drop for genuinely lower downhill/stair feet.
+            let terrain_drop = (mean_foot_y - (foot_m.y - geom.legs[i].sole_offset)).max(0.0);
+            let min_allowed = mean_foot_y - (terrain_drop + 0.05);
+            reach_ceiling = reach_ceiling.min(raw_needed.max(min_allowed));
         }
         if reach_ceiling.is_finite() {
             target_height = target_height.min(reach_ceiling);
@@ -1345,8 +1358,10 @@ fn solve_locomotion_core(
     let is_settled = !moving && !any_swinging && !any_unsettled && !is_airborne;
     if needs_init {
         loco.runtime.suspension.height = target_height;
-        loco.runtime.suspension.pitch = target_pitch.clamp(-loco.suspension.max_tilt, loco.suspension.max_tilt);
-        loco.runtime.suspension.roll = target_roll.clamp(-loco.suspension.max_tilt, loco.suspension.max_tilt);
+        loco.runtime.suspension.pitch =
+            target_pitch.clamp(-loco.suspension.max_tilt, loco.suspension.max_tilt);
+        loco.runtime.suspension.roll =
+            target_roll.clamp(-loco.suspension.max_tilt, loco.suspension.max_tilt);
     } else {
         loco.runtime.suspension.step(
             &loco.suspension,
@@ -1388,8 +1403,7 @@ fn solve_locomotion_core(
                 mode: DisabledLegMode::Fold,
             } => {
                 let p_hip = model_matrices[chain.upper() as usize].w_axis.truncate();
-                let tuck_target = p_hip
-                    + Vec3::new(0.0, -geom.legs[i].reach * 0.38, 0.0)
+                let tuck_target = p_hip + Vec3::new(0.0, -geom.legs[i].reach * 0.38, 0.0)
                     - fwd_axis * (geom.legs[i].reach * 0.12);
                 let pole_cur = (chassis_tilt * geom.legs[i].pole_model).normalize_or_zero();
                 solve_leg_chain(
@@ -1409,9 +1423,8 @@ fn solve_locomotion_core(
                 mode: DisabledLegMode::Drag,
             } => {
                 let p_hip = model_matrices[chain.upper() as usize].w_axis.truncate();
-                let drag_local =
-                    Vec3::new(geom.legs[i].home_xz.x, 0.0, geom.legs[i].home_xz.y)
-                        - fwd_axis * (geom.legs[i].reach * 0.30);
+                let drag_local = Vec3::new(geom.legs[i].home_xz.x, 0.0, geom.legs[i].home_xz.y)
+                    - fwd_axis * (geom.legs[i].reach * 0.30);
                 let drag_world = m_entity.transform_point3(drag_local);
                 let drag_sample = probe_ground(
                     world,

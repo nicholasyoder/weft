@@ -19,7 +19,11 @@ pub struct ComponentRegistry {
     requires: Vec<(&'static str, &'static [&'static str])>,
     /// Component -> the components an entity with it must not also have
     /// (ADR-0078), in declaration order, with an optional conditional predicate.
-    excludes: Vec<(&'static str, &'static [&'static str], Option<ConflictPredicate>)>,
+    excludes: Vec<(
+        &'static str,
+        &'static [&'static str],
+        Option<ConflictPredicate>,
+    )>,
     /// Components a script's write replaces whole instead of merging over
     /// (ADR-0080): their dump isn't what their loader reads.
     written_whole: Vec<&'static str>,

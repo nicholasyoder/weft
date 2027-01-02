@@ -215,7 +215,9 @@ impl LegLimits {
     pub fn validate(&self) -> Result<(), String> {
         let [h0, h1] = self.hip_range;
         if !(h0.is_finite() && h1.is_finite() && h0 <= h1) {
-            return Err(format!("hip_range must satisfy min <= max (got [{h0}, {h1}])"));
+            return Err(format!(
+                "hip_range must satisfy min <= max (got [{h0}, {h1}])"
+            ));
         }
         let [k0, k1] = self.knee_range;
         if !(k0.is_finite() && k1.is_finite() && k0 > 0.0 && k0 < k1 && k1 < PI) {
@@ -336,7 +338,10 @@ impl LegDef {
         self.chain.validate()?;
         if let Some(p) = self.pole {
             if !(p.is_finite() && p.length_squared() > 1e-8) {
-                return Err(format!("leg '{}' pole must be finite and non-zero", self.id));
+                return Err(format!(
+                    "leg '{}' pole must be finite and non-zero",
+                    self.id
+                ));
             }
         }
         if let Some(h) = self.home_offset {
@@ -397,7 +402,7 @@ impl Default for GroundingConfig {
             max_walkable_slope: 1.05, // ~60 deg
             step_threshold: 0.045,
             idle_settle_threshold: 0.055,
-            emergency_stretch_ratio: 0.58,
+            emergency_stretch_ratio: 0.48,
             min_stance_time: 0.055,
             air_tuck: Vec3::new(0.0, 0.14, 0.0),
             airborne_gap: 0.25,
@@ -657,9 +662,7 @@ impl LeggedLocomotion {
             return Err("LeggedLocomotion legs must have at least 1 leg".to_string());
         }
         if self.body.as_deref() == Some("") {
-            return Err(
-                "LeggedLocomotion body must name an entity (or be left out)".to_string(),
-            );
+            return Err("LeggedLocomotion body must name an entity (or be left out)".to_string());
         }
         let mut ids = HashSet::new();
         for (i, leg) in self.legs.iter().enumerate() {
@@ -703,12 +706,21 @@ impl LeggedLocomotion {
                     foot,
                     toe,
                 } => {
-                    let u = upper.resolve(skeleton).map_err(|w| format!("legs[{i}].upper: {w}"))?;
-                    let l = lower.resolve(skeleton).map_err(|w| format!("legs[{i}].lower: {w}"))?;
-                    let f = foot.resolve(skeleton).map_err(|w| format!("legs[{i}].foot: {w}"))?;
+                    let u = upper
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].upper: {w}"))?;
+                    let l = lower
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].lower: {w}"))?;
+                    let f = foot
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].foot: {w}"))?;
                     let t = toe
                         .as_ref()
-                        .map(|t| t.resolve(skeleton).map_err(|w| format!("legs[{i}].toe: {w}")))
+                        .map(|t| {
+                            t.resolve(skeleton)
+                                .map_err(|w| format!("legs[{i}].toe: {w}"))
+                        })
                         .transpose()?;
                     if !is_ancestor(skeleton, chassis, u) {
                         return Err(format!(
@@ -716,14 +728,20 @@ impl LeggedLocomotion {
                         ));
                     }
                     if !is_ancestor(skeleton, u, l) || u == l {
-                        return Err(format!("legs[{i}].lower ({l}) must be a descendant of upper ({u})"));
+                        return Err(format!(
+                            "legs[{i}].lower ({l}) must be a descendant of upper ({u})"
+                        ));
                     }
                     if !is_ancestor(skeleton, l, f) || l == f {
-                        return Err(format!("legs[{i}].foot ({f}) must be a descendant of lower ({l})"));
+                        return Err(format!(
+                            "legs[{i}].foot ({f}) must be a descendant of lower ({l})"
+                        ));
                     }
                     if let Some(t) = t {
                         if !is_ancestor(skeleton, f, t) || f == t {
-                            return Err(format!("legs[{i}].toe ({t}) must be a descendant of foot ({f})"));
+                            return Err(format!(
+                                "legs[{i}].toe ({t}) must be a descendant of foot ({f})"
+                            ));
                         }
                     }
                     ResolvedChain::TwoBone {
@@ -741,13 +759,24 @@ impl LeggedLocomotion {
                     foot,
                     toe,
                 } => {
-                    let h = hip.resolve(skeleton).map_err(|w| format!("legs[{i}].hip: {w}"))?;
-                    let u = upper.resolve(skeleton).map_err(|w| format!("legs[{i}].upper: {w}"))?;
-                    let l = lower.resolve(skeleton).map_err(|w| format!("legs[{i}].lower: {w}"))?;
-                    let f = foot.resolve(skeleton).map_err(|w| format!("legs[{i}].foot: {w}"))?;
+                    let h = hip
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].hip: {w}"))?;
+                    let u = upper
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].upper: {w}"))?;
+                    let l = lower
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].lower: {w}"))?;
+                    let f = foot
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].foot: {w}"))?;
                     let t = toe
                         .as_ref()
-                        .map(|t| t.resolve(skeleton).map_err(|w| format!("legs[{i}].toe: {w}")))
+                        .map(|t| {
+                            t.resolve(skeleton)
+                                .map_err(|w| format!("legs[{i}].toe: {w}"))
+                        })
                         .transpose()?;
                     if !is_ancestor(skeleton, chassis, h) {
                         return Err(format!(
@@ -755,17 +784,25 @@ impl LeggedLocomotion {
                         ));
                     }
                     if !is_ancestor(skeleton, h, u) || h == u {
-                        return Err(format!("legs[{i}].upper ({u}) must be a descendant of hip ({h})"));
+                        return Err(format!(
+                            "legs[{i}].upper ({u}) must be a descendant of hip ({h})"
+                        ));
                     }
                     if !is_ancestor(skeleton, u, l) || u == l {
-                        return Err(format!("legs[{i}].lower ({l}) must be a descendant of upper ({u})"));
+                        return Err(format!(
+                            "legs[{i}].lower ({l}) must be a descendant of upper ({u})"
+                        ));
                     }
                     if !is_ancestor(skeleton, l, f) || l == f {
-                        return Err(format!("legs[{i}].foot ({f}) must be a descendant of lower ({l})"));
+                        return Err(format!(
+                            "legs[{i}].foot ({f}) must be a descendant of lower ({l})"
+                        ));
                     }
                     if let Some(t) = t {
                         if !is_ancestor(skeleton, f, t) || f == t {
-                            return Err(format!("legs[{i}].toe ({t}) must be a descendant of foot ({f})"));
+                            return Err(format!(
+                                "legs[{i}].toe ({t}) must be a descendant of foot ({f})"
+                            ));
                         }
                     }
                     ResolvedChain::AbductTwoBone {
@@ -788,10 +825,15 @@ impl LeggedLocomotion {
                         idx_list.push(idx);
                         cones.push(spec.max_cone_angle);
                     }
-                    let f = foot.resolve(skeleton).map_err(|w| format!("legs[{i}].foot: {w}"))?;
+                    let f = foot
+                        .resolve(skeleton)
+                        .map_err(|w| format!("legs[{i}].foot: {w}"))?;
                     let t = toe
                         .as_ref()
-                        .map(|t| t.resolve(skeleton).map_err(|w| format!("legs[{i}].toe: {w}")))
+                        .map(|t| {
+                            t.resolve(skeleton)
+                                .map_err(|w| format!("legs[{i}].toe: {w}"))
+                        })
                         .transpose()?;
                     if !is_ancestor(skeleton, chassis, idx_list[0]) {
                         return Err(format!(
@@ -815,7 +857,9 @@ impl LeggedLocomotion {
                     }
                     if let Some(t) = t {
                         if !is_ancestor(skeleton, f, t) || f == t {
-                            return Err(format!("legs[{i}].toe ({t}) must be a descendant of foot ({f})"));
+                            return Err(format!(
+                                "legs[{i}].toe ({t}) must be a descendant of foot ({f})"
+                            ));
                         }
                     }
                     ResolvedChain::MultiBone {

@@ -182,10 +182,10 @@ mod tests {
         Skeleton {
             joints: vec![
                 j(None, [0.0, 0.0, 0.0]),
-                j(Some(0), [0.0, 0.8, 0.0]),           // 1: upper
-                j(Some(1), [0.0, -0.4, knee_z]),       // 2: lower
-                j(Some(2), [0.0, -0.4, -knee_z]),      // 3: foot
-                j(Some(3), [0.0, -0.05, -0.10]),       // 4: toe
+                j(Some(0), [0.0, 0.8, 0.0]),      // 1: upper
+                j(Some(1), [0.0, -0.4, knee_z]),  // 2: lower
+                j(Some(2), [0.0, -0.4, -knee_z]), // 3: foot
+                j(Some(3), [0.0, -0.05, -0.10]),  // 4: toe
             ],
         }
     }
@@ -211,7 +211,11 @@ mod tests {
             TwoBoneParams::default(),
         );
         assert!((back[3].w_axis.truncate() - target).length() < 1e-4);
-        assert!(back[2].w_axis.z > 0.10, "expected +Z bend, got {:?}", back[2].w_axis);
+        assert!(
+            back[2].w_axis.z > 0.10,
+            "expected +Z bend, got {:?}",
+            back[2].w_axis
+        );
 
         // Forward bend (-Z when facing -Z).
         let mut fwd = rest;
@@ -228,7 +232,11 @@ mod tests {
             TwoBoneParams::default(),
         );
         assert!((fwd[3].w_axis.truncate() - target).length() < 1e-4);
-        assert!(fwd[2].w_axis.z < -0.15, "expected -Z bend, got {:?}", fwd[2].w_axis);
+        assert!(
+            fwd[2].w_axis.z < -0.15,
+            "expected -Z bend, got {:?}",
+            fwd[2].w_axis
+        );
     }
 
     #[test]
@@ -254,8 +262,13 @@ mod tests {
             TwoBoneParams::default(),
         );
         let reached = (posed[3].w_axis.truncate() - p_u).length();
-        assert!(reached < (l1 + l2) * 0.996 && reached > (l1 + l2) * 0.95, "reached={reached}");
+        assert!(
+            reached < (l1 + l2) * 0.996 && reached > (l1 + l2) * 0.95,
+            "reached={reached}"
+        );
         assert!(((posed[2].w_axis.truncate() - p_u).length() - l1).abs() < 1e-4);
-        assert!(((posed[3].w_axis.truncate() - posed[2].w_axis.truncate()).length() - l2).abs() < 1e-4);
+        assert!(
+            ((posed[3].w_axis.truncate() - posed[2].w_axis.truncate()).length() - l2).abs() < 1e-4
+        );
     }
 }

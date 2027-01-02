@@ -479,7 +479,9 @@ impl PhysicsState {
         let (handle, collider_handle) = self.body(entity)?;
         if !position.is_finite() || !rotation.is_finite() || rotation.length_squared() < 1e-12 {
             return Err(PhysicsError::InvalidQuery {
-                reason: format!("attached hitbox pose must be finite (pos={position}, rot={rotation})"),
+                reason: format!(
+                    "attached hitbox pose must be finite (pos={position}, rot={rotation})"
+                ),
             });
         }
         let body = &self.world.bodies[handle];

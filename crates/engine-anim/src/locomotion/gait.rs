@@ -241,7 +241,7 @@ impl GaitSchedule {
                             // Lateral sequence: FL -> BR -> FR -> BL
                             phase_offsets: vec![0.0, 0.5, 0.75, 0.25],
                             step_height: 0.14,
-                            lead_gain: 0.9,
+                            lead_gain: 0.78,
                             min_grounded: 3,
                             body_bob: 0.018,
                             body_pitch_amp: 0.015,
@@ -255,7 +255,7 @@ impl GaitSchedule {
                             // Diagonal pairs: (FL + BR), (FR + BL)
                             phase_offsets: vec![0.0, 0.5, 0.5, 0.0],
                             step_height: 0.18,
-                            lead_gain: 1.0,
+                            lead_gain: 0.82,
                             min_grounded: 2,
                             body_bob: 0.032,
                             body_pitch_amp: 0.025,
@@ -268,8 +268,8 @@ impl GaitSchedule {
                             cycle_freq: [2.4, 3.3],
                             // Rotary gallop / bound: FL, FR, BR, BL
                             phase_offsets: vec![0.0, 0.14, 0.64, 0.50],
-                            step_height: 0.24,
-                            lead_gain: 1.05,
+                            step_height: 0.22,
+                            lead_gain: 0.85,
                             min_grounded: 0,
                             body_bob: 0.055,
                             body_pitch_amp: 0.09,

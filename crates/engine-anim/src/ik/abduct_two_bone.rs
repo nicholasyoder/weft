@@ -147,8 +147,8 @@ pub fn solve_abduct_two_bone(
         let sin_offset = (o_lat / r_perp).clamp(-1.0, 1.0);
         let raw = alpha - sin_offset.asin();
         // Wrap to [-pi, pi] before clamping to actuator limits.
-        let wrapped = (raw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI;
+        let wrapped =
+            (raw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         wrapped.clamp(params.hip_min, params.hip_max)
     } else {
         0.0
@@ -201,12 +201,12 @@ mod tests {
         };
         Skeleton {
             joints: vec![
-                j(None, [0.0, 0.0, 0.0]),         // 0: root
-                j(Some(0), [0.0, 0.55, 0.0]),     // 1: chassis
-                j(Some(1), [-0.15, 0.0, -0.35]),  // 2: hip_fl (roll about Z)
-                j(Some(2), [-0.07, 0.0, 0.0]),    // 3: upper_fl (lateral offset)
-                j(Some(3), [0.0, -0.27, 0.10]),   // 4: lower_fl (backward elbow +Z)
-                j(Some(4), [0.0, -0.28, -0.10]),  // 5: foot_fl at (-0.22, 0.0, -0.35)
+                j(None, [0.0, 0.0, 0.0]),        // 0: root
+                j(Some(0), [0.0, 0.55, 0.0]),    // 1: chassis
+                j(Some(1), [-0.15, 0.0, -0.35]), // 2: hip_fl (roll about Z)
+                j(Some(2), [-0.07, 0.0, 0.0]),   // 3: upper_fl (lateral offset)
+                j(Some(3), [0.0, -0.27, 0.10]),  // 4: lower_fl (backward elbow +Z)
+                j(Some(4), [0.0, -0.28, -0.10]), // 5: foot_fl at (-0.22, 0.0, -0.35)
             ],
         }
     }
@@ -270,7 +270,10 @@ mod tests {
         let p_u = stepped[3].w_axis.truncate();
         let p_l = stepped[4].w_axis.truncate();
         let p_f = stepped[5].w_axis.truncate();
-        assert!((p_f - target).length() < 1e-3, "stepped miss: {p_f} vs {target}");
+        assert!(
+            (p_f - target).length() < 1e-3,
+            "stepped miss: {p_f} vs {target}"
+        );
         assert!(((p_l - p_u).length() - l1).abs() < 1e-4);
         assert!(((p_f - p_l).length() - l2).abs() < 1e-4);
         // Elbow stays behind the leg (+Z).
@@ -324,7 +327,13 @@ mod tests {
         );
         let p_f = posed[5].w_axis.truncate();
         let p_k = posed[4].w_axis.truncate();
-        assert!((p_f - target).length() < 1e-3, "hexapod miss: {p_f} vs {target}");
-        assert!(p_k.y > posed[3].w_axis.y, "hexapod knee failed to arch upward: {p_k}");
+        assert!(
+            (p_f - target).length() < 1e-3,
+            "hexapod miss: {p_f} vs {target}"
+        );
+        assert!(
+            p_k.y > posed[3].w_axis.y,
+            "hexapod knee failed to arch upward: {p_k}"
+        );
     }
 }
