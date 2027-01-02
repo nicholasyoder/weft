@@ -623,6 +623,7 @@ struct Tank {
     groups: Vec<wgpu::BindGroup>,
     sparks: wgpu::Buffer,
     draws: wgpu::Buffer,
+    draws_secondary: wgpu::Buffer,
 }
 
 /// What was last found solid in a box, and for what.
@@ -771,6 +772,12 @@ impl Tank {
             sparks,
             draws: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("weft-combustion-draw"),
+                size: std::mem::size_of::<DrawUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            draws_secondary: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("weft-combustion-draw-secondary"),
                 size: std::mem::size_of::<DrawUniform>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -1510,6 +1517,7 @@ impl Fires {
         index: usize,
         pass: MainPass,
         (height, behind, over): (u32, &wgpu::TextureView, bool),
+        secondary: bool,
     ) -> Option<FireDraw> {
         let (fire, b) = (
             &scene.fires[index],
@@ -1550,7 +1558,12 @@ impl Fires {
                 .extend(0.5 * fire.it.size.into_iter().fold(0.0, f32::max))
                 .to_array(),
         };
-        queue.write_buffer(&b.holds.draws, 0, bytemuck::bytes_of(&uniform));
+        let draws_buf = if secondary {
+            &b.holds.draws_secondary
+        } else {
+            &b.holds.draws
+        };
+        queue.write_buffer(draws_buf, 0, bytemuck::bytes_of(&uniform));
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
@@ -1562,7 +1575,7 @@ impl Fires {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 40,
-                    resource: b.holds.draws.as_entire_binding(),
+                    resource: draws_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 41,

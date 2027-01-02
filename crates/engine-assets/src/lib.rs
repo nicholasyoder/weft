@@ -29,8 +29,8 @@ pub use error::{AssetError, MissingUvs};
 pub use font_import::import_font;
 pub use gltf_import::{
     import_gltf, import_gltf_with, AlphaMode, Bounds, GltfImportOptions, ImportedAsset,
-    ImportedClip, ImportedLod, ImportedPart, ImpostorAtlas, LodSphere, MeshSpace, NodeTransform,
-    PartImpostor, UvTransform,
+    ImportedClip, ImportedLod, ImportedPart, ImportedSocket, ImpostorAtlas, LodSphere, MeshSpace,
+    NodeTransform, PartImpostor, UvTransform,
 };
 pub use heightmap::{import_heightmap, Heightmap, ImportedHeightmap, TerrainGrid};
 pub use kept::KeptPoses;

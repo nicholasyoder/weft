@@ -84,6 +84,23 @@ pub(crate) fn clip_names(document: &gltf::Document) -> Vec<String> {
     dedupe(&bases)
 }
 
+/// Sanitizes and deduplicates socket names in walk order, matching parts.
+pub(crate) fn socket_names(raw: &[String]) -> Vec<String> {
+    let bases: Vec<String> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let s = sanitize(n);
+            if s.is_empty() {
+                format!("socket_{i}")
+            } else {
+                s
+            }
+        })
+        .collect();
+    dedupe(&bases)
+}
+
 /// Every character outside `[A-Za-z0-9_-]` becomes `_`, so a name is a
 /// bare TOML key and a valid prefab path segment (no `/`).
 pub(crate) fn sanitize(name: &str) -> String {

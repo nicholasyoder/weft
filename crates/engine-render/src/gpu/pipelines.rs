@@ -61,6 +61,40 @@ impl MainPipelines {
     ) -> Option<&(wgpu::RenderPipeline, wgpu::RenderPipeline)> {
         self.depth_first.get(pipeline)
     }
+
+    /// Maps every mesh/terrain/impostor pipeline in `self` to its counterpart
+    /// in `other` (e.g. from the main pass to a PiP pass without AO/clusters).
+    pub(super) fn remap_to(&self, other: &Self) -> PipelineRemap {
+        let mut pairs = Vec::with_capacity(self.meshes.len() + 4);
+        for (key, from) in &self.meshes {
+            if let Some(to) = other.meshes.get(key) {
+                pairs.push((from.clone(), to.clone()));
+            }
+        }
+        for (from, to) in [
+            (&self.impostor, &other.impostor),
+            (&self.impostor_sway, &other.impostor_sway),
+            (&self.terrain, &other.terrain),
+            (&self.terrain_faded, &other.terrain_faded),
+        ] {
+            if let (Some(a), Some(b)) = (from, to) {
+                pairs.push((a.clone(), b.clone()));
+            }
+        }
+        PipelineRemap(pairs)
+    }
+}
+
+/// Pairwise lookup from main-pass pipelines to secondary-pass equivalents.
+pub(super) struct PipelineRemap(Vec<(wgpu::RenderPipeline, wgpu::RenderPipeline)>);
+
+impl PipelineRemap {
+    pub(super) fn get(&self, pipeline: &wgpu::RenderPipeline) -> Option<&wgpu::RenderPipeline> {
+        self.0
+            .iter()
+            .find(|(from, _)| from == pipeline)
+            .map(|(_, to)| to)
+    }
 }
 
 /// Which main-pass mesh pipeline a draw takes. The pipelines differ only
@@ -1107,7 +1141,34 @@ impl PipelineCache {
         if let Some(pipeline) = self.view_models.get(&(pass, key)) {
             return pipeline.clone();
         }
-        let pipeline = self.mesh_pipeline(device, key, pass);
+        let pipeline = if key.alpha_mode == AlphaMode::Blend {
+            let (layout, shader, vlayout) = if key.skinned {
+                (
+                    &self.skinned_pipeline_layout,
+                    &self.skinned_shader,
+                    skinned_vertex_layout(),
+                )
+            } else {
+                (&self.pipeline_layout, &self.shader, vertex_layout())
+            };
+            build_pipeline(
+                device,
+                "weft-view-model-blend-pipeline",
+                layout,
+                shader,
+                "vs_main",
+                "fs_main_blend",
+                &[Some(vlayout), None],
+                HDR_FORMAT,
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                (!key.two_sided).then_some(wgpu::Face::Back),
+                Some((false, wgpu::CompareFunction::LessEqual)),
+                pass.samples,
+                Overrides::main(pass, false),
+            )
+        } else {
+            self.mesh_pipeline(device, key, pass)
+        };
         self.view_models.insert((pass, key), pipeline.clone());
         pipeline
     }

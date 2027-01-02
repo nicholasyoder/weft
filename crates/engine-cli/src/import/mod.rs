@@ -48,6 +48,18 @@ pub struct ImportResult {
     /// One entry per glTF part, in the fragment's order. Empty for every
     /// other kind of file.
     pub parts: Vec<ImportedPartSummary>,
+    /// Named empty leaf nodes (attachment sockets) in the glTF, in walk
+    /// order. Empty when the file has none or is not a glTF.
+    pub sockets: Vec<ImportedSocketSummary>,
+}
+
+/// One named empty socket node extracted from a glTF file.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportedSocketSummary {
+    pub name: String,
+    pub node_index: usize,
+    pub node_name: String,
+    pub transform: NodeTransformSummary,
 }
 
 impl ImportResult {
@@ -74,6 +86,7 @@ impl ImportResult {
             "resized_textures": self.resized_textures,
             "compressed_textures": self.compressed_textures,
             "parts": self.parts,
+            "sockets": self.sockets,
         })
     }
 }
@@ -583,6 +596,20 @@ pub fn import_asset_with(
                 resized_textures,
                 compressed_textures,
                 parts,
+                sockets: imported
+                    .sockets
+                    .iter()
+                    .map(|s| ImportedSocketSummary {
+                        name: s.name.clone(),
+                        node_index: s.node_index,
+                        node_name: s.node_name.clone(),
+                        transform: NodeTransformSummary {
+                            translation: s.transform.translation,
+                            rotation: s.transform.rotation,
+                            scale: s.transform.scale,
+                        },
+                    })
+                    .collect(),
                 ..Default::default()
             })
         }

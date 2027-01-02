@@ -588,7 +588,7 @@ struct PendingStats {
     views: usize,
     main_candidates: u32,
     shadow_candidates: u32,
-    has_main: bool,
+    shadow: Vec<bool>,
 }
 
 /// What the GPU counted for a frame: the camera's view's and the shadow
@@ -1183,7 +1183,7 @@ impl GpuCull {
                 views: n as usize,
                 main_candidates: layout.main_candidates,
                 shadow_candidates: layout.shadow_candidates,
-                has_main: frame.shadow.first().is_some_and(|s| !s),
+                shadow: frame.shadow.clone(),
             });
         }
     }
@@ -1215,8 +1215,13 @@ impl GpuCull {
         let words: &[u32] = bytemuck::cast_slice(&bytes);
         for v in 0..pending.views {
             let w = &words[v * STAT_WORDS..(v + 1) * STAT_WORDS];
-            let main = v == 0 && pending.has_main;
-            let (pass, candidates) = match main {
+            let is_shadow = pending.shadow.get(v).copied().unwrap_or(false);
+            // Extra non-shadow views (e.g. a PiP optic view at the end of specs)
+            // are excluded from shadow stats and main stats remain the primary camera's.
+            if !is_shadow && v > 0 {
+                continue;
+            }
+            let (pass, candidates) = match !is_shadow {
                 true => (&mut stats.main, pending.main_candidates),
                 false => (&mut stats.shadow, pending.shadow_candidates),
             };
@@ -1228,7 +1233,7 @@ impl GpuCull {
                 pass.levels[k] += w[STAT_LEVELS + k];
             }
             pass.faded += w[STAT_FADED];
-            if !main {
+            if is_shadow {
                 stats.shadow_drawn.push(w[STAT_REDRAW] != 0);
             }
         }

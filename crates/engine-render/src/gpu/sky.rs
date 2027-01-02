@@ -40,8 +40,10 @@ pub(super) struct SkyResources {
     pub(super) bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params_buffer: wgpu::Buffer,
+    secondary_params_buffer: wgpu::Buffer,
     views: LruCache<SkyKey, wgpu::TextureView>,
     cache: Option<((SkyKey, Option<SkyKey>), wgpu::BindGroup)>,
+    secondary_cache: Option<((SkyKey, Option<SkyKey>), wgpu::BindGroup)>,
 }
 
 impl SkyResources {
@@ -106,12 +108,20 @@ impl SkyResources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let secondary_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weft-sky-params-secondary"),
+            size: std::mem::size_of::<SkyParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             bind_group_layout,
             sampler,
             params_buffer,
+            secondary_params_buffer,
             views: LruCache::new(SKY_VIEW_CAPACITY),
             cache: None,
+            secondary_cache: None,
         }
     }
 
@@ -127,8 +137,31 @@ impl SkyResources {
         let Some(sky) = sky else {
             return Ok(None);
         };
-        let bind_group = self.bind_group_for(device, queue, &sky.map, sky.map_b.as_ref(), store)?;
+        let bind_group =
+            self.bind_group_for(device, queue, &sky.map, sky.map_b.as_ref(), store, false)?;
         queue.write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&sky.params));
+        Ok(Some(bind_group))
+    }
+
+    /// Readies the sky for a secondary view (e.g. a PiP optic camera), sharing
+    /// the uploaded environment map textures with a dedicated uniform buffer.
+    pub(super) fn prepare_secondary(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GpuQueue,
+        sky: Option<&SkySettings>,
+        store: &engine_assets::AssetStore,
+    ) -> Result<Option<wgpu::BindGroup>, RenderError> {
+        let Some(sky) = sky else {
+            return Ok(None);
+        };
+        let bind_group =
+            self.bind_group_for(device, queue, &sky.map, sky.map_b.as_ref(), store, true)?;
+        queue.write_buffer(
+            &self.secondary_params_buffer,
+            0,
+            bytemuck::bytes_of(&sky.params),
+        );
         Ok(Some(bind_group))
     }
 
@@ -163,10 +196,16 @@ impl SkyResources {
         map: &(String, f32),
         map_b: Option<&(String, f32)>,
         store: &engine_assets::AssetStore,
+        secondary: bool,
     ) -> Result<wgpu::BindGroup, RenderError> {
         let key = (map.0.clone(), map.1.to_bits());
         let key_b = map_b.map(|(hash, clamp)| (hash.clone(), clamp.to_bits()));
-        if let Some(((cached, cached_b), bind_group)) = &self.cache {
+        let cached_slot = if secondary {
+            &self.secondary_cache
+        } else {
+            &self.cache
+        };
+        if let Some(((cached, cached_b), bind_group)) = cached_slot {
             if *cached == key && *cached_b == key_b {
                 return Ok(bind_group.clone());
             }
@@ -178,13 +217,22 @@ impl SkyResources {
             Some(key_b) => self.view_for(device, queue, key_b, store)?,
             None => view.clone(),
         };
+        let params_buf = if secondary {
+            &self.secondary_params_buffer
+        } else {
+            &self.params_buffer
+        };
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("weft-sky-bind-group"),
+            label: Some(if secondary {
+                "weft-sky-bind-group-secondary"
+            } else {
+                "weft-sky-bind-group"
+            }),
             layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.params_buffer.as_entire_binding(),
+                    resource: params_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -200,7 +248,11 @@ impl SkyResources {
                 },
             ],
         });
-        self.cache = Some(((key, key_b), bind_group.clone()));
+        if secondary {
+            self.secondary_cache = Some(((key, key_b), bind_group.clone()));
+        } else {
+            self.cache = Some(((key, key_b), bind_group.clone()));
+        }
         Ok(bind_group)
     }
 }

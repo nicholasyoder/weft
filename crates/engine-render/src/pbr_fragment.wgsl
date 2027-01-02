@@ -1157,6 +1157,16 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> SurfaceOutpu
     return out;
 }
 
+// See-through view-model surfaces (ADR-0122 follow-up): standard PBR + IBL +
+// emissive with premultiplied alpha output over the finished world and opaque
+// view models, writing no depth.
+@fragment
+fn fs_main_blend(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let base_color = base_color_at(in.uv);
+    let color = apply_haze(shade(in, base_color, front), in.world_position);
+    return vec4<f32>(color * base_color.a, base_color.a);
+}
+
 struct CutoutOutput {
     @location(0) color: vec4<f32>,
     @location(1) indirect: vec4<f32>,

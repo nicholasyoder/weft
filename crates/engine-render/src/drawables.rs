@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use engine_core::{JointPalette, Scatter, Sway, Transform};
+use engine_core::{JointPalette, Optic, Scatter, Sway, Transform};
 use glam::{Mat4, Vec3};
 
 use crate::batch::{
@@ -139,6 +139,9 @@ pub(crate) struct Drawable {
     /// A `ViewModel` (ADR-0122): `transform` is in the camera's space, and
     /// only the view models' pass draws it.
     pub view_model: bool,
+    /// Whether the entity also carries an `Optic`: its mesh buffers are drawn
+    /// by the optic lens pass inside the view-model render pass.
+    pub optic: bool,
 }
 
 /// A drawable's `Sway` (ADR-0083): a mesh's as it is, or an impostor's
@@ -535,14 +538,17 @@ impl Drawable {
     /// impostor is drawn as it was baked, opaque.
     pub fn is_see_through(&self) -> bool {
         self.visible
+            && !self.view_model
             && self.alpha_mode == AlphaMode::Blend
             && self.impostor.is_none()
             && self.terrain.is_none()
     }
 
-    /// Whether it's drawn in the view models' pass (ADR-0122).
+    /// Whether it's drawn in the view models' pass (ADR-0122) as a PBR
+    /// opaque, cutout, or blended surface (optical lenses are drawn by the
+    /// optic pass inside the same render pass).
     pub fn is_shown_view_model(&self) -> bool {
-        self.visible && self.view_model
+        self.visible && self.view_model && !self.optic
     }
 
     /// The share of its body that shows what's behind it.
@@ -606,6 +612,7 @@ enum SourceKind {
         scatter: Option<Scatter>,
         sway: Option<Sway>,
         view_model: bool,
+        optic: bool,
     },
     Terrain(Terrain),
 }
@@ -622,6 +629,10 @@ type MeshQuery<'a> = (
     // No column to stamp: it has no fields, and gaining or losing it
     // moves the entity to another archetype.
     Option<&'a ViewModel>,
+    // Gaining or losing `Optic` moves the entity to another archetype; field
+    // animations (magnification, active) are read directly by extract_scene
+    // without invalidating DrawableCache.
+    Option<&'a Optic>,
 );
 type TerrainQuery<'a> = (&'a Transform, &'a Terrain);
 
@@ -752,6 +763,8 @@ pub(crate) enum Item<'a> {
         Option<&'a Sway>,
         /// Whether it's a `ViewModel`.
         bool,
+        /// Whether it carries an `Optic`.
+        bool,
     ),
     Terrain(&'a Terrain),
 }
@@ -775,13 +788,14 @@ impl Source {
         Self {
             transform: *t,
             kind: match item {
-                Item::Mesh(m, mat, palette, scatter, sway, view_model) => SourceKind::Mesh {
+                Item::Mesh(m, mat, palette, scatter, sway, view_model, optic) => SourceKind::Mesh {
                     mesh: m.clone(),
                     material: mat.clone(),
                     palette: palette.cloned(),
                     scatter: scatter.cloned(),
                     sway: sway.copied(),
                     view_model,
+                    optic,
                 },
                 Item::Terrain(terrain) => SourceKind::Terrain(terrain.clone()),
             },
@@ -801,10 +815,12 @@ impl Source {
                     scatter: kept_scatter,
                     sway: kept_sway,
                     view_model: kept_view_model,
+                    optic: kept_optic,
                 },
-                Item::Mesh(m, mat, palette, scatter, sway, view_model),
+                Item::Mesh(m, mat, palette, scatter, sway, view_model, optic),
             ) => {
                 *kept_view_model == view_model
+                    && *kept_optic == optic
                     && same_mesh_ref(mesh, m)
                     && same_material(material, mat)
                     && same_scatter(kept_scatter.as_ref(), scatter)
@@ -1216,10 +1232,17 @@ impl DrawableCache {
         let mut terrains = world.query::<TerrainQuery<'_>>();
         let items: Vec<(hecs::Entity, &Transform, Item<'_>)> = meshes
             .iter()
-            .map(|(e, (t, m, mat, palette, scatter, sway, view_model))| {
-                let view_model = view_model.is_some();
-                (e, t, Item::Mesh(m, mat, palette, scatter, sway, view_model))
-            })
+            .map(
+                |(e, (t, m, mat, palette, scatter, sway, view_model, optic))| {
+                    let view_model = view_model.is_some();
+                    let optic = optic.is_some();
+                    (
+                        e,
+                        t,
+                        Item::Mesh(m, mat, palette, scatter, sway, view_model, optic),
+                    )
+                },
+            )
             .chain(
                 terrains
                     .iter()
@@ -1854,6 +1877,8 @@ impl LodEye {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ViewSlot {
     Main,
+    /// The active Picture-in-Picture optic camera view.
+    Optic,
     /// The frame's `i`th shadow view: the sun's cascades, then the local
     /// lights' views.
     Shadow(usize),

@@ -501,10 +501,6 @@ fn what_cant_be_drawn_is_an_error() {
         assert!(err.to_string().contains(says), "{err}");
     };
     refused(
-        &|w, e| w.get::<&mut Material>(e).unwrap().alpha_mode = AlphaMode::Blend,
-        "blend",
-    );
-    refused(
         &|w, e| {
             let placement = ScatterPlacement {
                 position: Vec3::ZERO,
@@ -519,6 +515,12 @@ fn what_cant_be_drawn_is_an_error() {
         },
         "scattered",
     );
+    refused(
+        &|w, e| {
+            w.insert_one(e, engine_core::Sway::new(1.0, 0.2)).unwrap();
+        },
+        "sway",
+    );
     for fov in [0.0, 180.0, f32::NAN] {
         let mut world = world();
         for (_, camera) in world.query_mut::<&mut Camera>() {
@@ -527,6 +529,70 @@ fn what_cant_be_drawn_is_an_error() {
         let err = try_render(&world, sky(0.0)).unwrap_err();
         assert_eq!(err.code(), "RENDER_INVALID_CAMERA", "{err}");
         assert!(err.to_string().contains("view_model_fov_y_degrees"));
+    }
+}
+
+/// See-through view models (`alpha_mode = "blend"`): blended glass renders
+/// cleanly over both opaque view-model parts and the world behind them,
+/// depth-tested against opaque view models and unaffected by walls.
+#[test]
+fn a_see_through_view_model_blends_over_opaque_parts_and_the_world() {
+    for msaa in [1, 4] {
+        let mut world = world();
+        for (_, camera) in world.query_mut::<&mut Camera>() {
+            camera.msaa = msaa;
+        }
+        // Red world wall directly behind.
+        world.spawn(wall());
+        // Opaque green receiver on the right half.
+        hold(
+            &mut world,
+            block(
+                Vec3::new(0.06, 0.0, -0.5),
+                Vec3::new(0.12, 0.30, 0.04),
+                glow([0.0, 1.0, 0.0]),
+            ),
+        );
+        // Semi-transparent blue glass spanning both the green receiver and the red wall.
+        let mut glass_mat = glow([0.0, 0.0, 1.0]);
+        glass_mat.alpha_mode = AlphaMode::Blend;
+        glass_mat.alpha = 0.5;
+        hold(
+            &mut world,
+            block(
+                Vec3::new(0.0, 0.0, -0.35),
+                Vec3::new(0.28, 0.24, 0.002),
+                glass_mat,
+            ),
+        );
+        // Opaque yellow post IN FRONT of the glass at center-bottom: must occlude the glass.
+        hold(
+            &mut world,
+            block(
+                Vec3::new(0.0, -0.06, -0.25),
+                Vec3::new(0.04, 0.08, 0.01),
+                glow([1.0, 1.0, 0.0]),
+            ),
+        );
+        let img = render(&world, sky(0.0));
+        // Left of center (over red wall + blue glass): both red and blue present (~127, 0, 127).
+        let over_wall = img.get_pixel(36, 48).0;
+        assert!(
+            over_wall[0] > 90 && over_wall[2] > 90 && over_wall[1] < 20,
+            "msaa {msaa}: glass over red wall = {over_wall:?}"
+        );
+        // Right of center (over green receiver + blue glass): both green and blue present.
+        let over_gun = img.get_pixel(60, 48).0;
+        assert!(
+            over_gun[1] > 90 && over_gun[2] > 90 && over_gun[0] < 20,
+            "msaa {msaa}: glass over green gun = {over_gun:?}"
+        );
+        // Center-bottom (opaque yellow post in front of glass): pure yellow, blue occluded.
+        let in_front = img.get_pixel(48, 66).0;
+        assert!(
+            in_front[0] > 220 && in_front[1] > 220 && in_front[2] < 20,
+            "msaa {msaa}: opaque post in front of glass = {in_front:?}"
+        );
     }
 }
 

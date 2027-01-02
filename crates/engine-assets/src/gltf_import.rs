@@ -316,6 +316,18 @@ impl NodeTransform {
     }
 }
 
+/// A named empty leaf node (e.g. a Blender Empty placed as an attachment
+/// socket) extracted from a glTF scene, with its accumulated model-space
+/// transform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedSocket {
+    /// Sanitized, unique socket name (`[A-Za-z0-9_-]`).
+    pub name: String,
+    pub node_index: usize,
+    pub node_name: String,
+    pub transform: NodeTransform,
+}
+
 /// The result of importing a glTF file: one `ImportedPart` per mesh
 /// primitive reachable from the default scene, plus the skeleton/clip
 /// shared by whichever part(s) are skinned (`skin_hash` lives on the part
@@ -325,6 +337,8 @@ impl NodeTransform {
 #[derive(Debug)]
 pub struct ImportedAsset {
     pub parts: Vec<ImportedPart>,
+    /// Named empty leaf nodes (attachment sockets), in scene walk order.
+    pub sockets: Vec<ImportedSocket>,
     pub skeleton_hash: Option<String>,
     /// The skeleton's joints' names (ADR-0098), in its order: a joint's
     /// index is its place here. Empty without a skin.
@@ -402,6 +416,7 @@ pub fn import_gltf_with(
     if mesh_nodes.is_empty() {
         return Err(unsupported(&label, "glTF file contains no meshes"));
     }
+    let sockets = collect_sockets(&document);
 
     let mut parts = Vec::new();
     // How many primitives each part's mesh has, by part, for naming.
@@ -816,6 +831,7 @@ pub fn import_gltf_with(
 
     Ok(ImportedAsset {
         parts,
+        sockets,
         skeleton_hash,
         joints,
         clip_hash: clips.first().map(|c| c.hash.clone()),
@@ -1168,6 +1184,63 @@ fn walk_mesh_nodes<'a>(
         walk_mesh_nodes(&child, world, found, seen, label)?;
     }
     Ok(())
+}
+
+/// Walks the default scene once, collecting every named empty leaf node
+/// (no mesh, no camera, no children, not a skin joint) as an attachment
+/// socket with its accumulated model-space transform.
+fn collect_sockets(document: &gltf::Document) -> Vec<ImportedSocket> {
+    let joint_indices: HashSet<usize> = document
+        .skins()
+        .flat_map(|s| s.joints().map(|j| j.index()))
+        .collect();
+    let mut raw = Vec::new();
+    if let Some(scene) = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+    {
+        for root in scene.nodes() {
+            walk_sockets(&root, Mat4::IDENTITY, &joint_indices, &mut raw);
+        }
+    }
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let raw_names: Vec<String> = raw.iter().map(|(_, n, _)| n.clone()).collect();
+    let names = crate::naming::socket_names(&raw_names);
+    raw.into_iter()
+        .zip(names)
+        .map(
+            |((node_index, node_name, transform), name)| ImportedSocket {
+                name,
+                node_index,
+                node_name,
+                transform,
+            },
+        )
+        .collect()
+}
+
+fn walk_sockets(
+    node: &gltf::Node<'_>,
+    parent: Mat4,
+    joint_indices: &HashSet<usize>,
+    found: &mut Vec<(usize, String, NodeTransform)>,
+) {
+    let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    let has_children = node.children().next().is_some();
+    if node.mesh().is_none()
+        && node.camera().is_none()
+        && !has_children
+        && !joint_indices.contains(&node.index())
+    {
+        if let Some(name) = node.name().filter(|n| !n.is_empty()) {
+            found.push((node.index(), name.to_string(), NodeTransform::of(world)));
+        }
+    }
+    for child in node.children() {
+        walk_sockets(&child, world, joint_indices, found);
+    }
 }
 
 /// Maps a glTF skin's joint nodes into `Skeleton`'s required root-first

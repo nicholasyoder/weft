@@ -90,6 +90,9 @@ pub struct GpuTimes {
     /// View models (ADR-0122); left out of a frame without any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view_models: Option<f64>,
+    /// Picture-in-Picture magnified optic pass; left out of a frame without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub optic: Option<f64>,
     /// Live water's grids stepped and laid out (ADR-0116), and its surface
     /// drawn, the latter part of `see_through` too. This and the next four
     /// are left out of a frame without any.
@@ -273,6 +276,7 @@ impl GpuTimes {
             clusters: median_of(frames, |g| g.clusters),
             see_through: median_of(frames, |g| g.see_through),
             view_models: median_of(frames, |g| g.view_models),
+            optic: median_of(frames, |g| g.optic),
             water_sim: median_of(frames, |g| g.water_sim),
             water_surface: median_of(frames, |g| g.water_surface),
             liquid_sim: median_of(frames, |g| g.liquid_sim),

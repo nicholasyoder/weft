@@ -78,10 +78,14 @@ pub enum RenderError {
     /// have failed to load, built in Rust, or on a skinned mesh.
     #[error("entity {entity} has an invalid Sway: {reason}")]
     InvalidSway { entity: String, reason: String },
-    /// A `ViewModel` that can't be drawn (ADR-0122): see-through, or, built
-    /// in Rust, with a component a scene file refuses beside it.
+    /// A `ViewModel` that can't be drawn (ADR-0122): built in Rust with a
+    /// component a scene file refuses beside it.
     #[error("entity {entity} has an invalid ViewModel: {reason}")]
     InvalidViewModel { entity: String, reason: String },
+    /// An `Optic` built in Rust that a scene file refuses or that exceeds GPU
+    /// limits.
+    #[error("entity {entity} has an invalid Optic: {reason}")]
+    InvalidOptic { entity: String, reason: String },
     /// A `HudQuad` built in Rust that a scene file refuses (ADR-0123).
     #[error("entity {entity} has an invalid HudQuad: {reason}")]
     InvalidHudQuad { entity: String, reason: String },
@@ -256,6 +260,7 @@ impl RenderError {
             | Self::InvalidScatter { entity, .. }
             | Self::InvalidSway { entity, .. }
             | Self::InvalidViewModel { entity, .. }
+            | Self::InvalidOptic { entity, .. }
             | Self::InvalidHudQuad { entity, .. }
             | Self::InvalidLightProbe { entity, .. }
             | Self::InvalidDecal { entity, .. }
@@ -299,6 +304,7 @@ impl RenderError {
             Self::InvalidScatter { .. } => "RENDER_INVALID_SCATTER",
             Self::InvalidSway { .. } => "RENDER_INVALID_SWAY",
             Self::InvalidViewModel { .. } => "RENDER_INVALID_VIEW_MODEL",
+            Self::InvalidOptic { .. } => "RENDER_INVALID_OPTIC",
             Self::InvalidHudQuad { .. } => "RENDER_INVALID_HUD_QUAD",
             Self::TooManyInstances { .. } => "RENDER_TOO_MANY_INSTANCES",
             Self::InvalidLightProbe { .. } => "RENDER_INVALID_LIGHT_PROBE",

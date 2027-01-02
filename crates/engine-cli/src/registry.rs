@@ -16,7 +16,7 @@ use engine_controller::{
 };
 use engine_core::{
     ChildOf, Combustion, CombustionTrack, Decal, DropletBurst, FluidVolume, Grounded, HudQuad,
-    LiquidBox, LiveWater, Ribbon, RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain,
+    LiquidBox, LiveWater, Optic, Ribbon, RibbonTrail, Scatter, Stream, StreamBodies, Sway, Terrain,
     Transform, WaterRipples,
 };
 use engine_fluids::{combustion_step, fluids_step, ribbons_step, WaterSounds};
@@ -76,6 +76,9 @@ impl Named for Material {
 }
 impl Named for ViewModel {
     const NAME: &'static str = "ViewModel";
+}
+impl Named for Optic {
+    const NAME: &'static str = "Optic";
 }
 impl Named for HudQuad {
     const NAME: &'static str = "HudQuad";
@@ -350,6 +353,7 @@ pub fn components() -> ComponentRegistry {
     registry.register("Scatter", load::<Scatter>, dump::<Scatter>);
     registry.register("Sway", load::<Sway>, dump::<Sway>);
     registry.register("ViewModel", load::<ViewModel>, dump::<ViewModel>);
+    registry.register("Optic", load::<Optic>, dump::<Optic>);
     registry.register("Decal", load::<Decal>, dump::<Decal>);
     registry.register("DropletBurst", load::<DropletBurst>, dump::<DropletBurst>);
     registry.register("FluidVolume", load::<FluidVolume>, dump::<FluidVolume>);
@@ -395,6 +399,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("CharacterSettings", &["Transform", "RigidBody", "Collider"]);
     registry.require("MeshRef", &["Transform", "Material"]);
     registry.require("ViewModel", &["Transform", "MeshRef"]);
+    registry.require("Optic", &["Transform", "MeshRef", "ViewModel"]);
     registry.require("Camera", &["Transform"]);
     registry.require("Light", &["Transform"]);
     registry.require("LightProbe", &["Transform"]);

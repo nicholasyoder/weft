@@ -70,7 +70,7 @@ pub(super) struct FrameTargets {
     /// The main pass's second target, for the environment's light, and
     /// what ambient occlusion makes of it (ADR-0105); `None` when it's off.
     pub(super) indirect: Option<OcclusionTargets>,
-    tonemap_bind_group: wgpu::BindGroup,
+    tonemap_bind_group: Option<wgpu::BindGroup>,
     /// One render-target view per bloom level, largest (half the frame)
     /// first — see `bloom_level_count`. Allocated with the other targets
     /// even when bloom is off, so the tone-map bind group always has a
@@ -87,6 +87,86 @@ pub(super) struct FrameTargets {
 impl FrameTargets {
     pub(super) fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    pub(super) fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    pub(super) fn reads(&self) -> SceneReads {
+        self.reads
+    }
+
+    /// Minimal HDR + optional MSAA + Depth targets (no bloom chain or tonemap
+    /// bind group), used by secondary views such as Picture-in-Picture optics.
+    pub(super) fn new_minimal(
+        device: &wgpu::Device,
+        (width, height): (u32, u32),
+        samples: u32,
+        reads: SceneReads,
+    ) -> Self {
+        let make = |label, format, usage, sample_count| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let depth_view = make(
+            "weft-optic-depth-target",
+            DEPTH_FORMAT,
+            match reads.depth {
+                true => {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                }
+                false => wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
+            samples,
+        );
+        let msaa_view = (samples > 1).then(|| {
+            make(
+                "weft-optic-hdr-msaa-target",
+                HDR_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                samples,
+            )
+        });
+        let hdr_view = make(
+            "weft-optic-hdr-target",
+            HDR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | match reads.color {
+                    true => wgpu::TextureUsages::COPY_SRC,
+                    false => wgpu::TextureUsages::empty(),
+                },
+            1,
+        );
+        Self {
+            width,
+            height,
+            samples,
+            reads,
+            depth_view,
+            msaa_view,
+            hdr_view,
+            indirect: None,
+            tonemap_bind_group: None,
+            bloom_levels: Vec::new(),
+            bloom_down: Vec::new(),
+            bloom_up: Vec::new(),
+        }
     }
 }
 
@@ -414,7 +494,14 @@ impl PostResources {
             timer.pass(Mark::Tonemap),
         );
         pass.set_pipeline(tonemap_pipeline);
-        pass.set_bind_group(0, &targets.tonemap_bind_group, &[]);
+        pass.set_bind_group(
+            0,
+            targets
+                .tonemap_bind_group
+                .as_ref()
+                .expect("main FrameTargets has tonemap bind group"),
+            &[],
+        );
         pass.draw(0..3, 0..1);
     }
 
@@ -579,7 +666,7 @@ impl PostResources {
                 msaa_view,
                 hdr_view,
                 indirect,
-                tonemap_bind_group,
+                tonemap_bind_group: Some(tonemap_bind_group),
                 bloom_levels,
                 bloom_down,
                 bloom_up,

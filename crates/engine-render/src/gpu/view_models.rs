@@ -8,6 +8,7 @@ use glam::Mat4;
 
 use super::extract::ExtractedScene;
 use super::frame::{bind_mesh_draw, PassState};
+use super::optics::OpticDraws;
 use super::pipelines::PipelineCache;
 use super::post::FrameTargets;
 use super::resources::SharedResources;
@@ -20,14 +21,17 @@ use crate::drawables::{encode_visible, DrawableCache, MainPass};
 /// a handful of parts that share nothing.
 pub(super) struct ViewModelDraws {
     keys: Vec<DrawKey>,
-    bind_group: wgpu::BindGroup,
+    bind_group: Option<wgpu::BindGroup>,
     view: u32,
+    optics: Option<OpticDraws>,
 }
 
 impl ViewModelDraws {
-    /// Readies the view models shown, `None` without any: their pipelines
-    /// for `main_pass`, and `buffers` with where they are in the world now.
-    /// They aren't culled: what's held up to the camera is in its view.
+    /// Readies the view models (and any `Optic` lenses) shown, `None` without
+    /// any: their pipelines for `main_pass`, and `buffers` with where they are
+    /// in the world now. They aren't culled: what's held up to the camera is in
+    /// its view.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         (device, queue): (&wgpu::Device, &GpuQueue),
         shared: &SharedResources,
@@ -35,19 +39,46 @@ impl ViewModelDraws {
         buffers: &mut Option<DrawBuffers>,
         cache: &DrawableCache,
         (scene, main_pass): (&ExtractedScene, MainPass),
+        optics: Option<OpticDraws>,
     ) -> Option<Self> {
         let listed = &cache
             .tables
             .as_ref()
             .expect("built by frame_tables")
             .view_models;
-        let seen = scene.view_models.as_ref().filter(|_| !listed.is_empty())?;
+        let seen = scene
+            .view_models
+            .as_ref()
+            .filter(|_| !listed.is_empty() || optics.is_some())?;
+        if listed.is_empty() {
+            return Some(Self {
+                keys: Vec::new(),
+                bind_group: None,
+                view: 0,
+                optics,
+            });
+        }
         let prepared = |i: u32| {
             cache.prepared[i as usize]
                 .as_ref()
                 .expect("prepared before the tables")
         };
-        let models: Vec<Mat4> = listed
+        // Opaque and cutout view models first (writing depth), then blended
+        // view models sorted back to front in camera space (reading depth).
+        let mut ordered: Vec<u32> = listed.to_vec();
+        ordered.sort_by(|&a, &b| {
+            let (da, db) = (&cache.drawables[a as usize], &cache.drawables[b as usize]);
+            let ba = da.alpha_mode == crate::components::AlphaMode::Blend;
+            let bb = db.alpha_mode == crate::components::AlphaMode::Blend;
+            ba.cmp(&bb).then_with(|| {
+                if ba {
+                    da.transform.position.z.total_cmp(&db.transform.position.z)
+                } else {
+                    a.cmp(&b)
+                }
+            })
+        });
+        let models: Vec<Mat4> = ordered
             .iter()
             .map(|&i| seen.to_world * prepared(i).model)
             .collect();
@@ -60,7 +91,7 @@ impl ViewModelDraws {
             camera_pos: scene.camera_pos.extend(scene.msaa as f32).to_array(),
             wind: WindFrame::default(),
         });
-        let keys = listed
+        let keys = ordered
             .iter()
             .enumerate()
             .map(|(at, &i)| {
@@ -85,14 +116,21 @@ impl ViewModelDraws {
             .collect();
         Some(Self {
             keys,
-            bind_group: DrawBuffers::upload(buffers, device, queue, &shared.draw_layout, &frame),
+            bind_group: Some(DrawBuffers::upload(
+                buffers,
+                device,
+                queue,
+                &shared.draw_layout,
+                &frame,
+            )),
             view,
+            optics,
         })
     }
 
     /// What they add to the camera's counts.
     pub(super) fn stats(&self) -> PassStats {
-        let drawn = self.keys.len() as u32;
+        let drawn = self.keys.len() as u32 + self.optics.as_ref().map_or(0, OpticDraws::count);
         let mut stats = PassStats {
             draws: drawn,
             instances: drawn,
@@ -136,17 +174,22 @@ impl ViewModelDraws {
             )),
             timer.pass(Mark::ViewModels),
         );
-        let mut state = PassState::default();
-        for (at, key) in (0u32..).zip(&self.keys) {
-            bind_mesh_draw(
-                &mut pass,
-                &mut state,
-                (key, &key.pipeline),
-                &self.bind_group,
-                self.view,
-                lights,
-            );
-            pass.draw_indexed(0..key.count, 0, at..at + 1);
+        if let Some(bind_group) = &self.bind_group {
+            let mut state = PassState::default();
+            for (at, key) in (0u32..).zip(&self.keys) {
+                bind_mesh_draw(
+                    &mut pass,
+                    &mut state,
+                    (key, &key.pipeline),
+                    bind_group,
+                    self.view,
+                    lights,
+                );
+                pass.draw_indexed(0..key.count, 0, at..at + 1);
+            }
+        }
+        if let Some(optics) = &self.optics {
+            optics.encode(&mut pass);
         }
     }
 }

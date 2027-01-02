@@ -97,6 +97,16 @@ pub struct FirstPerson {
     /// Whether Space was held last tick: a jump needs a fresh press, so
     /// holding Space doesn't bounce.
     pub jump_held: bool,
+    /// Runtime multiplier on `mouse_sensitivity` and `turn_rate` (e.g.
+    /// while aiming down sights or looking through a magnified optic).
+    /// `1.0` by default and omitted from dumps at its default.
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub look_scale: f32,
+    /// Runtime multiplier on movement speed (`< 1.0` also suppresses
+    /// jogging, e.g. while aiming down sights). `1.0` by default and
+    /// omitted from dumps at its default.
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub move_scale: f32,
 }
 
 /// [`FirstPerson`]'s fields as a scene file spells them, before
@@ -136,6 +146,10 @@ struct FirstPersonFields {
     grounded: bool,
     #[serde(default)]
     jump_held: bool,
+    #[serde(default = "default_one")]
+    look_scale: f32,
+    #[serde(default = "default_one")]
+    move_scale: f32,
 }
 
 impl TryFrom<FirstPersonFields> for FirstPerson {
@@ -159,6 +173,8 @@ impl TryFrom<FirstPersonFields> for FirstPerson {
             vertical: f.vertical,
             grounded: f.grounded,
             jump_held: f.jump_held,
+            look_scale: f.look_scale,
+            move_scale: f.move_scale,
         };
         body.validate()?;
         Ok(body)
@@ -195,6 +211,12 @@ fn default_gravity() -> f32 {
 fn default_eye_offset() -> f32 {
     0.75
 }
+fn default_one() -> f32 {
+    1.0
+}
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
 
 /// Kept short of ±90°: the renderer's look-at uses a fixed +Y up vector.
 pub const PITCH_LIMIT: f32 = 1.5;
@@ -218,6 +240,8 @@ impl Default for FirstPerson {
             vertical: 0.0,
             grounded: false,
             jump_held: false,
+            look_scale: 1.0,
+            move_scale: 1.0,
         }
     }
 }
@@ -236,6 +260,8 @@ impl FirstPerson {
             ("air_acceleration", self.air_acceleration),
             ("jump_height", self.jump_height),
             ("gravity", self.gravity),
+            ("look_scale", self.look_scale),
+            ("move_scale", self.move_scale),
         ];
         for (name, value) in non_negative {
             if !(value.is_finite() && value >= 0.0) {
@@ -276,21 +302,24 @@ impl FirstPerson {
 
     /// Turns by this tick's mouse motion and arrow keys.
     fn look(&mut self, controls: &Controls, dt: f32) {
-        self.yaw +=
-            -controls.mouse.x * self.mouse_sensitivity + controls.turn.x * self.turn_rate * dt;
-        self.pitch = (self.pitch - controls.mouse.y * self.mouse_sensitivity
-            + controls.turn.y * self.turn_rate * dt)
+        let scale = self.look_scale;
+        self.yaw += (-controls.mouse.x * self.mouse_sensitivity
+            + controls.turn.x * self.turn_rate * dt)
+            * scale;
+        self.pitch = (self.pitch
+            + (-controls.mouse.y * self.mouse_sensitivity + controls.turn.y * self.turn_rate * dt)
+                * scale)
             .clamp(-PITCH_LIMIT, PITCH_LIMIT);
     }
 
     /// Moves `velocity` toward what the keys ask for, at most one tick's
     /// worth of acceleration; `slowed` by the water it stands in.
     fn steer(&mut self, controls: &Controls, slowed: f32, dt: f32) {
-        let jogging = controls.run && controls.walk.y < 0.0;
+        let jogging = controls.run && controls.walk.y < 0.0 && self.move_scale >= 0.99;
         let speed = if jogging {
             self.jog_speed
         } else {
-            self.walk_speed
+            self.walk_speed * self.move_scale
         };
         let local = Vec3::new(controls.walk.x, 0.0, controls.walk.y);
         let world = Quat::from_rotation_y(self.yaw) * local * speed * slowed;
@@ -498,5 +527,54 @@ mod tests {
         assert!((body.yaw - 100f32.to_radians()).abs() < 1e-5);
         body.look(&left, 1.0);
         assert_eq!(body.pitch, PITCH_LIMIT);
+    }
+
+    #[test]
+    fn look_and_move_scales_adjust_sensitivity_suppress_jog_and_omit_at_default() {
+        let plain = FirstPerson::default();
+        let json = serde_json::to_value(plain).unwrap();
+        assert!(json.get("look_scale").is_none(), "{json}");
+        assert!(json.get("move_scale").is_none(), "{json}");
+
+        let mut scaled = FirstPerson {
+            look_scale: 0.25,
+            move_scale: 0.5,
+            grounded: true,
+            ..FirstPerson::default()
+        };
+        let json = serde_json::to_value(scaled).unwrap();
+        assert_eq!(json["look_scale"], 0.25);
+        assert_eq!(json["move_scale"], 0.5);
+
+        let controls = Controls {
+            mouse: Vec2::new(100.0, 0.0),
+            walk: Vec2::new(0.0, -1.0),
+            run: true,
+            ..Controls::default()
+        };
+        scaled.look(&controls, 1.0 / 60.0);
+        let expected_yaw = -100.0 * scaled.mouse_sensitivity * 0.25;
+        assert!((scaled.yaw - expected_yaw).abs() < 1e-6);
+
+        // Moving forward with Shift held while move_scale < 1.0 suppresses jog
+        // and scales walk speed by move_scale.
+        for _ in 0..60 {
+            scaled.steer(&controls, 1.0, 1.0 / 60.0);
+        }
+        assert!(
+            (scaled.velocity.length() - scaled.walk_speed * 0.5).abs() < 1e-3,
+            "got {}",
+            scaled.velocity.length()
+        );
+
+        for (bad, field) in [
+            (r#"{"look_scale": -0.5}"#, "look_scale"),
+            (r#"{"move_scale": -1.0}"#, "move_scale"),
+        ] {
+            let err = serde_json::from_str::<FirstPerson>(bad)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(field), "{bad}: {err}");
+        }
     }
 }

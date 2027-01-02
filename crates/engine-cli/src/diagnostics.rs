@@ -652,6 +652,7 @@ impl CliError {
             }
             engine_render::RenderError::InvalidSway { entity, .. }
             | engine_render::RenderError::InvalidViewModel { entity, .. }
+            | engine_render::RenderError::InvalidOptic { entity, .. }
             | engine_render::RenderError::InvalidHudQuad { entity, .. } => {
                 error.with_context(serde_json::json!({ "entity": entity }))
             }

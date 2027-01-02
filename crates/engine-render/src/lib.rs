@@ -32,8 +32,10 @@ pub use components::{
 };
 pub use detail::Detail;
 pub use engine_core::{
-    AmbientOcclusion, AmbientOcclusionQuality, Anchor, EnvironmentSettings, Haze, HazeColor,
-    HudQuad, Sway, SwayPivot, ViewportSize, Wind,
+    AmbientOcclusion, AmbientOcclusionQuality, Anchor, EnvironmentSettings, FocalPlane, Haze,
+    HazeColor, HudQuad, Optic, OpticKind, OpticMode, ReticleKind, Sway, SwayPivot, ViewportSize,
+    Wind, DEFAULT_OPTIC_RESOLUTION, MAX_OPTIC_MAGNIFICATION, MAX_OPTIC_RESOLUTION,
+    MIN_OPTIC_RESOLUTION,
 };
 pub use error::RenderError;
 pub use gpu::{

@@ -9,6 +9,7 @@ use super::lighting::{
     environment_lighting, ground_direct_irradiance, haze_uniforms, light_direction, spot_cone,
     sun_disc, validate_light, GroundLighting, IblSource, Lights, LIGHT_DIR, MAX_LIGHTS,
 };
+use super::optics::{ExtractedOptic, ExtractedOpticPip};
 use super::post::TonemapSettings;
 use super::probes::{ProbeVolume, MAX_LIGHT_PROBES};
 use super::shadows::{
@@ -21,7 +22,9 @@ use super::uniforms::{
     GROUND_LOBE_VEC4S, HAZE_SKY_VEC4S, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
 };
 use crate::camera::{RenderCamera, CAMERA_OVERRIDE_LABEL};
-use crate::components::{AlphaMode, Camera, Light, LightKind, LightProbe, Material, Text};
+use crate::components::{
+    AlphaMode, Camera, Light, LightKind, LightProbe, Material, MeshRef, Text, ViewModel,
+};
 use crate::drawables::{
     expand_levels, scatter_drawables, Drawable, DrawableCache, Item, SwayParams, INDEX_MASK,
 };
@@ -30,7 +33,7 @@ use crate::particles::{
     EmitterTrack, ParticleBlend, ParticleEmitter, SimulationSpace, MAX_PARTICLES,
 };
 use crate::terrain::{terrain_drawables, validate_terrain, TerrainGeometries};
-use engine_core::{EnvironmentSettings, HudQuad, Transform, Wind};
+use engine_core::{EnvironmentSettings, HudQuad, Optic, Transform, Wind};
 
 /// Every live particle in the scene this frame (ADR-0039), evaluated on
 /// the CPU by `extract_scene`: one instance array, split into one batch per
@@ -128,6 +131,10 @@ pub(super) struct ExtractedScene {
     /// How view models are seen (ADR-0122); `None` from a viewpoint that
     /// isn't a camera of the scene, whose they aren't.
     pub(super) view_models: Option<ViewModelView>,
+    /// Visible validated `Optic` lenses on view models.
+    pub(super) optics: Vec<ExtractedOptic>,
+    /// Active Picture-in-Picture magnified scope camera, when one exists.
+    pub(super) optic_pip: Option<ExtractedOpticPip>,
 }
 
 /// The view view models are drawn in (ADR-0122).
@@ -135,10 +142,69 @@ pub(super) struct ExtractedScene {
 pub(super) struct ViewModelView {
     /// The camera's space, which they're placed in, to the world.
     pub(super) to_world: Mat4,
+    /// Camera space to clip space with the view-model field of view and near plane.
+    pub(super) proj: Mat4,
     /// The world to clip space, with their field of view and near plane.
     pub(super) view_proj: Mat4,
     /// Its planes, metres.
     pub(super) near_far: [f32; 2],
+    /// Ratio `tan(fov_main / 2) / tan(fov_vm / 2)` for true angular optics.
+    pub(super) k_fov: f32,
+}
+
+/// Saved primary-camera fields while temporarily preparing secondary (PiP)
+/// passes against `ExtractedScene`.
+pub(super) struct SavedSceneCamera {
+    view_proj: Mat4,
+    camera_pos: Vec3,
+    lod_scale: f32,
+    cluster_view: ClusterView,
+    msaa: u32,
+    view_models: Option<ViewModelView>,
+    particle_right: [f32; 4],
+    particle_up: [f32; 4],
+    shadow_forward: [f32; 4],
+}
+
+impl ExtractedScene {
+    /// Temporarily points `self` at `pip`'s camera so shared see-through,
+    /// particle, ribbon, and combustion helpers prepare from the PiP view.
+    pub(super) fn swap_optic_camera(&mut self, pip: &ExtractedOpticPip) -> SavedSceneCamera {
+        let saved = SavedSceneCamera {
+            view_proj: self.view_proj,
+            camera_pos: self.camera_pos,
+            lod_scale: self.lod_scale,
+            cluster_view: self.cluster_view,
+            msaa: self.msaa,
+            view_models: self.view_models,
+            particle_right: self.particles.right,
+            particle_up: self.particles.up,
+            shadow_forward: self.lights.uniforms.shadow_forward,
+        };
+        self.view_proj = pip.view_proj;
+        self.camera_pos = pip.camera_pos;
+        self.lod_scale = pip.lod_scale;
+        self.cluster_view = pip.cluster_view;
+        self.msaa = pip.msaa;
+        self.view_models = None;
+        self.particles.right = pip.right.extend(0.0).to_array();
+        self.particles.up = pip.up.extend(0.0).to_array();
+        self.lights.uniforms.shadow_forward = pip.forward.extend(0.0).to_array();
+        saved
+    }
+
+    /// Restores the primary camera saved by [`Self::swap_optic_camera`].
+    pub(super) fn restore_optic_camera(&mut self, saved: SavedSceneCamera) {
+        self.view_proj = saved.view_proj;
+        self.camera_pos = saved.camera_pos;
+        self.lod_scale = saved.lod_scale;
+        self.cluster_view = saved.cluster_view;
+        self.msaa = saved.msaa;
+        self.view_models = saved.view_models;
+        self.particles.right = saved.particle_right;
+        self.particles.up = saved.particle_up;
+        self.lights.uniforms.shadow_forward = saved.shadow_forward;
+    }
 }
 
 /// View models' near plane, metres, when the camera's isn't nearer: a
@@ -625,9 +691,9 @@ fn extract_by_id(
     // changed ones are built and validated, in entity order.
     let store = assets_dir.map(engine_assets::AssetStore::new);
     cache.sync(world, &mut |e, t, item| {
-        let (m, mat, palette, scatter, sway, view_model) = match item {
-            Item::Mesh(m, mat, palette, scatter, sway, view_model) => {
-                (m, mat, palette, scatter, sway, view_model)
+        let (m, mat, palette, scatter, sway, view_model, optic) = match item {
+            Item::Mesh(m, mat, palette, scatter, sway, view_model, optic) => {
+                (m, mat, palette, scatter, sway, view_model, optic)
             }
             Item::Terrain(terrain) => {
                 // A terrain (ADR-0070): a drawable per chunk and level.
@@ -656,9 +722,7 @@ fn extract_by_id(
         }
         // A view model (ADR-0122): what it can't be drawn as in its pass.
         if view_model {
-            let reason = if mat.alpha_mode == AlphaMode::Blend {
-                "alpha_mode = \"blend\" can't be drawn on a view model: use \"opaque\" or \"mask\""
-            } else if scatter.is_some() {
+            let reason = if scatter.is_some() {
                 "a view model can't be scattered"
             } else if sway.is_some() {
                 "a view model can't sway in the wind"
@@ -715,6 +779,7 @@ fn extract_by_id(
             cluster: None,
             sway: sway.map(SwayParams::of),
             view_model,
+            optic,
         };
         // Levels of detail (ADR-0068): a drawable per level with a mesh.
         m.validate_lod()
@@ -1076,6 +1141,35 @@ fn extract_by_id(
             tan_half_fov_y: cascade_camera.tan_half_fov_y,
         });
 
+    let optics = extract_optics(world)?;
+    let view_models = camera_entity.map(|_| {
+        let vm_fov = camera.view_model_fov().to_radians();
+        let vm_near = camera.near.min(VIEW_MODEL_NEAR);
+        let proj =
+            glam::camera::rh::proj::directx::perspective(vm_fov, aspect, vm_near, camera.far);
+        let k_fov = cascade_camera.tan_half_fov_y / (vm_fov * 0.5).tan();
+        ViewModelView {
+            to_world: view.inverse(),
+            proj,
+            view_proj: proj * view,
+            near_far: [vm_near, camera.far],
+            k_fov,
+        }
+    });
+    let optic_pip = view_models.as_ref().and_then(|vm| {
+        optics.iter().find_map(|entry| {
+            ExtractedOpticPip::from_optic(
+                entry,
+                camera_transform.position,
+                vm,
+                vm.k_fov,
+                [camera.near, camera.far],
+                msaa,
+                sky.as_ref(),
+            )
+        })
+    });
+
     Ok(ExtractedScene {
         view_proj,
         camera_pos: camera_transform.position,
@@ -1114,17 +1208,59 @@ fn extract_by_id(
             ],
         },
         near_far: [camera.near, camera.far],
-        view_models: camera_entity.map(|_| ViewModelView {
-            to_world: view.inverse(),
-            view_proj: glam::camera::rh::proj::directx::perspective(
-                camera.view_model_fov().to_radians(),
-                aspect,
-                camera.near.min(VIEW_MODEL_NEAR),
-                camera.far,
-            ) * view,
-            near_far: [camera.near.min(VIEW_MODEL_NEAR), camera.far],
-        }),
+        view_models,
+        optics,
+        optic_pip,
     })
+}
+
+/// Validates and extracts every `Optic` component in entity order.
+fn extract_optics(world: &hecs::World) -> Result<Vec<ExtractedOptic>, RenderError> {
+    let mut found: Vec<(hecs::Entity, Transform, bool, bool, bool, Optic)> = world
+        .query::<(
+            &Transform,
+            Option<&MeshRef>,
+            Option<&Material>,
+            Option<&ViewModel>,
+            &Optic,
+        )>()
+        .iter()
+        .map(|(e, (t, mesh, mat, vm, optic))| {
+            (
+                e,
+                *t,
+                mesh.is_some_and(|m| m.visible),
+                mat.is_some_and(|m| m.double_sided),
+                vm.is_some(),
+                optic.clone(),
+            )
+        })
+        .collect();
+    found.sort_by_key(|(e, ..)| e.to_bits());
+    let mut optics = Vec::new();
+    for (entity, transform, visible, double_sided, has_vm, optic) in found {
+        optic
+            .validate()
+            .map_err(|reason| RenderError::InvalidOptic {
+                entity: format!("{entity:?}"),
+                reason,
+            })?;
+        if !has_vm {
+            return Err(RenderError::InvalidOptic {
+                entity: format!("{entity:?}"),
+                reason: "Optic requires a ViewModel component on the same entity".to_string(),
+            });
+        }
+        if visible {
+            optics.push(ExtractedOptic {
+                entity,
+                transform,
+                double_sided,
+                optic,
+            });
+        }
+    }
+    Ok(optics)
 }
 
 /// Every `LightProbe` on an entity with a `Transform` (ADR-0054), in entity

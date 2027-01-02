@@ -377,6 +377,54 @@ fn a_mirrored_node_keeps_its_triangles_facing_out() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Named empty leaf nodes in a glTF file (e.g. Blender Empties placed as
+/// weapon attachment sockets) are extracted with their accumulated model-space
+/// transforms, while parent group nodes and meshes are excluded.
+#[test]
+fn importing_gltf_extracts_named_empty_leaf_sockets() {
+    let dir = scratch_store_dir();
+    let store = AssetStore::new(dir.join("store"));
+    let path = box_variant(&dir.join("src"), |g| {
+        let nodes = g["nodes"].as_array_mut().unwrap();
+        let rail_idx = nodes.len();
+        nodes.push(serde_json::json!({
+            "name": "socket_optic_rail",
+            "translation": [0.0, 0.075, -0.055]
+        }));
+        let muzzle_idx = nodes.len();
+        nodes.push(serde_json::json!({
+            "name": "socket.muzzle",
+            "translation": [0.0, 0.045, -0.514],
+            "rotation": [0.0, 0.0, 0.0, 1.0]
+        }));
+        let unnamed_idx = nodes.len();
+        nodes.push(serde_json::json!({
+            "translation": [1.0, 2.0, 3.0]
+        }));
+        // Attach sockets under node 0 (which has a parent transform in box.gltf)
+        // or directly to the scene root.
+        let root_children = g["scenes"][0]["nodes"].as_array_mut().unwrap();
+        root_children.push(serde_json::json!(rail_idx));
+        root_children.push(serde_json::json!(muzzle_idx));
+        root_children.push(serde_json::json!(unnamed_idx));
+    });
+    let imported = import_gltf(&path, &store).unwrap();
+    assert_eq!(imported.sockets.len(), 2, "{:?}", imported.sockets);
+    assert_eq!(imported.sockets[0].name, "socket_optic_rail");
+    assert_eq!(imported.sockets[0].node_name, "socket_optic_rail");
+    assert_eq!(
+        imported.sockets[0].transform.translation,
+        [0.0, 0.075, -0.055]
+    );
+    assert_eq!(imported.sockets[1].name, "socket_muzzle");
+    assert_eq!(imported.sockets[1].node_name, "socket.muzzle");
+    assert_eq!(
+        imported.sockets[1].transform.translation,
+        [0.0, 0.045, -0.514]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn importing_a_loose_image_file_stores_it_as_png() {
     let dir = scratch_store_dir();

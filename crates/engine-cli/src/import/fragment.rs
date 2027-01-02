@@ -20,6 +20,16 @@ pub(crate) fn gltf_fragment(imported: &engine_assets::ImportedAsset, layout: Lay
         Layout::Prefab(name) => prefab_fragment(imported, name),
         Layout::Kit => kit_fragment(imported),
     };
+    if !imported.sockets.is_empty() {
+        for s in &imported.sockets {
+            let [tx, ty, tz] = s.transform.translation;
+            let [rx, ry, rz, rw] = s.transform.rotation;
+            fragment.push_str(&format!(
+                "# socket {}: position = [{tx:.4}, {ty:.4}, {tz:.4}], rotation = [{rx:.4}, {ry:.4}, {rz:.4}, {rw:.4}]\n",
+                s.name
+            ));
+        }
+    }
     // Drop the fragment's trailing blank line — every previous emitter path
     // ended without one, and existing tests/fixtures assert on exact
     // fragment content.

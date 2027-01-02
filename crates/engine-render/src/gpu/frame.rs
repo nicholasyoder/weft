@@ -4,6 +4,7 @@ use std::time::Instant;
 use super::core::check_msaa_supported;
 use super::cull::{GpuCull, LayerMode, LayerVolume, ViewSpec};
 use super::extract::ExtractedScene;
+use super::optics::{remap_pipelines, ExtractedOpticPip};
 use super::particles_gpu::ParticleDraws;
 use super::pipelines::{faded_pipeline, main_pipeline, MainPipelines, PipelineCache};
 use super::post::FrameTargets;
@@ -41,7 +42,7 @@ impl RenderContext {
     pub(super) fn draw(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        scene: &ExtractedScene,
+        scene: &mut ExtractedScene,
         color_view: &wgpu::TextureView,
         color_format: wgpu::TextureFormat,
         width: u32,
@@ -73,13 +74,26 @@ impl RenderContext {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         cache: &mut DrawableCache,
-        scene: &ExtractedScene,
+        scene: &mut ExtractedScene,
         color_view: &wgpu::TextureView,
         color_format: wgpu::TextureFormat,
         (width, height): (u32, u32),
         assets_dir: &Path,
         (cpu, since): (&mut CpuTimes, &mut Instant),
     ) -> Result<(), RenderError> {
+        let active_pip = scene.optic_pip.clone().filter(|_| self.optic_pip);
+        if let Some(pip) = &active_pip {
+            let max = self.core.device.limits().max_texture_dimension_2d;
+            if pip.resolution > max {
+                return Err(RenderError::InvalidOptic {
+                    entity: format!("{:?}", pip.entity),
+                    reason: format!(
+                        "resolution {} exceeds this GPU's maximum texture dimension ({max})",
+                        pip.resolution
+                    ),
+                });
+            }
+        }
         let lights = &scene.lights;
         let msaa = scene.msaa;
         let main_pass = MainPass {
@@ -160,7 +174,7 @@ impl RenderContext {
         );
         // What's drawn over the opaque scene (ADR-0107), which decides what
         // the targets are read by.
-        let see_through = SeeThroughList::of(cache, scene);
+        let see_through = SeeThroughList::of(cache, scene, false);
         self.post.prepare_targets(
             device,
             (width, height),
@@ -192,6 +206,7 @@ impl RenderContext {
                 (cache, scene),
                 (wind_frame, &shadow_winds),
                 &shadow_targets,
+                active_pip.as_ref(),
             ),
             None => None,
         };
@@ -224,6 +239,7 @@ impl RenderContext {
                     scene,
                     (wind_frame, &shadow_winds),
                     &shadow_targets,
+                    active_pip.as_ref(),
                     &mut self.stats,
                 );
                 let bind_group = DrawBuffers::upload(
@@ -241,6 +257,7 @@ impl RenderContext {
                 MeshViews::Cpu {
                     main_view: views.main_view,
                     main_batches: views.main_batches,
+                    optic: views.optic,
                     shadow_views,
                     drawn_layers,
                     bind_group,
@@ -286,17 +303,19 @@ impl RenderContext {
         if let Some(source_b) = &scene.ibl_source_b {
             self.ibl.ensure(queue, source_b, true, &asset_store)?;
         }
-        let mut uniforms = self.ibl.lighting_uniforms(lights, scene.probes.len());
+        let mut uniforms = self
+            .ibl
+            .lighting_uniforms(&scene.lights, scene.probes.len());
         // The lights and decals each part of the view sees (ADR-0109).
         self.lighting.write_clusters(
             (device, queue),
             &scene.cluster_view,
             (width, height),
-            (&lights.list, &scene.decals),
+            (&scene.lights.list, &scene.decals),
             main_pass.clustered,
             &mut uniforms,
         );
-        self.lighting.write(queue, &uniforms, &lights.list);
+        self.lighting.write(queue, &uniforms, &scene.lights.list);
         if main_pass.clustered {
             self.lighting.encode_clusters(device, encoder, &self.timer);
         }
@@ -386,6 +405,7 @@ impl RenderContext {
                         &self.probes,
                     ),
                     (list, &mut self.fires),
+                    false,
                 );
                 self.apart_stats.add(&stats);
                 self.stats.main.add(&stats);
@@ -393,6 +413,153 @@ impl RenderContext {
             }
         };
 
+        // Active Picture-in-Picture magnified scope pass: draws into a cached
+        // square HDR target before the view-model pass, reusing main shadows,
+        // IBL, and light probes, with 0 ms cost when no PiP optic is active.
+        if let Some(pip) = &active_pip {
+            let pip_pass = MainPass {
+                samples: pip.msaa,
+                haze: main_pass.haze,
+                ambient_occlusion: false,
+                clustered: false,
+                decals: main_pass.decals,
+            };
+            let pip_pipelines = self.pipelines.main_pipelines_for_drawables(
+                device,
+                &mut self.terrain,
+                pip_pass,
+                wind,
+                cache,
+            );
+            let pip_remap = remap_pipelines(&main_pipelines, &pip_pipelines);
+            let pip_sky =
+                self.sky
+                    .prepare_secondary(device, queue, pip.sky.as_ref(), &asset_store)?;
+
+            let saved = scene.swap_optic_camera(pip);
+            let pip_st_list = SeeThroughList::of(cache, scene, true);
+            self.optics.prepare_targets(
+                device,
+                pip.resolution,
+                pip.msaa,
+                pip_st_list.as_ref().map(|l| l.reads),
+            );
+            let pip_particles = self.optic_particles.prepare(
+                device,
+                queue,
+                &self.shared.white_view,
+                &scene.particles,
+                pip.view_proj,
+                &uniforms,
+                &asset_store,
+            )?;
+            let pip_ribbons = (!scene.ribbons.is_empty()).then(|| {
+                self.optic_particles.prepare_plain(
+                    device,
+                    queue,
+                    &self.shared.white_view,
+                    &scene.particles,
+                    pip.view_proj,
+                    &uniforms,
+                )
+            });
+            let (pip_particles, pip_see_through) = match pip_st_list {
+                None => (pip_particles, None),
+                Some(list) => {
+                    let groups = pip_particles.into_iter().flat_map(|(_, draws)| draws);
+                    let (draws, _) = self.optic_see_through.prepare(
+                        (device, queue),
+                        &self.shared,
+                        (
+                            &self.optic_particles.bind_group_layout,
+                            groups.map(|(group, _)| group).collect(),
+                            pip_ribbons,
+                        ),
+                        cache,
+                        (scene, pip_pass, wind_frame),
+                        self.optics.targets(),
+                        lights_group(
+                            device,
+                            &self.lighting,
+                            &self.shadows,
+                            &self.ibl,
+                            &self.probes,
+                        ),
+                        (list, &mut self.fires),
+                        true,
+                    );
+                    (None, Some(draws))
+                }
+            };
+            scene.restore_optic_camera(saved);
+
+            let pip_lights =
+                self.lighting
+                    .bind_group(device, &self.shadows, &self.ibl, &self.probes);
+            let pip_meshes = match &mesh_views {
+                MeshViews::Gpu(views, bind_group) => {
+                    let gpu_cull = self.cull.as_ref().expect("culling on the GPU");
+                    let optic = views.optic.as_ref().expect("prepared for active_pip");
+                    MainPassDraws {
+                        list: MeshList::Indirect {
+                            classes: gpu_cull.classes().0,
+                            groups: &optic.groups,
+                            args: &gpu_cull.args.buffer,
+                            first: optic.first,
+                        },
+                        keys: &tables.main_keys,
+                        draws: bind_group,
+                        view: optic.view,
+                        lights: pip_lights,
+                        depth_prepass: false,
+                    }
+                }
+                MeshViews::Cpu {
+                    optic, bind_group, ..
+                } => {
+                    let (view, batches) = optic.as_ref().expect("prepared for active_pip");
+                    MainPassDraws {
+                        list: MeshList::Batches(batches),
+                        keys: &tables.main_keys,
+                        draws: bind_group,
+                        view: *view,
+                        lights: pip_lights,
+                        depth_prepass: false,
+                    }
+                }
+            };
+            encode_optic_pass(
+                encoder,
+                self.optics.targets(),
+                &pip_meshes,
+                &pip_pipelines,
+                &pip_remap,
+                pip_sky.as_ref(),
+                pip_particles.as_ref(),
+                pip_see_through.is_some(),
+                &self.timer,
+            );
+            if let Some(draws) = &pip_see_through {
+                self.optic_see_through.encode(
+                    encoder,
+                    self.optics.targets(),
+                    draws,
+                    false,
+                    Mark::Optic,
+                    &self.timer,
+                );
+            }
+        }
+
+        let optic_draws = self.optics.prepare_draws(
+            (device, queue),
+            &self.shared.white_view,
+            cache,
+            scene,
+            active_pip.as_ref(),
+            self.optic_pip,
+            &asset_store,
+        )?;
         let view_models = ViewModelDraws::prepare(
             (device, queue),
             &self.shared,
@@ -400,6 +567,7 @@ impl RenderContext {
             &mut self.view_model_draws,
             cache,
             (scene, main_pass),
+            optic_draws,
         );
         if let Some(draws) = &view_models {
             self.apart_stats.add(&draws.stats());
@@ -470,8 +638,14 @@ impl RenderContext {
         // opaque scene (ADR-0107).
         if let Some(draws) = &see_through {
             let drawn_over = view_models.is_some();
-            self.see_through
-                .encode(encoder, self.post.targets(), draws, drawn_over, &self.timer);
+            self.see_through.encode(
+                encoder,
+                self.post.targets(),
+                draws,
+                drawn_over,
+                Mark::SeeThrough,
+                &self.timer,
+            );
         }
         // View models over the whole world, with a depth of their own
         // (ADR-0122).
@@ -563,6 +737,7 @@ struct ViewBatches {
     frame: FrameDraws,
     main_view: u32,
     main_batches: Vec<Batch>,
+    optic: Option<(u32, Vec<Batch>)>,
     shadow: Vec<(ShadowViewDraws, Vec<u64>)>,
 }
 
@@ -574,6 +749,7 @@ fn view_batches(
     scene: &ExtractedScene,
     (wind, shadow_winds): (WindFrame, &[WindFrame]),
     shadow_targets: &[ShadowTarget],
+    active_pip: Option<&ExtractedOpticPip>,
     stats: &mut RenderStats,
 ) -> ViewBatches {
     let (view_proj, camera_pos) = (scene.view_proj, scene.camera_pos);
@@ -683,10 +859,48 @@ fn view_batches(
             stamps.extend(words.iter().map(|&w| u64::from(w)));
         }
     }
+    let optic = active_pip.map(|pip| {
+        let pip_view = frame.view(ViewUniform {
+            view_proj: pip.view_proj.to_cols_array_2d(),
+            camera_pos: [
+                pip.camera_pos.x,
+                pip.camera_pos.y,
+                pip.camera_pos.z,
+                pip.msaa as f32,
+            ],
+            wind,
+        });
+        let pip_eye = LodEye {
+            points: vec![pip.camera_pos],
+            scale: pip.lod_scale,
+            fade: true,
+            limit: f32::INFINITY,
+        };
+        let pip_select = |i: usize| {
+            tables.main_class[i]?;
+            lod_select(&tables.lod[i], &pip_eye)
+        };
+        let pip_input = CullInput {
+            select: &pip_select,
+            eye: &pip_eye,
+            ..main_input
+        };
+        let pip_planes = frustum_planes(pip.view_proj);
+        let (pip_batches, _) = ViewMemo::batches(
+            memos,
+            ViewSlot::Optic,
+            ViewKey::new(pip.view_proj, None).with_lod(tables.has_lod.then_some(&pip_eye)),
+            &pip_input,
+            |b| b.in_frustum(&pip_planes),
+            &mut frame,
+        );
+        (pip_view, pip_batches)
+    });
     ViewBatches {
         frame,
         main_view,
         main_batches,
+        optic,
         shadow,
     }
 }
@@ -722,11 +936,19 @@ enum MeshViews {
     Cpu {
         main_view: u32,
         main_batches: Vec<Batch>,
+        optic: Option<(u32, Vec<Batch>)>,
         shadow_views: Vec<ShadowViewDraws>,
         drawn_layers: Vec<(ShadowLayer, super::shadows::ShadowLayerKey)>,
         bind_group: wgpu::BindGroup,
     },
     Gpu(GpuViews, wgpu::BindGroup),
+}
+
+/// The PiP optic view culled on the GPU.
+struct GpuOpticView {
+    view: u32,
+    first: u32,
+    groups: Vec<u32>,
 }
 
 /// A frame's views culled on the GPU (ADR-0085): its draw buffers'
@@ -738,6 +960,7 @@ struct GpuViews {
     main_first: u32,
     /// The main view's groups that may draw anything (`groups_to_draw`).
     main_groups: Vec<u32>,
+    optic: Option<GpuOpticView>,
     shadow: Vec<GpuShadowView>,
 }
 
@@ -763,6 +986,7 @@ pub(super) struct GpuShadowView {
 /// draw buffers, and each shadow view's mode: drawn when its view, a
 /// caster it may hold or the wind it bends in changed, kept when nothing
 /// its culling reads did, and otherwise left to the GPU.
+#[allow(clippy::too_many_arguments)]
 fn gpu_views(
     gpu_cull: &mut GpuCull,
     main_pipelines: &MainPipelines,
@@ -771,6 +995,7 @@ fn gpu_views(
     (cache, scene): (&DrawableCache, &ExtractedScene),
     (wind, shadow_winds): (WindFrame, &[WindFrame]),
     shadow_targets: &[ShadowTarget],
+    active_pip: Option<&ExtractedOpticPip>,
 ) -> Option<GpuViews> {
     let tables = cache.tables.as_ref().expect("built by frame_tables");
     let fits = gpu_cull.prepare(device, queue, tables, |key| {
@@ -885,22 +1110,62 @@ fn gpu_views(
             groups: Vec::new(),
         });
     }
+    // Optional PiP optic view appended after shadow views so shadow indices
+    // (1..=shadow.len()) and clear_args offsets remain untouched.
+    let pip_eye = active_pip.map(|pip| LodEye {
+        points: vec![pip.camera_pos],
+        scale: pip.lod_scale,
+        fade: true,
+        limit: f32::INFINITY,
+    });
+    let pip_view = active_pip.map(|pip| {
+        frame.view(ViewUniform {
+            view_proj: pip.view_proj.to_cols_array_2d(),
+            camera_pos: [
+                pip.camera_pos.x,
+                pip.camera_pos.y,
+                pip.camera_pos.z,
+                pip.msaa as f32,
+            ],
+            wind,
+        })
+    });
+    if let (Some(pip), Some(eye)) = (active_pip, pip_eye.as_ref()) {
+        specs.push(ViewSpec {
+            view_proj: pip.view_proj,
+            eye,
+            cone: None,
+            receivers: None,
+            shadow: None,
+        });
+    }
     // The classes each view may draw (a kept shadow view draws none).
     let main_groups = gpu_cull.groups_to_draw(&specs[0]);
-    for (v, spec) in shadow.iter_mut().zip(&specs[1..]) {
+    let shadow_end = 1 + shadow.len();
+    for (v, spec) in shadow.iter_mut().zip(&specs[1..shadow_end]) {
         if v.mode != LayerMode::Keep {
             v.groups = gpu_cull.groups_to_draw(spec);
         }
     }
+    let optic_groups = active_pip.map(|_| gpu_cull.groups_to_draw(&specs[shadow_end]));
     let firsts = gpu_cull.prepare_views(device, queue, &specs)?;
-    for (v, first) in shadow.iter_mut().zip(&firsts[1..]) {
+    for (v, first) in shadow.iter_mut().zip(&firsts[1..shadow_end]) {
         v.first = *first;
     }
+    let optic = match (pip_view, optic_groups) {
+        (Some(view), Some(groups)) => Some(GpuOpticView {
+            view,
+            first: firsts[shadow_end],
+            groups,
+        }),
+        _ => None,
+    };
     Some(GpuViews {
         frame,
         main_view,
         main_first: firsts[0],
         main_groups,
+        optic,
         shadow,
     })
 }
@@ -1093,6 +1358,96 @@ fn encode_main_pass(
     // like the meshes'.
     if let Some((instances, draws)) = particles {
         timer.section(&mut pass, Section::Particles);
+        pass.set_pipeline(&pipelines.particles);
+        pass.set_vertex_buffer(0, instances.slice(..));
+        for (bind_group, range) in draws {
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.draw(0..6, range.clone());
+        }
+    }
+}
+
+/// Records the Picture-in-Picture magnified scope pass into `targets`,
+/// remapping main-pass pipelines to `pipelines` (no AO or screen-space clusters).
+#[allow(clippy::too_many_arguments)]
+fn encode_optic_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    targets: &FrameTargets,
+    meshes: &MainPassDraws,
+    pipelines: &MainPipelines,
+    remap: &super::pipelines::PipelineRemap,
+    sky: Option<&wgpu::BindGroup>,
+    particles: Option<&ParticleDraws>,
+    drawn_over: bool,
+    timer: &GpuTimer,
+) {
+    let (view, resolve_target, store) = match &targets.msaa_view {
+        Some(msaa_view) => (
+            msaa_view,
+            Some(&targets.hdr_view),
+            match drawn_over {
+                true => wgpu::StoreOp::Store,
+                false => wgpu::StoreOp::Discard,
+            },
+        ),
+        None => (&targets.hdr_view, None, wgpu::StoreOp::Store),
+    };
+    let background = wgpu::Color {
+        r: 0.05,
+        g: 0.05,
+        b: 0.08,
+        a: 1.0,
+    };
+    let ops = wgpu::Operations {
+        load: wgpu::LoadOp::Clear(background),
+        store,
+    };
+    let mut pass = color_pass(
+        encoder,
+        "weft-optic-pip-pass",
+        &[(view, resolve_target, ops)],
+        Some((
+            &targets.depth_view,
+            match drawn_over {
+                true => wgpu::StoreOp::Store,
+                false => wgpu::StoreOp::Discard,
+            },
+        )),
+        timer.pass(Mark::Optic),
+    );
+    let pick = |p: &wgpu::RenderPipeline| remap.get(p).cloned();
+    let mut noop = |_: &mut wgpu::RenderPass, _: &DrawKey| {};
+    match meshes.list {
+        MeshList::Batches(batches) => draw_mesh_batches(
+            &mut pass,
+            batches,
+            meshes.keys,
+            meshes.draws,
+            meshes.view,
+            meshes.lights,
+            (&pick, &mut noop),
+        ),
+        MeshList::Indirect {
+            classes,
+            groups,
+            args,
+            first,
+        } => draw_mesh_indirect(
+            &mut pass,
+            (classes, groups, args, first),
+            meshes.keys,
+            meshes.draws,
+            meshes.view,
+            meshes.lights,
+            (&pick, &mut noop),
+        ),
+    }
+    if let Some(sky_bind_group) = sky {
+        pass.set_pipeline(&pipelines.sky);
+        pass.set_bind_group(0, sky_bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    if let Some((instances, draws)) = particles {
         pass.set_pipeline(&pipelines.particles);
         pass.set_vertex_buffer(0, instances.slice(..));
         for (bind_group, range) in draws {

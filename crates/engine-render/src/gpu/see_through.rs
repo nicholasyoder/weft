@@ -176,7 +176,11 @@ impl SeeThroughList {
     /// The frame's see-through meshes in view, at the levels of detail
     /// seen, and, when there's any of them or a particle needs the pass,
     /// every live particle. `None` for nothing to draw.
-    pub(super) fn of(cache: &DrawableCache, scene: &ExtractedScene) -> Option<Self> {
+    pub(super) fn of(
+        cache: &DrawableCache,
+        scene: &ExtractedScene,
+        secondary: bool,
+    ) -> Option<Self> {
         let tables = cache.tables.as_ref().expect("built by frame_tables");
         let particles = &scene.particles;
         let particles_need = particles.batches.iter().any(|b| b.mode.needs_see_through());
@@ -309,10 +313,14 @@ impl SeeThroughList {
             });
         }
         // Without a view model in view, one that goes over them is like any
-        // other.
-        let held = scene.view_models.is_some() && !tables.view_models.is_empty();
+        // other. In a secondary view (e.g. a PiP scope), skip view-model
+        // foreground fires altogether.
+        let held = !secondary && scene.view_models.is_some() && !tables.view_models.is_empty();
         let mut foreground = Vec::new();
         for (index, fire) in scene.fires.iter().enumerate() {
+            if secondary && fire.it.over_view_models {
+                continue;
+            }
             reads.depth = true;
             if held && fire.it.over_view_models {
                 foreground.push((eye.depth(fire.sphere().0), index));
@@ -1010,6 +1018,7 @@ impl SeeThrough {
         targets: &FrameTargets,
         lights: impl Fn(&wgpu::BindGroupLayout, [&wgpu::TextureView; 2]) -> wgpu::BindGroup,
         (list, fires): (SeeThroughList, &mut Fires),
+        secondary: bool,
     ) -> (SeeThroughDraws, PassStats) {
         let built = self
             .built
@@ -1174,7 +1183,7 @@ impl SeeThrough {
                     let height = targets.size().1;
                     let behind = &built.copies.as_ref().expect("ensured above").depth;
                     let how = (height, behind, false);
-                    let draw = fires.prepare(gpu, layout, scene, index, main_pass, how);
+                    let draw = fires.prepare(gpu, layout, scene, index, main_pass, how, secondary);
                     if let Some(draw) = draw {
                         draws.push((copy, Draw::Fire(Box::new(draw))));
                     }
@@ -1252,7 +1261,7 @@ impl SeeThrough {
                 let behind = &built.copies.as_ref().expect("ensured above").depth;
                 let how = (targets.size().1, behind, true);
                 let (gpu, layout) = ((device, queue), &built.lights_layout);
-                let draw = |&i: &usize| fires.prepare(gpu, layout, scene, i, main_pass, how);
+                let draw = |&i: &usize| fires.prepare(gpu, layout, scene, i, main_pass, how, false);
                 list.foreground.iter().filter_map(draw).collect()
             }
             _ => Vec::new(),
@@ -1290,6 +1299,7 @@ impl SeeThrough {
         targets: &FrameTargets,
         draws: &SeeThroughDraws,
         drawn_over: bool,
+        mark: Mark,
         timer: &GpuTimer,
     ) {
         let built = self.built.as_ref().expect("prepared");
@@ -1314,7 +1324,7 @@ impl SeeThrough {
             pass.draw(0..3, 0..1);
         };
         if draws.reads.depth {
-            measure(encoder, &copies.depth, Mark::SeeThrough);
+            measure(encoder, &copies.depth, mark);
         }
         let mut rest = &draws.draws[..];
         while let Some((copy, first)) = rest.first() {
@@ -1337,7 +1347,7 @@ impl SeeThrough {
                 .map_or(rest.len(), |k| k + 1);
             let (stretch, after) = rest.split_at(n);
             let last = after.is_empty() && !drawn_over;
-            self.encode_stretch(encoder, targets, draws, stretch, last, timer);
+            self.encode_stretch(encoder, targets, draws, stretch, last, mark, timer);
             rest = after;
         }
     }
@@ -1384,6 +1394,7 @@ impl SeeThrough {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn encode_stretch(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1391,6 +1402,7 @@ impl SeeThrough {
         draws: &SeeThroughDraws,
         stretch: &[(bool, Draw)],
         last: bool,
+        mark: Mark,
         timer: &GpuTimer,
     ) {
         let (view, resolve_target) = match &targets.msaa_view {
@@ -1426,7 +1438,7 @@ impl SeeThrough {
                     }),
                 stencil_ops: None,
             }),
-            timestamp_writes: timer.pass(Mark::SeeThrough),
+            timestamp_writes: timer.pass(mark),
             occlusion_query_set: None,
             multiview_mask: None,
         });

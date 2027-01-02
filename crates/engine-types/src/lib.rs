@@ -23,6 +23,7 @@ pub mod input;
 pub mod joint_palette;
 pub mod live_water;
 pub mod mouse;
+pub mod optic;
 pub mod ribbon;
 pub mod scatter;
 pub mod stream;
@@ -57,6 +58,10 @@ pub use input::{Input, KeyCode, MouseButton, SCROLL_PIXELS_PER_LINE};
 pub use joint_palette::JointPalette;
 pub use live_water::{Block, Falls, LiquidBox, LiveWater, Pour, Spring, MAX_BLOCKS, MAX_SPRINGS};
 pub use mouse::MouseDelta;
+pub use optic::{
+    FocalPlane, Optic, OpticKind, OpticMode, ReticleKind, DEFAULT_OPTIC_RESOLUTION,
+    MAX_OPTIC_MAGNIFICATION, MAX_OPTIC_RESOLUTION, MIN_OPTIC_RESOLUTION,
+};
 pub use ribbon::{
     Ribbon, RibbonBlend, RibbonFacing, RibbonPattern, RibbonPoint, RibbonSummary, RibbonTrail,
     MAX_RIBBON_POINTS,

@@ -12,6 +12,7 @@ mod lighting;
 mod liquid;
 mod liquid_draw;
 mod live_cache;
+mod optics;
 mod particles_gpu;
 mod pipelines;
 mod post;
@@ -122,6 +123,10 @@ pub struct RenderContext {
     gpu_culling: bool,
     /// Whether lights and decals are found by cluster (`set_clustering`).
     clustering: bool,
+    /// Whether magnified `Optic` lenses with `OpticMode::PictureInPicture`
+    /// render a secondary PiP pass (`set_optic_pip`); `false` falls back to
+    /// single-pass `FovZoom` without modifying scene components.
+    optic_pip: bool,
     /// What the scene's fluids are (`set_fluids`, ADR-0110).
     fluids: engine_core::Fluids,
     /// Whether the last frame was culled on the GPU (`None` before one).
@@ -158,6 +163,8 @@ pub struct RenderContext {
     terrain: TerrainGpu,
     sky: SkyResources,
     particles: ParticleResources,
+    /// Dedicated particle uniform/bind-group state for the PiP optic pass.
+    optic_particles: ParticleResources,
     /// Live water (ADR-0116), and boxes of liquid (ADR-0117).
     rivers: rivers::Rivers,
     liquids: liquid::Liquids,
@@ -165,6 +172,10 @@ pub struct RenderContext {
     fires: combustion::Fires,
     /// What's drawn over the opaque scene (ADR-0107).
     see_through: see_through::SeeThrough,
+    /// See-through state for the PiP optic pass (built lazily on first use).
+    optic_see_through: see_through::SeeThrough,
+    /// Optical sights and cached PiP target.
+    optics: optics::OpticResources,
     /// The view models' draw buffers (ADR-0122).
     view_model_draws: Option<DrawBuffers>,
     /// What the see-through meshes and the view models add to
@@ -195,6 +206,8 @@ impl RenderContext {
         let lighting = LightingBindings::new(device, &shadows, &ibl, &probes);
         let sky = SkyResources::new(device);
         let particles = ParticleResources::new(device);
+        let optic_particles = ParticleResources::new(device);
+        let optics = optics::OpticResources::new(device);
         let pipelines = PipelineCache::new(
             device,
             &shared,
@@ -209,6 +222,7 @@ impl RenderContext {
             cull: cull::GpuCull::supported(device).then(|| cull::GpuCull::new(device)),
             gpu_culling: true,
             clustering: true,
+            optic_pip: true,
             fluids: engine_core::Fluids::default(),
             culled_on_gpu: None,
             depth_prepass: true,
@@ -231,10 +245,13 @@ impl RenderContext {
             probes,
             sky,
             particles,
+            optic_particles,
             rivers: rivers::Rivers::default(),
             liquids: liquid::Liquids::default(),
             fires: combustion::Fires::default(),
             see_through: see_through::SeeThrough::default(),
+            optic_see_through: see_through::SeeThrough::default(),
+            optics,
             view_model_draws: None,
             apart_stats: crate::batch::PassStats::default(),
             core,
@@ -340,6 +357,18 @@ impl RenderContext {
     /// what the first is checked against.
     pub fn set_clustering(&mut self, on: bool) {
         self.clustering = on;
+    }
+
+    /// Enables or disables Picture-in-Picture dual-render for magnified `Optic`
+    /// scopes (default `true`). When `false`, PiP scopes fall back to
+    /// single-pass `FovZoom` without modifying scene components.
+    pub fn set_optic_pip(&mut self, enabled: bool) {
+        self.optic_pip = enabled;
+    }
+
+    /// Whether Picture-in-Picture dual-render is enabled for magnified optics.
+    pub fn optic_pip(&self) -> bool {
+        self.optic_pip
     }
 
     /// Draws the main pass's cutouts and crossfades depth first, then
@@ -578,7 +607,7 @@ fn render_offscreen(
     }
     ctx.draw(
         &mut encoder,
-        &scene,
+        &mut scene,
         &color_view,
         COLOR_FORMAT,
         width,
@@ -682,7 +711,7 @@ pub(crate) fn draw_to_surface(
     ctx.timer.begin_frame();
     ctx.draw(
         &mut encoder,
-        &scene,
+        &mut scene,
         color_view,
         color_format,
         width,
