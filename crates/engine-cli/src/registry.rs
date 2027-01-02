@@ -6,7 +6,7 @@
 
 use engine_anim::{
     animation_step, footsteps_step, AnimationEvents, Animator, AttachedTo, FootIk, Footsteps,
-    JointPalette, MovedBy, PosedBy, RootMotion, StateMachine,
+    JointOverrides, JointPalette, MovedBy, PosedBy, RootMotion, StateMachine,
 };
 use engine_audio::{audio_step, AudioHeard, AudioSource, AudioSpatial, SoundsPlayed};
 use engine_controller::{
@@ -169,6 +169,10 @@ impl Named for Footsteps {
 impl Named for FootIk {
     const NAME: &'static str = "FootIk";
 }
+/// Procedural per-joint overrides (head look-at, turret aim, recoil).
+impl Named for JointOverrides {
+    const NAME: &'static str = "JointOverrides";
+}
 impl Named for AudioSource {
     const NAME: &'static str = "AudioSource";
 }
@@ -324,6 +328,11 @@ pub fn components() -> ComponentRegistry {
     registry.register("AttachedTo", load::<AttachedTo>, dump::<AttachedTo>);
     registry.register("ChildOf", load::<ChildOf>, dump::<ChildOf>);
     registry.register("FootIk", load::<FootIk>, dump::<FootIk>);
+    registry.register(
+        "JointOverrides",
+        load::<JointOverrides>,
+        dump::<JointOverrides>,
+    );
     registry.register("StateMachine", load::<StateMachine>, dump::<StateMachine>);
     registry.register(
         "AnimationEvents",
@@ -422,6 +431,7 @@ pub fn components() -> ComponentRegistry {
     registry.require("Buoyancy", &["Transform", "RigidBody", "Collider"]);
     registry.require("Animator", &["MeshRef"]);
     registry.require("FootIk", &["Animator", "Transform"]);
+    registry.require("JointOverrides", &["Animator", "Transform"]);
     registry.require("PosedBy", &["Transform", "MeshRef"]);
     registry.require("AttachedTo", &["Transform"]);
     registry.require("ChildOf", &["Transform"]);

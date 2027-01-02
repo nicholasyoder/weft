@@ -27,9 +27,12 @@ use engine_assets::skeleton::Skeleton;
 use engine_core::scheduler::SystemError;
 use engine_core::{entity_label, Transform};
 use engine_physics::{CastShape, PhysicsState};
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::ik::{
+    clamped_slope_rotation, is_ancestor, matrix_rotation, rotate_subtree_about, translate_subtree,
+};
 use crate::sampling;
 
 /// Maximum legs on one [`FootIk`] component (bipeds, quadrupeds, arachnids).
@@ -350,18 +353,6 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
-/// Whether `ancestor` is `joint` or an ancestor of `joint` in `skeleton`.
-fn is_ancestor(skeleton: &Skeleton, ancestor: u16, joint: u16) -> bool {
-    let mut cur = Some(joint);
-    while let Some(i) = cur {
-        if i == ancestor {
-            return true;
-        }
-        cur = skeleton.joints.get(i as usize).and_then(|j| j.parent);
-    }
-    false
-}
-
 /// Exponential ease matching `ThirdPersonCamera`'s smoothing (ADR-0090):
 /// snaps within `1e-4` so a still character rests at a bit-identical pose.
 fn ease(value: f32, target: f32, time: f32, dt: f32) -> f32 {
@@ -416,71 +407,6 @@ pub(crate) fn planted_point(
         total += down + heel_down;
     }
     (total > 1e-3).then(|| sum / total)
-}
-
-/// Clamped shortest-arc rotation from `up` to `normal`, up to `max_angle`.
-fn clamped_slope_rotation(up: Vec3, normal: Vec3, max_angle: f32) -> (Quat, f32) {
-    let angle = up.angle_between(normal);
-    if max_angle <= 0.0 || angle <= 1e-5 {
-        return (Quat::IDENTITY, 0.0);
-    }
-    let clamped = angle.min(max_angle);
-    let axis = up.cross(normal);
-    if axis.length_squared() <= 1e-10 {
-        return (Quat::IDENTITY, 0.0);
-    }
-    (Quat::from_axis_angle(axis.normalize(), clamped), clamped)
-}
-
-/// Translates `root` and every descendant of `root` in `model_matrices` by
-/// `delta` (model space).
-fn translate_subtree(skeleton: &Skeleton, model_matrices: &mut [Mat4], root: u16, delta: Vec3) {
-    if delta == Vec3::ZERO {
-        return;
-    }
-    let d = Vec4::new(delta.x, delta.y, delta.z, 0.0);
-    for (idx, m) in model_matrices
-        .iter_mut()
-        .enumerate()
-        .take(skeleton.joints.len())
-        .skip(root as usize)
-    {
-        if is_ancestor(skeleton, root, idx as u16) {
-            m.w_axis += d;
-        }
-    }
-}
-
-/// Applies rigid rotation `rot` about `pivot` (model space) to `root` and
-/// every descendant of `root` in `model_matrices`.
-fn rotate_subtree_about(
-    skeleton: &Skeleton,
-    model_matrices: &mut [Mat4],
-    root: u16,
-    pivot: Vec3,
-    rot: Quat,
-) {
-    if rot.w.abs() >= 1.0 - 1e-7 {
-        return;
-    }
-    let delta =
-        Mat4::from_translation(pivot) * Mat4::from_quat(rot) * Mat4::from_translation(-pivot);
-    for (idx, m) in model_matrices
-        .iter_mut()
-        .enumerate()
-        .take(skeleton.joints.len())
-        .skip(root as usize)
-    {
-        if is_ancestor(skeleton, root, idx as u16) {
-            *m = delta * *m;
-        }
-    }
-}
-
-/// Extracts the normalized rotation of a model-space joint matrix.
-fn matrix_rotation(m: Mat4) -> Quat {
-    let (_, rot, _) = m.to_scale_rotation_translation();
-    rot.normalize()
 }
 
 /// Analytically solves one 2-bone leg chain (`hip -> knee -> ankle`) in model

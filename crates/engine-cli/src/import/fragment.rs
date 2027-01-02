@@ -78,10 +78,10 @@ fn entities_fragment(imported: &engine_assets::ImportedAsset) -> String {
     fragment
 }
 
-/// Whether the fragment has an `Animator`: the file has a skeleton and at
-/// least one clip.
+/// Whether the fragment has an `Animator`: the file has a skeleton (with or
+/// without clips; a 0-clip skinned rig poses from its rest pose).
 fn animated(imported: &engine_assets::ImportedAsset) -> bool {
-    imported.skeleton_hash.is_some() && !imported.clips.is_empty()
+    imported.skeleton_hash.is_some()
 }
 
 fn prefab_fragment(imported: &engine_assets::ImportedAsset, name: &str) -> String {
@@ -327,8 +327,14 @@ fn component_tables(out: &mut String, c: &str, part: &engine_assets::ImportedPar
 /// `[<c>.Animator]`: the skeleton, every clip by the name the import gave
 /// it (with its length), and the first clip playing.
 fn animator_tables(out: &mut String, c: &str, imported: &engine_assets::ImportedAsset) {
-    let (Some(skeleton_hash), Some(first)) = (&imported.skeleton_hash, imported.clips.first())
-    else {
+    let Some(skeleton_hash) = &imported.skeleton_hash else {
+        return;
+    };
+    let Some(first) = imported.clips.first() else {
+        out.push_str(&format!(
+            "\n# One Animator poses every skinned part from its rest pose (no clips).\n\
+             [{c}.Animator]\nskeleton = \"{skeleton_hash}\"\n"
+        ));
         return;
     };
     out.push_str(&format!(

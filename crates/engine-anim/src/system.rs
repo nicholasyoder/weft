@@ -14,6 +14,7 @@ use crate::attachment::{self, AttachedTo};
 use crate::components::{Animator, ClipTime, Fading, MovedBy, PosedBy, RootMotion, RootMotionMode};
 use crate::events::{AnimationEvents, Pass};
 use crate::foot_ik::{self, FootIk};
+use crate::overrides::{self, JointOverrides};
 use crate::sampling::{self, Part};
 use crate::state_machine::{Clock, Source, StateMachine};
 
@@ -277,201 +278,209 @@ fn sample_all(
                 .with_entity(label)
             };
             let machine = world.get::<&mut StateMachine>(entity).ok();
-            let (parts, motion, passes) = if let Some(mut machine) = machine {
-                // Its states choose and mix the clips (ADR-0100).
-                let clock = Clock {
-                    playing: animator.playing,
-                    speed: animator.speed,
-                    dt,
-                };
-                let clips = &animator.clips;
-                let sources = machine
-                    .step(clips, clock, |name| cache.clip(store, &clips[name]))
-                    .map_err(|e| {
-                        let label = label();
-                        let message = format!("entity {label}'s StateMachine: {}", e.message);
-                        SystemError::new(e.code, message).with_entity(label)
-                    })?;
-                let drift = drift(world, entity, machine.velocity, dt);
-                let mut motion = GroundMotion::IDENTITY;
-                for source in sources.iter().filter(|_| moving) {
-                    let own = source.motion(drift).map_err(no_motion)?;
-                    motion = match source.over {
-                        1.0 => own,
-                        over => motion.lerp(own, over),
-                    };
-                }
-                let shown = sources.last().expect("the current state plays");
-                let (clip, time, looping) = shown.mostly();
-                if animator.clip != clip {
-                    animator.clip = clip.to_string();
-                }
-                (animator.time, animator.looping) = (time, looping);
-                (animator.sampled, animator.fading) = (None, None);
-                let mut passes = Vec::new();
-                let mut visible = 1.0;
-                for source in sources.iter().rev() {
-                    passes.extend(source.passes(visible * source.over));
-                    visible *= 1.0 - source.over;
-                }
-                let parts = sources.into_iter().map(PartOf::from).collect();
-                (parts, motion, passes)
+            let (model_matrices, motion) = if animator.is_rest_pose() && machine.is_none() {
+                (
+                    sampling::rest_model_poses(&skeleton),
+                    GroundMotion::IDENTITY,
+                )
             } else {
-                let hash = animator.clip_hash(&animator.clip).map_err(unknown_clip)?;
-                let clip = cache.clip(store, hash).map_err(named)?;
-                if moving && clip.root_motion.is_none() {
-                    return Err(no_motion(&animator.clip));
-                }
-
-                // A changed `clip` (ADR-0061): with a fade, the clip it was
-                // playing becomes the outgoing side of a crossfade, from where
-                // it was; without one, it's a cut. A clip changed again mid-fade
-                // starts a fresh fade from the one that was fading in. With
-                // `sync` the new clip starts at the old one's phase (ADR-0088).
-                if let Some(sampled) = &animator.sampled {
-                    if sampled.clip != animator.clip {
-                        if animator.sync {
-                            let hash = animator.clip_hash(&sampled.clip).map_err(unknown_clip)?;
-                            let old = cache.clip(store, hash).map_err(named)?;
-                            let phase = sampled.time / old.duration.max(f32::EPSILON);
-                            animator.time = phase * clip.duration;
-                        }
-                        animator.fading = (animator.fade > 0.0).then(|| Fading {
-                            clip: sampled.clip.clone(),
-                            time: sampled.time,
-                            elapsed: 0.0,
-                        });
+                let (parts, motion, passes) = if let Some(mut machine) = machine {
+                    // Its states choose and mix the clips (ADR-0100).
+                    let clock = Clock {
+                        playing: animator.playing,
+                        speed: animator.speed,
+                        dt,
+                    };
+                    let clips = &animator.clips;
+                    let sources = machine
+                        .step(clips, clock, |name| cache.clip(store, &clips[name]))
+                        .map_err(|e| {
+                            let label = label();
+                            let message = format!("entity {label}'s StateMachine: {}", e.message);
+                            SystemError::new(e.code, message).with_entity(label)
+                        })?;
+                    let drift = drift(world, entity, machine.velocity, dt);
+                    let mut motion = GroundMotion::IDENTITY;
+                    for source in sources.iter().filter(|_| moving) {
+                        let own = source.motion(drift).map_err(no_motion)?;
+                        motion = match source.over {
+                            1.0 => own,
+                            over => motion.lerp(own, over),
+                        };
                     }
-                }
-
-                let step = if animator.playing {
-                    dt * animator.speed
+                    let shown = sources.last().expect("the current state plays");
+                    let (clip, time, looping) = shown.mostly();
+                    if animator.clip != clip {
+                        animator.clip = clip.to_string();
+                    }
+                    (animator.time, animator.looping) = (time, looping);
+                    (animator.sampled, animator.fading) = (None, None);
+                    let mut passes = Vec::new();
+                    let mut visible = 1.0;
+                    for source in sources.iter().rev() {
+                        passes.extend(source.passes(visible * source.over));
+                        visible *= 1.0 - source.over;
+                    }
+                    let parts = sources.into_iter().map(PartOf::from).collect();
+                    (parts, motion, passes)
                 } else {
-                    0.0
-                };
-                let to_motion =
-                    clip.root_motion.as_ref().filter(|_| moving).map(|m| {
+                    let hash = animator.clip_hash(&animator.clip).map_err(unknown_clip)?;
+                    let clip = cache.clip(store, hash).map_err(named)?;
+                    if moving && clip.root_motion.is_none() {
+                        return Err(no_motion(&animator.clip));
+                    }
+
+                    // A changed `clip` (ADR-0061): with a fade, the clip it was
+                    // playing becomes the outgoing side of a crossfade, from where
+                    // it was; without one, it's a cut. A clip changed again mid-fade
+                    // starts a fresh fade from the one that was fading in. With
+                    // `sync` the new clip starts at the old one's phase (ADR-0088).
+                    if let Some(sampled) = &animator.sampled {
+                        if sampled.clip != animator.clip {
+                            if animator.sync {
+                                let hash =
+                                    animator.clip_hash(&sampled.clip).map_err(unknown_clip)?;
+                                let old = cache.clip(store, hash).map_err(named)?;
+                                let phase = sampled.time / old.duration.max(f32::EPSILON);
+                                animator.time = phase * clip.duration;
+                            }
+                            animator.fading = (animator.fade > 0.0).then(|| Fading {
+                                clip: sampled.clip.clone(),
+                                time: sampled.time,
+                                elapsed: 0.0,
+                            });
+                        }
+                    }
+
+                    let step = if animator.playing {
+                        dt * animator.speed
+                    } else {
+                        0.0
+                    };
+                    let to_motion = clip.root_motion.as_ref().filter(|_| moving).map(|m| {
                         motion_over(m, clip.duration, animator.time, step, animator.looping)
                     });
-                let before = animator.time;
-                animator.time = advance(before, step, clip.duration, animator.looping);
-                let went = |clip: &str, d: f32, before: f32, after: f32| {
-                    let d = d.max(f32::EPSILON);
-                    Pass {
-                        clip: clip.to_string(),
-                        before: before / d,
-                        after: after / d,
-                        wraps: match animator.looping {
-                            true => ((before + step - after) / d).round() as i64,
-                            false => 0,
-                        },
-                        backward: step < 0.0,
-                        weight: 1.0,
-                        playing_for: f32::INFINITY,
-                    }
-                };
-                let mut passes = vec![went(&animator.clip, clip.duration, before, animator.time)];
+                    let before = animator.time;
+                    animator.time = advance(before, step, clip.duration, animator.looping);
+                    let went = |clip: &str, d: f32, before: f32, after: f32| {
+                        let d = d.max(f32::EPSILON);
+                        Pass {
+                            clip: clip.to_string(),
+                            before: before / d,
+                            after: after / d,
+                            wraps: match animator.looping {
+                                true => ((before + step - after) / d).round() as i64,
+                                false => 0,
+                            },
+                            backward: step < 0.0,
+                            weight: 1.0,
+                            playing_for: f32::INFINITY,
+                        }
+                    };
+                    let mut passes = vec![went(&animator.clip, clip.duration, before, animator.time)];
 
-                let mut outgoing = None;
-                if let Some(fading) = &animator.fading {
-                    let hash = animator.clip_hash(&fading.clip).map_err(unknown_clip)?;
-                    outgoing = Some(cache.clip(store, hash).map_err(named)?);
-                }
-                let mut from_motion = None;
-                if let (Some(fading), Some(from)) = (&mut animator.fading, &outgoing) {
-                    if moving {
-                        let m = from
-                            .root_motion
-                            .as_ref()
-                            .ok_or_else(|| no_motion(&fading.clip))?;
-                        from_motion = Some(motion_over(
-                            m,
-                            from.duration,
-                            fading.time,
-                            step,
-                            animator.looping,
-                        ));
+                    let mut outgoing = None;
+                    if let Some(fading) = &animator.fading {
+                        let hash = animator.clip_hash(&fading.clip).map_err(unknown_clip)?;
+                        outgoing = Some(cache.clip(store, hash).map_err(named)?);
                     }
-                    let before = fading.time;
-                    fading.time = advance(before, step, from.duration, animator.looping);
-                    fading.elapsed += dt;
-                    passes[0].playing_for = fading.elapsed;
-                    passes.push(went(&fading.clip, from.duration, before, fading.time));
-                }
-                if animator
-                    .fading
-                    .as_ref()
-                    .is_some_and(|f| f.elapsed >= animator.fade)
-                {
-                    animator.fading = None;
-                }
+                    let mut from_motion = None;
+                    if let (Some(fading), Some(from)) = (&mut animator.fading, &outgoing) {
+                        if moving {
+                            let m = from
+                                .root_motion
+                                .as_ref()
+                                .ok_or_else(|| no_motion(&fading.clip))?;
+                            from_motion = Some(motion_over(
+                                m,
+                                from.duration,
+                                fading.time,
+                                step,
+                                animator.looping,
+                            ));
+                        }
+                        let before = fading.time;
+                        fading.time = advance(before, step, from.duration, animator.looping);
+                        fading.elapsed += dt;
+                        passes[0].playing_for = fading.elapsed;
+                        passes.push(went(&fading.clip, from.duration, before, fading.time));
+                    }
+                    if animator
+                        .fading
+                        .as_ref()
+                        .is_some_and(|f| f.elapsed >= animator.fade)
+                    {
+                        animator.fading = None;
+                    }
 
-                animator.sampled = Some(ClipTime {
-                    clip: animator.clip.clone(),
-                    time: animator.time,
-                });
+                    animator.sampled = Some(ClipTime {
+                        clip: animator.clip.clone(),
+                        time: animator.time,
+                    });
 
-                let blend = match (&animator.fading, outgoing) {
-                    (Some(fading), Some(from)) => {
-                        let t = (fading.elapsed / animator.fade).clamp(0.0, 1.0);
-                        // Smoothstep: the fade eases in and out of both poses.
-                        let weight = t * t * (3.0 - 2.0 * t);
-                        Some((from, fading.time, weight))
+                    let blend = match (&animator.fading, outgoing) {
+                        (Some(fading), Some(from)) => {
+                            let t = (fading.elapsed / animator.fade).clamp(0.0, 1.0);
+                            // Smoothstep: the fade eases in and out of both poses.
+                            let weight = t * t * (3.0 - 2.0 * t);
+                            Some((from, fading.time, weight))
+                        }
+                        _ => None,
+                    };
+                    let motion = match (to_motion, from_motion, &blend) {
+                        (Some(to), Some(from), Some((_, _, weight))) => from.lerp(to, *weight),
+                        (Some(to), _, _) => to,
+                        _ => GroundMotion::IDENTITY,
+                    };
+                    match &blend {
+                        Some((_, _, weight)) => {
+                            passes[0].weight = *weight;
+                            passes[1].weight = 1.0 - weight;
+                        }
+                        None => passes.truncate(1),
                     }
-                    _ => None,
+                    let over = blend.as_ref().map_or(1.0, |(_, _, weight)| *weight);
+                    let whole = |clip, time, over| PartOf {
+                        clip,
+                        time,
+                        mixed: None,
+                        over,
+                    };
+                    let mut parts: Vec<PartOf> = Vec::with_capacity(2);
+                    parts.extend(blend.map(|(from, time, _)| whole(from, time, 1.0)));
+                    parts.push(whole(clip, animator.time, over));
+                    (parts, motion, passes)
                 };
-                let motion = match (to_motion, from_motion, &blend) {
-                    (Some(to), Some(from), Some((_, _, weight))) => from.lerp(to, *weight),
-                    (Some(to), _, _) => to,
-                    _ => GroundMotion::IDENTITY,
-                };
-                match &blend {
-                    Some((_, _, weight)) => {
-                        passes[0].weight = *weight;
-                        passes[1].weight = 1.0 - weight;
-                    }
-                    None => passes.truncate(1),
+                if !animator.events.is_empty() {
+                    passed.push((entity, animator.events.clone(), passes));
                 }
-                let over = blend.as_ref().map_or(1.0, |(_, _, weight)| *weight);
-                let whole = |clip, time, over| PartOf {
-                    clip,
-                    time,
-                    mixed: None,
-                    over,
+                // With a controller, the pose is drawn ahead of the entity by
+                // the motion it'll be moved by next tick.
+                let in_place = match mode {
+                    RootMotionMode::Off => None,
+                    RootMotionMode::Transform => Some(GroundMotion::IDENTITY),
+                    RootMotionMode::Controller => Some(motion),
                 };
-                let mut parts: Vec<PartOf> = Vec::with_capacity(2);
-                parts.extend(blend.map(|(from, time, _)| whole(from, time, 1.0)));
-                parts.push(whole(clip, animator.time, over));
-                (parts, motion, passes)
+                // The layers (ADR-0099) are only ever pose: `motion` is the
+                // clips' own.
+                let mut layers = Vec::with_capacity(animator.layers.len());
+                for (i, layer) in animator.layers.iter_mut().enumerate() {
+                    let read = |hash: &str| cache.clip(store, hash);
+                    let laid = layer
+                        .advance(&animator.clips, &skeleton, animator.playing, dt, read)
+                        .map_err(|e| {
+                            named(SystemError::new(
+                                e.code,
+                                format!("layers[{i}] ('{}'): {}", layer.clip, e.message),
+                            ))
+                        })?;
+                    layers.extend(laid);
+                }
+                let parts: Vec<Part> = parts.iter().map(PartOf::part).collect();
+                let model_matrices =
+                    sampling::sample_layered_model(&skeleton, &parts, in_place, &layers);
+                (model_matrices, motion)
             };
-            if !animator.events.is_empty() {
-                passed.push((entity, animator.events.clone(), passes));
-            }
-            // With a controller, the pose is drawn ahead of the entity by
-            // the motion it'll be moved by next tick.
-            let in_place = match mode {
-                RootMotionMode::Off => None,
-                RootMotionMode::Transform => Some(GroundMotion::IDENTITY),
-                RootMotionMode::Controller => Some(motion),
-            };
-            // The layers (ADR-0099) are only ever pose: `motion` is the
-            // clips' own.
-            let mut layers = Vec::with_capacity(animator.layers.len());
-            for (i, layer) in animator.layers.iter_mut().enumerate() {
-                let read = |hash: &str| cache.clip(store, hash);
-                let laid = layer
-                    .advance(&animator.clips, &skeleton, animator.playing, dt, read)
-                    .map_err(|e| {
-                        named(SystemError::new(
-                            e.code,
-                            format!("layers[{i}] ('{}'): {}", layer.clip, e.message),
-                        ))
-                    })?;
-                layers.extend(laid);
-            }
-            let parts: Vec<Part> = parts.iter().map(PartOf::part).collect();
-            let model_matrices =
-                sampling::sample_layered_model(&skeleton, &parts, in_place, &layers);
             (skeleton, model_matrices, motion, mode)
         };
 
@@ -505,6 +514,26 @@ fn sample_all(
             if ik != was {
                 set(world, entity, ik);
             }
+        }
+
+        let joint_overrides = world
+            .get::<&JointOverrides>(entity)
+            .ok()
+            .map(|c| JointOverrides::clone(&c));
+        if let Some(overrides) = joint_overrides {
+            let transform = world
+                .get::<&Transform>(entity)
+                .ok()
+                .map(|t| *t)
+                .unwrap_or_default();
+            overrides::apply_joint_overrides(
+                world,
+                entity,
+                transform,
+                &skeleton,
+                &mut model_matrices,
+                &overrides,
+            )?;
         }
 
         for (held, to) in attached.get(&entity).into_iter().flatten() {

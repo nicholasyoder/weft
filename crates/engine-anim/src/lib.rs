@@ -3,7 +3,9 @@ pub mod components;
 pub mod events;
 pub mod foot_ik;
 pub mod footsteps;
+pub mod ik;
 pub mod layers;
+pub mod overrides;
 pub mod sampling;
 pub mod state_machine;
 pub mod system;
@@ -15,7 +17,12 @@ pub use engine_core::JointPalette;
 pub use events::{AnimationEvents, ClipEvent, FiredEvent};
 pub use foot_ik::{FootIk, FootIkLeg};
 pub use footsteps::{footsteps_step, Footstep, Footsteps};
+pub use ik::{
+    solve_abduct_two_bone, solve_fabrik_chain, solve_two_bone_chain, AbductTwoBoneParams,
+    FabrikJointLimit, FabrikParams, JointRef, TwoBoneParams,
+};
 pub use layers::{AnimationLayer, LayerMode};
+pub use overrides::{JointOverride, JointOverrides, OverrideMode};
 pub use state_machine::{
     AnimationState, Blend, BlendClip, Condition, Enter, StateMachine, Steer, Transition,
 };

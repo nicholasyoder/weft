@@ -29,8 +29,12 @@ use crate::layers::AnimationLayer;
 pub struct Animator {
     pub skeleton: String,
     /// The clips it can play: name → clip hash, as the import named them.
+    /// Empty for a procedural-only rig driven from its skeleton's rest pose.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clips: BTreeMap<String, String>,
-    /// The name of the clip playing, a key of `clips`.
+    /// The name of the clip playing, a key of `clips` (empty when `clips` is
+    /// empty and the skeleton starts from its rest pose).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub clip: String,
     pub playing: bool,
     pub looping: bool,
@@ -97,6 +101,32 @@ impl Animator {
             sampled: None,
             fading: None,
         }
+    }
+
+    /// An animator starting from `skeleton`'s rest pose with no clips, for
+    /// procedural rigs (`LeggedLocomotion`, `JointOverrides`).
+    pub fn rest_pose(skeleton: impl Into<String>) -> Self {
+        Self {
+            skeleton: skeleton.into(),
+            clips: BTreeMap::new(),
+            clip: String::new(),
+            playing: true,
+            looping: true,
+            speed: 1.0,
+            time: 0.0,
+            fade: 0.0,
+            root_motion: RootMotionMode::Off,
+            sync: false,
+            layers: Vec::new(),
+            events: BTreeMap::new(),
+            sampled: None,
+            fading: None,
+        }
+    }
+
+    /// Whether this animator poses its skeleton purely from rest pose (no clips).
+    pub fn is_rest_pose(&self) -> bool {
+        self.clips.is_empty() && self.clip.is_empty()
     }
 
     /// The hash of the clip named `name`, or why there's none: the
@@ -256,7 +286,9 @@ pub struct Fading {
 #[serde(deny_unknown_fields)]
 struct AnimatorFields {
     skeleton: String,
+    #[serde(default)]
     clips: BTreeMap<String, String>,
+    #[serde(default)]
     clip: String,
     #[serde(default = "default_true")]
     playing: bool,
@@ -287,11 +319,25 @@ impl TryFrom<AnimatorFields> for Animator {
 
     fn try_from(f: AnimatorFields) -> Result<Self, String> {
         if f.clips.is_empty() {
-            return Err(
-                "Animator clips is empty; it maps each clip's name to its hash, as \
-                 `engine import` writes it"
-                    .to_string(),
-            );
+            if !f.clip.is_empty() {
+                return Err(format!(
+                    "Animator clips is empty; cannot play clip '{}'. Map each clip's name \
+                     to its hash, or omit both `clips` and `clip` for a rest-pose procedural rig",
+                    f.clip
+                ));
+            }
+            if !f.layers.is_empty() {
+                return Err("Animator layers require non-empty `clips`".to_string());
+            }
+            if !f.events.is_empty() {
+                return Err("Animator events require non-empty `clips`".to_string());
+            }
+            if f.sampled.is_some() {
+                return Err("Animator sampled requires non-empty `clips`".to_string());
+            }
+            if f.fading.is_some() {
+                return Err("Animator fading requires non-empty `clips`".to_string());
+            }
         }
         if let Some(name) = f.clips.keys().find(|n| n.is_empty()) {
             return Err(format!("Animator clips has an empty name ('{name}')"));
@@ -325,28 +371,30 @@ impl TryFrom<AnimatorFields> for Animator {
             sampled: f.sampled,
             fading: f.fading,
         };
-        let named = [
-            Some(("clip", &animator.clip)),
-            animator.sampled.as_ref().map(|s| ("sampled.clip", &s.clip)),
-            animator.fading.as_ref().map(|s| ("fading.clip", &s.clip)),
-        ];
-        for (field, name) in named.into_iter().flatten() {
-            animator
-                .clip_hash(name)
-                .map_err(|why| format!("Animator {field}: the Animator {why}"))?;
-        }
-        for (i, layer) in animator.layers.iter().enumerate() {
-            for name in layer.clip_names() {
+        if !animator.is_rest_pose() {
+            let named = [
+                Some(("clip", &animator.clip)),
+                animator.sampled.as_ref().map(|s| ("sampled.clip", &s.clip)),
+                animator.fading.as_ref().map(|s| ("fading.clip", &s.clip)),
+            ];
+            for (field, name) in named.into_iter().flatten() {
                 animator
                     .clip_hash(name)
-                    .map_err(|why| format!("Animator layers[{i}]: the Animator {why}"))?;
+                    .map_err(|why| format!("Animator {field}: the Animator {why}"))?;
             }
-        }
-        events::validate(&animator.events).map_err(|why| format!("Animator {why}"))?;
-        for name in animator.events.keys() {
-            animator
-                .clip_hash(name)
-                .map_err(|why| format!("Animator events: the Animator {why}"))?;
+            for (i, layer) in animator.layers.iter().enumerate() {
+                for name in layer.clip_names() {
+                    animator
+                        .clip_hash(name)
+                        .map_err(|why| format!("Animator layers[{i}]: the Animator {why}"))?;
+                }
+            }
+            events::validate(&animator.events).map_err(|why| format!("Animator {why}"))?;
+            for name in animator.events.keys() {
+                animator
+                    .clip_hash(name)
+                    .map_err(|why| format!("Animator events: the Animator {why}"))?;
+            }
         }
         Ok(animator)
     }
@@ -379,6 +427,16 @@ mod tests {
             clips.insert("run".to_string(), "r".to_string());
             Animator::new("s", clips, "run")
         });
+    }
+
+    #[test]
+    fn rest_pose_animator_loads_without_clips() {
+        let a = load(r#"{"skeleton": "s"}"#).unwrap();
+        assert!(a.is_rest_pose());
+        assert_eq!(a, Animator::rest_pose("s"));
+        let roundtrip: Animator =
+            serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+        assert_eq!(roundtrip, a);
     }
 
     #[test]
